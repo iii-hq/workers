@@ -589,6 +589,13 @@ fn ask_retry_delay(failures: u32) -> Duration {
     Duration::from_secs((2u64 << failures.min(4)).min(30))
 }
 
+/// The permission mode in an answer of approval-gate, which keeps a session's
+/// settings under `settings`.
+fn answered_mode(answer: &Value) -> Option<String> {
+    let mode = answer.pointer("/settings/mode")?;
+    mode.as_str().map(str::to_string)
+}
+
 /// `approval::set-mode`: the mode now in force, as the engine answers it
 /// (the requested one when the answer does not say).
 async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<String, String> {
@@ -598,11 +605,7 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
             json!({ "session_id": session_id, "mode": mode }),
         )
         .await
-        .map(|v| {
-            v.get("mode")
-                .and_then(Value::as_str)
-                .map_or_else(|| mode.to_string(), str::to_string)
-        })
+        .map(|v| answered_mode(&v).unwrap_or_else(|| mode.to_string()))
         .map_err(err)
 }
 
@@ -1209,13 +1212,8 @@ impl App {
                     json!({ "session_id": session_id }),
                 )
                 .await
-                .map(|v| {
-                    v.get("mode")
-                        .and_then(Value::as_str)
-                        .unwrap_or("manual")
-                        .to_string()
-                })
-                .map_err(err);
+                .map_err(err)
+                .and_then(|v| answered_mode(&v).ok_or_else(|| "no mode in the answer".into()));
             Reply::Settings {
                 session_id,
                 generation,
@@ -3449,6 +3447,10 @@ impl App {
                 }
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
+                    // Started here with no mode picked: the gate's default.
+                    if self.permission_mode.is_none() {
+                        self.load_settings();
+                    }
                 }
                 self.refresh_sessions_soon();
             }
@@ -3999,6 +4001,18 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn the_permission_mode_is_read_where_the_gate_keeps_it() {
+        // `approval::get-settings`; `approval::set-mode` answers no `source`.
+        let answer = json!({
+            "settings": { "mode": "full", "always_allow": [], "approved_always": [], "mode_set_at": 1 },
+            "source": "stored",
+        });
+        assert_eq!(answered_mode(&answer).as_deref(), Some("full"));
+        assert_eq!(answered_mode(&json!({ "mode": "full" })), None);
+        assert_eq!(answered_mode(&Value::Null), None);
     }
 
     #[test]

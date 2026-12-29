@@ -517,7 +517,9 @@ async fn the_engine_killed_during_a_run_does_not_run_it_again() {
     let calls = serve(&acme, SYNC, Duration::from_secs(3), Value::Null);
     ready(&live, &acme).await;
     let id = create(&acme, schedule(&once_in(3))).await;
-    let hourly = create(&acme, schedule("0 0 * * * *")).await;
+    // Not due while this runs: it has the same target, so one that fires would
+    // count as a second call.
+    let yearly = create(&acme, schedule("0 0 9 1 1 *")).await;
     live.until("the target was called", || async { count(&calls) == 1 })
         .await;
     live.kill_engine();
@@ -531,13 +533,13 @@ async fn the_engine_killed_during_a_run_does_not_run_it_again() {
     assert_eq!(count(&calls), 1);
     // And the others go on.
     live.until("another one runs", || async {
-        call(&acme, "cron::schedules::run", json!({ "id": hourly }))
+        call(&acme, "cron::schedules::run", json!({ "id": yearly }))
             .await
             .is_ok()
     })
     .await;
     live.until("it ran", || async {
-        total(&acme, &hourly, "ok").await == 1
+        total(&acme, &yearly, "ok").await == 1
     })
     .await;
     no_run_twice(&calls);
@@ -1330,4 +1332,48 @@ async fn a_stored_record_that_fails_the_checks_never_runs() {
         .await
         .expect("list");
     assert_eq!(listed["schedules"], json!([]));
+}
+
+/// Started with `--saved-targets agents`, the worker saves no schedule that
+/// calls a function, and one saved before calls nothing and says why.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn where_schedules_only_start_agents_none_calls_a_function() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule("* * * * * *")).await;
+    live.until("it calls its function", || async { count(&calls) > 0 })
+        .await;
+
+    live.kill_cron();
+    live.start_cron_with(&["--saved-targets", "agents"]);
+    ready(&live, &acme).await;
+    let before = count(&calls);
+    live.until("its times are blocked", || async {
+        total(&acme, &id, "blocked").await >= 2
+    })
+    .await;
+    let history = runs(&acme, &id).await;
+    let blocked = history["runs"].as_array().unwrap();
+    let blocked = blocked.iter().find(|run| run["status"] == "blocked");
+    let why = blocked.expect("a blocked run")["error"].as_str().unwrap();
+    assert!(why.contains("--saved-targets agents"), "{why}");
+    let by_hand = call(&acme, "cron::schedules::run", json!({ "id": id })).await;
+    refused_with(by_hand, "INVALID_TARGET");
+    let another = call(&acme, "cron::schedules::create", schedule("0 0 9 * * *")).await;
+    refused_with(another, "INVALID_TARGET");
+    let mut agent = schedule("0 0 9 * * *");
+    agent["target"] = json!({ "agent": { "prompt": "Look", "model": "acme::small" } });
+    create(&acme, agent).await;
+    assert_eq!(count(&calls), before, "it called its function all the same");
+
+    // Without the limit it goes on.
+    live.kill_cron();
+    live.start_cron();
+    live.until("it calls it again", || async { count(&calls) > before })
+        .await;
+    no_run_twice(&calls);
 }

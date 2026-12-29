@@ -8,6 +8,7 @@
 import type { OpenAsk } from './api'
 import { guessed, type Offsets, offsetsOf } from './days'
 import { again, arr, countOf, each, num, numOrNull, obj, type Raw, str, strOrNull } from './read'
+import { type Tie, tiesOf } from './ties'
 
 /** The state of a ticket, whatever its column is called. */
 export type Part = 'done' | 'review' | 'doing' | 'todo'
@@ -25,6 +26,8 @@ export interface Piece {
   ask: boolean
   /** Somebody works on it now. */
   live: boolean
+  /** The tickets it comes after. */
+  after: Tie[]
 }
 
 export type MilestoneState = 'planned' | 'active' | 'ready' | 'completed'
@@ -188,6 +191,7 @@ const pieceOf = (raw: Raw): Piece | null =>
         stage: stageOf(raw.stage) ?? 'todo',
         ask: raw.ask === true,
         live: raw.live === true,
+        after: tiesOf(raw.after),
       }
     : null
 

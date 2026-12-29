@@ -194,7 +194,7 @@ iii call cron::schedules::create --json '{
 | `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work); for an agent, during any. |
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
-| `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
+| `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. Or any function, where saved schedules [only start agents](#configuration). |
 | `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, `max_fires` or `expires_at` would end it before the only time it has left (`resume` too), or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
@@ -209,7 +209,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 |---|---|
 | `running`, `ok` | |
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
-| `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
+| `blocked` | An agent made the schedule and may not make that call any more, or saved schedules [only start agents here](#configuration). Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
 | `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`; or its [model could not work](#a-model-that-cannot-work), `waited_for`, one entry for `count` fires until `until`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
@@ -647,8 +647,27 @@ private to the worker: it is observed, never called.
 
 ## Configuration
 
-The worker has no settings. The engine passes a worker's `config:` block as
-`--config <file>`; this worker does not read it.
+| Option | Environment | Default | Description |
+|---|---|---|---|
+| `--saved-targets` | `III_CRON_SAVED_TARGETS` | `any` | What a [saved schedule](#saved-schedules) may start: `any`, a function or an agent, or `agents` only. |
+
+It is read once, at the start. A value that is not in this table stops the worker
+with an error: a limit with a typing mistake must not count as none. Under Compose
+it goes into the container's `environment:`. The worker reads no `config:` block and
+no `config_override`: set there, it has no effect. Nor does it hear of a mistyped
+name, of a key without a value, or of an empty one from an `env_file`, which Compose
+does not pass on: it starts with `any` then. Its log says at the start what holds
+(level `info`), and a `create` with a function is refused when the limit does.
+
+**`agents`** is for an engine where everything a saved schedule does should go
+through a chat, and so through the harness's hooks, the approval gate among them: a
+schedule's own call comes from this worker and has no chat. `create`, `resume`,
+`run` and an `update` that names a target or resumes are then refused for a
+schedule that calls a function, as `INVALID_TARGET`. One that was saved before
+stays as it is and can be renamed, paused, deleted or given an agent. At each of its
+times it calls nothing, and its history has a `blocked` run whose `error` says why.
+Since an agent's schedule can only call a function, no agent can save one then.
+Schedules in code are the observers' own and go on: they are not saved here.
 
 ## Native app
 
