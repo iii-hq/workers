@@ -19,6 +19,12 @@ use serde_json::{Value, json};
 
 use crate::cli::worker::Worker;
 
+/// The most read at once of what was written while the worker was away: its
+/// newest part.
+const MOST: u64 = 64 * 1024 * 1024;
+/// A model with a longer name is not named.
+const MAX_MODEL: usize = 200;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Spent {
@@ -37,6 +43,7 @@ impl Spent {
         self.output = self.output.saturating_add(of("output_tokens"));
         self.cache_read = (self.cache_read).saturating_add(of("cache_read_input_tokens"));
         self.cache_write = (self.cache_write).saturating_add(of("cache_creation_input_tokens"));
+        let model = model.filter(|model| model.len() <= MAX_MODEL);
         self.models.extend(model.map(str::to_string));
     }
 
@@ -96,7 +103,8 @@ impl Worker {
         let Some(file) = self.jsonl_path(id).filter(|_| end > offset) else {
             return;
         };
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
+        let from = offset.max(end.saturating_sub(MOST));
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, end - from) else {
             return;
         };
         // In its own transcript a sub-agent's lines all say so.
