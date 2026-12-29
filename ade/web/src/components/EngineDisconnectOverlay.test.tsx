@@ -124,6 +124,8 @@ describe('engine disconnect overlay', () => {
     )
     expect(overlay()?.textContent).toContain('Engine is back')
     expect(host.inert).toBe(true)
+    // What was written meanwhile can be saved before the reload.
+    expect(isConnectionGone()).toBe(false)
     expect(reload).not.toHaveBeenCalled()
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
@@ -343,18 +345,13 @@ describe('engine disconnect overlay', () => {
     expect(reload).toHaveBeenCalledOnce()
   })
 
-  it('reloads on demand and releases the workspace on unmount', async () => {
+  it('steps aside for the engine list, and offers no reload that takes words with it', async () => {
     await mount()
     await change('connected')
     await change('failed')
     await advance(ENGINE_LOST_GRACE_MS)
     const buttons = [...(overlay()?.querySelectorAll('button') ?? [])]
-    expect(buttons.map((b) => b.textContent)).toEqual([
-      'Switch engine',
-      'Reload now',
-    ])
-    await act(async () => buttons[1]?.click())
-    expect(reload).toHaveBeenCalledOnce()
+    expect(buttons.map((b) => b.textContent)).toEqual(['Switch engine'])
     // The engine list stays reachable while the engine is down: the card
     // steps aside for the engines dialog and comes back when it closes.
     await act(async () => buttons[0]?.click())

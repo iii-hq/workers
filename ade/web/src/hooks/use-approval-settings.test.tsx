@@ -3,7 +3,11 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { ApprovalSettings } from '@/lib/backend/approval-settings'
+import {
+  type ApprovalSettings,
+  getApprovalSettings,
+} from '@/lib/backend/approval-settings'
+import { engineReturned, notConnectedError } from '@/lib/engine-return'
 import { useApprovalSettings } from './use-approval-settings'
 
 ;(
@@ -57,4 +61,17 @@ describe('approveAlways optimistic entry', () => {
     ])
     expect(get().settings.approved_always[2]).not.toHaveProperty('namespace')
   })
+})
+
+it('claims no mode without a connection, and reads it once that is back', async () => {
+  vi.mocked(getApprovalSettings).mockRejectedValueOnce(notConnectedError())
+  const get = await mount()
+  expect(get().loaded).toBe(false)
+  vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+    ...base,
+    mode: 'auto',
+  })
+  await act(async () => engineReturned())
+  expect(get().loaded).toBe(true)
+  expect(get().settings.mode).toBe('auto')
 })

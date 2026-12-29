@@ -1,5 +1,5 @@
-import { beforeEach, expect, it, vi } from 'vitest'
-import { chatWentOn } from './chat-went-on'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { chatWentOn as look } from './chat-went-on'
 import { getIiiClient } from './iii-client'
 import { fetchTranscriptTail } from './sessions/api'
 
@@ -17,7 +17,16 @@ const wire = ({ id, role = 'user', channel, origin }: Entry) => ({
 })
 const agent = (id: string) => ({ id, role: 'assistant' })
 
+/** It looks twice before it says no. */
+const chatWentOn = async (...input: Parameters<typeof look>) => {
+  const answer = look(...input)
+  await vi.advanceTimersByTimeAsync(5_000)
+  return answer
+}
+
+afterEach(() => void vi.useRealTimers())
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.clearAllMocks()
   entries = [{ id: 'hello' }, agent('hi')]
   queue = []
@@ -53,10 +62,18 @@ it('takes neither a notice nor what went out from here for one', async () => {
   expect(await chatWentOn('s', 'hi', new Set(['mine']))).toBe('no')
 })
 
+it('counts what a person said aloud, and what is only written down a moment later', async () => {
+  entries.push({ id: 'aloud', origin: { spoken: { by: 'a person' } } })
+  expect(await chatWentOn('s', 'hi')).toBe('yes')
+  entries.pop()
+  setTimeout(() => entries.push({ id: 'from the phone' }), 1_000)
+  expect(await chatWentOn('s', 'hi')).toBe('yes')
+})
+
 it('looks further back for what was seen', async () => {
   for (let n = 0; n < 40; n++) entries.push(agent(`step ${n}`))
   expect(await chatWentOn('s', 'hi')).toBe('no')
-  expect(fetchTranscriptTail).toHaveBeenCalledTimes(2)
+  expect(fetchTranscriptTail).toHaveBeenCalledTimes(4)
 })
 
 it('takes no automation for a person', async () => {

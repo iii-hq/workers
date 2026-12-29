@@ -48,6 +48,7 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'

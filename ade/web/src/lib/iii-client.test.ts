@@ -74,8 +74,12 @@ describe('a call whose connection breaks', () => {
   /** An SDK that never answers, and whose connection the test holds. */
   function hanging() {
     let state: (state: IIIConnectionState) => void = () => {}
+    const sent: string[] = []
     const sdk = Object.assign(fakeSdk().sdk, {
-      call: () => new Promise(() => {}),
+      call: ({ function_id }: { function_id: string }) => {
+        sent.push(function_id)
+        return new Promise(() => {})
+      },
       addConnectionStateListener: (listener: typeof state) => {
         state = listener
         listener('connected')
@@ -84,6 +88,7 @@ describe('a call whose connection breaks', () => {
     }) as unknown as ISdk
     return {
       client: wrapSdk(sdk, BROWSER_ID),
+      sent: () => sent,
       state: (s: IIIConnectionState) => state(s),
     }
   }
@@ -109,6 +114,27 @@ describe('a call whose connection breaks', () => {
     await client.dispose()
   })
 
+  it('goes only once the engine answered behind an open socket', async () => {
+    const { client, state, sent } = hanging()
+    state('disconnected')
+    setConnectionGone(true)
+    state('connected')
+    const deleted = client.call('session::delete')
+    void client.call('engine::workers::list', {}, { evenIfGone: true })
+    await Promise.resolve()
+    expect(sent()).toEqual(['engine::workers::list'])
+    // Nobody was there, and the socket closes again.
+    state('disconnected')
+    await expect(deleted).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+
+    state('connected')
+    void client.call('session::list')
+    setConnectionGone(false)
+    await vi.waitFor(() => expect(sent()).toContain('session::list'))
+    expect(sent()).not.toContain('session::delete')
+    await client.dispose()
+  })
+
   it('waits no longer than its own time where nobody says that it is gone', async () => {
     const { client, state } = hanging()
     state('disconnected')
@@ -126,12 +152,6 @@ describe('a call whose connection breaks', () => {
     await expect(client.call('session::delete')).rejects.toMatchObject({
       code: 'NOT_CONNECTED',
     })
-    // The question whether the engine is back goes out on the new connection.
-    state('connected')
-    const settled = vi.fn()
-    client.call('engine::workers::list').then(settled, settled)
-    await new Promise((resolve) => setTimeout(resolve))
-    expect(settled).not.toHaveBeenCalled()
     setConnectionGone(false)
     await client.dispose()
   })
