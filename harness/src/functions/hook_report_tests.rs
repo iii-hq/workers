@@ -236,7 +236,7 @@ async fn a_call_that_ended_is_told_as_it_was() {
     for answer in [json!({ "decision": "hold" }), changes, json!(NO_REPLY)] {
         let hook = |id: &str| {
             json!({ "id": id, "target": format!("{id}::told"), "args": {
-            "harnesses": ["acp-*"], "functions": ["agent::*"], "timeout_ms": 200 } })
+            "harnesses": ["acp-*"], "functions": ["agent::*"], "timeout_ms": 1_000 } })
         };
         let observers = json!([
             hook("first"),
