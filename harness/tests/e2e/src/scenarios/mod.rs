@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::context::E2eContext;
 use crate::report::HardGateReport;
+use crate::suite::SubjectConfig;
 
+pub mod another_session_finished;
 mod assessment;
 pub mod common;
 pub mod custom_validator;
@@ -39,8 +41,10 @@ pub type ScenarioEvaluator =
     for<'a> fn(&'a E2eContext, &'a ScenarioObservation, &'a str) -> EvaluationFuture<'a>;
 pub type ScenarioCleanup = for<'a> fn(&'a E2eContext, &'a str) -> CleanupFuture<'a>;
 /// Pre-send hook: provision what the prompt refers to (e.g. register a
-/// temporary validator function on the suite's own worker connection).
-pub type ScenarioSetup = for<'a> fn(&'a E2eContext, &'a str) -> CleanupFuture<'a>;
+/// temporary validator function on the suite's own worker connection). It gets
+/// the model under test, for what needs a turn of its own.
+pub type ScenarioSetup =
+    for<'a> fn(&'a E2eContext, &'a SubjectConfig, &'a str) -> CleanupFuture<'a>;
 
 #[derive(Debug, Clone)]
 pub struct CriterionSpec {
@@ -207,6 +211,8 @@ pub enum ScenarioId {
     StandingRule,
     #[value(name = "standing_rule_unasked")]
     StandingRuleUnasked,
+    #[value(name = "another_session_finished")]
+    AnotherSessionFinished,
     #[value(name = "receiving_operation")]
     ReceivingOperation,
     #[value(name = "validation_loop")]
@@ -228,7 +234,7 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::DirectAnswer,
         Self::PersistentState,
         Self::ReactiveAutomation,
@@ -238,6 +244,7 @@ impl ScenarioId {
         Self::TimerObserver,
         Self::StandingRule,
         Self::StandingRuleUnasked,
+        Self::AnotherSessionFinished,
         Self::ReceivingOperation,
         Self::ValidationLoop,
         Self::SubagentValidation,
@@ -260,6 +267,7 @@ impl ScenarioId {
             Self::TimerObserver => timer_observer::ID,
             Self::StandingRule => standing_rule::ID,
             Self::StandingRuleUnasked => standing_rule::UNASKED_ID,
+            Self::AnotherSessionFinished => another_session_finished::ID,
             Self::ReceivingOperation => receiving_operation::ID,
             Self::ValidationLoop => validation_loop::ID,
             Self::SubagentValidation => subagent_validation::ID,
@@ -283,6 +291,7 @@ impl ScenarioId {
             Self::TimerObserver => timer_observer::scenario(run_id),
             Self::StandingRule => standing_rule::scenario(run_id),
             Self::StandingRuleUnasked => standing_rule::unasked(run_id),
+            Self::AnotherSessionFinished => another_session_finished::scenario(run_id),
             Self::ReceivingOperation => receiving_operation::scenario(run_id),
             Self::ValidationLoop => validation_loop::scenario(run_id),
             Self::SubagentValidation => subagent_validation::scenario(run_id),
@@ -314,13 +323,13 @@ mod tests {
 
     use super::*;
     #[test]
-    fn registry_contains_eighteen_unique_valid_scenarios() {
+    fn registry_contains_nineteen_unique_valid_scenarios() {
         let mut ids = HashSet::new();
         for scenario in ScenarioId::ALL {
             assert!(ids.insert(scenario.as_str()));
             scenario.spec("run").validate().unwrap();
         }
-        assert_eq!(ids.len(), 18);
+        assert_eq!(ids.len(), 19);
     }
 
     #[test]

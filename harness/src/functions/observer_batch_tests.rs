@@ -106,3 +106,47 @@ async fn a_batch_counts_once_and_the_last_one_ends_the_observer() {
         .unwrap();
     assert_eq!((last, counted.fires), (true, 2));
 }
+
+/// Prevents: the words of another session in the record of a batch, when the
+/// right to read it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_leaves_the_words_out_of_the_record_too() {
+    for (gate, says) in [("allow", true), ("needs_approval", false)] {
+        let stack = Stack::new().await;
+        let stack = stack.with_registry(&["approval::evaluate"]).await;
+        // One that iii runs: the turn an end starts asks first, and no other
+        // harness would hold it to that.
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = crate::types::turn::TurnStatus::Completed;
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        let gate = [("harness::status".to_string(), gate)].into();
+        stack.data.lock().unwrap().gate = Some(gate);
+        let mut binding = sending(&stack, json!({})).await;
+        let known = binding.clone();
+        binding.capability = crate::config::WorkerConfig::default().default_functions;
+        binding.source = Some(crate::bindings::SourceSpec {
+            function_id: crate::finished::ON_SESSION_FINISHED_FN.into(),
+            namespace: None,
+            args: Some(json!({ "session_id": "s_other" })),
+            filters: None,
+        });
+        let sending = binding.brake.as_mut().unwrap().sending.as_mut().unwrap();
+        let end = json!({ "session_id": "s_other", "outcome": "finished", "result": "a word" });
+        sending.events = vec![end.to_string()];
+        crate::state::cas_binding(&stack.deps.iii, Some(&known), &binding, 1000)
+            .await
+            .unwrap();
+        try_release(&stack.deps, "sub_1").await.unwrap();
+        let entries = stack.appended("s1");
+        assert!(
+            entries.len() >= 2,
+            "a notification and its record: {entries:?}"
+        );
+        for entry in entries {
+            assert_eq!(entry.to_string().contains("a word"), says, "{entry}");
+        }
+    }
+}

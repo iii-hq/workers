@@ -77,6 +77,9 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// What the approval gate says of a function: `allow` unless it is listed;
+    /// `"down"`, it does not answer. Unset, there is no gate.
+    pub(crate) gate: Option<BTreeMap<String, &'static str>>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -283,6 +286,14 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            "approval::evaluate" => {
+                let gate = self.gate.as_ref().ok_or("function_not_found")?;
+                let function = p["function_id"].as_str().unwrap_or_default();
+                match gate.get(function).copied().unwrap_or("allow") {
+                    "down" => Err("the gate timed out".into()),
+                    verdict => Ok(json!({ "verdict": verdict })),
+                }
+            }
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),

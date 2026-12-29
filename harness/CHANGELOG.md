@@ -4,6 +4,13 @@
 
 ### Added
 
+- **An event for the end of a session's work.** `harness::on-session-finished`
+  with args `{ session_id }`, for agents, workers and code: it comes once
+  nothing goes on in that session by itself, says how it ended and carries its
+  last answer, and at once when the session had finished before. It replaces the
+  recipe with `session::on-status-changed`, whose `done` also means "waits for
+  your answer" and "waits for its own timer". `harness::status` says what a
+  session still waits for, as `waits_for`.
 - **A rule's turn asks first.** A turn started by an observer with a `rule` asks
   before each call but a plain read, whatever its session is allowed, and so do
   its sub-agents, the observers it makes and the turn an answer to its question

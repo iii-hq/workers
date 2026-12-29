@@ -378,10 +378,14 @@ pub async fn direct_observe(
         )));
     }
     // A rule's turns ask first, and only iii's own turn loop can hold them to it.
-    if foreign && req.observe.rule.is_some() {
+    let source = &req.observe.function_id;
+    if foreign
+        && req.observe.target.is_none()
+        && (req.observe.rule.is_some() || source == crate::finished::ON_SESSION_FINISHED_FN)
+    {
         return Err(HarnessError::InvalidRequest(format!(
-            "session `{session_id}` runs on another harness: a `rule` needs a session iii runs \
-             itself. Observe without it, or set the rule up there."
+            "session `{session_id}` runs on another harness: a `rule`, and waiting for the end of \
+             another session, need a session iii runs itself."
         )));
     }
     // An iii session notified by an observer runs on the last turn's model and options: with none it
@@ -1182,6 +1186,24 @@ async fn handle(
         return observe_post_turn(deps, req, session_id, policy).await;
     }
     reject_forbidden_source(&req.function_id)?;
+    reject_own_end(&req, session_id)?;
+    reject_filters_on_words(&req)?;
+    if let Some(other) = finished_session(&req) {
+        reject_end_elsewhere(explicit_namespace(&req))?;
+        reject_in_a_turn_that_asks(deps, session_id).await?;
+        // Before the look whether it exists: that is for those who may read it.
+        may_read(deps, session_id, policy, other)
+            .await
+            .map_err(|why| {
+                HarnessError::InvalidRequest(format!(
+                    "waiting for another session's end needs the right to read it: {why}. The user \
+                     can allow `{}` for this session, or the other session can send this one a \
+                     message with `harness::send` when it is done.",
+                    crate::functions::STATUS_ID
+                ))
+            })?;
+    }
+    reject_unknown_session(deps, &req).await?;
     // An observer reads the calls of its source that other workers make, and
     // its own session's and descendants': what no agent may call (credential
     // and private state accessors), no agent observes, and an agent observes
@@ -1241,6 +1263,9 @@ async fn handle(
     let target = resolve_target(deps, &req, session_id, policy).await?;
     authorize_conditions(deps, &req.conditions, session_id, policy).await?;
     let host = resolve_source_namespace(deps, &req).await;
+    if finished_session(&req).is_some() {
+        reject_end_elsewhere(host.namespace.as_deref())?;
+    }
     let at_most = mark_of(deps, session_id, turn.as_ref()).await?;
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
@@ -1263,6 +1288,9 @@ async fn handle(
             once,
             note,
         });
+    }
+    if let Some(other) = finished_session(&req) {
+        crate::finished::reject_circle(&store.list().await?, session_id, other)?;
     }
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
@@ -1496,22 +1524,123 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be notified when \
-             another iii session's turn ends (success or error; not a child you spawn, whose \
-             report notifies you), observe `session::on-status-changed` with `\"filters\": {{ \
-             \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
-             {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
-             then read its reply with `harness::status` and `verbose: true` (a failed turn's \
-             reason is in `result_error` and `failure`); it is final only when its `status` is \
-             terminal and `observing` is false, else observe again; when the read right after \
-             observing is already final, `harness::unobserve` that observer. Of \
+             another session finished (not a child you spawn, whose report notifies you), observe \
+             `harness::on-session-finished` with `\"args\": {{ \"session_id\": \"<session>\" }}`: it \
+             comes once nothing goes on there by itself, or at once when it had finished before. Of \
              harness functions, an agent observes only \
-             `{}`, and `{}` with a validator `target` scoped to its own session or to \
+             `{}`, `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
+            crate::finished::ON_SESSION_FINISHED_FN,
             crate::hooks::ON_POST_TURN_FN,
         )));
     }
     Ok(())
+}
+
+/// The session whose end `req` observes.
+fn finished_session(req: &ObserveRequest) -> Option<&str> {
+    if req.function_id != crate::finished::ON_SESSION_FINISHED_FN {
+        return None;
+    }
+    req.args.get("session_id").and_then(Value::as_str)
+}
+
+/// A session is named by its id here: another harness's event tells of its own.
+fn reject_end_elsewhere(namespace: Option<&str>) -> Result<(), HarnessError> {
+    let event = crate::finished::ON_SESSION_FINISHED_FN;
+    let here = crate::clients::engine::resolve_namespace(event, None);
+    match namespace {
+        Some(namespace) if namespace != here => Err(HarnessError::InvalidRequest(format!(
+            "`{event}` is observed in this harness's namespace (`{here}`) only, not in \
+             `{namespace}`"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reading another session asks the person there, and an observer asks nobody.
+async fn reject_in_a_turn_that_asks(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
+    if mark_of(deps, session_id, turn.as_ref()).await?.is_none() {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(
+        "a turn that asks before each call cannot wait for another session's end. Have the user \
+         ask for it in a message of their own, or let the other session send this one a message \
+         with `harness::send` when it is done."
+            .into(),
+    ))
+}
+
+/// A mistyped id would look like a session somebody deleted.
+async fn reject_unknown_session(deps: &Deps, req: &ObserveRequest) -> Result<(), HarnessError> {
+    let Some(named) = finished_session(req) else {
+        return Ok(());
+    };
+    if deps.session().await.exists(named).await? {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "there is no session `{named}`: `session::search` finds one by its title."
+    )))
+}
+
+/// A session that waits for its own end never ends.
+fn reject_own_end(req: &ObserveRequest, session_id: &str) -> Result<(), HarnessError> {
+    if finished_session(req) == Some(session_id) {
+        return Err(HarnessError::InvalidRequest(
+            "that is this session: it cannot wait for its own end. Name another one in \
+             `args.session_id` (`session::search` finds it by its title)."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What a filter on another session's end may look at: what
+/// [`crate::finished::readable`] always tells.
+const END_FILTERS: [&str; 4] = [
+    "input.outcome",
+    "input.already",
+    "input.finished_at",
+    "input.session_id",
+];
+
+/// Filters on another session's end look at [`END_FILTERS`]; a condition looks
+/// at the words.
+fn reject_filters_on_words(req: &ObserveRequest) -> Result<(), HarnessError> {
+    if req.function_id != crate::finished::ON_SESSION_FINISHED_FN {
+        return Ok(());
+    }
+    let Some(other) = filter_beside(&req.filters, &END_FILTERS) else {
+        return Ok(());
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`filters` on `{}` can look at `{}` only, not at `{other}`: use `conditions` to look at \
+         what the session answered.",
+        req.function_id,
+        END_FILTERS.join("`, `")
+    )))
+}
+
+/// The first thing `filters` looks at that is none of `paths`, spelled exactly
+/// so. A part that is no filter counts as one: the engine refuses it anyway.
+fn filter_beside(filters: &Value, paths: &[&str]) -> Option<String> {
+    let clauses = match filters {
+        Value::Null => return None,
+        Value::Object(clauses) => clauses,
+        other => return Some(other.to_string()),
+    };
+    clauses.iter().find_map(|(key, value)| match key.as_str() {
+        "$and" | "$or" => match value.as_array() {
+            Some(items) => items.iter().find_map(|item| filter_beside(item, paths)),
+            None => Some(key.clone()),
+        },
+        "$not" => filter_beside(value, paths),
+        path => (!paths.contains(&path)).then(|| path.to_string()),
+    })
 }
 
 /// The operation a Compose progress observer filters on, `input.operation_id`.
@@ -1788,7 +1917,10 @@ fn validate_event_into(pointer: Option<&str>) -> Result<(), HarnessError> {
 fn default_observer_deadline(req: &ObserveRequest, once: bool, now_ms: i64) -> Option<i64> {
     let fires_by_itself = matches!(
         req.function_id.as_str(),
-        crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN
+        crate::timer::ON_TIMER_FN
+            | CRON_ON_TICK_FN
+            // It comes for certain, a deleted session included.
+            | crate::finished::ON_SESSION_FINISHED_FN
     );
     (once && is_notify_shape(req) && !fires_by_itself)
         .then(|| now_ms.saturating_add(DEFAULT_OBSERVER_EXPIRY_MS))
@@ -2124,6 +2256,35 @@ pub(crate) async fn approval_allows_unattended(
                 "could not check whether `{target}` needs approval ({problem}); refusing to \
                  bind a reaction that would run unattended"
             ))
+        }
+    }
+}
+
+/// Whether `session_id` may read the session `other` with nobody asked, as
+/// `harness::status` would show it: by `policy`, by what the session may call
+/// now, and by the approval gate.
+pub(crate) async fn may_read(
+    deps: &Deps,
+    session_id: &str,
+    policy: &CompiledPolicy,
+    other: &str,
+) -> Result<(), String> {
+    let read = crate::functions::STATUS_ID;
+    let now = crate::limits::check::functions_now(deps, session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = now.map(|now| CompiledPolicy::from(now.as_ref()));
+    if !policy.allows(read) || now.as_ref().is_some_and(|now| !now.allows(read)) {
+        return Err(format!(
+            "`{read}` is not permitted by this session's dispatch policy"
+        ));
+    }
+    let limited = policy.asks() || now.is_some_and(|now| now.asks());
+    let arguments = json!({ "session_id": other, "verbose": true });
+    match approval_verdict(deps, read, session_id, &arguments, limited).await? {
+        Verdict::Allow => Ok(()),
+        Verdict::Withheld { verdict, reason } => {
+            Err(format!("`{read}` is `{verdict}` for it: {reason}"))
         }
     }
 }
@@ -2597,15 +2758,10 @@ pub(crate) mod tests {
                 "{id} must point at the medium instead: {err}"
             );
             assert!(
-                err.contains("`session::on-status-changed`")
-                    && err.contains("input.session_id")
-                    && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
-                    && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
-                    && err.contains("`verbose: true`")
-                    && err.contains("`observing` is false")
-                    && err.contains("`result_error` and `failure`")
-                    && err.contains("when the read right after observing is already final, `harness::unobserve` that observer"),
-                "{id} must name the status change that ends another session's turn: {err}"
+                err.contains("`harness::on-session-finished`")
+                    && err.contains("\"args\": { \"session_id\": \"<session>\" }")
+                    && err.contains("at once when it had finished before"),
+                "{id} must name the event of another session's end: {err}"
             );
             assert!(
                 err.contains("BEFORE `harness::spawn`")
@@ -2618,6 +2774,68 @@ pub(crate) mod tests {
         assert!(reject_forbidden_source("database::on-row-changed").is_ok());
         assert!(reject_forbidden_source(CRON_ON_TICK_FN).is_ok());
         assert!(reject_forbidden_source(crate::timer::ON_TIMER_FN).is_ok());
+        assert!(reject_forbidden_source(crate::finished::ON_SESSION_FINISHED_FN).is_ok());
+    }
+
+    #[test]
+    fn a_filter_on_another_sessions_end_sees_the_outcome_and_not_the_words() {
+        let with = |filters: Value| {
+            reject_filters_on_words(&req(json!({
+                "function_id": crate::finished::ON_SESSION_FINISHED_FN,
+                "args": { "session_id": "s_other" },
+                "filters": filters,
+            })))
+        };
+        let failed = json!({ "input.outcome": { "$eq": "failed" } });
+        for allowed in [
+            json!({}),
+            failed.clone(),
+            json!({ "input.already": { "$eq": false }, "input.finished_at": { "$gt": 1 } }),
+            json!({ "input.session_id": { "$eq": "s_other" } }),
+            json!({ "$or": [failed, { "$not": { "input.already": { "$eq": true } } }] }),
+        ] {
+            assert!(with(allowed.clone()).is_ok(), "{allowed}");
+        }
+        let word = json!({ "$prefix": "yes" });
+        for refused in [
+            json!({ "input.result": word }),
+            json!({ "input.title": word }),
+            json!({ "input.reason": word }),
+            json!({ "input.turn_id": word }),
+            json!({ "input.added_later": word }),
+            json!({ "input": { "$exists": true } }),
+            json!({ "input.result.verdict": word }),
+            json!({ "input .result": word }),
+            json!({ "input.outcome.x": word }),
+            json!({ "output.result": word }),
+            json!({ "caller.worker_name": word }),
+            json!({ "input.outcome": { "$eq": "failed" }, "input.result": word }),
+            json!({ "$and": [{ "input.outcome": { "$eq": "failed" } }, { "input.result": word }] }),
+            json!({ "$not": { "$or": [{ "input.result": word }] } }),
+            json!({ "$and": { "input.result": word } }),
+            json!({ "$or": ["input.result"] }),
+        ] {
+            let error = with(refused.clone())
+                .expect_err(&refused.to_string())
+                .to_string();
+            assert!(error.contains("`conditions`"), "{error}");
+        }
+        // Any other function's filters are as before.
+        let other =
+            req(json!({ "function_id": "state::on-changed", "filters": { "input.result": word } }));
+        assert!(reject_filters_on_words(&other).is_ok());
+    }
+
+    #[test]
+    fn a_session_waits_for_anothers_end_without_a_deadline_and_never_for_its_own() {
+        let other = req(json!({
+            "function_id": crate::finished::ON_SESSION_FINISHED_FN,
+            "args": { "session_id": "s_other" },
+        }));
+        assert!(reject_own_end(&other, "s_me").is_ok());
+        assert!(reject_own_end(&other, "s_other").is_err());
+        assert!(effective_once(&other));
+        assert_eq!(default_observer_deadline(&other, true, 0), None);
     }
 
     #[test]

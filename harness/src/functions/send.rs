@@ -1693,6 +1693,7 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    crate::finished::look(deps, &req.session_id);
     Ok(UnqueueResponse { removed: true })
 }
 

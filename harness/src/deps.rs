@@ -63,6 +63,11 @@ pub struct Deps {
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    /// Who observes which session's end, when a session that waits is looked at
+    /// again, and one look at a time per session; see [`crate::finished`].
+    pub finished: crate::finished::Observers,
+    pub finished_timers: crate::timer::OneShots,
+    pub finished_locks: SessionLocks,
     /// When the collected events of a standing rule go out, by binding id; see
     /// [`crate::bindings::brake`].
     pub collect_timers: crate::timer::OneShots,
@@ -131,6 +136,9 @@ impl Deps {
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            finished: crate::finished::Observers::default(),
+            finished_timers: crate::timer::OneShots::new(),
+            finished_locks: SessionLocks::new(),
             collect_timers: crate::timer::OneShots::new(),
             turn_ends: crate::bindings::turn_ends::TurnEnds::default(),
             brake_locks: SessionLocks::new(),

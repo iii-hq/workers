@@ -44,15 +44,16 @@ pub fn mode(b: &Binding) -> Option<Mode> {
 }
 
 /// Observers of the parent's other work: none of them can carry a child's result.
-const UNRELATED_OBSERVERS: [&str; 4] = [
+const UNRELATED_OBSERVERS: [&str; 5] = [
     crate::timer::ON_TIMER_FN,
+    crate::finished::ON_SESSION_FINISHED_FN,
     "cron::on-tick",
     "workflow::on-run-completed",
     "shell::on-job-finished",
 ];
 
 /// An observer the parent created on the child's work; a deadline timer, a cron tick,
-/// a workflow run's end and a shell job's end are not one.
+/// another session's end, a workflow run's end and a shell job's end are not one.
 pub(crate) fn is_own_observer(b: &Binding) -> bool {
     mode(b).is_none()
         && b.source
@@ -125,7 +126,7 @@ pub(crate) enum ChildTurn {
 }
 
 impl ChildTurn {
-    fn turn_id(&self) -> &str {
+    pub(crate) fn turn_id(&self) -> &str {
         match self {
             ChildTurn::Iii(r) => &r.turn_id,
             ChildTurn::Foreign(r) => &r.turn_id,
@@ -174,10 +175,19 @@ impl ChildTurn {
 
     /// How it ended. A foreign turn's reply is read from its transcript; a
     /// failed read is an error, so the delivery retries.
-    async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
+    pub(crate) async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         match self {
             ChildTurn::Iii(r) => Ok(Ending::of(r)),
             ChildTurn::Foreign(r) => Ok(Ending::foreign(r, foreign_reply(deps, r).await?)),
+        }
+    }
+
+    /// The turn's result as it was given: a value when it was asked for JSON.
+    /// A foreign turn has only the text of its reply.
+    pub(crate) fn result_value(&self, ending: &Ending) -> Option<Value> {
+        match self {
+            ChildTurn::Iii(r) => r.result.clone(),
+            ChildTurn::Foreign(_) => ending.reply.clone().map(Value::String),
         }
     }
 }
@@ -307,8 +317,20 @@ impl Ending {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.status == "cancelled"
+    }
+
+    /// Why it did not complete.
+    pub(crate) fn reason(&self) -> Option<String> {
+        self.error
+            .clone()
+            .or_else(|| self.stop_reason.clone().filter(|_| self.failure()))
+    }
+
+    /// Whether a foreign turn's reply was cut when it was read.
+    pub(crate) fn shortened(&self) -> bool {
+        self.foreign && self.shortened
     }
 
     pub fn failure(&self) -> bool {
@@ -615,6 +637,10 @@ pub(crate) fn on_completed(
 ) {
     observer_deliver::turn_ended(deps, &record.session_id);
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = report_parent(record) {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = ended(record, terminal) else {
         return;
     };
@@ -625,6 +651,10 @@ pub(crate) fn on_completed(
 /// its terminal write, which holds the child's lock.
 pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal: bool) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = record.parent_session_id.as_deref() {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = foreign_ended(record, terminal) else {
         return;
     };
@@ -667,7 +697,7 @@ async fn reports_for(
 }
 
 /// The child a report watches.
-fn child_of(b: &Binding) -> Option<&str> {
+pub(crate) fn child_of(b: &Binding) -> Option<&str> {
     b.source.as_ref()?.args.as_ref()?["session_id"].as_str()
 }
 
@@ -1710,6 +1740,7 @@ pub(crate) mod tests {
         // Literal ids: the workers that own these events register them under these names.
         for unrelated in [
             "harness::on-timer",
+            "harness::on-session-finished",
             "cron::on-tick",
             "workflow::on-run-completed",
             "shell::on-job-finished",

@@ -300,9 +300,18 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    /// The sessions whose observers changed, for this process
+    /// ([`Self::observers_changed`]).
+    changed: tokio::sync::broadcast::Sender<String>,
 }
 
 impl TurnEvents {
+    /// Every session [`Self::emit_observers_changed`] names from now on,
+    /// whether or not anybody observes the event.
+    pub(crate) fn observers_changed(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.changed.subscribe()
+    }
+
     /// Set the event functions' hooks, then register them, and return the
     /// emitter.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
@@ -466,6 +475,7 @@ impl TurnEvents {
         Self {
             iii: iii.clone(),
             ready,
+            changed: tokio::sync::broadcast::channel(256).0,
         }
     }
 
@@ -510,6 +520,8 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
+        // An error means that nobody listens.
+        let _ = self.changed.send(session_id.to_string());
         if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
             return;
         }
@@ -736,7 +748,7 @@ fn ready_payload() -> Value {
 /// The match hook of a function that sends one observer a call of its own:
 /// a call whose metadata names an observer (`for_observer`) goes to that
 /// observer alone, every other call to every observer.
-fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
+pub(crate) fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
     call.metadata
         .as_ref()
         .and_then(|metadata| metadata.get("for_observer"))
@@ -914,6 +926,7 @@ mod tests {
             ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
             ON_COMPACTION_FN,
+            crate::finished::ON_SESSION_FINISHED_FN,
         ] {
             assert!(id.starts_with("harness::on-"), "{id}");
         }

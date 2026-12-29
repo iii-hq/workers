@@ -66,6 +66,7 @@ iii: explicit operators on the call's fields (`input.<field>`, `output.<field>`,
 | `state::on-changed` | none | `input.scope`, `input.key` — omit the key filter and every key in the scope reaches it |
 | `cron::on-tick` | `{ expression }` (6-field: sec min hour day month weekday) | — |
 | `harness::on-timer` | `{ in_ms }` or `{ at }` (epoch ms) | — |
+| `harness::on-session-finished` | `{ session_id }` | `input.outcome`, `input.already`, `input.finished_at`, `input.session_id` |
 | `database::on-row-changed` | `{ db, table?, ops? }` | `input.*` row fields |
 | `queue::on-message` | `{ topic, max_retries?, backoff_ms?, queue_config?, group? }` | `input.*` |
 | `publish` | none | `input.topic` |
@@ -86,7 +87,8 @@ function's worker rejecting the args (`INVALID_CRON_EXPRESSION`,
 `UNKNOWN_DB`) — is the observe call's error and leaves nothing behind.
 
 Two refusals of its own. **Harness functions are not agent-observable**, apart
-from `harness::on-timer` and the session's own post-turn validator: a session
+from `harness::on-timer`, `harness::on-session-finished` for another session, and
+the session's own post-turn validator: a session
 notified of its own turn ending would notify itself forever, and a child's end
 reaches its parent through the harness's own child report, so observe what the
 work *writes*.

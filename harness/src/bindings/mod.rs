@@ -500,10 +500,12 @@ impl Binding {
             && self.target.function_id == crate::functions::SEND_ID
     }
 
-    /// What the turns this binding wakes may do without asking. A rule's
-    /// turns ask.
+    /// What the turns this binding wakes may do without asking. A rule's turns
+    /// ask, and so do those that another session's end starts.
     pub fn limits_to(&self) -> Option<AtMost> {
-        AtMost::stricter(self.at_most, self.rule().map(|_| AtMost::Ask))
+        let source = self.source.as_ref().map(|s| s.function_id.as_str());
+        let asks = self.rule().is_some() || source == Some(crate::finished::ON_SESSION_FINISHED_FN);
+        AtMost::stricter(self.at_most, asks.then_some(AtMost::Ask))
     }
 
     /// Whether the brake stopped it.

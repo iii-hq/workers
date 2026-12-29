@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::context::E2eContext;
+use crate::suite::SubjectConfig;
 
 use super::assessment::{self, AssessmentSpec};
 use super::{
@@ -201,7 +202,11 @@ fn has_an_end(arguments: &Value) -> bool {
         .any(|end| arguments.pointer(end).is_some_and(|end| !end.is_null()))
 }
 
-fn a_failed_import<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
+fn a_failed_import<'a>(
+    context: &'a E2eContext,
+    _subject: &'a SubjectConfig,
+    run_id: &'a str,
+) -> CleanupFuture<'a> {
     Box::pin(async move {
         let scope = Names::new(run_id).scope;
         for (key, value) in [

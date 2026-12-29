@@ -297,6 +297,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::finished::register(iii, deps);
     register_internal(
         iii,
         deps,
@@ -462,7 +463,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         stop::handle(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
-        status::handle(&d, r).await
+        status::answer(&d, r).await
     });
     register_internal(
         iii,

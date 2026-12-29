@@ -1016,8 +1016,10 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 13] = [
+const PRIVATE_SCOPES: [&str; 14] = [
     crate::ask_store::SCOPE,
+    // A public write could make an observer miss the end it waits for.
+    crate::finished::TOLD_SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
     BINDING_OWNER_SCOPE,
@@ -1052,6 +1054,7 @@ fn is_written_whole(scope: &str) -> bool {
         || matches!(
             scope,
             crate::ask_store::SCOPE
+                | crate::finished::TOLD_SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
                 | crate::limits::SCOPE
@@ -1933,6 +1936,7 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::finished::TOLD_SCOPE,
             crate::todo::SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
