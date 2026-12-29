@@ -145,7 +145,10 @@ async fn a_steer_that_does_not_answer_leaves_the_send_to_the_queue() {
 async fn send_from_the_console(stack: &Stack, text: &str, key: &str) -> SendResponse {
     let send = json!({ "session_id": "s1", "message": text, "idempotency_key": key,
         "options": { "hold_on_restart": true } });
-    handle(&stack.deps, request(send)).await.unwrap()
+    // As the registered function: that is what tells a person from a program.
+    crate::functions::send::handle_call(&stack.deps, request(send))
+        .await
+        .unwrap()
 }
 
 // Prevents: a message in the agent's hands twice. Its worker had it and did not say so, or
