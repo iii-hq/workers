@@ -8,6 +8,7 @@
  */
 
 import {
+  AppWindow,
   ArrowLeftToLine,
   ArrowRightToLine,
   ChevronLeft,
@@ -37,6 +38,7 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import { useChatWindowEntry, useChatWindows } from '@/lib/chat-windows-context'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -188,6 +190,11 @@ export function PaletteHost({
     presentProviders,
   } = useConversationsCtx()
   const live = backend.id === 'real'
+  const windows = useChatWindows()
+  // The one window this palette is in, when it is a chat's own.
+  const chatWindow = windows?.own ? windows : null
+  const windowEntry = useChatWindowEntry(active)
+  const activeTitle = active?.title
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -221,10 +228,14 @@ export function PaletteHost({
   // rows below only know titles (and only the most recent forty).
   const openChat = useCallback(
     (id: string) => {
+      if (chatWindow) {
+        if (id !== chatWindow.own) void chatWindow.goTo({ kind: 'chat', id })
+        return
+      }
       select(id)
       openScreen('chat')
     },
-    [select, openScreen],
+    [select, openScreen, chatWindow],
   )
   const searchableChats = useMemo(
     () =>
@@ -437,10 +448,28 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
+          if (chatWindow) {
+            void chatWindow.goTo({ kind: 'dialog', dialog: 'new-chat' })
+            return
+          }
           createNew()
           openScreen('chat')
         },
       },
+      // Greyed-out rows don't exist here: an unsent chat has none.
+      ...(windowEntry && !windowEntry.disabled
+        ? [
+            {
+              id: 'action:chat-window',
+              kind: 'action',
+              title: windowEntry.label,
+              detail: activeTitle,
+              keywords: ['pop out', 'detach', 'new window', 'main window'],
+              icon: AppWindow,
+              run: windowEntry.run,
+            } satisfies PaletteEntry,
+          ]
+        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -543,6 +572,9 @@ export function PaletteHost({
     conversations,
     openChat,
     createNew,
+    chatWindow,
+    windowEntry,
+    activeTitle,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,
