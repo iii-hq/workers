@@ -3368,7 +3368,7 @@ what is younger is that turn's own work.
 
 **What only the person can do.** `harness::waiting::needs-person { what, ids?, waiting? }` is the
 agent's: what it waits for goes on once the person does something, and `what` says what, as they
-read it in their chat list ("Wake the Mac"). It hangs on entries of the list that wake the agent
+read it in their chat list ("Plug in the phone"). It hangs on entries of the list that notify the agent
 (an observer, a timer, a monitor, a command that is waited for): those named in `ids` by the id of
 the observer, job or command, or without `ids` all that is waited for. The answer is `{ waiting,
 matched, unmatched }`; when nothing matches it is refused as `nothing_waits`, or as `unread` when

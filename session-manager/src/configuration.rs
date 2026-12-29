@@ -313,6 +313,7 @@ async fn swap_runtime(state: &AppState, new_runtime: SessionRuntime) {
         let mut guard = state.runtime.write().await;
         std::mem::replace(&mut *guard, new_runtime)
     };
+    old_runtime.local_emitter.next_wake.look_again();
 
     match crate::resync::resync_observers(&old_metas, new_store.as_ref(), new_emitter.as_ref())
         .await

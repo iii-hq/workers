@@ -566,6 +566,10 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             async move {
                 let store = fs_store(&st).await?;
                 store.put_meta(&req.meta).await.map_err(storage_err)?;
+                // Its event may get lost on the way here. It is stored either way.
+                if let Ok(emitter) = fs_emitter(&st).await {
+                    emitter.next_wake.hear(req.meta.metadata.as_ref());
+                }
                 Ok::<_, Error>(OkResponse { ok: true })
             }
         })

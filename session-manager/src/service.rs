@@ -339,6 +339,11 @@ impl SessionService {
         }
     }
 
+    /// The service's clock, for what waits on the times it stores.
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
     async fn lock_session(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut map = self

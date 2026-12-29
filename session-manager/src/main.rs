@@ -19,7 +19,8 @@
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`.
-//!   7. Sweep the attachment uploads left idle, now and every 15 minutes.
+//!   7. Sweep the attachment uploads left idle, now and every 15 minutes, and
+//!      tell of each snooze whose time has come.
 //!   8. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!
@@ -39,7 +40,7 @@ use tokio::sync::RwLock;
 use session_manager::configuration::{self, AppState, ConfigCell};
 use session_manager::functions::{self, store_protocol};
 use session_manager::runtime::{SessionBuildContext, build_runtime, worker_metadata};
-use session_manager::{config, events, manifest};
+use session_manager::{config, events, manifest, wakes};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -165,6 +166,7 @@ async fn main() -> Result<()> {
     configuration::register_config_observer(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
     tokio::spawn(sweep_uploads(state.clone()));
+    tokio::spawn(wakes::run(state.clone()));
 
     tracing::info!(
         "session-manager ready: 43 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
