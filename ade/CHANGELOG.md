@@ -69,7 +69,7 @@
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
 - **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
-  the palette ("Copy link to this chat"), beside the copy button of a message you sent (with a
+  the palette ("Copy link to this chat", Alt+Shift+K, on a Mac ⌃⌘K), beside the copy button of a message you sent (with a
   mouse; a phone shows no buttons there; both now stand under the message and cover no words) and in the menu under a reply. A link to a message opens
   the chat there and marks it for a moment, also when the message is far up and not loaded yet.
   The link opens on the engine the new tab is on, and gives nobody access.

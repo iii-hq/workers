@@ -301,6 +301,7 @@ import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
+import { CopyLinkCommand } from './CopyLinkCommand'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
@@ -4245,6 +4246,13 @@ export function ChatView({
     />
   ) : null
 
+  const copyLinkCommand = (
+    <CopyLinkCommand
+      commands={commands}
+      sessionId={side || conversation.draft ? null : conversation.id}
+    />
+  )
+
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
@@ -5247,6 +5255,7 @@ export function ChatView({
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
               {messageMissingPanel}
+              {copyLinkCommand}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5272,6 +5281,7 @@ export function ChatView({
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
               {messageMissingPanel}
+              {copyLinkCommand}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
