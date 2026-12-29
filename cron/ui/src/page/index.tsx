@@ -30,7 +30,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -56,6 +56,7 @@ import {
   replaceSchedulePrompt,
 } from '../lib/prompts'
 import { ObserverDetail, TaskDetail } from './detail'
+import { answer, isAnswered, parsePageView, type View } from './kept-view'
 import { ManualTaskForm, type ManualTaskSpec } from './manual-form'
 import { type Editing, SavedSchedules, useNow, useSavedSchedules } from '../saved'
 import { parseCronPanelContext } from './panel-context'
@@ -69,13 +70,11 @@ import {
 import {
   byNextRun,
   countByStatus,
-  type Filter,
   matchesFilter,
   matchesObserverQuery,
   matchesQuery,
 } from './status'
 
-type View = 'saved' | 'tasks' | 'observers'
 type Feedback = {
   tone: 'info' | 'success' | 'warn' | 'alert'
   message: string
@@ -139,8 +138,12 @@ export function CronSchedulesPage({
   panelContext,
   commands,
   setDirty,
+  paneId = '',
+  visible = true,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [view, setView] = useState<View>('saved')
+  const [kept, keep] = usePaneState<unknown>(`cron:${paneId}:view`, null)
+  const [left] = useState(() => parsePageView(kept))
+  const [view, setView] = useState(left.view)
   const saved = useSavedSchedules(host)
   const savedNow = useNow(saved.schedules)
   const [editing, setEditing] = useState<Editing | null>(null)
@@ -151,14 +154,18 @@ export function CronSchedulesPage({
   const [observersLoading, setObserversLoading] = useState(false)
   const [tasksError, setTasksError] = useState<string | null>(null)
   const [observersError, setObserversError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(left.query)
   const [composer, setComposer] = useState('')
   const [sending, setSending] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [inspector, setInspector] = useState<Inspector>(null)
   const [replacementTask, setReplacementTask] =
     useState<SessionCronTask | null>(null)
-  const [statusFilter, setStatusFilter] = useState<Filter>('all')
+  const [statusFilter, setStatusFilter] = useState(left.status)
+  useEffect(
+    () => keep({ view, query, status: statusFilter }),
+    [keep, view, query, statusFilter],
+  )
   const { ref: layoutRef, narrow } = useContainerNarrow({ below: 760 })
   const [now, setNow] = useState(() => new Date())
   /** The schedule session a send is waiting on. `harness::send` resolves only
@@ -589,12 +596,13 @@ export function CronSchedulesPage({
   // setup-time "New schedule" command (`{ action: 'new' }`). A schedule is
   // left unapplied until it shows up in `tasks` — the page can mount before
   // the first fetch resolves.
-  const appliedContextRef = useRef(0)
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
+    // One that is out of sight leaves it to the page the person is looking at.
+    if (!visible || !panelContext || isAnswered(panelContext.id)) return
+    const settle = () => answer(panelContext.id)
     const context = parseCronPanelContext(panelContext.context)
     if (!context) {
-      appliedContextRef.current = panelContext.id
+      settle()
       return
     }
     // An open editor may hold something unsaved: it is not taken away, and what
@@ -605,12 +613,13 @@ export function CronSchedulesPage({
         context.action === 'new'
           ? open === undefined
           : context.action === 'saved' && (!context.id || context.id === open)
-      if (isIt) appliedContextRef.current = panelContext.id
+      if (isIt) settle()
       return
     }
     if (context.action !== 'schedule') {
-      appliedContextRef.current = panelContext.id
+      settle()
       setView('saved')
+      setQuery('')
       setInspector(null)
       if (context.action !== 'saved') setEditing({})
       else if (context.id) setEditing({ id: context.id })
@@ -618,10 +627,13 @@ export function CronSchedulesPage({
     }
     const task = tasks.find((t) => t.observerId === context.observerId)
     if (!task) return // wait for the list to load
-    appliedContextRef.current = panelContext.id
+    settle()
     setView('tasks')
+    // What it was left with might leave out the one that was asked for.
+    setQuery('')
+    setStatusFilter('all')
     openInspector({ kind: 'task', task })
-  }, [panelContext, tasks, openInspector, editing])
+  }, [panelContext, visible, tasks, openInspector, editing])
 
   const counts = countByStatus(tasks, now.getTime())
   const orderedTasks = useMemo(() => {
