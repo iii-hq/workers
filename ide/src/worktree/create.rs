@@ -66,8 +66,8 @@ pub struct CreateResponse {
 }
 
 /// One entry of `git worktree list`; the first is the main checkout.
-struct Listed {
-    path: PathBuf,
+pub(super) struct Listed {
+    pub(super) path: PathBuf,
     branch: Option<String>,
     folder_gone: bool,
 }
@@ -97,7 +97,7 @@ fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path, cfg: &Shell
     folder.to_string_lossy().into_owned()
 }
 
-async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
+pub(super) async fn listed(cwd: At<'_>) -> Result<Vec<Listed>, FsError> {
     let out = git(cwd, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
     if out.code == Some(129) {
         return Err(cannot("worktrees need git 2.36 or newer"));
@@ -202,12 +202,14 @@ pub async fn create(
         let _made = hold(&there).await;
         let path = there.to_string_lossy().into_owned();
         match having(&listed(repo).await?) {
-            Some((now, true)) if now == there => {
+            // Git says nothing of a missing folder while the worktree is locked.
+            Some((now, gone)) if now == there && (gone || !there.is_dir()) => {
+                let first = if gone { "prune" } else { "unlock and prune" };
                 return Err(refuse(format!(
-                    "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
+                    "{branch} is still checked out at {path}, whose folder is gone; {first} that worktree first"
                 )));
             }
-            Some((now, false)) if now == there => {
+            Some((now, _)) if now == there => {
                 return Ok(CreateResponse {
                     folder: same_subfolder(&worktrees, &cwd, &there, &cfg),
                     path,
@@ -319,16 +321,19 @@ fn is_ours(all: &[Listed], folder: &Path, branch: &str) -> bool {
 /// The commit the new `branch` was made at, when nothing has moved it since: the
 /// only one in its reflog. `None` also where git keeps no reflogs: nobody can
 /// tell then whether it was moved, and a branch that stays is better than one
-/// deleted by guess.
-async fn made_at(repo: At<'_>, branch: &str) -> Result<Option<String>, FsError> {
+/// deleted by guess. And only a commit that `base` has too: should somebody
+/// have made the branch anew in this very moment, no commit goes with it.
+async fn made_at(repo: At<'_>, branch: &str, base: &str) -> Result<Option<String>, FsError> {
     let full = format!("refs/heads/{branch}");
     let args = ["rev-list", "--walk-reflogs", &full, "--"];
     let out = git(repo, &args, QUICK).await?;
     let mut commits = out.stdout.lines().filter(|_| out.ok());
-    Ok(match (commits.next(), commits.next()) {
-        (Some(only), None) => Some(only.to_string()),
-        _ => None,
-    })
+    let (Some(only), None) = (commits.next(), commits.next()) else {
+        return Ok(None);
+    };
+    let args = ["merge-base", "--is-ancestor", only, base];
+    let on_base = git(repo, &args, QUICK).await?.yes()?;
+    Ok(on_base.then(|| only.to_string()))
 }
 
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
@@ -363,7 +368,16 @@ async fn add(
             }
             // The branch stays, so the plain checkout below only opens it.
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
-            git(repo, &args, CHECKOUT_LIMIT).await?;
+            let removed = git(repo, &args, CHECKOUT_LIMIT).await?;
+            if !removed.ok() {
+                let why = removed.stderr.trim();
+                return Err(FsError::new(
+                    "S216",
+                    format!(
+                        "a fast checkout at {path} could not be taken back: {why}; remove that worktree first"
+                    ),
+                ));
+            }
             plain = [&add[..], &["--", &path, branch][..]].concat();
         } else {
             // A plain one is refused for the same reason, but would find the
@@ -442,7 +456,7 @@ async fn add(
         // A start given by name can have moved on until git read it.
         let moved = match start.rev == start.commit {
             true => None,
-            false => match made_at(repo, branch).await? {
+            false => match made_at(repo, branch, &start.rev).await? {
                 Some(commit) => Some(commit),
                 None => base::commit_of(repo, &start.rev).await?,
             },
