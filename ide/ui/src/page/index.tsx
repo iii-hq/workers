@@ -112,9 +112,9 @@ import { paneScopeToken, paneStateKey } from './pane-scope'
 import { parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
+import { isMarkdownPath } from './file-kinds'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
-import { isMarkdownPath } from './rich-preview'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,

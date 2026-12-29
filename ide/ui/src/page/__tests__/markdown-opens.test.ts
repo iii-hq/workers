@@ -1,6 +1,6 @@
 import { parseEditorPrefs } from '@iii-workers/editor-prefs'
 import { describe, expect, it } from 'vitest'
-import { isMarkdownPath } from '../rich-preview'
+import { isMarkdownPath } from '../file-kinds'
 
 describe('Markdown as finished text', () => {
   it('is for Markdown alone', () => {

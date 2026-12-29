@@ -108,3 +108,7 @@ export function imageMimeFromPath(path: string): string | null {
       return null
   }
 }
+
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown)$/i.test(path)
+}
