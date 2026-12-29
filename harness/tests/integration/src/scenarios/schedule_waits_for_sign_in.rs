@@ -1,4 +1,4 @@
-//! INT-092 — a scheduled run that finds nobody signed in to its provider waits,
+//! INT-097 — a scheduled run that finds nobody signed in to its provider waits,
 //! and is tried again without a second prompt.
 //!
 //! A person's message in another chat is answered first. Then a schedule sends
@@ -15,7 +15,7 @@ use crate::evidence_data::{RunEvidence, message_text};
 use crate::fixtures::{OtherHarnessStep as Step, ScenarioFixture};
 use crate::types::frames::ErrorKind;
 
-const ID: &str = "INT-092";
+const ID: &str = "INT-097";
 const MESSAGE: &str = "Summarize the release notes.";
 const SUMMARY: &str = "The release adds waiting for a sign-in.";
 const PROMPT: &str = "Sort the new issues.";

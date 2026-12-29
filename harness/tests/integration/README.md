@@ -73,7 +73,7 @@ No provider key or network access is required.
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | INT-082 | `quiet-schedule` | direct | a scheduled run of a stand-in harness that answers "Nothing to report." is quiet, but not while a sub-agent of its chat still works or when one ended during the run; a finding is never quiet, and a run whose time is up while its agent asks a person says that this is what it waited for |
 | INT-090 | `schedule-waits-for-limit` | direct | the scripted provider fails a chat's turn at a usage limit that ends 20 s after it was served, and a schedule that fires every two seconds goes to that chat through the real cron and harness: while the limit holds, the schedule says that it waits and until when, and nothing is sent; one run starts once the limit is over, and the history has the times that passed as one `skipped` entry |
-| INT-092 | `schedule-waits-for-sign-in` | direct | the provider refuses a scheduled run in a chat of its own with an expired sign-in: the schedule says that this run waits, and why; `cron::schedules::run` has the harness try again and answers with the same run, which ends well, and the chat has its prompt once |
+| INT-097 | `schedule-waits-for-sign-in` | direct | the provider refuses a scheduled run in a chat of its own with an expired sign-in: the schedule says that this run waits, and why; `cron::schedules::run` has the harness try again and answers with the same run, which ends well, and the chat has its prompt once |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -100,7 +100,7 @@ contain the expected subset (INT-048's `harness::projects::create`). A
 stand-in harness (`stand_in_harness`) is a worker with a connection of its own
 that takes another harness's turns (INT-060, INT-082). It works on each until a step of
 `other_harness_steps` ends it; those steps run in order after the send, and
-`verify` reads their answers in `run.control`. INT-090 and INT-092 take such steps
+`verify` reads their answers in `run.control`. INT-090 and INT-097 take such steps
 without a stand-in harness.
 
 ## Run the direct scenarios
