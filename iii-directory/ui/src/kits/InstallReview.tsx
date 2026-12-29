@@ -21,6 +21,7 @@ import {
   primaryLabel,
   skillFolders,
   skillLabel,
+  unresolvedFiles,
   workerStatusWord,
 } from './model'
 import {
@@ -83,6 +84,7 @@ export function InstallReview({
   const [diffFor, setDiffFor] = useState<PlanFile | null>(null)
   const { phase, run, reset } = useApplyRun(host, plan, onReplanned)
   const blocked = plan.blocking.length > 0
+  const pending = unresolvedFiles(plan, choices)
   const agents = plan.files.filter((f) => f.kind === 'agent')
   const copies = useMemo(() => copyFolders(plan), [plan])
   const folders = useMemo(() => skillFolders(plan.files, copies), [plan.files, copies])
@@ -252,7 +254,13 @@ export function InstallReview({
           Not now
         </Button>
         {blocked ? null : (
-          <Button variant="primary" size="sm" onClick={apply}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={pending.length > 0}
+            onClick={apply}
+            title={pending.length > 0 ? `Choose for: ${pending.map((f) => f.path).join(', ')}` : undefined}
+          >
             {primaryLabel(plan, choices)}
           </Button>
         )}
