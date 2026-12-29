@@ -32,6 +32,7 @@ use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::quoted::Quoted;
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
@@ -596,7 +597,7 @@ impl Turn {
             ));
         }
         let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
-        (self.req.limited && !self.req.person && command).then(|| {
+        (self.req.limited && self.req.person != Some(true) && command).then(|| {
             format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
         })
     }
@@ -1885,6 +1886,7 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
+        let known = self.manager.cache(&self.entry.key).await;
         // All of the above takes a while, and the chat's mode can have changed
         // in it. Nothing waits between this and the prompt.
         let checked = tokio::select! {
@@ -1902,10 +1904,33 @@ impl Turn {
             }
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         }
-        prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
+        // The session's own list may still be on its way.
+        let lists = [
+            live.values.available_commands.as_deref(),
+            known.as_ref().and_then(|c| c.available_commands.as_deref()),
+        ];
+        let quoted = Quoted::of(&self.entry, lists.into_iter().flatten().flatten());
+        let from_iii = |text: String| match &quoted {
+            Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
+            None => json!({"type": "text", "text": text}),
+        };
+        // A message no person wrote only quotes a command, but for one at its
+        // start: that is what it was sent for.
+        if let Some(quoted) = quoted.as_ref().filter(|_| self.req.person == Some(false)) {
+            let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
+            if let Some(first) = texts.next() {
+                let text = first["text"].as_str().unwrap_or_default();
+                first["text"] = json!(quoted.quiet_after(text));
+            }
+            for block in texts {
+                let text = block["text"].as_str().unwrap_or_default();
+                block["text"] = json!(quoted.quiet(text));
+            }
+        }
+        prompt.extend(self.req.said.clone().map(from_iii));
         if let Some(r) = &earlier {
-            prompt.insert(0, json!({"type": "text", "text": r.text}));
+            prompt.insert(0, from_iii(r.text.clone()));
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
@@ -1920,7 +1945,7 @@ impl Turn {
             _ => None,
         };
         if let Some(note) = note {
-            prompt.insert(0, json!({"type": "text", "text": note}));
+            prompt.insert(0, from_iii(note));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});

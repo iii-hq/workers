@@ -28,6 +28,7 @@ pub mod preview;
 pub mod probe;
 pub mod process;
 mod quota;
+mod quoted;
 pub mod reconcile;
 pub mod report;
 pub mod rpc;

@@ -398,6 +398,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   number the agent's schema wrote, not its nearest float. A number written with a point or
   an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
   no longer passes for a whole number.
+- **Commands quoted in the earlier conversation don't start anything in
+  Antigravity.** Antigravity runs a command it knows wherever it stands in a
+  prompt, so a `/goal` or `/plan` from the earlier messages could start when a
+  chat went on there. It is only a word now, and longer paths and addresses stay
+  as they are.
+- **Nor does one quoted in a message no person wrote, or said aloud.** What another
+  chat, a notification or a schedule sends to Antigravity starts a command only
+  when it begins with one.
 - **A choice's own free text is held to its length.** The text typed in a choice's "Other"
   row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
   text. It now opens the card again with the reason, as a text field of its own does.

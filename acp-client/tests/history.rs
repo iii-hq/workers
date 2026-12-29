@@ -759,3 +759,14 @@ async fn antigravity_replays_its_steps_as_a_plan() {
         "Plan: 1 of 1 done\n[x] Read"
     );
 }
+
+// Prevents: a chat that keeps the character Antigravity got behind the slash
+// of a quoted command, where a later agent would get it.
+#[test]
+fn a_message_reads_back_as_it_was_written() {
+    let mut replay = Replay::default();
+    replay.push(json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "They ran /\u{2060}plan"}}));
+    let rows = from_replay(replay, "acp-antigravity", NOW).rows;
+    assert_eq!(rows[0]["content"][0]["text"], "They ran /plan");
+}

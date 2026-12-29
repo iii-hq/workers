@@ -237,10 +237,11 @@ pub struct TurnRequest {
     /// past them, and the turn runs all the same (H57).
     #[serde(default)]
     pub unheld: bool,
-    /// A person wrote `message`; said in a conversation with limits alone,
-    /// where any other one is never a command of the agent's.
+    /// Whether a person wrote `message`. An older harness says it only of a
+    /// person's in a conversation with limits, where any other one is never a
+    /// command of the agent's.
     #[serde(default)]
-    pub person: bool,
+    pub person: Option<bool>,
     /// What was said aloud in the conversation before `message`, for the
     /// agent to know: a block of its own, after the person's words.
     #[serde(default)]

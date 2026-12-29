@@ -112,8 +112,8 @@ pub struct TurnOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FunctionPolicy>,
     /// The turn's message is a person's own (`send::written_by_a_person`).
-    /// The worker is told in a conversation with limits, where any other
-    /// message may not be a command of its agent's (`!ls`, `/login`).
+    /// The worker is told with every turn: any other message is no command of
+    /// its agent's (`!ls`, `/login`) in a conversation with limits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
     /// The harness's own worker tells of work its agent already does
@@ -153,11 +153,11 @@ impl TurnOpts {
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
         let limits = own.limits.take();
-        own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
         };
+        wire.insert("person".into(), json!(self.person));
         if let Some(limits) = limits {
             wire.insert("limited".into(), json!(true));
             if limits.unheld {
@@ -1301,11 +1301,9 @@ async fn steer_locked(
         "turn_id": record.turn_id,
         "harness": record.harness,
         "user_entry_id": entry_id,
+        "person": person,
     });
     let said = crate::said::put(deps, &record.session_id, message, record.said, &mut payload).await;
-    if person && record.limits.is_some() {
-        payload["person"] = json!(true);
-    }
     let call = deps.iii.call(CallRequest {
         function_id: function_id.clone(),
         payload,
