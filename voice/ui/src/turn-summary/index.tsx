@@ -28,7 +28,6 @@ const LOOK_MS = 400
 
 export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTurnSummaryRegistration {
   const { playback, reader } = reading
-  const onStop = reader.stop
 
   function VoiceTurnSummary({ sessionId, isStreaming }: SessionTurnSummaryProps) {
     // Hidden until the worker says otherwise. Workers before 0.2 do not
@@ -184,14 +183,28 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     useEffect(() => reading.enter(sessionId), [sessionId])
 
     // Surface autoplay policy failures and stop automatic retries until the user opts in again.
-    useEffect(() => { if (speakState.phase === 'error') setPressed('off') }, [speakState.phase])
+    // Switching it off ends the reading, and with it what the player says of the error: that is kept here.
+    useEffect(() => {
+      if (speakState.phase !== 'error') return
+      if (now && !now.asked) setAutoError(speakState.message)
+      setPressed('off')
+    }, [speakState.phase])
 
+    const onToggle = () => {
+      setAutoError(null)
+      setPressed(on ? 'off' : 'on')
+      if (on) reading.silence(sessionId)
+      else reader.stop()
+      stops.current = reading.stopsOf(sessionId)
+    }
     const onReadAloud = () => {
+      setAutoError(null)
       if (!lastReply) return
       const { id, text } = lastReply
       void reader.readMessage({ id: replyId(id, text), session: sessionId, elements: () => entryElements(sessionId, id), code: readingSettings().code, asked: true }, text)
     }
     const onReadSelection = () => {
+      setAutoError(null)
       const place = selectionPlace(window.getSelection()) ?? { id: 'selection', elements: () => [] }
       void reader.readText({ ...place, session: sessionId, asked: true }, selected)
     }
@@ -206,7 +219,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
       <div className="voice-turn-summary">
         <button type="button" className="voice-turn-action" aria-pressed={on}
           title="Read assistant text as it arrives, sentence by sentence, in this browser. Does not send messages or keep the microphone open."
-          onClick={() => { setAutoError(null); setPressed(on ? 'off' : 'on'); stops.current = reading.stopsOf(sessionId); onStop() }}>
+          onClick={onToggle}>
           <Volume2 size={16} />
           {on ? 'Voice chat on' : 'Voice chat'}
         </button>
@@ -229,7 +242,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
         </button>}
         {autoError ? <span className="voice-turn-error" role="alert">{autoError}</span> : null}
         {on ? <span className="voice-sub">Reading new text as it arrives, in short phrases.</span> : null}
-        {speakState.phase === 'error' ? <span className="voice-turn-error">{speakState.message}</span> : null}
+        {speakState.phase === 'error' && !autoError ? <span className="voice-turn-error">{speakState.message}</span> : null}
       </div>
     )
   }

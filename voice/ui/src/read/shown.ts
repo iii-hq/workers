@@ -40,7 +40,7 @@ export function shownText(roots: readonly HTMLElement[], code = false): ShownTex
         if (node.nodeName === 'BR') broke = true
         continue
       }
-      const block = node.parentElement?.closest(`td, th, ${BLOCK}`) ?? null
+      const block = node.parentElement?.closest(`td, th, pre, [data-code-block], ${BLOCK}`) ?? null
       if ((broke || block !== previous) && value && !/\s$/.test(value)) value += '\n'
       broke = false
       previous = block
@@ -149,8 +149,8 @@ export function entryElements(sessionId: string, entryId: string): HTMLElement[]
   return (drawn.find(({ chat }) => isSeen(chat)) ?? drawn[0])?.elements ?? []
 }
 
-/** The one message a selection is in, and where in its text the selection begins. */
-export function selectionPlace(selection: Selection | null): { id: string; elements(): HTMLElement[]; shownFrom: number } | null {
+/** The one message a selection is in, and where in its text the selection begins. What is selected is read, code too. */
+export function selectionPlace(selection: Selection | null): { id: string; elements(): HTMLElement[]; shownFrom: number; code: true } | null {
   if (!selection?.rangeCount) return null
   const range = selection.getRangeAt(0)
   const element = (node: Node) => (node instanceof Element ? node : node.parentElement)
@@ -161,10 +161,10 @@ export function selectionPlace(selection: Selection | null): { id: string; eleme
   // Three clicks on the last paragraph end the selection behind the message; one that goes on into another is of neither.
   const end = element(range.endContainer)?.closest('.chat-prose')
   if (!prose || !id || !chat || (end && end !== prose)) return null
-  const shownFrom = offsetAt(shownText([prose]), range.startContainer, range.startOffset)
+  const shownFrom = offsetAt(shownText([prose], true), range.startContainer, range.startOffset)
   if (shownFrom === null) return null
   const elements = () => [...chat.querySelectorAll<HTMLElement>('[data-message-row]')]
     .filter((one) => one.dataset.messageRow === id)
     .flatMap((one) => [...one.querySelectorAll<HTMLElement>('.chat-prose')])
-  return { id: `selection ${id}`, elements, shownFrom }
+  return { id: `selection ${id}`, elements, shownFrom, code: true }
 }

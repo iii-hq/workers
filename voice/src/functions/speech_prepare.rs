@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::speech_text::{Reads, streaming_text_of};
+use crate::speech_text::{PHRASE, Reads, streaming_text_of};
 
 pub const ID: &str = "voice::speech::prepare";
 pub const DESC: &str = "Prepare a growing Markdown message as plain speech text without synthesizing audio. \
@@ -43,6 +43,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     if req.text.len() > 262_144 {
         return Err("Streaming read aloud supports messages up to 256 KiB".into());
     }
+    let max_chunk_chars = state.cfg.read().await.tts.max_speak_chars.min(600);
     Ok(Response {
         text: streaming_text_of(
             &req.text,
@@ -51,8 +52,9 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
                 code: req.code,
                 tables: req.tables,
                 links: req.links,
+                phrase: max_chunk_chars.min(PHRASE),
             },
         ),
-        max_chunk_chars: state.cfg.read().await.tts.max_speak_chars.min(600),
+        max_chunk_chars,
     })
 }

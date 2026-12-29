@@ -160,6 +160,8 @@ describe('the text of a message', () => {
       <p>See <button class="chat-inline-file-button">retry.ts</button><svg><text>icon</text></svg></p></div>`)
     expect(shownText([element]).value.replace(/\s*\n\s*/g, '\n').trim()).toBe('Run npm test now.\nSee retry.ts')
     expect(shownText([element], true).value).toContain('let x')
+    const blocks = root('<div><div data-code-block><pre>one</pre></div><div data-code-block><pre>two</pre></div></div>')
+    expect(shownText([blocks], true).value).toBe('one\ntwo')
   })
   it('leads from a place in it to the page and back, also across elements', () => {
     const shown = shownText([root('<div><p>One <b>two</b> three.</p><p>Four.</p></div>')])
@@ -198,5 +200,9 @@ describe('the text of a message', () => {
     }
     expect(select('#a', '#b')).toBeNull()
     expect(select('#b', '#b')).toMatchObject({ id: 'selection b:0' })
+    // Marked code is read like the rest: the place is in it, and not behind it.
+    document.querySelector('#b')!.insertAdjacentHTML('beforebegin', '<pre id="code">One two</pre>')
+    const place = select('#code', '#b')!
+    expect(shownText(place.elements(), place.code).value.slice(place.shownFrom)).toMatch(/^ne two/)
   })
 })
