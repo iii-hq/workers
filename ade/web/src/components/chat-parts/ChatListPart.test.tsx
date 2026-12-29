@@ -111,6 +111,8 @@ const builtIn = () => host.querySelector('.conversation-list-scroll') !== null
 beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  // The choice first: it remembers the list of the test before.
+  chooseChatList(BUILT_IN_PART)
   localStorage.clear()
   chooseChatList(BUILT_IN_PART)
   host = document.body.appendChild(document.createElement('div'))
