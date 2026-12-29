@@ -5,7 +5,7 @@
 ### Added
 
 - **The open file goes into the message with one click.** "Add to message" in the editor's header
-  attaches the file, a picture or a PDF too, for you to send. Its chip shows the path in the project.
+  attaches the file, a picture or a PDF too, for you to send. Added again, it replaces its older copy. Its chip shows the path in the project.
   With unsaved changes it says that they go in. A protected or too large file is not added, and it
   says why.
 - **A `worker-compose.yaml` an agent writes is checked on the spot

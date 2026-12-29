@@ -36,6 +36,7 @@ import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { copyOf, sameBytes } from '@/lib/attachments/copies'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -113,6 +114,7 @@ import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
   $isAttachmentNode,
+  $replaceAttachmentNodes,
   AttachmentNode,
   type AttachmentPlacement,
   attachmentIdOf,
@@ -984,13 +986,32 @@ export function Composer({
       const { fit: next, notice } = splitOversized(picked)
       setAttachNotice(notice)
       if (next.length === 0) return
-      updateAttachments([...attachmentsRef.current, ...next], {
-        reason: 'attach',
+      // A newer copy of a file that is in the draft takes the older one's
+      // place: two chips of one name would be two versions nobody can tell
+      // apart. Undo finds the older one in the graveyard.
+      const held = attachmentsRef.current
+      const newer = new Map<string, Attachment>()
+      const added = next.filter((a) => {
+        const older = copyOf(a.source, held)
+        if (older) newer.set(older.id, a)
+        return !older
       })
+      const kept = held.filter((a) => !newer.has(a.id))
+      if (kept.length < held.length) {
+        for (const a of held) {
+          if (newer.has(a.id)) graveyardRef.current.set(a.id, a)
+        }
+        updateAttachments(kept, { reason: 'remove' })
+      }
+      updateAttachments(
+        [...held.map((a) => newer.get(a.id) ?? a), ...added],
+        { reason: 'attach' },
+      )
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
       lexicalEditorRef.current?.update(() => {
-        $insertAttachmentNodes(next, placement)
+        $replaceAttachmentNodes(newer)
+        $insertAttachmentNodes(added, placement)
       })
     },
     [updateAttachments],
@@ -1220,9 +1241,18 @@ export function Composer({
   }, [])
 
   const attachFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], sources?: readonly string[]) => {
       if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+      const picked = await attachmentsFromFiles(files)
+      const fresh: Attachment[] = []
+      for (const [i, one] of picked.entries()) {
+        const source = sources?.[i]
+        const older = copyOf(source, attachmentsRef.current)
+        // The very same once more: it is there already.
+        if (await sameBytes(older?.file, one.file)) continue
+        fresh.push(source ? { ...one, source } : one)
+      }
+      handleAttach(fresh)
     },
     [handleAttach],
   )
@@ -1236,7 +1266,10 @@ export function Composer({
   useEffect(
     () =>
       externalInput
-        ? onComposerAttach((files) => void attachFiles(files), composerId)
+        ? onComposerAttach(
+            (files, sources) => void attachFiles(files, sources),
+            composerId,
+          )
         : undefined,
     [attachFiles, externalInput, composerId],
   )

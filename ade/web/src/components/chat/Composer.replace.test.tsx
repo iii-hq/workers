@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { type LexicalEditor, UNDO_COMMAND } from 'lexical'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import type { Attachment } from '@/types/chat'
+import { Composer } from './Composer'
+
+/** A file a page adds again while its older copy is still in the draft. */
+
+let root: Root
+const onAttachmentsChange = vi.fn<(next: Attachment[]) => void>()
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onAttachmentsChange.mockReset()
+  // jsdom has none; undo puts the caret back with it.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root.render(
+      <Composer
+        model="openai::gpt-6-astra"
+        modelOptions={[]}
+        permissionMode="manual"
+        thinkingLevel="default"
+        onModelChange={vi.fn()}
+        onThinkingLevelChange={vi.fn()}
+        onPermissionModeChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onAttachmentsChange={onAttachmentsChange}
+      />,
+    ),
+  )
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+const box = () =>
+  document.querySelector<HTMLElement & { __lexicalEditor: LexicalEditor }>(
+    '[contenteditable="true"]',
+  )
+const later = () => new Promise((resolve) => setTimeout(resolve, 30))
+const add = (text: string, source?: string, name = 'a/config.json') =>
+  act(async () => {
+    const file = new File([text], name, { type: 'text/plain' })
+    attachToComposer([file], undefined, source ? [source] : undefined)
+    await later()
+  })
+const write = (text: string) =>
+  act(async () => {
+    insertIntoComposer(text, { inline: true })
+    await later()
+  })
+const held = () =>
+  Promise.all(
+    (onAttachmentsChange.mock.lastCall?.[0] ?? []).map((a) => a.file?.text()),
+  )
+
+it('puts the newer copy where the older one stood, and undo brings that back', async () => {
+  await add('old', 'ide:/one/a/config.json')
+  await write('like this')
+  const before = box()?.textContent
+  await add('new', 'ide:/one/a/config.json')
+  expect(await held()).toEqual(['new'])
+  expect(box()?.textContent).toBe(before)
+  await act(async () => {
+    box()?.__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
+    await later()
+  })
+  expect(await held()).toEqual(['old'])
+})
+
+it('leaves the draft alone when nothing changed in the file', async () => {
+  await add('same', 'ide:/one/a/config.json')
+  const calls = onAttachmentsChange.mock.calls.length
+  await add('same', 'ide:/one/a/config.json')
+  expect(onAttachmentsChange).toHaveBeenCalledTimes(calls)
+})
+
+it('goes by the file, not by its name', async () => {
+  // Two projects, two pages, and one dropped in by hand: all of one name.
+  await add('one', 'ide:/one/a/config.json')
+  await add('two', 'ide:/two/a/config.json')
+  await add('three', 'storage:/one/a/config.json')
+  await add('hand')
+  await add('hand again')
+  expect(await held()).toEqual(['one', 'two', 'three', 'hand', 'hand again'])
+})

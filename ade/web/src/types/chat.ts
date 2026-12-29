@@ -128,6 +128,12 @@ export interface Attachment {
    */
   file?: File
   /**
+   * Which file on the machine this is a copy of: the page that read it and the
+   * full path. Added again, it takes the place of the older copy. Browser-only
+   * like `file`; absent for what a person dropped, pasted or picked.
+   */
+  source?: string
+  /**
    * The id session-manager keeps the original bytes under. Present once the
    * send has stored the file, or when the chip was hydrated from a `file`
    * content block; a chip that has one can hand the original back out, which

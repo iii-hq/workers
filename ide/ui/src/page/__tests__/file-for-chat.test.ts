@@ -113,20 +113,25 @@ describe('attachToChat', () => {
     return { compose, host: { chat: { compose } } as unknown as Host }
   }
 
-  it('hands over the file alone, and never sends', () => {
+  it('hands over the file alone and where it is from, and never sends', () => {
     const { compose, host: h } = chat('composed')
-    expect(attachToChat(h, file, null)).toBe(true)
+    expect(attachToChat(h, file, '/w/a.txt', null)).toBe(true)
     const [draft] = compose.mock.calls[0]
-    expect(draft).toEqual({ files: [file], beside: 'ext:ide', ifUnambiguous: true })
+    expect(draft).toEqual({
+      files: [file],
+      sources: ['/w/a.txt'],
+      beside: 'ext:ide',
+      ifUnambiguous: true,
+    })
   })
 
   it('among several chats takes the one the page belongs to, or none', () => {
     const own = chat('ambiguous', 'composed')
-    expect(attachToChat(own.host, file, 's1')).toBe(true)
-    expect(own.compose.mock.calls[1][0]).toEqual({ files: [file], sessionId: 's1' })
-    expect(attachToChat(chat('ambiguous', 'unavailable').host, file, 's1')).toBe(false)
+    expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe(true)
+    expect(own.compose.mock.calls[1][0]).toEqual({ files: [file], sources: ['/w/a.txt'], sessionId: 's1' })
+    expect(attachToChat(chat('ambiguous', 'unavailable').host, file, '/w/a.txt', 's1')).toBe(false)
     const nobody = chat('ambiguous')
-    expect(attachToChat(nobody.host, file, null)).toBe(false)
+    expect(attachToChat(nobody.host, file, '/w/a.txt', null)).toBe(false)
     expect(nobody.compose).toHaveBeenCalledTimes(1)
   })
 })

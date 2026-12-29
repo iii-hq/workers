@@ -173,6 +173,19 @@ export type AttachmentPlacement = 'caret' | 'start' | 'end'
  * at the head of the draft (a restored draft, a browsed queue message),
  * `end` after everything.
  */
+/** Puts an attachment's chip where another's stands, by that one's id. */
+export function $replaceAttachmentNodes(
+  newer: ReadonlyMap<string, Attachment>,
+): void {
+  if (newer.size === 0) return
+  const visit = (node: LexicalNode): void => {
+    const next = $isAttachmentNode(node) && newer.get(node.getId())
+    if (next) node.replace($createAttachmentNode(next))
+    else if ($isElementNode(node)) node.getChildren().forEach(visit)
+  }
+  visit($getRoot())
+}
+
 export function $insertAttachmentNodes(
   attachments: readonly Attachment[],
   placement: AttachmentPlacement = 'caret',
