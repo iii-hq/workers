@@ -1,0 +1,150 @@
+//! `harness::move-to-worktree`: an agent goes on in a git worktree of its own.
+//!
+//! The IDE worker makes it (`shell::worktree::create`), from the commit the chat
+//! has checked out. The harness calls that itself and the agent names no folder,
+//! as with a sub-agent's (`spawn_worktree.rs`). The chat is the calling one, as
+//! the turn loop stamps it, and the loop takes the running turn along
+//! ([`folder_of`]), as it does after a `git worktree add` of the agent's own.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::projects::is_root;
+use crate::call::ResultData;
+use crate::chat_folders::{CALL_TIMEOUT_MS, EXEC_FN, call, reason, rev_parse};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::projects::project_of;
+use crate::spawn_worktree;
+use crate::types::turn::{CallCheckpoint, CallState};
+
+pub const ID: &str = "harness::move-to-worktree";
+pub const DESC: &str = "Go on with this chat in a git worktree of its own: a new folder beside the \
+repository's, on a new branch, from the commit you have checked out. Use it when the person asks for \
+a worktree, or before work that must not touch the folder you are in. You work there from your next \
+call on. Changes that are not committed stay in the old folder; `left_behind` names them. So do \
+files git ignores, such as installed packages. Only in a project's folder that is in a git \
+repository, and only in a chat that is in no worktree yet.";
+
+/// So many files are named.
+const NAMED: usize = 20;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveRequest {
+    /// Stamped by the harness, whatever a caller wrote.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub session_id: String,
+    /// The new branch's name, after the work it is for. Left out, it is
+    /// `chat-` and a few letters.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MoveResponse {
+    /// Where the chat works from now on.
+    pub folder: String,
+    pub branch: String,
+    /// The files with changes that are not committed, up to 20. They are in the
+    /// old folder only.
+    pub left_behind: Vec<String>,
+    /// How many there are.
+    pub left_behind_count: usize,
+    /// Something about the new worktree worth knowing, in one sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+fn refused(why: impl std::fmt::Display) -> HarnessError {
+    HarnessError::rejected(
+        "not_moved",
+        format!("This chat stays in its folder: {why}."),
+        json!({}),
+    )
+}
+
+pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, HarnessError> {
+    let cfg = deps.cfg().await;
+    let stored = deps.session().await.summary(&req.session_id).await?;
+    let Some(chat) = stored.filter(|_| !req.session_id.is_empty()) else {
+        return Err(refused("only an agent can call this, for its own chat"));
+    };
+    if !is_root(&chat) {
+        return Err(refused(
+            "a sub-agent and a side chat work where they were started. Whoever starts a sub-agent \
+             can give it a worktree with options.isolation \"worktree\"",
+        ));
+    }
+    let turn = crate::state::get_turn(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
+    let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
+        return Err(refused("no turn of its agent is running"));
+    };
+    // A released call keeps the folder its approver saw (`adopt_moved_root`).
+    let waits = |call: &CallCheckpoint| call.state == CallState::Pending && call.held_by.is_some();
+    if turn.calls.values().any(waits) {
+        return Err(refused(
+            "another call of this turn waits for approval. Call this again when it is answered",
+        ));
+    }
+    let Some(folder) = turn.options.filesystem_root() else {
+        return Err(refused("it works in no folder"));
+    };
+    let projects = deps.projects.list(&cfg.projects_file_path).await?.projects;
+    if project_of(folder, &projects).is_none() {
+        return Err(refused(format!("{folder} is in no project's folder")));
+    }
+    let git = rev_parse(deps, folder).await;
+    let Some(git) = git.map_err(|error| refused(reason(&error)))? else {
+        return Err(refused(format!("{folder} is in no git repository")));
+    };
+    // The folder all worktrees share, and this checkout's own.
+    let mut lines = git.lines().skip(1);
+    if lines.next() != lines.next() {
+        return Err(refused(format!("{folder} is in a git worktree already")));
+    }
+    let left_behind = uncommitted(deps, folder).await?;
+    let made = spawn_worktree::create(deps, &turn, folder, req.branch.as_deref()).await;
+    let made = made.map_err(refused)?;
+    Ok(MoveResponse {
+        folder: made.folder,
+        branch: made.branch,
+        left_behind_count: left_behind.len(),
+        left_behind: left_behind.into_iter().take(NAMED).collect(),
+        note: made.note,
+    })
+}
+
+/// The files with changes no commit has, new ones too.
+async fn uncommitted(deps: &Deps, folder: &str) -> Result<Vec<String>, HarnessError> {
+    let git = json!({
+        "command": "git",
+        "args": ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames",
+            "--untracked-files=normal"],
+        "cwd": folder,
+        "timeout_ms": CALL_TIMEOUT_MS / 2,
+    });
+    let said = call(deps, EXEC_FN, git, CALL_TIMEOUT_MS).await;
+    let said = said.map_err(|error| refused(reason(&error)))?;
+    if said["exit_code"] != json!(0) {
+        return Err(refused("git could not say which files have changes"));
+    }
+    let files = said["stdout"].as_str().unwrap_or_default().split('\0');
+    // Two letters and a blank stand before each name.
+    Ok(files
+        .filter_map(|file| file.get(3..))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Where the turn goes on after a call of this very function.
+pub(crate) fn folder_of(function_id: &str, own: bool, data: &ResultData) -> Option<String> {
+    let moved = own && function_id == ID && !data.is_error;
+    let folder = data.details.get("folder").and_then(Value::as_str);
+    folder.filter(|_| moved).map(str::to_string)
+}
+
+#[cfg(test)]
+#[path = "move_to_worktree_tests.rs"]
+mod tests;

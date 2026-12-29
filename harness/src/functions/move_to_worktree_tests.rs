@@ -1,0 +1,212 @@
+//! On the mock engine of `ext_turn_tests.rs`. That a running turn follows a
+//! folder named to it is tested with `turn_loop::adopt_moved_root`.
+use super::*;
+use crate::functions::ext_turn::tests::Stack;
+use crate::spawn_worktree::CREATE_FN;
+use crate::types::turn::{TurnRecord, TurnStatus};
+
+const COMMIT: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+
+struct Yard {
+    stack: Stack,
+    turn: TurnRecord,
+    /// Holds the projects file.
+    _dir: tempfile::TempDir,
+}
+
+impl Yard {
+    /// A chat whose agent works in `/w/shop`, a project's repository with
+    /// nothing uncommitted.
+    async fn new() -> Self {
+        let stack = Stack::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+        let path = cfg.projects_file_path.clone();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        let new = crate::projects::NewProject {
+            name: "shop".into(),
+            color: "teal".into(),
+            folders: vec!["/w/shop".into()],
+            account: None,
+            autocompact: None,
+            skip_permissions: None,
+            worktree: None,
+            scripts: None,
+        };
+        let made = stack.deps.projects.create(&path, new, None).await;
+        made.unwrap();
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = TurnStatus::Running;
+        turn.calls.clear();
+        turn.options.metadata = Some(crate::types::turn::fs_scope_metadata("/w/shop"));
+        let yard = Self {
+            stack,
+            turn,
+            _dir: dir,
+        };
+        yard.store().await;
+        yard.git("--git-dir", "/w/shop\n/w/shop/.git\n/w/shop/.git\n\n");
+        yard.git("status", "");
+        yard.git("HEAD^{commit}", &format!("{COMMIT}\n{COMMIT}\n\n"));
+        yard.answer(
+            CREATE_FN,
+            json!({ "path": "/w/shop.fix", "folder": "/w/shop.fix", "branch": "fix",
+                "created": true, "note": "It starts from this computer's last commit." }),
+        );
+        yard
+    }
+
+    async fn store(&self) {
+        let stored = crate::state::put_turn(&self.stack.deps.iii, &self.turn, 1000);
+        stored.await.unwrap();
+    }
+
+    fn answer(&self, function: &str, value: Value) {
+        let mut data = self.stack.data.lock().unwrap();
+        data.answers.insert(function.into(), value);
+    }
+
+    /// What the git call with `word` among its arguments says.
+    fn git(&self, word: &str, stdout: &str) {
+        let said = json!({ "exit_code": 0, "stdout": stdout, "stderr": "" });
+        self.answer(&format!("{EXEC_FN} {word}"), said);
+    }
+
+    fn made(&self) -> Vec<Value> {
+        self.stack.calls(CREATE_FN)
+    }
+
+    async fn asks(&self, request: Value) -> Result<MoveResponse, HarnessError> {
+        let request = serde_json::from_value(request).unwrap();
+        handle(&self.stack.deps, request).await
+    }
+
+    /// The reason for a refusal, before which nothing may be made.
+    async fn refused(&self, session_id: &str) -> String {
+        let answer = self.asks(json!({ "session_id": session_id })).await;
+        let refused = answer.expect_err("the chat moved");
+        assert_eq!(refused.rejected_code().as_deref(), Some("not_moved"));
+        assert!(self.made().is_empty(), "{refused}");
+        refused.to_string()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_gets_a_worktree_from_its_own_commit() {
+    let yard = Yard::new().await;
+    let moved = yard.asks(json!({ "session_id": "s1", "branch": "fix" }));
+    let moved = moved.await.unwrap();
+    assert_eq!(moved.folder, "/w/shop.fix");
+    assert_eq!(moved.branch, "fix");
+    assert!(moved.note.unwrap().contains("last commit"));
+    assert_eq!((moved.left_behind.len(), moved.left_behind_count), (0, 0));
+    let asked = json!({ "path": "/w/shop", "base": COMMIT, "from_remote": false,
+        "branch": "fix" });
+    assert_eq!(yard.made(), [asked]);
+}
+
+// Prevents: a branch called null, or one the IDE worker never got to name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_branch_the_ide_worker_names_it() {
+    let yard = Yard::new().await;
+    yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    assert!(yard.made()[0].get("branch").is_none());
+}
+
+// Prevents: an agent that looks for its changes in a folder that never had
+// them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_not_committed_is_named() {
+    let yard = Yard::new().await;
+    yard.git("status", " M src/a b.rs\0?? new\nline.txt\0");
+    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    assert_eq!(moved.left_behind, ["src/a b.rs", "new\nline.txt"]);
+
+    let many: String = (0..30).map(|n| format!("?? {n}\0")).collect();
+    yard.git("status", &many);
+    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    assert_eq!((moved.left_behind.len(), moved.left_behind_count), (20, 30));
+
+    // Nobody knows what stays behind: nothing is made.
+    yard.answer(&format!("{EXEC_FN} status"), json!({ "exit_code": 128 }));
+    let before = yard.made().len();
+    let answer = yard.asks(json!({ "session_id": "s1" })).await;
+    assert!(
+        answer
+            .unwrap_err()
+            .to_string()
+            .contains("git could not say")
+    );
+    assert_eq!(yard.made().len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_stays_where_a_worktree_makes_no_sense() {
+    let mut yard = Yard::new().await;
+    let worktree = "/w/shop.x\n/w/shop/.git\n/w/shop/.git/worktrees/shop.x\n\n";
+    yard.git("--git-dir", worktree);
+    assert!(
+        yard.refused("s1")
+            .await
+            .contains("in a git worktree already")
+    );
+
+    let none = json!({ "exit_code": 128, "stderr": "fatal: not a git repository" });
+    yard.answer(&format!("{EXEC_FN} --git-dir"), none);
+    assert!(yard.refused("s1").await.contains("in no git repository"));
+
+    for (folder, why) in [
+        (Some("/w/other"), "in no project's folder"),
+        (None, "in no folder"),
+    ] {
+        yard.turn.options.metadata = folder.map(crate::types::turn::fs_scope_metadata);
+        yard.store().await;
+        assert!(yard.refused("s1").await.contains(why), "{why}");
+    }
+}
+
+// Prevents: a worktree nobody works in, because the turn cannot follow while a
+// person decides about another of its calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_waits_for_a_yes_keeps_the_chat_where_it_is() {
+    let mut yard = Yard::new().await;
+    let waits = json!({ "state": "pending", "function_id": "shell::exec", "held_by": "gate" });
+    let waits = serde_json::from_value(waits).unwrap();
+    yard.turn.calls.insert("other".into(), waits);
+    yard.store().await;
+    assert!(yard.refused("s1").await.contains("waits for approval"));
+}
+
+// Prevents: a call from outside that moves a chat no agent is working in, and
+// a sub-agent that leaves the folder its parent gave it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_running_agent_of_a_chat_moves_it() {
+    let mut yard = Yard::new().await;
+    assert!(yard.refused("").await.contains("only an agent"));
+    yard.turn.status = TurnStatus::Completed;
+    yard.store().await;
+    assert!(yard.refused("s1").await.contains("no turn"));
+    yard.turn.status = TurnStatus::Running;
+    yard.store().await;
+    for key in ["parent_session_id", "side_chat_of"] {
+        yard.stack.data.lock().unwrap().metadata = json!({ key: "s0" });
+        assert!(yard.refused("s1").await.contains("where they were started"));
+    }
+}
+
+#[test]
+fn only_this_functions_own_answer_names_the_folder() {
+    let said = |is_error| ResultData {
+        content: Vec::new(),
+        details: json!({ "folder": "/w/shop.fix" }),
+        is_error,
+    };
+    let folder = Some("/w/shop.fix".to_string());
+    assert_eq!(folder_of(ID, true, &said(false)), folder);
+    assert_eq!(folder_of(ID, true, &said(true)), None);
+    // Another worker's function of that name, and another function.
+    assert_eq!(folder_of(ID, false, &said(false)), None);
+    assert_eq!(folder_of("shell::exec", true, &said(false)), None);
+}

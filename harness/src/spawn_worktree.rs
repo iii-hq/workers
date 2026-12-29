@@ -248,16 +248,18 @@ pub(crate) async fn make(
         .map(str::to_string)
         .or_else(|| cfg.resolved_default_filesystem_root())
         .ok_or_else(|| failed("this chat works in no folder"))?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let branch = format!("agent-{}", &id[..8]);
     // A checkout can take minutes, and the turn holds its session's lock
     // meanwhile: a stop does not wait for it.
     let mut stop = deps.cancels.watch(&parent.turn_id);
     let made = tokio::select! {
         biased;
         Ok(_) = stop.wait_for(|fired| *fired) => None,
-        made = create(deps, parent, &folder) => Some(made),
+        made = create(deps, parent, &folder, Some(&branch)) => Some(made),
     };
     match made {
-        Some(made) => Ok(Made(Some(made?))),
+        Some(made) => Ok(Made(Some(made.map_err(|why| failed(&why))?))),
         None => Err(HarnessError::rejected(
             "parent_stopping",
             "Your turn is stopping: no sub-agent starts now.",
@@ -277,11 +279,15 @@ struct Created {
     note: Option<String>,
 }
 
-async fn create(
+/// A new worktree from the commit that is checked out in `folder`, where the turn
+/// `parent` works. Without `branch` the IDE worker names it. The error is the
+/// reason, for a sentence.
+pub(crate) async fn create(
     deps: &Deps,
     parent: &TurnRecord,
     folder: &str,
-) -> Result<SpawnWorktree, HarnessError> {
+    branch: Option<&str>,
+) -> Result<SpawnWorktree, String> {
     // Named by its commit: the worktree is made from the repository's main
     // checkout, where `HEAD` is another one than in a parent's own worktree.
     let git = json!({
@@ -292,15 +298,15 @@ async fn create(
     });
     let head = call(deps, EXEC_FN, git, GIT_TIMEOUT_MS * 2)
         .await
-        .map_err(|error| failed(&reason(&error)))?;
+        .map_err(|error| reason(&error))?;
     // Up to the first that git does not know: it says that one back as it was
     // asked. The folder comes last, as its name can have line breaks.
     let mut lines = head["stdout"].as_str().unwrap_or_default().splitn(3, '\n');
     let is_id = |line: &&str| line.len() >= 40 && line.bytes().all(|b| b.is_ascii_hexdigit());
     let Some(commit) = lines.next().filter(is_id) else {
-        return Err(failed(&format!(
+        return Err(format!(
             "{folder} is not in a git repository, or that has no commit yet"
-        )));
+        ));
     };
     let in_commit = lines.next().filter(is_id).is_some();
     // The parent's folder below its checkout's top, empty for the top.
@@ -311,29 +317,26 @@ async fn create(
     let boundary = deps.filesystem_boundary(EXEC_FN, Some(&parent.options));
     let held = boundary.await == FilesystemBoundary::Workspace;
     let sees_more = || {
-        failed(&format!(
+        format!(
             "you are held to {folder}, and that folder is not in the commit you have checked out"
-        ))
+        )
     };
     if held && !in_commit {
         return Err(sees_more());
     }
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let request = json!({
-        "path": folder,
-        "branch": format!("agent-{}", &id[..8]),
-        "base": commit,
-        "from_remote": false,
-    });
+    let mut request = json!({ "path": folder, "base": commit, "from_remote": false });
+    if let Some(branch) = branch {
+        request["branch"] = json!(branch);
+    }
     let answer = call(deps, CREATE_FN, request, CREATE_TIMEOUT_MS)
         .await
-        .map_err(|error| failed(&reason(&error)))?;
+        .map_err(|error| reason(&error))?;
     let made: Created = serde_json::from_value(answer)
-        .map_err(|error| failed(&format!("{CREATE_FN} answered something else: {error}")))?;
+        .map_err(|error| format!("{CREATE_FN} answered something else: {error}"))?;
     let path = std::path::Path::new(&made.folder);
     // One that was there already is somebody else's.
     if !made.created || !path.is_absolute() {
-        return Err(failed(&format!("{CREATE_FN} made no new one")));
+        return Err(format!("{CREATE_FN} made no new one"));
     }
     // Links resolved: another harness's worker refuses a folder behind one.
     let resolve = |path: &str| {

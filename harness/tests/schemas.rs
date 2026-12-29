@@ -109,6 +109,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::link-card",
+            "harness::move-to-worktree",
             "harness::observe",
             "harness::unobserve",
             "harness::turn",

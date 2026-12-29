@@ -2959,6 +2959,25 @@ started:
   `options.filesystem_root`.
 - `parent_stopping` `{ turn_id }`: the parent was stopped meanwhile.
 
+### A chat's own agent moves to a worktree (`harness::move-to-worktree`)
+
+`harness::move-to-worktree { branch? }` makes a git worktree from the commit the
+calling chat has checked out and takes the chat there: the running turn works in
+it from its next call on, and so does every later one.
+
+```json
+{ "folder": "/work/shop.fix-login", "branch": "fix-login",
+  "left_behind": ["src/login.rs"], "left_behind_count": 1 }
+```
+
+- Changes that are not committed stay in the old folder, and so do files git
+  ignores. `left_behind` names the first 20 of the changed ones.
+- The chat is always the calling one, and the call names no folder.
+- A project's scripts do not run.
+- Refused with `not_moved` and the reason: for a sub-agent or a side chat, in a
+  folder outside every project or git repository, in a worktree already, and
+  while another call of the turn waits for approval.
+
 ### Switching a chat's harness
 
 `harness::switch { session_id, harness }` (internal) answers

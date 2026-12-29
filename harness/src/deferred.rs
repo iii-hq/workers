@@ -518,6 +518,10 @@ pub async fn resolve(
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
             )
             .await;
+            let own = namespace == implicit;
+            let moved_root = moved_root.or_else(|| {
+                crate::functions::move_to_worktree::folder_of(&function_id, own, &data)
+            });
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
             // A released file call feeds the read ledger (chat-ux W2.2).
             let file_result = (namespace == implicit

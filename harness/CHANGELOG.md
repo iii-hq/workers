@@ -17,6 +17,11 @@
   setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
   set`), off by default. A project without a `from_remote` of its own follows
   that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
+- **An agent takes its chat to a git worktree of its own.**
+  `harness::move-to-worktree { branch? }` makes one from the commit the chat has
+  checked out and goes on there in the same turn. Changes that are not committed
+  stay in the old folder, and the answer names them. Only for a chat's own agent
+  in a project's folder. Needs an IDE worker with `shell::worktree::create`.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

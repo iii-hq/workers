@@ -19,6 +19,7 @@ pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
+pub mod move_to_worktree;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
@@ -411,6 +412,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        move_to_worktree::ID,
+        move_to_worktree::DESC,
+        |d, r| async move { move_to_worktree::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which

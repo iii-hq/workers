@@ -103,6 +103,16 @@ impl Data {
         if let Some(answer) = self.answers.get(function) {
             return Ok(answer.clone());
         }
+        // `shell::exec status`: only a call with that word among its `args`.
+        let args = p["args"].as_array().into_iter().flatten();
+        let args: Vec<&str> = args.filter_map(Value::as_str).collect();
+        let to_args = self.answers.iter().find(|(id, _)| {
+            let id = id.split_once(' ');
+            id.is_some_and(|(id, word)| id == function && args.contains(&word))
+        });
+        if let Some((_, answer)) = to_args {
+            return Ok(answer.clone());
+        }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
