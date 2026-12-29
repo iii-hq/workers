@@ -323,6 +323,7 @@ async fn sign_in_for(ctx: Arc<Ctx>, request: SignInForRequest) -> Res<StartRespo
         .worker
         .start_bound(&reader, &provider, &bind_key, &front)
         .await?;
+    tracing::info!(token = ?provider, who = ?reader, "a sign-in was started");
     Ok(begun.into())
 }
 
