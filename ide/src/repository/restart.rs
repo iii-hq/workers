@@ -12,6 +12,21 @@ use crate::jobs::now_ms;
 pub(super) const REMEMBERED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 impl Clones {
+    /// For the worker's start, once: a record that cannot be read is in no
+    /// list, and nothing of it is deleted by guess. So the person is told.
+    pub fn name_unreadable(&self) {
+        for (note, error) in note::unreadable(&self.0.dir) {
+            let note = note.display();
+            tracing::warn!(
+                %note,
+                %error,
+                "a clone was noted here, but the note cannot be read, so the clone is in no list. \
+                 If it was not done, a folder .iii-cloning-… is left beside where it was to go: \
+                 delete that and the note by hand"
+            );
+        }
+    }
+
     /// For the worker's start: reads what is noted. What was running when a
     /// worker died is interrupted now, or done when only the last note was
     /// missing. Gives what is to be deleted, and whether another worker that

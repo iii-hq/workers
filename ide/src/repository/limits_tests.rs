@@ -2,7 +2,7 @@ use std::fs;
 
 use super::super::failure::Reason;
 use super::super::follow::room;
-use super::super::note::{lock, save};
+use super::super::note::{lock, save, unreadable};
 use super::super::place::Made;
 use super::super::progress::Stage;
 use super::super::testing::*;
@@ -211,6 +211,24 @@ async fn a_restart_clears_what_was_left_and_offers_another_try() {
     };
     tokio::time::timeout(limit, ended).await.unwrap();
     assert!(w.projects.join("half/base.txt").exists());
+}
+
+/// Neither lost without a word nor in the way of the others.
+#[tokio::test]
+async fn a_record_that_cannot_be_read_is_named_and_stays() {
+    let w = world();
+    let (half, made) = left_behind(&w, "half").await;
+    let broken = w.notes.join("broken.json");
+    write(&broken, "{ \"status\":");
+    let named = unreadable(&w.notes);
+    let named: Vec<_> = named.iter().map(|(note, _)| note).collect();
+    assert_eq!(named, [&broken]);
+
+    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let (left, busy) = next.read_back();
+    assert_eq!(status(&next, &half).state, State::Interrupted);
+    next.clone().clear(left, busy).await;
+    assert!(broken.exists() && !made.place.exists());
 }
 
 /// The one before can still be ending when the next one starts.

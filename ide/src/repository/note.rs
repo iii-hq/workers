@@ -23,13 +23,30 @@ pub struct Record {
     pub made: Option<Made>,
 }
 
-/// Every record in `dir` that can be read.
-pub fn all(dir: &Path) -> Vec<Record> {
+fn notes(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let notes = fs::read_dir(dir).into_iter().flatten().flatten();
     let notes = notes.map(|entry| entry.path());
-    let notes = notes.filter(|path| path.extension().is_some_and(|end| end == "json"));
-    notes
-        .filter_map(|note| serde_json::from_slice(&fs::read(note).ok()?).ok())
+    notes.filter(|path| path.extension().is_some_and(|end| end == "json"))
+}
+
+fn read(note: &Path) -> io::Result<Record> {
+    Ok(serde_json::from_slice(&fs::read(note)?)?)
+}
+
+/// Every record in `dir` that can be read.
+pub fn all(dir: &Path) -> Vec<Record> {
+    notes(dir).filter_map(|note| read(&note).ok()).collect()
+}
+
+/// The records in `dir` that cannot be read, and why.
+pub fn unreadable(dir: &Path) -> Vec<(PathBuf, io::Error)> {
+    let failed = notes(dir).filter_map(|note| {
+        let error = read(&note).err()?;
+        Some((note, error))
+    });
+    // One can go in this very moment.
+    failed
+        .filter(|(_, error)| error.kind() != io::ErrorKind::NotFound)
         .collect()
 }
 
