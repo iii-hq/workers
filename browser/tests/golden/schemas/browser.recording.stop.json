@@ -1,6 +1,6 @@
 {
   "function_id": "browser::recording::stop",
-  "description": "Stop a session's recording, finalize the file, and return its path, duration, and frame count. Idempotent: stopping when nothing is recording returns ok=false.",
+  "description": "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and pictures in the file. An error when there is no whole video, with ffmpeg's own words and what was kept of it. A recording that ended because its tab closed is returned too, by the first stop after that. Stopping when nothing is recording returns ok=false.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingStopInput",
@@ -25,12 +25,12 @@
     ],
     "properties": {
       "duration_ms": {
-        "description": "Wall-clock duration captured, milliseconds.",
+        "description": "How long the video is, milliseconds.",
         "type": "integer",
         "format": "int64"
       },
       "frames": {
-        "description": "Frames written to the encoder.",
+        "description": "Pictures in the file.",
         "type": "integer",
         "format": "uint64",
         "minimum": 0.0
@@ -40,9 +40,237 @@
         "type": "boolean"
       },
       "path": {
+        "description": "The video, absolute.",
         "type": [
           "string",
           "null"
+        ]
+      },
+      "recording": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RecordingInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "definitions": {
+      "Format": {
+        "description": "The two files a recording can be.",
+        "oneOf": [
+          {
+            "description": "H.264 in MP4: plays everywhere, phones included. The default.",
+            "type": "string",
+            "enum": [
+              "mp4"
+            ]
+          },
+          {
+            "description": "VP9 in WebM. Not every phone plays it.",
+            "type": "string",
+            "enum": [
+              "webm"
+            ]
+          }
+        ]
+      },
+      "KeptCopy": {
+        "description": "Where a recording was put in Storage (`browser::recording::keep`).",
+        "type": "object",
+        "required": [
+          "bucket",
+          "kept_ms",
+          "key"
+        ],
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "kept_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string"
+          },
+          "uri": {
+            "description": "`iii://storage/<bucket>/<key>`: opens it in the iii apps.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecordingInfo": {
+        "description": "One recording, as the worker keeps it and as every function returns it.",
+        "type": "object",
+        "required": [
+          "duration_ms",
+          "format",
+          "frames",
+          "has_poster",
+          "height",
+          "in_worker",
+          "path",
+          "recording_id",
+          "session_id",
+          "size_bytes",
+          "started_ms",
+          "state",
+          "width"
+        ],
+        "properties": {
+          "duration_ms": {
+            "description": "How long the video is. While it records: how long it has been.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "ended_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expires_ms": {
+            "description": "When the worker will delete it by age (`recordings_max_days`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "format": {
+            "$ref": "#/definitions/Format"
+          },
+          "frames": {
+            "description": "Pictures in the file.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "has_poster": {
+            "description": "It has a still (`browser::recording::read` with `poster: true`).",
+            "type": "boolean"
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "in_worker": {
+            "description": "The video is in the worker's own folder, where the limits of the settings apply. False when the caller named the place.",
+            "type": "boolean"
+          },
+          "incognito": {
+            "type": "boolean"
+          },
+          "kept": {
+            "description": "The copy in Storage, once there is one.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/KeptCopy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "description": "The video is no longer at `path`: moved, replaced or deleted by something else.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Why it is shorter than it should be, or not where it was asked for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Where the video is, absolute. While it records: where it will be.",
+            "type": "string"
+          },
+          "recording_id": {
+            "type": "string"
+          },
+          "requested_by": {
+            "description": "Who asked for it, when the caller said so.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The tab it was made of.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "started_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/definitions/RecordingState"
+          },
+          "title": {
+            "description": "The page's title and address at the start. Absent for an incognito tab.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
+      },
+      "RecordingState": {
+        "oneOf": [
+          {
+            "description": "Being recorded now: the numbers are of this moment.",
+            "type": "string",
+            "enum": [
+              "recording"
+            ]
+          },
+          {
+            "description": "Whole, from its start to its stop.",
+            "type": "string",
+            "enum": [
+              "ready"
+            ]
+          },
+          {
+            "description": "Playable, but not what was asked for: cut short, or not at the caller's path. `note` says why.",
+            "type": "string",
+            "enum": [
+              "recovered"
+            ]
+          },
+          {
+            "description": "Recorded, and not made into a video yet: `note` says why, `path` is the film itself (Matroska). The worker tries again when a recording is deleted or added, and when it starts.",
+            "type": "string",
+            "enum": [
+              "unfinished"
+            ]
+          }
         ]
       }
     }
