@@ -16,18 +16,23 @@ import { cn } from '@/lib/utils'
 import type { PageShortcut } from '@/types/injectable-ui'
 import type { TerminalBackend } from './backend'
 import { isConsoleShortcut } from './console-keys'
+import { createFileLinks, type TerminalFiles } from './file-links'
 import {
   createFinder,
   type TerminalFindResult,
   type TerminalFindStep,
 } from './finder'
-import { createFileLinks, type TerminalFiles } from './file-links'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
 import { TouchKeys } from './TouchKeys'
 import { readTerminalTheme } from './theme'
-import { type TouchKey, type TouchModifier, withModifier } from './touch-keys'
+import {
+  type TerminalKey,
+  type TouchKey,
+  type TouchModifier,
+  withModifier,
+} from './touch-keys'
 import { browserZoomFactor } from './zoom'
 
 /* Vite only sees an asset when its path is written out in `new URL`. */
@@ -57,9 +62,14 @@ const loadAsset: GhosttyAssetLoader = async (name) => {
  * page, which shows it, and never to the browser.
  */
 function openableLink(text: string): string | null {
-  if (!isTerminalUrl(text) || !URL.canParse(text)) return null
-  const { protocol, href } = new URL(text)
-  return protocol === 'http:' || protocol === 'https:' ? href : null
+  if (!isTerminalUrl(text)) return null
+  try {
+    const { protocol, href } = new URL(text)
+    return protocol === 'http:' || protocol === 'https:' ? href : null
+  } catch {
+    // Not `URL.canParse`: Safari has it from 17 on.
+    return null
+  }
 }
 
 function binaryStringToBytes(data: string): Uint8Array {
@@ -92,13 +102,27 @@ const isCharacterKey = (event: KeyboardEvent) =>
   !event.altKey &&
   !event.metaKey
 
+/** What the engine is drawing, while it does: it answers a query right then. */
+type Drawing = 'live' | 'replayed' | null
+
 /** The Ghostty surface, as the backend the component drives. */
-function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
+function ghosttyBackend(
+  surface: GhosttyTerminalSurface,
+  draws: (what: Drawing) => void,
+): TerminalBackend {
   const finder = createFinder(surface)
   return {
     find: finder.find,
     endFind: finder.end,
-    write: (text) => surface.write(text),
+    write: (text, replayed = false) => {
+      draws(replayed ? 'replayed' : 'live')
+      try {
+        surface.write(text)
+      } finally {
+        draws(null)
+      }
+    },
+    paste: (text) => void surface.pasteFromClipboard(async () => text),
     setGrid: (grid) => surface.setSharedGrid(grid),
     focus: () => surface.focus(),
     press: (key) => surface.pressKey(new KeyboardEvent('keydown', key)),
@@ -116,8 +140,9 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
 }
 
 export interface SharedTerminalHandle {
-  /** Output for the screen. Kept until a backend has loaded. */
-  write(data: Uint8Array | string): void
+  /** Output for the screen. Kept until a backend has loaded. `replayed`: the
+      program wrote it earlier, so the queries in it get no answer now. */
+  write(data: Uint8Array | string, options?: { replayed?: boolean }): void
   /**
    * The size the PTY really has, which can lag behind `onResize` or be
    * smaller when somebody else shares it. The terminal draws that grid, never
@@ -125,6 +150,11 @@ export interface SharedTerminalHandle {
    */
   resize(cols: number, rows: number): void
   focus(): void
+  /** Text as if pasted. False while there is no backend to take it. */
+  paste(text: string): boolean
+  /** Sends a key as the program wants it now, after the word that an on-screen
+      keyboard still holds back. */
+  press(key: TerminalKey): void
   /** Clears the screen and scrollback, for a replay that starts over. */
   reset(): void
   scrollToBottom(): void
@@ -174,6 +204,17 @@ interface SharedTerminalProps {
    * to the program.
    */
   pageShortcuts?: readonly PageShortcut[]
+  /** The terminal's own answers to the program's queries go here, and not to
+      `onData`: they are nothing somebody typed. `asked` is false for one that
+      no output asked for just now: a report of a new size, to a program that
+      wants to hear of each. */
+  onReply?: (data: Uint8Array, asked: boolean) => void
+  /** A click on a web link goes here, with its address, and opens nothing. */
+  onLink?: (href: string) => void
+  /** Nothing is typed any more, and every key is the page's. */
+  readOnly?: boolean
+  /** False leaves out the keys beside a phone's keyboard. */
+  touchKeys?: boolean
   /** File paths in the output open too, by this. Set it from the start. */
   files?: TerminalFiles
   fontSize?: number
@@ -212,6 +253,10 @@ export function SharedTerminal({
   onResize,
   onError,
   pageShortcuts,
+  onReply,
+  onLink,
+  readOnly = false,
+  touchKeys = true,
   files,
   fontSize,
   className,
@@ -234,7 +279,7 @@ export function SharedTerminal({
   }, [])
   // What was asked for before a backend was there.
   const pendingRef = useRef({
-    output: [] as string[],
+    output: [] as { text: string; replayed: boolean }[],
     grid: null as { cols: number; rows: number } | null,
     // Where the focus was when it was asked for; undefined for not asked.
     focusFrom: undefined as Element | null | undefined,
@@ -243,21 +288,25 @@ export function SharedTerminal({
   // A character can be split over two writes.
   const decoderRef = useRef<TextDecoder | null>(null)
 
-  const latestRef = useRef({
+  const latest = {
     onResize,
     onError,
     pageShortcuts,
+    onReply,
+    onLink,
+    readOnly,
     fontSize,
     files,
-  })
+  }
+  const latestRef = useRef(latest)
   useEffect(() => {
-    latestRef.current = { onResize, onError, pageShortcuts, fontSize, files }
+    latestRef.current = latest
   })
 
   useImperativeHandle(
     ref,
     () => ({
-      write(data) {
+      write(data, { replayed = false } = {}) {
         if (disposedRef.current) return
         decoderRef.current ??= new TextDecoder()
         const text =
@@ -266,11 +315,11 @@ export function SharedTerminal({
             : decoderRef.current.decode(data, { stream: true })
         const backend = backendRef.current
         if (!backend) {
-          pendingRef.current.output.push(text)
+          pendingRef.current.output.push({ text, replayed })
           return
         }
         try {
-          backend.write(text)
+          backend.write(text, replayed)
         } catch (error) {
           giveUpRef.current?.(error)
         }
@@ -283,7 +332,19 @@ export function SharedTerminal({
         if (backendRef.current) backendRef.current.focus()
         else pendingRef.current.focusFrom = document.activeElement
       },
+      paste(text) {
+        const backend = backendRef.current
+        backend?.commit()
+        backend?.paste(text)
+        return backend !== null
+      },
+      press(key) {
+        backendRef.current?.commit()
+        backendRef.current?.press(key)
+      },
       reset() {
+        // What starts over begins with a whole character.
+        decoderRef.current = null
         // No backend yet: nothing is on screen, so drop what was kept for it.
         const backend = backendRef.current
         if (!backend) {
@@ -364,7 +425,16 @@ export function SharedTerminal({
       for (const listener of listenersRef.current) listener(data)
     }
     const sendText = (data: string) => send(new TextEncoder().encode(data))
-    const sendBinary = (data: string) => send(binaryStringToBytes(data))
+    const sendBinary = (data: string) => {
+      if (!latestRef.current.readOnly) send(binaryStringToBytes(data))
+    }
+    let drawing: Drawing = null
+    const sendReply = (data: string, asked = drawing === 'live') => {
+      if (drawing === 'replayed' || ended) return
+      const { onReply } = latestRef.current
+      if (onReply) onReply(new TextEncoder().encode(data), asked)
+      else sendText(data)
+    }
     const fireScroll = () => {
       if (ended) return
       for (const listener of scrollListenersRef.current) listener()
@@ -393,7 +463,8 @@ export function SharedTerminal({
     const adopt = (next: TerminalBackend) => {
       const pending = pendingRef.current
       next.setGrid(pending.grid)
-      for (const text of pending.output) next.write(text)
+      for (const { text, replayed } of pending.output)
+        next.write(text, replayed)
       pending.output = []
       backendRef.current = next
       // Starting can take seconds: whoever writes somewhere else by now (in the
@@ -434,6 +505,7 @@ export function SharedTerminal({
     // on its own moves nothing: its answers to a program (`onReply`), and that it
     // got or lost the focus, which a click to mark old output causes too.
     const sendInput = (data: string) => {
+      if (latestRef.current.readOnly) return
       const backend = backendRef.current
       const typed = data !== '\x1b[I' && data !== '\x1b[O'
       try {
@@ -445,6 +517,7 @@ export function SharedTerminal({
       sendText(typed ? modified(data) : data)
     }
     const isPageShortcut = (event: KeyboardEvent) => {
+      if (latestRef.current.readOnly) return true
       const platform = shortcutPlatform()
       if (isConsoleShortcut(event, platform)) return true
       return (latestRef.current.pageShortcuts ?? []).some((shortcut) =>
@@ -457,7 +530,10 @@ export function SharedTerminal({
 
     const openLink = (text: string) => {
       const href = openableLink(text)
-      if (href) window.open(href, '_blank', 'noopener,noreferrer')
+      if (!href) return
+      const { onLink } = latestRef.current
+      if (onLink) onLink(href)
+      else window.open(href, '_blank', 'noopener,noreferrer')
     }
 
     let surface: GhosttyTerminalSurface | null = null
@@ -475,7 +551,7 @@ export function SharedTerminal({
       },
       host: { windowZoomFactor: browserZoomFactor, observeResize },
       onData: sendInput,
-      onReply: sendText,
+      onReply: (data) => sendReply(data),
       onBinary: sendBinary,
       onResize: (cols, rows) => {
         if (!ended) latestRef.current.onResize?.(cols, rows)
@@ -526,7 +602,11 @@ export function SharedTerminal({
         }
         surface = created
         try {
-          adopt(ghosttyBackend(created))
+          adopt(
+            ghosttyBackend(created, (next) => {
+              drawing = next
+            }),
+          )
         } catch (error) {
           created.dispose()
           throw error
@@ -549,10 +629,12 @@ export function SharedTerminal({
                 family: getComputedStyle(mount).fontFamily,
                 size: latestRef.current.fontSize,
               },
-              // The program's answers come this way too, and are longer than one
-              // character: they leave Ctrl armed.
-              onData: (data) =>
-                sendText([...data].length === 1 ? modified(data) : data),
+              onData: (data) => {
+                if (latestRef.current.readOnly) return
+                sendText([...data].length === 1 ? modified(data) : data)
+              },
+              // xterm says nothing on its own.
+              onReply: (data) => sendReply(data, true),
               onBinary: sendBinary,
               onResize: (cols, rows) => {
                 if (!ended) latestRef.current.onResize?.(cols, rows)
@@ -625,12 +707,14 @@ export function SharedTerminal({
         className,
       )}
     >
-      <TouchKeys
-        terminal={mountRef}
-        modifier={modifier}
-        onKey={pressTouchKey}
-        onHide={disarm}
-      />
+      {touchKeys && !readOnly ? (
+        <TouchKeys
+          terminal={mountRef}
+          modifier={modifier}
+          onKey={pressTouchKey}
+          onHide={disarm}
+        />
+      ) : null}
     </div>
   )
 }

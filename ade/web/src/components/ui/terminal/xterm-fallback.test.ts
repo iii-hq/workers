@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GhosttyTheme } from './src/core'
 import {
@@ -23,6 +25,7 @@ const options = () =>
   ({
     theme: THEME,
     onData: vi.fn(),
+    onReply: vi.fn(),
     onBinary: vi.fn(),
     onResize: vi.fn(),
     onScroll: vi.fn(),
@@ -63,11 +66,46 @@ afterEach(() => {
 })
 
 describe('createXtermFallback', () => {
-  it('resizes to the shared grid and reports the size', () => {
+  it('draws the shared grid and reports the one that fits', () => {
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 800, 400),
+    )
+    const fits = vi
+      .spyOn(FitAddon.prototype, 'proposeDimensions')
+      .mockReturnValue({ cols: 80, rows: 24 })
+    const resize = vi.spyOn(Terminal.prototype, 'resize')
     const opts = options()
     const backend = createXtermFallback(host, opts)
+    expect(opts.onResize).toHaveBeenCalledExactlyOnceWith(80, 24)
     backend.setGrid({ cols: 100, rows: 30 })
-    expect(opts.onResize).toHaveBeenCalledWith(100, 30)
+    expect(resize).toHaveBeenLastCalledWith(100, 30)
+    expect(opts.onResize).toHaveBeenCalledOnce()
+    fits.mockReturnValue({ cols: 60, rows: 20 })
+    backend.setFont({ size: 16 })
+    expect(resize).toHaveBeenLastCalledWith(100, 30)
+    expect(opts.onResize).toHaveBeenLastCalledWith(60, 20)
+    backend.dispose()
+  })
+
+  it('tells its answers from typing, and gives none to old output', async () => {
+    const opts = options()
+    const backend = createXtermFallback(host, opts)
+    backend.write('\u001b[c')
+    await drain()
+    expect(opts.onReply).toHaveBeenCalledOnce()
+    // Device attributes, the cursor position, a mode, the background colour.
+    backend.write('\u001b[c\u001b[6n\u001b[?25$p\u001b]11;?\u0007', true)
+    await drain()
+    expect(opts.onReply).toHaveBeenCalledOnce()
+    // Three writes before xterm parses the first.
+    backend.write('\u001b[6n')
+    backend.write('\u001b[6n', true)
+    backend.write('')
+    await drain()
+    expect(opts.onReply).toHaveBeenCalledTimes(2)
+    backend.paste('\u001b[Ahello')
+    expect(opts.onReply).toHaveBeenCalledTimes(2)
+    expect(opts.onData).toHaveBeenCalledOnce()
     backend.dispose()
   })
 
@@ -111,7 +149,7 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
-  it('sends the keys beside a phone\'s keyboard as the program wants them', async () => {
+  it("sends the keys beside a phone's keyboard as the program wants them", async () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)
     backend.press({ key: 'ArrowUp', code: 'ArrowUp' })

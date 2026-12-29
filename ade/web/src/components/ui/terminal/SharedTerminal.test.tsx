@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createRef, StrictMode } from 'react'
+import { act, type ComponentProps, createRef, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -8,8 +8,8 @@ import {
   type KeybindingHandlers,
 } from '@/hooks/use-keybindings'
 import { isConsoleShortcut } from './console-keys'
-import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
 import type { TerminalFiles } from './file-links'
+import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
 import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
@@ -29,6 +29,7 @@ interface FakeBackend {
   focus: ReturnType<typeof vi.fn>
   press: ReturnType<typeof vi.fn>
   commit: ReturnType<typeof vi.fn>
+  paste: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
   reset: ReturnType<typeof vi.fn>
@@ -51,6 +52,7 @@ vi.mock('./xterm-fallback', () => ({
       focus: vi.fn(),
       press: vi.fn(),
       commit: vi.fn(),
+      paste: vi.fn(),
       setTheme: vi.fn(),
       setFont: vi.fn(),
       reset: vi.fn(),
@@ -76,6 +78,7 @@ interface FakeSurface {
   focus: ReturnType<typeof vi.fn>
   pressKey: ReturnType<typeof vi.fn>
   commitComposition: ReturnType<typeof vi.fn>
+  pasteFromClipboard: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
@@ -114,6 +117,7 @@ beforeEach(() => {
         focus: vi.fn(),
         pressKey: vi.fn(),
         commitComposition: vi.fn(),
+        pasteFromClipboard: vi.fn(),
         dispose: vi.fn(),
         setTheme: vi.fn(),
         setFont: vi.fn(async () => {}),
@@ -152,7 +156,11 @@ afterEach(() => {
   onResize.mockReset()
 })
 
-function mount(strict = false, files?: TerminalFiles): SharedTerminalHandle {
+function mount(
+  strict = false,
+  files?: TerminalFiles,
+  props: Partial<ComponentProps<typeof SharedTerminal>> = {},
+): SharedTerminalHandle {
   const ref = createRef<SharedTerminalHandle>()
   const terminal = (
     <SharedTerminal
@@ -160,6 +168,7 @@ function mount(strict = false, files?: TerminalFiles): SharedTerminalHandle {
       onError={onError}
       onResize={onResize}
       files={files}
+      {...props}
     />
   )
   act(() =>
@@ -186,6 +195,81 @@ describe('SharedTerminal', () => {
     expect(surfaces[0].focus).toHaveBeenCalledOnce()
     terminal.write('later')
     expect(surfaces[0].write).toHaveBeenLastCalledWith('later')
+  })
+
+  it('answers no query in replayed output, kept or new, and the next live one', async () => {
+    const terminal = mount()
+    const sent: string[] = []
+    terminal.onData((data) => sent.push(new TextDecoder().decode(data)))
+    // Each write asks something, and the engine answers while it writes.
+    surfaces[0].write.mockImplementation((text: string) =>
+      surfaces[0].options.onReply(`answer to ${text}`),
+    )
+    terminal.write('old', { replayed: true })
+    await surfaces[0].ready()
+    terminal.write('live')
+    terminal.write('old again', { replayed: true })
+    terminal.write('live again')
+    expect(sent).toEqual(['answer to live', 'answer to live again'])
+  })
+
+  it('hands its answers to who asks for them, apart from what is typed', async () => {
+    const text = (data: Uint8Array) => new TextDecoder().decode(data)
+    const replies: string[] = []
+    const terminal = mount(false, undefined, {
+      onReply: (data, asked) => replies.push(`${text(data)} ${asked}`),
+    })
+    const sent: string[] = []
+    terminal.onData((data) => sent.push(text(data)))
+    await surfaces[0].ready()
+    surfaces[0].write.mockImplementation(() =>
+      surfaces[0].options.onReply('\u001b[1;1R'),
+    )
+    terminal.write('a question')
+    // A new size, which the program wants to hear of.
+    surfaces[0].options.onReply('\u001b[48;24;80t')
+    surfaces[0].options.onData('a')
+    expect(replies).toEqual(['\u001b[1;1R true', '\u001b[48;24;80t false'])
+    expect(sent).toEqual(['a'])
+  })
+
+  it('types nothing and takes no key once it is read-only', async () => {
+    const terminal = mount(false, undefined, { readOnly: true })
+    const sent = vi.fn()
+    terminal.onData(sent)
+    await surfaces[0].ready()
+    surfaces[0].options.onData('a')
+    surfaces[0].options.onBinary('\u00e9')
+    expect(sent).not.toHaveBeenCalled()
+    const { beforeKey } = surfaces[0].options
+    expect(beforeKey?.(new KeyboardEvent('keydown', { key: 'Tab' }))).toBe(
+      false,
+    )
+  })
+
+  it('hands a web link to a page that asks for it, and opens nothing', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const onLink = vi.fn()
+    mount(false, undefined, { onLink })
+    await surfaces[0].ready()
+    const { onLinkActivate } = surfaces[0].options
+    onLinkActivate('javascript:alert(1)', new MouseEvent('click'))
+    expect(onLink).not.toHaveBeenCalled()
+    onLinkActivate('https://example.com/a', new MouseEvent('click'))
+    expect(onLink).toHaveBeenCalledExactlyOnceWith('https://example.com/a')
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('pastes and presses once it has an engine, after the word held back', async () => {
+    const terminal = mount()
+    expect(terminal.paste('lost')).toBe(false)
+    await surfaces[0].ready()
+    expect(terminal.paste('sk-key')).toBe(true)
+    const [read] = surfaces[0].pasteFromClipboard.mock.lastCall ?? []
+    expect(await read()).toBe('sk-key')
+    terminal.press({ key: 'Enter', code: 'Enter' })
+    expect(surfaces[0].pressKey).toHaveBeenCalledOnce()
+    expect(surfaces[0].commitComposition).toHaveBeenCalledTimes(2)
   })
 
   it('sends typed text as UTF-8 and binary reports byte for byte', async () => {
@@ -313,9 +397,9 @@ describe('SharedTerminal', () => {
       cols: 40,
       rows: 12,
     })
-    expect(fallback.backend.write).toHaveBeenCalledWith('before')
+    expect(fallback.backend.write).toHaveBeenCalledWith('before', false)
     terminal.write('after')
-    expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
+    expect(fallback.backend.write).toHaveBeenLastCalledWith('after', false)
   })
 
   it('starts the fallback in an empty element, not below the canvas', async () => {
@@ -340,7 +424,10 @@ describe('SharedTerminal', () => {
     await surfaces[0].ready()
     await settle()
     expect(surfaces[0].dispose).toHaveBeenCalledOnce()
-    expect(fallback.backend.write).toHaveBeenCalledExactlyOnceWith('kept')
+    expect(fallback.backend.write).toHaveBeenCalledExactlyOnceWith(
+      'kept',
+      false,
+    )
   })
 
   it('throws when the engine breaks later, so that the page can replay', async () => {
@@ -630,7 +717,7 @@ describe('SharedTerminal', () => {
   })
 })
 
-describe('the keys beside a phone\'s keyboard', () => {
+describe("the keys beside a phone's keyboard", () => {
   let sent: string[]
   let field: HTMLTextAreaElement
 
@@ -676,7 +763,10 @@ describe('the keys beside a phone\'s keyboard', () => {
   it('leave the focus where it is, or the keyboard would close', async () => {
     await open(true)
     act(() => field.focus())
-    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    const down = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    })
     act(() => key('Tab')?.dispatchEvent(down))
     expect(down.defaultPrevented).toBe(true)
   })

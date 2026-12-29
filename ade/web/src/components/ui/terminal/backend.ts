@@ -10,7 +10,9 @@ import type { TerminalKey } from './touch-keys'
  * exists and replays them once one does, so a backend never has to buffer.
  */
 export interface TerminalBackend {
-  write(text: string): void
+  /** `replayed`: the program wrote it earlier, and its queries were answered
+      then. They get no answer now. */
+  write(text: string, replayed?: boolean): void
   /** The shared PTY grid, or null to draw everything that fits. */
   setGrid(grid: { cols: number; rows: number } | null): void
   focus(): void
@@ -19,6 +21,8 @@ export interface TerminalBackend {
   /** Sends the word an on-screen keyboard still holds back. To be called before
       `press`, or the key would overtake what was typed before it. */
   commit(): void
+  /** Text as if pasted: in brackets where the program asked for them. */
+  paste(text: string): void
   setTheme(theme: GhosttyTheme): void
   setFont(font: GhosttyTerminalFont): void
   /** Clears the screen and scrollback: a replay that starts over. */

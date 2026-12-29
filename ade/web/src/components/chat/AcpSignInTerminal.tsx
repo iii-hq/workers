@@ -1,12 +1,15 @@
-import { FitAddon } from '@xterm/addon-fit'
-import { WebLinksAddon } from '@xterm/addon-web-links'
-import { Terminal } from '@xterm/xterm'
-import '@xterm/xterm/css/xterm.css'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import {
+  SharedTerminal,
+  type SharedTerminalHandle,
+} from '@/components/ui/terminal'
+import type { TerminalKey } from '@/components/ui/terminal/touch-keys'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import * as W from '@/lib/acp-sign-in-words'
+import { stripAnsi } from '@/lib/ansi'
 import {
   type AcpTerminalOutput,
   sendAcpSignInInput,
@@ -27,22 +30,19 @@ export interface TerminalReader {
  */
 const SLICE = 16_384
 
+/** New output is read out together after this, and at most so much of it. */
+const SPEAK_MS = 500
+const SPOKEN = 2_000
+
 type Size = { cols: number; rows: number }
 type Grid = Size & { owner: string | null }
 
 const same = (a: Size | null | undefined, b: Size) =>
   a?.cols === b.cols && a?.rows === b.rows
 
-/**
- * The form of what xterm answers to a query in what it writes: CSI ending in
- * c, n, R or $y (DA, status, cursor position, DECRQM), DCS (DECRQSS) and OSC
- * (colours). Also CSI I and CSI O, its focus reports: a program that asks for
- * them would else give the terminal to the window the person leaves. Modified
- * F3 has the form of a cursor position report.
- */
-const ANSWER =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences
-  /^(?:\x1b\[[?>]?[\d;]*(?:[cnRIO]|\$y)|\x1bP[\s\S]*?\x1b\\|\x1b\][\s\S]*?(?:\x07|\x1b\\))+$/
+/** The terminal's report that it got or lost the focus, for a program that asks. */
+const FOCUS_IN = '\x1b[I'
+const FOCUS_OUT = '\x1b[O'
 
 /**
  * The terminal of a sign-in's command, in the sign-in window. It draws at
@@ -81,48 +81,31 @@ export default function AcpSignInTerminal({
   onLeave: () => void
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const term = useRef<Terminal | null>(null)
-  const type = useRef<(data: string) => void>(() => {})
+  const term = useRef<SharedTerminalHandle>(null)
+  const reply = useRef((_: Uint8Array, _asked: boolean) => {})
+  /** The grid that fits the window. */
+  const fits = useRef<Size | null>(null)
+  const fitted = useRef(() => {})
+  const region = useRef<HTMLDivElement>(null)
   const sync = useRef<(grid: Grid) => void>(() => {})
-  /** Read by the handlers xterm keeps, which outlive a render. */
+  /** Read by handlers that outlive a render. */
   const now = useRef({ cols, rows, live, first, owner, onLeave, onReader })
   now.current = { cols, rows, live, first, owner, onLeave, onReader }
   const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
   const [link, setLink] = useState<URL | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [text, setText] = useState('')
+  /** `text-xs` in pixels, which the terminal draws with. */
+  const [fontSize] = useState(() => {
+    const root = getComputedStyle(document.documentElement).fontSize
+    return 0.75 * (Number.parseFloat(root) || 16)
+  })
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: one terminal for the sign-in; what changes is read from `now`
   useEffect(() => {
     const el = box.current
-    if (!el) return
-    const showLink = (_event: MouseEvent, uri: string) => setLink(webLink(uri))
-    // xterm paints on its own: it gets the colours and size of the box's tokens.
-    const style = getComputedStyle(el)
-    const t = new Terminal({
-      cols: now.current.cols,
-      rows: now.current.rows,
-      screenReaderMode: true,
-      fontSize: Number.parseFloat(style.fontSize),
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: {
-        background: style.backgroundColor,
-        foreground: style.color,
-        cursor: style.color,
-      },
-      scrollback: 2_000,
-      disableStdin: !now.current.live,
-      linkHandler: { activate: showLink },
-    })
-    const fit = new FitAddon()
-    t.loadAddon(fit)
-    t.loadAddon(new WebLinksAddon(showLink))
-    t.open(el)
-    term.current = t
-    // xterm's live region speaks wherever the focus is: a spinner redrawn
-    // with \r would talk over the window without end.
-    const region = el.querySelector('.live-region')
-    region?.setAttribute('aria-live', 'off')
+    const t = term.current
+    if (!el || !t) return
 
     let offset = 0
     let sending = false
@@ -134,17 +117,18 @@ export default function AcpSignInTerminal({
     const mine = () => owner === me
     /** The last size this window sent, until the worker shows it. */
     let asked: Size | null = null
+    /** The size the terminal was last given: the worker's. */
+    let drawn: Size = { cols: now.current.cols, rows: now.current.rows }
     /** The next output is from before this window opened. */
     let kept = !now.current.first
-    /** Writes of kept output that xterm has not parsed yet. */
-    let quiet = 0
-
-    const want = (): Size | null => {
-      const p = fit.proposeDimensions()
-      return p && Number.isFinite(p.cols) && Number.isFinite(p.rows)
-        ? { cols: p.cols, rows: p.rows }
-        : null
+    t.resize(drawn.cols, drawn.rows)
+    // An answer takes nothing: the window may have lost the terminal since.
+    reply.current = (bytes, asked) => {
+      if (!asked && !mine()) return
+      typed += new TextDecoder().decode(bytes)
+      pump()
     }
+
     const pump = () => {
       if (sending || !now.current.live) return
       if (mine()) taking = false
@@ -176,27 +160,30 @@ export default function AcpSignInTerminal({
     }
     /** This window's size, when the worker has another and it was not asked for yet. */
     const ask = () => {
-      const w = want()
-      if (w && !same(w, t) && !same(asked, w)) size = asked = w
+      const w = fits.current
+      if (w && !same(w, drawn) && !same(asked, w)) size = asked = { ...w }
     }
-    /** The person came to this window: it takes the terminal. */
-    const claim = () => {
+    /** The person came to this window: the next input takes the terminal. */
+    const come = () => {
       if (!mine()) taking = true
       ask()
-      pump()
     }
-    type.current = (data) => {
-      typed += data
-      claim()
+    const claim = () => {
+      come()
+      pump()
     }
     const boxChanged = () => {
       if (!mine()) return
       ask()
       pump()
     }
+    fitted.current = boxChanged
     /** The worker's size and owner. */
     sync.current = (grid) => {
-      if (!same(t, grid)) t.resize(grid.cols, grid.rows)
+      if (!same(drawn, grid)) {
+        drawn = { cols: grid.cols, rows: grid.rows }
+        t.resize(grid.cols, grid.rows)
+      }
       if (same(asked, grid)) asked = null
       if (grid.owner !== owner) {
         owner = grid.owner
@@ -211,42 +198,57 @@ export default function AcpSignInTerminal({
       pump()
     }
 
-    const entered = () => {
-      // xterm's own report came before the claim and was not sent.
-      if (!mine() && t.modes.sendFocusMode) typed += '\x1b[I'
-      claim()
-      if (!region) return
-      region.textContent = ''
-      // Polite: an assertive region cuts off what a spinner sits under.
-      region.setAttribute('aria-live', 'polite')
-    }
-    const left = () => region?.setAttribute('aria-live', 'off')
     const visible = () => {
       if (document.visibilityState === 'visible') claim()
     }
-    el.addEventListener('focusin', entered)
-    el.addEventListener('focusout', left)
+    // Before the terminal's own handler: its report of the focus goes along.
+    el.addEventListener('focus', come, true)
+    el.addEventListener('focusin', pump)
     document.addEventListener('visibilitychange', visible)
 
-    t.attachCustomKeyEventHandler((e) => {
-      if (e.key === 'F6') {
-        e.preventDefault()
-        if (e.type === 'keydown') now.current.onLeave()
-        return false
+    /** Typed since something was last read out: a screen reader said it already. */
+    let echo = ''
+    const decoder = new TextDecoder()
+    const off = t.onData((bytes) => {
+      const data = decoder.decode(bytes, { stream: true })
+      // A report never takes the terminal: a program that asks for it would else
+      // give it to the window the person leaves.
+      if (data === FOCUS_IN || data === FOCUS_OUT) {
+        if (!mine() && !taking) return
+        typed += data
+        pump()
+        return
       }
-      // Ended: Escape and Tab belong to the window again.
-      if (!now.current.live) return false
-      // Else the browser moves the focus as well.
-      if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
-      return true
+      typed += data
+      echo = (echo + data).slice(-SPOKEN)
+      claim()
     })
-    // Only the owner answers queries, and not for old output: else every window
-    // types its answers. A modified F3 in another window is lost with them.
-    const data = t.onData((d) => {
-      if (!ANSWER.test(d) || (mine() && !quiet)) type.current(d)
-    })
-    const observer = new ResizeObserver(boxChanged)
-    observer.observe(el)
+
+    // The terminal's text is there to be read, and says nothing when it changes.
+    const spoken = new TextDecoder()
+    let unspoken = ''
+    let speaking = 0
+    /** New output, for a screen reader, while the focus is in the terminal. */
+    const speak = (bytes: Uint8Array) => {
+      const heard = spoken.decode(bytes, { stream: true })
+      if (!el.contains(document.activeElement)) return
+      unspoken = (unspoken + heard).slice(-SPOKEN)
+      if (speaking) return
+      // Together, and not again: a spinner draws the same line without end.
+      speaking = window.setTimeout(() => {
+        speaking = 0
+        const words = stripAnsi(unspoken).replace(/\s+/g, ' ').trim()
+        unspoken = ''
+        if (!words) return
+        // On a slow line only a part of it is back yet.
+        if (echo.startsWith(words)) {
+          echo = echo.slice(words.length)
+          return
+        }
+        echo = ''
+        if (region.current) region.current.textContent = words
+      }, SPEAK_MS)
+    }
     // No claim: the worker named the window that was opened last, before the
     // program asked anything. A second claim here lets two windows answer.
     boxChanged()
@@ -260,30 +262,27 @@ export default function AcpSignInTerminal({
         kept = false
         // Output was dropped: ask the program to repaint, with no claim.
         if (gap) size ??= { cols: grid.cols, rows: grid.rows }
-        // xterm parses a write later: a repaint must land in the new grid.
+        // First the grid: a repaint must land in the new one.
         sync.current(grid)
         if (end <= offset) return
         if (gap) t.reset()
-        if (old) quiet++
-        t.write(
-          output.bytes.subarray(Math.max(0, offset - output.start)),
-          () => {
-            if (old) quiet--
-          },
-        )
+        const bytes = output.bytes.subarray(Math.max(0, offset - output.start))
+        // Only the owner answers, else every window types its answers. The one
+        // it has now: the terminal may still be loading, and draws this later.
+        t.write(bytes, { replayed: old || !mine() })
+        if (!old) speak(bytes)
         offset = end
       },
     })
     return () => {
       now.current.onReader(null)
-      observer.disconnect()
-      el.removeEventListener('focusin', entered)
-      el.removeEventListener('focusout', left)
+      window.clearTimeout(speaking)
+      el.removeEventListener('focus', come, true)
+      el.removeEventListener('focusin', pump)
       document.removeEventListener('visibilitychange', visible)
-      data.dispose()
-      t.dispose()
-      term.current = null
-      type.current = () => {}
+      off()
+      reply.current = () => {}
+      fitted.current = () => {}
       sync.current = () => {}
       // What was typed still goes out after the call in flight, and only that.
       taking = false
@@ -297,35 +296,59 @@ export default function AcpSignInTerminal({
     [cols, rows, owner],
   )
 
-  useEffect(() => {
-    if (term.current) term.current.options.disableStdin = !live
-  }, [live])
-
-  const appCursor = () => term.current?.modes.applicationCursorKeysMode
-  const keys: [string, () => string][] = [
-    ['Esc', () => '\x1b'],
-    ['Tab', () => '\t'],
-    ['↑', () => (appCursor() ? '\x1bOA' : '\x1b[A')],
-    ['↓', () => (appCursor() ? '\x1bOB' : '\x1b[B')],
-    ['Enter', () => '\r'],
+  const keys: [string, TerminalKey][] = [
+    ['Esc', { key: 'Escape', code: 'Escape' }],
+    ['Tab', { key: 'Tab', code: 'Tab' }],
+    ['↑', { key: 'ArrowUp', code: 'ArrowUp' }],
+    ['↓', { key: 'ArrowDown', code: 'ArrowDown' }],
+    ['Enter', { key: 'Enter', code: 'Enter' }],
   ]
   const send = () => {
-    if (text) term.current?.paste(text)
-    setText('')
+    if (!text || term.current?.paste(text)) setText('')
   }
 
   return (
     <div className="flex flex-1 flex-col gap-2">
-      {/* Sized by the window, not by xterm's rows, and never below a few rows: what is under it stays clear. */}
-      {/* biome-ignore lint/a11y/useSemanticElements: xterm draws into it, and a fieldset is a form control group */}
+      {/* Sized by the window, not by the terminal's rows, and never below a few rows: what is under it stays clear. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: the terminal draws into it, and a fieldset is a form control group */}
       <div
         ref={box}
         role="group"
         aria-label={W.terminalLabel(name)}
-        // tracking-normal: xterm measures its letters with the body's negative
-        // letter-spacing and cuts the last column of a full row.
-        className="min-h-24 flex-1 overflow-auto rounded-md bg-terminal text-xs tracking-normal text-terminal-ink contain-size"
-      />
+        className="min-h-24 flex-1 overflow-hidden rounded-md contain-size"
+        onKeyDownCapture={(e) => {
+          if (e.key !== 'F6') return
+          e.preventDefault()
+          e.stopPropagation()
+          onLeave()
+        }}
+      >
+        <ErrorBoundary
+          fallback={() => (
+            <p role="alert" className="text-sm text-alert">
+              {W.TERMINAL_NOT_LOADED}
+            </p>
+          )}
+        >
+          <SharedTerminal
+            ref={term}
+            // The mark is drawn in the token's colour, which a light console has light.
+            className="bg-terminal text-terminal-ink [--color-surface-active:color-mix(in_srgb,var(--color-terminal-ink)_25%,var(--color-terminal))]"
+            fontSize={fontSize}
+            onReply={(bytes, asked) => reply.current(bytes, asked)}
+            onLink={(href) => setLink(webLink(href))}
+            onResize={(cols, rows) => {
+              fits.current = { cols, rows }
+              fitted.current()
+            }}
+            readOnly={!live}
+            // The window has a row of its own, also for a person who pastes below.
+            touchKeys={false}
+          />
+        </ErrorBoundary>
+      </div>
+      {/* Polite: an assertive region cuts off what a spinner sits under. */}
+      <div ref={region} aria-live="polite" className="sr-only" />
       {link ? (
         <div className="flex flex-col gap-2 rounded-md border border-edge bg-panel-raised p-3">
           <span className="font-mono text-xs break-all text-ink">
@@ -385,14 +408,14 @@ export default function AcpSignInTerminal({
             </Button>
           </form>
           <div className="flex flex-wrap gap-2">
-            {keys.map(([label, sequence]) => (
+            {keys.map(([label, key]) => (
               <Button
                 key={label}
                 size="sm"
                 variant="secondary"
                 // The phone's keyboard stays up.
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => type.current(sequence())}
+                onClick={() => term.current?.press(key)}
               >
                 {label}
               </Button>
