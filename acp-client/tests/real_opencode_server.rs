@@ -82,8 +82,19 @@ async fn permission(s: &Started, turn: &str, command: &str, choice: &str) {
             .into_iter()
             .find(|(id, p)| id == "harness::ask::open" && p["turn_id"] == turn)
     };
-    eventually("a permission card", || async { card().is_some() }).await;
-    let (_, card) = card().unwrap();
+    let ended = || {
+        let mut reports = s.host.reports("s").into_iter();
+        reports.find(|r| r["kind"] == "completed" && r["turn_id"] == turn)
+    };
+    eventually("a permission card", || async {
+        card().is_some() || ended().is_some()
+    })
+    .await;
+    let Some((_, card)) = card() else {
+        let transcript = s.host.transcript("s");
+        let last = &transcript[transcript.len().saturating_sub(4)..];
+        panic!("{turn} ended without a card: {:?} {last:#?}", ended());
+    };
     assert!(card["request"].to_string().contains(command));
     let answer = json!({"session_id":"s","turn_id":turn,"question_id":card["question_id"],
         "answers":[{"header":"Permission","choice":choice}],"dismissed":false,"_caller_worker_id":"w"});
