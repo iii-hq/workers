@@ -37,7 +37,7 @@ let root: Root
 let container: HTMLElement
 let phone: EventTarget & { matches: boolean }
 let unregister: (() => void)[]
-const scrollTo = HTMLElement.prototype.scrollTo
+const { scrollTo, scrollIntoView } = HTMLElement.prototype
 
 function Page({ paneId, visible }: PageRenderProps) {
   return <input data-page={paneId} data-visible={String(visible)} />
@@ -86,6 +86,7 @@ beforeEach(() => {
       : Object.assign(new EventTarget(), { matches: false }),
   )
   HTMLElement.prototype.scrollTo = vi.fn()
+  HTMLElement.prototype.scrollIntoView = vi.fn()
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
   unregister = ['a', 'b', 'c', 'd'].map((id) =>
@@ -98,6 +99,7 @@ afterEach(async () => {
   showAllPanes()
   container.remove()
   HTMLElement.prototype.scrollTo = scrollTo
+  HTMLElement.prototype.scrollIntoView = scrollIntoView
   vi.unstubAllGlobals()
 })
 
