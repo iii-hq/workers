@@ -133,10 +133,12 @@ impl Tries {
 
     /// After a pause, whether to try again what failed with `error`.
     pub(super) async fn again(&mut self, error: &HarnessError) -> bool {
+        // One call that got no answer in time takes long by itself: once more all the same.
+        let first = self.pauses.len() == 2;
         let Some(pause) = self.pauses.next() else {
             return false;
         };
-        if self.began.elapsed() > Duration::from_secs(10) {
+        if !first && self.began.elapsed() > Duration::from_secs(10) {
             return false;
         }
         tracing::warn!(%error, "a chat's wait for its usage limit; trying again");
