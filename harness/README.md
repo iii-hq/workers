@@ -2934,8 +2934,11 @@ message before it holds it too, and so does a Stop. Refused when its turn comes,
 it is held with all behind it, and a notice in the chat says why. The answer to
 a card is for the session that asked, so it goes before the command.
 
+Only a person's own message clears a chat.
+
 Refused with `clear_refused { reason, session_id }`, with nothing written:
 
+- `not_a_person`: the message is not a person's own.
 - `turn_running`, `queued_messages`, `compacting`: something began just then.
 - `has_files`: the command came with a file.
 - `open_card`: a question or a permission waits for the person.
