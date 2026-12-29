@@ -48,6 +48,8 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The chat’s title opens its menu.** Pin, snooze, settle or archive a chat without going
+  back to the list. Choose Conversation details to change its name.
 - **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
   browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
   the Archived section shows what any device archived, the last one first. A chat that works, or whose

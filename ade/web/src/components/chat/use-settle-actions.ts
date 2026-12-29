@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import type { ChatPinning } from '@/hooks/use-chat-pinning'
 import type { ChatSettling, ChatSnoozing } from '@/hooks/use-chat-placement'
 import { isChildSession } from '@/lib/archive-calls'
 import { settledChats, settleViews, workingChats } from '@/lib/chat-settled'
@@ -29,12 +30,14 @@ const chatsSoon = (count: number) =>
     : `${count} chats settle when they’re done`
 
 export function useSettleActions({
+  pinning,
   settling: { available, set, now },
   snoozing,
   conversations,
   openId,
   onLeave,
 }: {
+  pinning?: ChatPinning
   settling: ChatSettling
   snoozing: ChatSnoozing
   conversations: readonly Conversation[]
@@ -43,7 +46,7 @@ export function useSettleActions({
   /** The open chat is settled now: open this one, or a new one without. */
   onLeave: (next: string | undefined) => void
 }): SettleActions {
-  const { pinned } = usePinnedConversations()
+  const { pinned } = usePinnedConversations(pinning)
   const latest = useRef({ conversations, pinned, openId, onLeave, snoozing })
   useEffect(() => {
     latest.current = { conversations, pinned, openId, onLeave, snoozing }

@@ -34,6 +34,7 @@ import {
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
 import { useWakeTime } from '@/hooks/use-wake-time'
+import { isChildSession } from '@/lib/archive-calls'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -717,10 +718,20 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
-  // Snoozing has to know what waits on the person with the list out of sight too.
+  // The title needs the same approval and archive checks with the list away.
+  const hasTitleMenu =
+    displayedConversation !== null &&
+    !displayedConversation.draft &&
+    !isChildSession(displayedConversation) &&
+    displayedConversation.sessionMetadata?.read_only !== true
   const needs = useNeedsYou(
     backend,
-    showList || (!pinned && (snoozing.available || settling.available)),
+    showList ||
+      (hasTitleMenu &&
+        (!realBackend || chatCaps.needsYou) &&
+        (snoozing.available ||
+          settling.available ||
+          archivedConversations.available === true)),
   )
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(conversations, observerWaiting),
@@ -762,7 +773,8 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
-  const { pinned: pinnedChats } = usePinnedConversations()
+  const pins = usePinnedConversations(pinning)
+  const { pinned: pinnedChats } = pins
   const settleOf = useMemo(
     () => settleViews(listedConversations, pinnedChats),
     [listedConversations, pinnedChats],
@@ -785,6 +797,7 @@ export function ChatPanel({
     onLeave: openNext,
   })
   const settle = useSettleActions({
+    pinning,
     settling,
     snoozing,
     conversations: listedConversations,
@@ -813,7 +826,7 @@ export function ChatPanel({
     commands: pinned ? undefined : commands,
     snooze,
     // Not one in the archive, which is put aside already.
-    chat: listedConversations.find((c) => c.id === displayedId) ?? null,
+    chat: openChat,
     asleep: openSnooze !== undefined,
   })
   useSettleCommands({
@@ -989,6 +1002,20 @@ export function ChatPanel({
             // The header is the chat's title: no tab row. Chats switch from
             // the sidebar or the palette (⌘K), so the title gets the room.
             panelTitle={displayedConversation.title || 'New chat'}
+            titleActions={
+              hasTitleMenu &&
+              (openChat || archivedChats.some((c) => c.id === displayedId))
+                ? {
+                    conversations: listedConversations,
+                    pins,
+                    archive,
+                    snooze,
+                    asleep: openSnooze !== undefined,
+                    settle,
+                    view: openSettle,
+                  }
+                : undefined
+            }
             onRequestClose={onRequestClose}
             commands={commands}
             onBack={narrow && !pinned ? handleBack : undefined}
