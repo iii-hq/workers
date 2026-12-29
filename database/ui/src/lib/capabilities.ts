@@ -31,7 +31,8 @@ export const ALL: Capabilities = new Set(OPTIONAL_FNS)
  */
 export async function probe(host: Host): Promise<Capabilities> {
   try {
-    const raw = await host.iii.call<unknown>('engine::functions::list', {})
+    // Only the worker's own: all functions of an engine can be megabytes.
+    const raw = await host.iii.call<unknown>('engine::functions::list', { prefix: 'database::' })
     const ids = collectIds(raw)
     if (ids.size === 0) return ALL
     return new Set(OPTIONAL_FNS.filter((fn) => ids.has(fn)))

@@ -38,7 +38,25 @@ export interface JudgeProvider {
   problem: string | null
 }
 
-/** `engine::functions::list {include_internal: true}` → what `owner`'s namespace has. */
+/**
+ * The rows `judgeCatalog` looks at: the judges' functions, and `owner`, which
+ * says the namespace. Not every function: that can be megabytes, and the form
+ * asks again on each change.
+ */
+export async function listJudgeFunctions(iii: Host['iii'], owner: string): Promise<{ functions: unknown[] }> {
+  const answers = await Promise.all(
+    ['judge', owner].map((prefix) =>
+      iii.call<{ functions?: unknown[] } | null>(
+        'engine::functions::list',
+        { prefix, include_internal: true },
+        { timeoutMs: LIST_TIMEOUT_MS },
+      ),
+    ),
+  )
+  return { functions: answers.flatMap((answer) => answer?.functions ?? []) }
+}
+
+/** The functions registered → what `owner`'s namespace has. */
 export function judgeCatalog(reply: unknown, owner: string): JudgeCatalog {
   const raw = (reply as { functions?: unknown } | null | undefined)?.functions
   const rows = (Array.isArray(raw) ? raw : []).filter(
@@ -181,12 +199,7 @@ export function useJudgeProviders(host: Host, owner: string): JudgeProviders {
     const current = ++seq.current
     void (async () => {
       try {
-        const listed = await host.iii.call(
-          'engine::functions::list',
-          { include_internal: true },
-          { timeoutMs: LIST_TIMEOUT_MS },
-        )
-        const catalog = judgeCatalog(listed, owner)
+        const catalog = judgeCatalog(await listJudgeFunctions(host.iii, owner), owner)
         const providers = await Promise.all(
           catalog.providers.map(async ({ key, hosted }) => ({
             key,

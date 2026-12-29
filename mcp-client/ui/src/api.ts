@@ -110,6 +110,8 @@ export function createApi(iii: ExtensionIii) {
     signOut: (server: string) => iii.call<{ state: ServerState }>(`${WORKER}::login::sign-out`, { server }),
     listFunctions: async (server?: string): Promise<EngineFunction[]> => {
       const { functions } = await iii.call<{ functions: EngineFunction[] }>('engine::functions::list', {
+        // Only the servers' own: all functions of an engine can be megabytes.
+        prefix: 'mcp::',
         include_internal: false,
       })
       return functions.filter(

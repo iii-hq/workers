@@ -103,7 +103,7 @@ describe('listProviders', () => {
 describe('JudgeRoutingForm', () => {
   it('offers the registered providers as rows with their names, and marks the selection as registered', async () => {
     const { container, iii } = await mount({ provider: 'typesafe' })
-    expect(iii.call).toHaveBeenCalledWith('engine::functions::list', { include_internal: true }, { timeoutMs: 10_000 })
+    expect(iii.call).toHaveBeenCalledWith('engine::functions::list', { prefix: 'judge-', include_internal: true }, { timeoutMs: 10_000 })
     expect(rows(container)).toEqual(['laya', 'local-llm', 'typesafe'])
     expect(row(container, 'typesafe').textContent).toContain('Jev')
     expect(description(container, 'typesafe')).toBe('judge-typesafe · my-project')

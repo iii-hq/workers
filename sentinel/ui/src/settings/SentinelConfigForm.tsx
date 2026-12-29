@@ -85,7 +85,7 @@ function useJudgeProviders(host: Host) {
     host.iii
       .call<{ functions?: { function_id: string }[] }>(
         'engine::functions::list',
-        { include_internal: true },
+        { prefix: 'judge-', include_internal: true },
         { timeoutMs: 10_000 },
       )
       .then((reply) => {

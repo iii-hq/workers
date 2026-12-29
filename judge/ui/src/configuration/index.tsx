@@ -31,10 +31,12 @@ type Engine = Pick<ExtensionIii, 'call'>
  * its configuration id). A local provider loads its model on first use. */
 export async function listProviders(iii: Engine): Promise<RegisteredProvider[]> {
   // Providers register their functions as internal (callers use the hub), so
-  // they only show up when internal registrations are included.
+  // they only show up when internal registrations are included. The prefix keeps
+  // the answer small: all functions of an engine can be megabytes, and the
+  // picker in every chat asks again whenever one comes or goes.
   const reply = await iii.call<FunctionsList>(
     'engine::functions::list',
-    { include_internal: true },
+    { prefix: 'judge-', include_internal: true },
     { timeoutMs: 10_000 },
   )
   const seen = new Map<string, RegisteredProvider>()
