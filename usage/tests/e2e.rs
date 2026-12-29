@@ -220,6 +220,13 @@ async fn calls_are_kept_over_a_stop_of_the_worker_and_of_the_engine() {
         assert_eq!(refused(call(&iii, "usage::export", asked).await), code);
     }
 
+    // An export is an answer to whoever asked for it, not an event to follow.
+    let every = json!({ "include_internal": true });
+    let listed = call(&iii, "engine::functions::list", every).await.unwrap();
+    let listed = listed["functions"].as_array().unwrap();
+    let export = listed.iter().find(|f| f["function_id"] == "usage::export");
+    assert_eq!(export.unwrap()["observable"], false);
+
     let all = call(&iii, "usage::forget", json!({ "all": true })).await;
     assert_eq!(all.unwrap()["days"], 1);
     assert_eq!(pings(&world.report(&iii).await), 0);

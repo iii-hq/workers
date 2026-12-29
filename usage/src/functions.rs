@@ -100,7 +100,10 @@ pub fn register(
             EXPORT_FN,
             export
                 .description(EXPORT_DESCRIPTION)
-                .metadata(json!({ "internal": true })),
+                .metadata(json!({ "internal": true }))
+                // An export is an answer to whoever asked for it, not an event
+                // to follow.
+                .observable(false),
         ),
     ]
 }
