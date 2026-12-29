@@ -133,6 +133,8 @@ describe('what is written', () => {
     expect(atLeast(0, 'calls', false)).toBe('≥ 0')
     // Never more than is known.
     expect(atLeast(0.0046, 'cost', false)).toBe('≥ $0.0046')
+    expect(atLeast(0.00459999995, 'cost', false)).toBe('≥ $0.0045')
+    expect(atLeast(12.3499999999, 'cost', false)).toBe('≥ $12.34')
     expect(atLeast(0.00001, 'cost', false)).toBe('> $0')
     expect(atLeast(12.349, 'cost', false)).toBe('≥ $12.34')
     expect(atLeast(0.29, 'cost', false)).toBe('≥ $0.29')

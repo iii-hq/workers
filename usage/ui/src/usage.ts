@@ -195,7 +195,11 @@ export function atLeast(value: number, view: View, complete: boolean): string {
   // Who names tokens and no cost, as Codex does, didn't work for nothing.
   if (value === 0) return 'None reported'
   if (value >= 1_000) return `≥ $${shortDown.format(value)}`
-  const down = (digits: number) => (Math.floor(value * 10 ** digits + 1e-6) / 10 ** digits).toFixed(digits)
+  // Rounding down alone would make $0.28 of 0.29, which is a little less in binary.
+  const down = (digits: number) => {
+    const near = Math.round(value * 10 ** digits)
+    return ((near / 10 ** digits > value ? near - 1 : near) / 10 ** digits).toFixed(digits)
+  }
   if (value >= 0.01) return `≥ $${down(2)}`
   return value >= 0.0001 ? `≥ $${down(4)}` : '> $0'
 }
