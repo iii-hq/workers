@@ -5,7 +5,7 @@
 //! skill's folder and the other files in it. A skill it can't load it leaves
 //! out without a word (tried with 0.179.0), so in any doubt the text goes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -71,27 +71,51 @@ fn folder_of(path: &str) -> Option<&str> {
 /// Codex knows it by.
 pub type Enabled = BTreeMap<String, String>;
 
-/// The skills that are on in `folder` now; none when Codex doesn't say so in
-/// time. Without `forceReload` it answers with the settings it read before.
-/// What only a thread has off is on in this list.
-pub async fn enabled(peer: &Peer, folder: &str, limit: Duration) -> Enabled {
+/// The skills Codex lists: the name of each, and whether it is on, by its path.
+pub type Listed = BTreeMap<String, (String, bool)>;
+
+/// The skills Codex has in `folder` now; `None` when it doesn't say so in time.
+/// Without `forceReload` it answers with the settings it read before. What only
+/// a thread has off is on in this list.
+pub async fn listed(peer: &Peer, folder: &str, limit: Duration) -> Option<Listed> {
     let params = json!({"cwds": [folder], "forceReload": true});
-    let listed = match peer.request("skills/list", params, limit).await {
-        Ok(listed) => listed,
-        Err(error) => {
-            tracing::debug!(%error, "Codex did not list its skills");
-            return Enabled::new();
-        }
-    };
+    let listed = peer.request("skills/list", params, limit).await;
+    let listed = listed
+        .inspect_err(|error| tracing::debug!(%error, "Codex did not list its skills"))
+        .ok()?;
     let folders = listed["data"].as_array().into_iter().flatten();
     let skills = folders.filter_map(|f| f["skills"].as_array()).flatten();
-    skills
-        .filter(|skill| skill["enabled"] == true)
-        .filter_map(|skill| {
-            let (path, name) = (skill["path"].as_str()?, skill["name"].as_str()?);
-            Some((path.to_string(), name.to_string()))
-        })
-        .collect()
+    let skill = |skill: &Value| {
+        let (path, name) = (skill["path"].as_str()?, skill["name"].as_str()?);
+        let on = skill["enabled"] == true;
+        Some((path.to_string(), (name.to_string(), on)))
+    };
+    Some(skills.filter_map(skill).collect())
+}
+
+/// Those of them that are on; none when Codex doesn't say so in time.
+pub async fn enabled(peer: &Peer, folder: &str, limit: Duration) -> Enabled {
+    let listed = listed(peer, folder, limit).await.unwrap_or_default();
+    let on = listed.into_iter().filter(|(_, (_, on))| *on);
+    on.map(|(path, (name, _))| (path, name)).collect()
+}
+
+/// Takes those skills out of `on` that came with one more folder and have the name
+/// of one Codex had before, its `own`, and gives their paths: of two with one name
+/// nobody could tell which a person means. One of its own that is off counts too, or
+/// it would be back. A skill that is linked into both places Codex lists once.
+pub fn take_doubles(on: &mut Enabled, own: &Listed) -> Vec<String> {
+    let key = |name: &str| name.trim().to_lowercase();
+    let names: BTreeSet<String> = own.values().map(|(name, _)| key(name)).collect();
+    let mut doubles = Vec::new();
+    on.retain(|path, name| {
+        let stays = own.contains_key(path) || !names.contains(&key(name));
+        if !stays {
+            doubles.push(path.clone());
+        }
+        stays
+    });
+    doubles
 }
 
 /// What `turn/start` takes for each of the `picked` that Codex loads itself,
@@ -209,6 +233,47 @@ pub(super) mod tests {
 
     pub(crate) fn as_item(root: &Path, id: &str) -> Value {
         json!({"type": "skill", "name": id, "path": file(root, id)})
+    }
+
+    /// Prevents: two skills of one name, one the person switched off that is back as
+    /// a copy, and one of Codex's own that goes off because another folder has it too.
+    #[test]
+    fn a_double_leaves_codexs_own_skills() {
+        let of = |skills: &[(&str, &str, bool)]| -> Listed {
+            let skills = skills.iter();
+            skills
+                .map(|(path, name, on)| (path.to_string(), (name.to_string(), *on)))
+                .collect()
+        };
+        let own = of(&[
+            ("/own/copied", "copied", true),
+            ("/own/off", "off", false),
+            // The other folder has a link to this one, so Codex lists it once.
+            ("/own/linked", "linked", true),
+            ("/project/linked", "linked", true),
+        ]);
+        let mut on: Enabled = own
+            .iter()
+            .filter(|(_, (_, on))| *on)
+            .map(|(path, (name, _))| (path.clone(), name.clone()))
+            .collect();
+        for (path, name) in [("alone", "alone"), ("copied", "Copied"), ("off", "off")] {
+            on.insert(format!("/claude/{path}"), name.into());
+        }
+        assert_eq!(
+            take_doubles(&mut on, &own),
+            ["/claude/copied", "/claude/off"]
+        );
+        let left: Vec<_> = on.keys().map(String::as_str).collect();
+        assert_eq!(
+            left,
+            [
+                "/claude/alone",
+                "/own/copied",
+                "/own/linked",
+                "/project/linked"
+            ]
+        );
     }
 
     /// These skills, as they were on when the thread was opened.

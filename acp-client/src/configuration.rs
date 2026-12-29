@@ -42,6 +42,7 @@ pub fn entry_schema() -> Value {
             "auto_allow": { "enum": [true, false, "edits", "chat"] },
             "protocol_v2": { "type": "boolean" },
             "codex_app_server": { "type": "boolean" },
+            "codex_claude_skills": { "type": "boolean" },
             "login_shell_path": { "type": "boolean" },
             "auto_detect": { "type": "boolean" }
         }

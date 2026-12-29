@@ -7,6 +7,7 @@
 //! overtakes the answer it belongs to.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,6 +111,9 @@ pub struct Options {
     pub host: Option<Arc<dyn Host>>,
     /// What a person switched off for the chat.
     pub off: ToolsOff,
+    /// A folder of skills Codex gets beside those it finds itself, for this
+    /// process: nothing is written.
+    pub more_skills: Option<PathBuf>,
 }
 
 /// An ACP client for the Codex behind `reader`, its output, and `writer`, its
@@ -361,13 +365,32 @@ impl Bridge {
             cwd.as_str().unwrap_or_default(),
         );
         self.models = models::list(&self.peer).await?;
+        let folder = cwd.as_str().unwrap_or_default();
         let some_off = !self.options.off.skills.is_empty();
-        if some_off || self.options.host.is_some() {
-            let folder = cwd.as_str().unwrap_or_default();
-            let limit = if some_off { SKILLS } else { skill::LIMIT };
+        let limit = if some_off { SKILLS } else { skill::LIMIT };
+        let mut own = None;
+        let more = self.options.more_skills.as_deref();
+        if let Some(more) = more.filter(|more| more.is_dir())
+            && let Some(before) = skill::listed(&self.peer, folder, limit).await
+        {
+            // An older Codex doesn't know it, and has its own skills alone.
+            match ask("skills/extraRoots/set", json!({"extraRoots": [more]})).await {
+                Ok(_) => own = Some(before),
+                Err(error) => tracing::debug!(%error, "Codex takes no other folder of skills"),
+            }
+        }
+        if some_off || own.is_some() || self.options.host.is_some() {
             self.skills = skill::enabled(&self.peer, folder, limit).await;
         }
+        let doubles = own.map(|own| skill::take_doubles(&mut self.skills, &own));
         self.off = self.options.off.settings(&config, &mut self.skills);
+        if let Some(doubles) = doubles.filter(|doubles| !doubles.is_empty()) {
+            let rules = self.off.entry("skills.config").or_insert_with(|| json!([]));
+            if let Some(rules) = rules.as_array_mut() {
+                let off = doubles.into_iter();
+                rules.extend(off.map(|path| json!({"path": path, "enabled": false})));
+            }
+        }
         Ok(())
     }
 
@@ -881,12 +904,16 @@ mod tests {
         }
 
         fn with(host: Option<Arc<dyn Host>>) -> Lab {
+            Lab::set(|options| options.host = host)
+        }
+
+        fn set(set: impl FnOnce(&mut Options)) -> Lab {
             let (peer, events, codex) = connect(MAX_LINE_BYTES);
-            let options = Options {
+            let mut options = Options {
                 iii_url: Some("ws://localhost:49134".into()),
-                host,
                 ..Options::default()
             };
+            set(&mut options);
             let (rpc, inbound) = serve(peer, events, options);
             Lab {
                 rpc,
@@ -1651,6 +1678,55 @@ mod tests {
             lab.codex
                 .send(json!({"method": "skills/changed", "params": {}}))
                 .await;
+        }
+    }
+
+    /// Prevents: a skill the person keeps for Claude Code that Codex doesn't
+    /// have, or has twice; and a chat that an older Codex can't open.
+    #[tokio::test]
+    async fn codex_gets_the_skills_of_one_more_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let (claude, own) = (root.path().join("claude"), root.path().join("own"));
+        write(&claude, "both");
+        let double = json!([{"path": claude.join("both/SKILL.md"), "enabled": false}]);
+        let unknown = json!({"error": {"code": -32600, "message": "unknown variant"}});
+        for (answer, own_is_on, off) in [
+            (json!({}), true, double.clone()),
+            // The person switched Codex's own off: the copy doesn't bring it back.
+            (json!({}), false, double),
+            (unknown, true, Value::Null),
+        ] {
+            let before = listed(&own, &[("both", own_is_on)]);
+            let mut after = before.clone();
+            if off != Value::Null {
+                let more = listed(&claude, &[("alone", true), ("both", true)]);
+                let more = more["data"][0]["skills"].as_array().unwrap().clone();
+                after["data"][0]["skills"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(more);
+            }
+            let mut lab = Lab::set(|options| {
+                options.host = Some(Arc::new(Directory(Some(vec![]))));
+                options.more_skills = Some(claude.clone());
+            });
+            let agent = json!({"userAgent": "iii/0.179.0 (Linux)"});
+            let hello = wire::initialize_params(Wire::V2);
+            let (hello, _) = lab.ask("initialize", hello, &[("initialize", agent)]).await;
+            hello.unwrap();
+            assert_eq!(lab.codex.next().await["method"], "initialized");
+            let mut script = around(Value::Null);
+            script.push(("skills/list", before));
+            script.push(("skills/extraRoots/set", answer));
+            script.push(("skills/list", after));
+            script.push(("thread/start", opened()));
+            let new = json!({"cwd": "/work/project", "mcpServers": []});
+            let (session, told) = lab.ask("session/new", new, &script).await;
+            session.unwrap();
+            let set = &told[told.len() - 3];
+            assert_eq!(*set, json!({"extraRoots": [claude]}));
+            let opened = told.last().unwrap();
+            assert_eq!(opened["config"]["skills.config"], off, "{opened}");
         }
     }
 

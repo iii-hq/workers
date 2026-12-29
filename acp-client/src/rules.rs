@@ -22,14 +22,16 @@ const MAX_WORDS: usize = 60;
 /// Prefixes that one rule with alternatives stands for.
 const MAX_PREFIXES: usize = 256;
 
-/// Where Codex keeps its settings. The default names none, so a test never
-/// reads the person's.
+/// Where Codex keeps its settings, and the skills it gets beside its own. The
+/// default names none, so a test never reads the person's.
 #[derive(Debug, Clone, Default)]
 pub struct Folders {
     /// Its own (`~/.codex`), for a turn on no other account.
     pub own: Option<PathBuf>,
     /// The machine's.
     pub system: Option<PathBuf>,
+    /// Claude Code's skills (`~/.claude/skills`).
+    pub claude_skills: Option<PathBuf>,
 }
 
 impl Folders {
@@ -38,9 +40,11 @@ impl Folders {
             Some(data) if cfg!(windows) => Path::new(&data).join("OpenAI").join("Codex"),
             _ => PathBuf::from("/etc/codex"),
         };
+        let home = std::env::home_dir();
         Self {
-            own: std::env::home_dir().map(|home| home.join(".codex")),
+            own: home.as_ref().map(|home| home.join(".codex")),
             system: Some(system),
+            claude_skills: home.map(|home| home.join(".claude").join("skills")),
         }
     }
 
@@ -691,6 +695,7 @@ prefix_rule(["ls"]); prefix_rule(pattern = ["rm"], justification = "Mine")
             let folders = Folders {
                 own: Some(dir.path().join("ana/.codex")),
                 system: Some(dir.path().join("etc")),
+                claude_skills: None,
             };
             Self { dir, folders }
         }

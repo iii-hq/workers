@@ -708,6 +708,7 @@ impl Turn {
                         iii_url: engine_url.clone(),
                         host: Some(self.manager.host().clone()),
                         off: self.req.tools_off.clone().unwrap_or_default(),
+                        more_skills: self.manager.more_skills_for_codex(),
                     },
                 ),
                 None => process::spawn(&spec),

@@ -924,6 +924,12 @@ impl Manager {
         self.app_server_of(entry).is_some() && !self.lock().no_app_server.contains(&entry.key)
     }
 
+    /// The folder of skills Codex gets beside its own: Claude Code's.
+    pub(crate) fn more_skills_for_codex(&self) -> Option<PathBuf> {
+        let on = self.lock().settings.codex_claude_skills;
+        self.options.codex.claude_skills.clone().filter(|_| on)
+    }
+
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;

@@ -100,7 +100,7 @@ async fn lab_with(table: &'static [Builtin], script: Value, run: RunTimings) -> 
         },
         codex: acp_client::rules::Folders {
             own: Some(path.path().join(".codex")),
-            system: None,
+            ..Default::default()
         },
         ..options(run, ENGINE)
     };

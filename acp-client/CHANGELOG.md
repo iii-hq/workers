@@ -57,6 +57,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Your own Codex files stay as they are. `describe` says which agent does this
   with the new capability `tools_off`: every agent over ACP says `false`,
   Codex through its adapter too.
+- **Codex has the skills you keep for Claude Code.** With `codex_app_server`
+  on, the worker hands Codex `~/.claude/skills` as one more folder when a
+  chat's Codex starts, for that process alone. A skill linked into both places
+  is there once, of two copies with one name Codex's own counts.
+  `codex_claude_skills: false` leaves them out.
 - **Codex loads a picked skill itself.** With `codex_app_server` on, a skill
   picked in the chat goes to Codex as one of its own when Codex lists the same
   file with the same text and has had it switched on since the chat's Codex
