@@ -67,7 +67,11 @@ pub fn child_env(
 /// or is found nowhere.
 pub fn program(entry: &StdioEntry, resolved: &Resolved, worker_cwd: &Path) -> String {
     let env = child_env(&|k| std::env::var(k).ok(), entry, resolved);
-    let path = env.iter().find(|(k, _)| k == "PATH");
+    // Windows takes `Path` for the same name, and the last one of them.
+    let path = env.iter().rfind(|(k, _)| match cfg!(windows) {
+        true => k.eq_ignore_ascii_case("PATH"),
+        false => k == "PATH",
+    });
     let cwd = entry.cwd.as_deref().unwrap_or(worker_cwd);
     find(&entry.command, path.map_or("", |(_, path)| path), cwd)
 }
@@ -76,8 +80,15 @@ fn find(command: &str, path: &str, cwd: &Path) -> String {
     if command.contains(['/', '\\']) || path.is_empty() {
         return command.to_string();
     }
+    // A start on Windows adds the ending to a name that has none.
+    let file = match cfg!(windows) && !command.contains('.') {
+        true => format!("{command}.exe"),
+        false => command.to_string(),
+    };
     std::env::split_paths(path)
-        .map(|folder| cwd.join(folder).join(command))
+        // An empty entry is the program's folder on Unix, and nothing on Windows.
+        .filter(|folder| cfg!(unix) || !folder.as_os_str().is_empty())
+        .map(|folder| cwd.join(folder).join(&file))
         .find(|program| runs(program))
         .map_or_else(|| command.into(), |at| at.to_string_lossy().into_owned())
 }
@@ -124,8 +135,6 @@ pub fn spawn(
         return Err(failed(format!("working directory `{cwd}` does not exist")));
     }
     let env = child_env(&|k| std::env::var(k).ok(), entry, resolved);
-    // Windows adds the ending of a program's name itself.
-    let program = if cfg!(unix) { program } else { &entry.command };
     let mut command = CommandWrap::with_new(program, |c| {
         #[cfg(unix)]
         c.arg0(&entry.command);
@@ -430,6 +439,53 @@ mod tests {
         }
         assert_eq!(super::find("garden", "", &root), "garden");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_the_file_a_start_finds() {
+        let root = std::env::temp_dir().join(format!("mcp-program-{}", std::process::id()));
+        let file = |folder: &str, name: &str| {
+            let at = root.join(folder);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join(name), "").unwrap();
+            at.join(name).to_string_lossy().into_owned()
+        };
+        // Without an ending it isn't what a start runs.
+        file("shadow", "garden");
+        let (one, two) = (file("one", "garden.exe"), file("two", "garden.exe"));
+        let script = file("two", "garden.cmd");
+        let find = |command: &str, folders: &[&str]| {
+            let folders = folders.iter().map(|folder| root.join(folder));
+            let path = std::env::join_paths(folders).unwrap();
+            super::find(command, path.to_str().unwrap(), &root)
+        };
+        assert_eq!(find("garden", &["shadow", "one", "two"]), one);
+        assert_eq!(find("garden", &["shadow", "two", "one"]), two);
+        assert_eq!(find("garden.exe", &["one", "two"]), one);
+        assert_eq!(find("garden.cmd", &["one", "two"]), script);
+        assert_eq!(find("garden", &["shadow"]), "garden");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The one on the child's own `PATH`, by its full path.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_found_file_runs() {
+        use tokio::io::AsyncReadExt;
+        let mut entry = entry(&[]);
+        entry.command = "cmd".into();
+        entry.args = ["/c", "echo garden"]
+            .map(|arg| Text::Literal(arg.into()))
+            .to_vec();
+        let folder = std::env::temp_dir();
+        let found = program(&entry, &resolved(&[]), &folder);
+        assert!(found.to_lowercase().ends_with("\\cmd.exe"), "{found}");
+        let mut started = spawn(&entry, &found, &resolved(&[]), &folder).unwrap();
+        let mut said = String::new();
+        started.stdout.read_to_string(&mut said).await.unwrap();
+        assert_eq!(said.trim(), "garden");
+        started.child.wait().await;
     }
 
     #[cfg(unix)]
