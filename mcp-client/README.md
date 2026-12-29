@@ -367,7 +367,7 @@ iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "c
 
 ```json
 {"mcpServers": {…}, "answer_first": [
-  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "may_answer": true, "timeout_ms": 2000}
+  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "tools": ["send_message"], "may_answer": true, "timeout_ms": 2000}
 ]}
 ```
 
@@ -384,7 +384,8 @@ A changed list has to be approved again, and one that was taken out loses its ap
 |---|---|
 | `function_id` | The function to call, in this worker's namespace. Not an `mcp::*` or `mcp-client::*` function. |
 | `servers` | Only the forms of these servers; `*` stands for any text. Without it, those of every server in `mcpServers`. |
-| `may_answer` | `true` lets the function accept a form of the servers it names exactly in `servers` (no `*`). By default it can only decline, and an `accept` leaves the form to the person. |
+| `tools` | Only the forms of these tools, by the name the server gives them; `*` stands for any text. Without it, those of every tool. |
+| `may_answer` | `true` lets the function accept a form. It needs `servers` and `tools` with exact names (no `*`), so the list you approve says which actions may run without you, and a tool the server adds later isn't one of them. By default it can only decline, and an `accept` leaves the form to the person. |
 | `timeout_ms` | How long it has, 5000 by default and 30000 at most. |
 
 All functions that match are called at the same time with `{server, tool, parts}`, where `parts` has the texts and fields as `mcp-client::forms::list` shows them. The call's arguments are not in it. The answer is `{action, content, reason}`:

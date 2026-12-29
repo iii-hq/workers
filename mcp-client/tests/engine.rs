@@ -1,7 +1,8 @@
 //! Calls that wait for a person, across a real engine: how the chat a call
 //! came from reaches this worker, that the form is listed and answered through
-//! the registered functions, and what `mcp-client::on-forms-changed` and
-//! `harness::send` carry. Connects to `III_ENGINE_WS_URL`; skips when it is
+//! the registered functions, what `mcp-client::on-forms-changed` and
+//! `harness::send` carry, and what a function named in `answer_first` settles
+//! before all that. Connects to `III_ENGINE_WS_URL`; skips when it is
 //! unset or no engine answers there, and fails instead with
 //! `III_E2E_REQUIRE=1`.
 //!
@@ -22,7 +23,9 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
     CallRequest, Capture, Error, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
 };
-use mcp_client::functions::{self, FORMS_ANSWER, FORMS_LIST, ON_FORMS_CHANGED};
+use mcp_client::functions::{
+    self, ANSWER_FIRST_APPROVE, ANSWER_FIRST_GET, FORMS_ANSWER, FORMS_LIST, ON_FORMS_CHANGED,
+};
 use mcp_client::host::EngineHost;
 use mcp_client::server::{Manager, ManagerOptions, State, Timings};
 use opentelemetry::baggage::BaggageExt;
@@ -36,6 +39,7 @@ use tokio::time::{sleep, timeout};
 
 const SEND: &str = "mcp::srv::send_message";
 const ON_FORM_TARGET: &str = "mcp-client-engine-test::on-form";
+const POLICY: &str = "mcp-client-engine-test::policy";
 const HARNESS_SEND: &str = "harness::send";
 const VAULT_READ: &str = "secrets::resolve";
 const VAULT_SWAP: &str = "secrets::compare-and-set";
@@ -176,6 +180,31 @@ fn stand_in_for_secrets(iii: &IIIClient) {
     );
 }
 
+/// The function named in `answer_first`: it gives the answer that is set, and
+/// takes longer than it has while none is.
+fn policy(iii: &IIIClient) -> (Arc<Mutex<Option<Value>>>, mpsc::UnboundedReceiver<Value>) {
+    let says: Arc<Mutex<Option<Value>>> = Arc::default();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let set = says.clone();
+    iii.register_function(
+        POLICY,
+        RegisterFunction::new_async(move |input: Value| {
+            let _ = tx.send(input);
+            let says = set.lock().unwrap().clone();
+            async move {
+                match says {
+                    Some(says) => Ok::<_, Error>(says),
+                    None => {
+                        sleep(Duration::from_secs(5)).await;
+                        Ok(json!({ "action": "decline" }))
+                    }
+                }
+            }
+        }),
+    );
+    (says, rx)
+}
+
 /// The arguments of the held call. None of it may leave the worker but to
 /// the MCP server.
 fn arguments() -> Value {
@@ -279,8 +308,8 @@ async fn a_held_call_is_listed_answered_once_and_its_chat_hears_the_end() {
     mock.tools(json!([tool("send_message")])).await;
     let sent = json!({"resultType": "complete", "content": [{"type": "text", "text": "sent"}]});
     mock.on_call("send_message", sent).await;
-    let config = json!({"mcpServers": {"srv": {"type": "http", "url": mock.url()}}});
-    apply(&manager, config).await;
+    let mut config = json!({"mcpServers": {"srv": {"type": "http", "url": mock.url()}}});
+    apply(&manager, config.clone()).await;
     let ready = manager.wait_for("srv", State::Ready, WAIT).await;
     assert!(ready, "{}", server(&manager, "srv").await);
     info(&probe, SEND).await;
@@ -356,6 +385,55 @@ async fn a_held_call_is_listed_answered_once_and_its_chat_hears_the_end() {
     sleep(Duration::from_millis(500)).await;
     assert!(forms.try_recv().is_err(), "one more event arrived");
     assert!(chats.try_recv().is_err(), "a chat was told twice");
+
+    // A function is asked first: across the engine, and only once the list is
+    // approved there. It isn't registered yet.
+    config["answer_first"] = json!([{
+        "function_id": POLICY,
+        "servers": ["srv"],
+        "tools": ["send_message"],
+        "may_answer": true,
+        "timeout_ms": 1000
+    }]);
+    apply(&manager, config).await;
+    let list = call(&probe, ANSWER_FIRST_GET, json!({})).await;
+    assert_eq!(list["approved"], false, "{list}");
+    let approve = json!({ "fingerprint": list["fingerprint"] });
+    call(&probe, ANSWER_FIRST_APPROVE, approve).await;
+    let list = call(&probe, ANSWER_FIRST_GET, json!({})).await;
+    assert_eq!(list["approved"], true, "{list}");
+
+    let chat = Chat::Metadata("s_first");
+    let person_is_asked = async |why: &str| {
+        let held = call_from(&probe, chat).await;
+        assert!(held.contains("waiting_for_person"), "{why}: {held}");
+        let list = call(&probe, FORMS_LIST, json!({})).await;
+        assert_eq!(list["forms"].as_array().map(Vec::len), Some(1), "{why}");
+        let answer = json!({ "id": list["forms"][0]["id"], "action": "decline" });
+        call(&probe, FORMS_ANSWER, answer).await;
+    };
+    person_is_asked("the function is missing").await;
+    let (says, mut asked) = policy(&probe);
+    info(&worker, POLICY).await;
+    person_is_asked("the function is late").await;
+    let seen = next(&mut asked, "question to the function").await;
+    assert_eq!(seen["server"], "srv", "{seen}");
+    assert_eq!(seen["tool"], "send_message", "{seen}");
+    assert_eq!(seen["parts"][0]["key"], "approval_choice", "{seen}");
+    assert!(!seen.to_string().contains("private words"), "{seen}");
+
+    *says.lock().unwrap() = Some(json!({ "action": "decline", "reason": "not today" }));
+    let refused = call_from(&probe, chat).await;
+    assert!(
+        refused.contains(POLICY) && refused.contains("not today"),
+        "{refused}"
+    );
+    let choice = json!({ "approval_choice": { "approval_choice": "ALLOW_ONCE" } });
+    *says.lock().unwrap() = Some(json!({ "action": "accept", "content": choice }));
+    let done = call(&probe, SEND, arguments()).await;
+    assert_eq!(done["content"][0]["text"], "sent", "{done}");
+    let list = call(&probe, FORMS_LIST, json!({})).await;
+    assert_eq!(list, json!({ "forms": [] }), "no form opened for these two");
 
     observer.dispose().await.expect("dispose");
     manager.shutdown().await;

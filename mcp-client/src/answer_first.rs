@@ -34,6 +34,8 @@ pub struct First {
     pub function_id: String,
     /// Server names, `*` standing for any text; absent: every server.
     pub servers: Option<Vec<String>>,
+    /// Tool names as the server calls them, `*` as above; absent: every tool.
+    pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub may_answer: bool,
     #[serde(default = "default_timeout_ms")]
@@ -65,10 +67,16 @@ pub fn schema() -> Value {
                     "items": { "type": "string", "pattern": "^[a-z0-9*-]+$" },
                     "description": "Only the forms of these servers, by name; * stands for any text. Absent: every server in mcpServers."
                 },
+                "tools": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Only the forms of these tools, by the name the server gives them; * stands for any text. Absent: every tool."
+                },
                 "may_answer": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Lets the function accept a form in the person's place, for the servers it names exactly in `servers`. Without it an accept means ask."
+                    "description": "Lets the function accept a form in the person's place. Needs `servers` and `tools`, each an exact name without *, so the list says which actions may run without a person. Without it an accept means ask."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -127,10 +135,17 @@ impl First {
         if let Some(glob) = globs.unwrap_or_default().iter().find(fits_no_name) {
             return Err(format!("`servers`: `{glob}` fits no server name"));
         }
-        // Whose questions it answers for the person is written down, name by name.
-        let exact = globs.is_some_and(|globs| !globs.iter().any(|glob| glob.contains('*')));
-        if self.may_answer && !exact {
-            return Err("`may_answer` needs `servers`, each an exact name".into());
+        let tools = self.tools.as_deref();
+        if tools.is_some_and(|tools| tools.is_empty() || tools.iter().any(String::is_empty)) {
+            return Err("`tools` names no tool: leave it out for every tool".into());
+        }
+        // What it may let run for the person is written down, name by name: a
+        // tool the server adds later is not in it.
+        let exact = |globs: Option<&[String]>| {
+            globs.is_some_and(|globs| !globs.iter().any(|glob| glob.contains('*')))
+        };
+        if self.may_answer && !(exact(globs) && exact(tools)) {
+            return Err("`may_answer` needs `servers` and `tools`, each an exact name".into());
         }
         if !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err(format!("`timeout_ms` must be from 1 to {MAX_TIMEOUT_MS}"));
@@ -138,9 +153,12 @@ impl First {
         Ok(())
     }
 
-    fn sees(&self, server: &str) -> bool {
-        let globs = self.servers.as_ref();
-        globs.is_none_or(|globs| globs.iter().any(|glob| matches(glob, server)))
+    fn sees(&self, server: &str, tool: &str) -> bool {
+        let fits = |globs: &Option<Vec<String>>, name: &str| {
+            let globs = globs.as_ref();
+            globs.is_none_or(|globs| globs.iter().any(|glob| matches(glob, name)))
+        };
+        fits(&self.servers, server) && fits(&self.tools, tool)
     }
 }
 
@@ -178,16 +196,17 @@ enum Said {
     Accept(InputResponses),
 }
 
-/// Asks the functions of `list` that see `question`'s server, all at once.
+/// Asks the functions of `list` that see `question`, all at once.
 /// `None`: the person is asked.
 pub(crate) async fn ask(host: &dyn Host, list: &[First], question: &Question) -> Option<Answered> {
-    let asked: Vec<&First> = list.iter().filter(|f| f.sees(&question.server)).collect();
+    let (server, tool) = (&question.server, &question.params.name);
+    let asked: Vec<&First> = list.iter().filter(|f| f.sees(server, tool)).collect();
     if asked.is_empty() {
         return None;
     }
     let form = FirstRequest {
-        server: &question.server,
-        tool: &question.params.name,
+        server,
+        tool,
         parts: &question.parts,
     };
     let request = json!(form);
@@ -328,7 +347,7 @@ mod tests {
     fn a_wrong_entry_refuses_the_whole_list() {
         assert_eq!(parse(&Value::Null), Ok(vec![]));
         assert_eq!(parse(&json!([])), Ok(vec![]));
-        let good = json!({"function_id": "policy::mail", "servers": ["g*", "linear"]});
+        let good = json!({"function_id": "policy::mail", "servers": ["g*", "linear"], "tools": ["send_*"]});
         let list = parse(&json!([good])).unwrap();
         assert!(!list[0].may_answer);
         assert_eq!(list[0].timeout_ms, DEFAULT_TIMEOUT_MS);
@@ -345,7 +364,12 @@ mod tests {
             json!({"function_id": "policy::mail", "servers": [""]}),
             json!({"function_id": "policy::mail", "may_answer": "yes"}),
             json!({"function_id": "policy::mail", "may_answer": true}),
-            json!({"function_id": "policy::mail", "may_answer": true, "servers": ["g*"]}),
+            json!({"function_id": "policy::mail", "may_answer": true, "servers": ["g*"], "tools": ["send"]}),
+            json!({"function_id": "policy::mail", "may_answer": true, "servers": ["gmail"]}),
+            json!({"function_id": "policy::mail", "may_answer": true, "servers": ["gmail"], "tools": ["send*"]}),
+            json!({"function_id": "policy::mail", "may_answer": true, "tools": ["send"]}),
+            json!({"function_id": "policy::mail", "tools": []}),
+            json!({"function_id": "policy::mail", "tools": [""]}),
             json!({"function_id": "policy::mail", "timeout_ms": 0}),
             json!({"function_id": "policy::mail", "timeout_ms": MAX_TIMEOUT_MS + 1}),
         ] {
