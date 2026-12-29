@@ -29,6 +29,14 @@ const AMBIGUOUS_EXT = new Set([
   'lock',
   'font',
   'db',
+  'props',
+  'config',
+  'settings',
+  'option',
+  'project',
+  'menu',
+  'raw',
+  'clip',
 ])
 
 /** A language as people write it after a fence, and the ending of its files. */
@@ -71,8 +79,8 @@ export function inlineFileIcon(token: string): string | null {
   if (token.length > 200 || !FILE_TOKEN_RE.test(token)) return null
   const slash = token.lastIndexOf('/')
   const base = token.slice(slash + 1).toLowerCase()
-  const named = INLINE_FILE_ICON_BY_NAME[base]
-  if (named) return named
+  if (Object.hasOwn(INLINE_FILE_ICON_BY_NAME, base))
+    return INLINE_FILE_ICON_BY_NAME[base]
   if (!base.includes('.')) return null
   // Longest compound extension first: `index.d.ts` before `ts`.
   for (
@@ -81,8 +89,8 @@ export function inlineFileIcon(token: string): string | null {
     dot = base.indexOf('.', dot + 1)
   ) {
     const ext = base.slice(dot + 1)
+    if (!Object.hasOwn(INLINE_FILE_ICON_BY_EXT, ext)) continue
     const icon = INLINE_FILE_ICON_BY_EXT[ext]
-    if (!icon) continue
     const stem = base.slice(0, dot)
     if (AMBIGUOUS_EXT.has(ext) && slash === -1 && /^[a-z$][\w$]*$/i.test(stem))
       return null

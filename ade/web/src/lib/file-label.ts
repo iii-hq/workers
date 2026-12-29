@@ -1,16 +1,58 @@
-import { type FileMentionRef, formatLineRange } from './file-mention-token'
-
 /** Names so many folders have that they say nothing without theirs. */
 const EVERYWHERE =
-  /^(?:index|mod|main|lib|page|route|layout|types|utils|README|package|Cargo|__init__|SKILL|iii\.worker)\.\w+$/i
+  /^(?:index|mod|main|lib|page|route|layout|types|utils|README|package|Cargo|__init__|SKILL|iii\.worker)(?:\.\w+)+$/i
 
-/** How a file or a folder is called in a sentence: `timeline.ts`,
-    `chat/index.ts`, `components`, `greet.ts:12`. The whole path is in its
-    tooltip and in what is copied. */
-export function fileLabel({ path, range }: FileMentionRef): string {
-  const parts = path.split('/').filter(Boolean)
-  const name = parts.at(-1) ?? path
-  const folder = parts.at(-2)
-  const label = folder && EVERYWHERE.test(name) ? `${folder}/${name}` : name
-  return range ? `${label}:${formatLineRange(range)}` : label
+/** What a line, a range or an anchor adds to a path. */
+const POSITION = /(?::\d.*|#L\d.*)$/
+
+const last = (path: string, count: number) =>
+  path.split('/').slice(-count).join('/')
+
+/**
+ * The names a text uses for more than one file, one per line: `foo.ts` where
+ * it speaks of `old/foo.ts` and `new/foo.ts`, and `a/foo.ts` too where even
+ * the folders are called the same.
+ */
+export function sharedNames(source: string): string {
+  const files = new Map<string, Set<string>>()
+  for (const [word] of source.matchAll(/[\w@.~+/-]+/g)) {
+    if (!word.includes('/')) continue
+    const path = word.replace(/^\.?\//, '').replace(/\.$/, '')
+    if (!last(path, 1).includes('.')) continue
+    for (const name of new Set([last(path, 1), last(path, 2)])) {
+      const paths = files.get(name) ?? new Set()
+      files.set(name, paths.add(path))
+    }
+  }
+  const shared: string[] = []
+  for (const [name, paths] of files) {
+    const [longest, ...others] = [...paths].sort((a, b) => b.length - a.length)
+    // `src/a.ts` and `/repo/src/a.ts` are most likely one file.
+    if (others.some((path) => !longest.endsWith(`/${path}`))) shared.push(name)
+  }
+  return shared.join('\n')
+}
+
+/**
+ * How a file or a folder is called in a sentence: `timeline.ts`,
+ * `chat/index.ts`, `components`, `greet.ts:12`, and what of its path that
+ * leaves out on either side.
+ */
+export function shortName(
+  text: string,
+  shared = '',
+): { before: string; name: string; after: string } {
+  const after = text.length > 1 && text.endsWith('/') ? '/' : ''
+  const path = text.slice(0, text.length - after.length)
+  const bare = path.replace(POSITION, '')
+  const taken = shared.split('\n')
+  let parts = 1
+  // `./install.sh` is a command: without its dot it is another one.
+  if (/^\.\.?\/[^/]+$/.test(bare)) parts = 2
+  else if (EVERYWHERE.test(last(bare, 1)) || taken.includes(last(bare, 1)))
+    parts = taken.includes(last(bare, 2)) ? Number.POSITIVE_INFINITY : 2
+  const name =
+    (parts === Number.POSITIVE_INFINITY ? bare : last(bare, parts)) +
+    path.slice(bare.length)
+  return { before: path.slice(0, path.length - name.length), name, after }
 }

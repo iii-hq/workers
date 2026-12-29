@@ -21,7 +21,6 @@ import {
 } from 'lexical'
 import { type JSX, type RefObject, useContext, useEffect, useRef } from 'react'
 import { InlineFileMark } from '@/components/ui/InlineFileMark'
-import { fileLabel } from '@/lib/file-label'
 import {
   formatFileMention,
   formatFileMentionInner,
@@ -30,7 +29,7 @@ import {
 } from '@/lib/file-mention-token'
 import { inlineFileIcon } from '@/lib/inline-code-kind'
 import { cn } from '@/lib/utils'
-import { ContextChip, ContextChipLabel } from '../mentions/ContextChip'
+import { ContextChip, FileName } from '../mentions/ContextChip'
 import { ComposerMentionContext } from './mention-context'
 
 export type SerializedFileMentionNode = Spread<
@@ -220,7 +219,7 @@ export function FileMentionPill({
       className={cn('select-none', pillRef && 'cursor-pointer')}
     >
       <PathMark path={path} />
-      <ContextChipLabel>{fileLabel({ path, range })}</ContextChipLabel>
+      <FileName path={formatFileMentionInner({ path, range })} />
     </ContextChip>
   )
 }

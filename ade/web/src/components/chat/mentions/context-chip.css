@@ -4,35 +4,40 @@
    Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE. */
 .context-chip {
   --chip-ink: currentColor;
-  display: inline-flex;
-  max-width: 100%;
-  align-items: center;
-  gap: 0.2em;
+  display: inline-block;
+  max-width: min(100%, 24rem);
+  overflow-x: clip;
   border-radius: 0.25rem;
   font-family: var(--font-inter);
   font-weight: var(--font-weight-medium);
   line-height: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--chip-ink);
   vertical-align: baseline;
 }
 
-.context-chip > :is(svg, span) > svg,
-.context-chip > svg {
-  display: block;
-  flex: none;
+/* In the line down to the symbol and the name: a box in between would put line
+   breaks into what is copied, and end a triple click. */
+.context-chip svg {
+  display: inline-block;
+  vertical-align: -0.2em;
+}
+
+.context-chip > * + * {
+  margin-inline-start: 0.25em;
 }
 
 .context-chip__label {
-  display: block;
-  min-width: 0;
-  max-width: 24rem;
-  align-self: baseline;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   text-decoration: underline 1px transparent;
   text-underline-offset: 0.2em;
   transition: text-decoration-color 150ms ease-out;
+}
+
+/* The folders in front of a file's short name: not drawn, but read out, found
+   and copied with it. */
+.context-chip__path {
+  font-size: 0;
 }
 
 .context-chip[data-selected] {
@@ -86,28 +91,42 @@
   }
 }
 
-/* A link: its colour says so, and a dotted line under the pointer. */
-.chat-prose-link {
+/* A link: its colour says so, also of code or bold words in it. Outside a chat,
+   where a page may give links the colour of its text, it keeps its line. */
+.chat-prose-link,
+.chat-inline-code-link {
   color: var(--color-accent-ink);
+}
+
+.chat-prose-link {
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+}
+
+.chat-prose .chat-prose-link {
   text-decoration: none;
 }
 
-.chat-prose-link:focus-visible {
+.chat-prose-link :is(code, strong, em, b),
+.chat-inline-code-link code {
+  color: inherit;
+}
+
+.chat-prose .chat-prose-link:focus-visible {
   background:
     radial-gradient(circle, currentColor 0.75px, transparent 1px) left bottom /
     4px 2px repeat-x;
 }
 
 @media (hover: hover) {
-  .chat-prose-link:hover {
+  .chat-prose .chat-prose-link:hover {
     background:
       radial-gradient(circle, currentColor 0.75px, transparent 1px) left bottom
       / 4px 2px repeat-x;
   }
 }
 
-/* A globe, or a pull request's or an issue's symbol, in front of a link: out of the
-   line's flow, so no line ends between it and the link's first word. */
+/* The globe in front of a web link: out of the line's flow, so no line ends between it and the link's first word. */
 .chat-link-mark {
   position: relative;
   padding-left: 19px;

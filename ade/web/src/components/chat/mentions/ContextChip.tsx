@@ -1,4 +1,10 @@
-import type { ComponentPropsWithoutRef, Ref } from 'react'
+import {
+  type ComponentPropsWithoutRef,
+  createContext,
+  type Ref,
+  useContext,
+} from 'react'
+import { shortName } from '@/lib/file-label'
 import { cn } from '@/lib/utils'
 import type { MentionColor } from './appearance'
 import './context-chip.css'
@@ -34,4 +40,20 @@ export function ContextChipLabel({
   ...rest
 }: ComponentPropsWithoutRef<'span'>) {
   return <span {...rest} className={cn('context-chip__label', className)} />
+}
+
+/** The names the text around uses for more than one file (`sharedNames`). */
+export const SharedNames = createContext('')
+
+/** A file's short name. The rest of its path isn't drawn, but is read out and
+    copied with it. */
+export function FileName({ path }: { path: string }) {
+  const { before, name, after } = shortName(path, useContext(SharedNames))
+  return (
+    <ContextChipLabel>
+      {before ? <span className="context-chip__path">{before}</span> : null}
+      {name}
+      {after ? <span className="context-chip__path">{after}</span> : null}
+    </ContextChipLabel>
+  )
 }

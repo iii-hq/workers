@@ -42,6 +42,8 @@ import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import {
   ContextChip,
   ContextChipLabel,
+  FileName,
+  SharedNames,
 } from '@/components/chat/mentions/ContextChip'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { Button } from '@/components/shadcn/button'
@@ -65,7 +67,7 @@ import {
   TableViewport,
 } from '@/components/ui/Table'
 import { fenceTitle, LINES } from '@/lib/fence-title'
-import { fileLabel } from '@/lib/file-label'
+import { sharedNames } from '@/lib/file-label'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -525,7 +527,6 @@ const NOTES = {
 function Note({ kind, children }: { kind: NoteKind; children: ReactNode }) {
   const { label, Icon, color } = NOTES[kind]
   return (
-    // The kind is there for a copy, which has to write the marker again.
     <div role="note" data-markdown-note={kind} className="relative my-3 pl-4">
       <span
         aria-hidden
@@ -599,15 +600,19 @@ function InlineCode({
   }
   if (kind.kind === 'file') {
     const ref = text ? parseMarkdownFileLink(text) : null
-    // Its short name; the path is in the tooltip.
     const chip = (
       <ContextChip
         kind="file"
-        className={cn('chat-inline-file', className)}
+        className={className}
+        onDoubleClick={rest.onDoubleClick}
         title={openFile && ref ? undefined : (text ?? undefined)}
       >
         <InlineFileMark icon={kind.icon} />
-        <ContextChipLabel>{ref ? fileLabel(ref) : children}</ContextChipLabel>
+        {text === null ? (
+          <ContextChipLabel>{children}</ContextChipLabel>
+        ) : (
+          <FileName path={text} />
+        )}
       </ContextChip>
     )
     if (openFile && ref) {
@@ -1282,11 +1287,14 @@ export const Markdown = memo(function Markdown({
     () => markdownTree(children, !streaming),
     [children, streaming],
   )
+  const shared = useMemo(() => sharedNames(children), [children])
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div data-markdown="" className={cn('text-ink', className)}>
-        {tree}
-      </div>
+      <SharedNames.Provider value={shared}>
+        <div data-markdown="" className={cn('text-ink', className)}>
+          {tree}
+        </div>
+      </SharedNames.Provider>
     </MermaidStreamingContext.Provider>
   )
 })

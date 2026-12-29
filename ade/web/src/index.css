@@ -284,6 +284,14 @@
   --success: oklch(0.48 0.14 149.214);
   --warning: oklch(0.48 0.12 58.318);
   --skill: oklch(0.5 0.27 302.321);
+  --color-chip-file: #005362;
+  --color-chip-skill: #772884;
+  --color-chip-blue: #0347a2;
+  --color-chip-purple: #55379e;
+  --color-chip-teal: #005552;
+  --color-chip-green: #00573b;
+  --color-chip-amber: #6c4200;
+  --color-chip-rose: #951531;
 }
 
 :root[data-contrast="more"][data-theme="dark"] {
@@ -307,6 +315,14 @@
   --input: oklch(1 0 0 / 40%);
   --ring: oklch(0.75 0 0);
   --sidebar-ring: oklch(0.75 0 0);
+  --color-chip-file: #49c0d9;
+  --color-chip-skill: #e792f4;
+  --color-chip-blue: #81b3ff;
+  --color-chip-purple: #b6a5ff;
+  --color-chip-teal: #2dc5bd;
+  --color-chip-green: #49c694;
+  --color-chip-amber: #e9a348;
+  --color-chip-rose: #ff9299;
 }
 
 /* `static`: every token here reaches :root even when no utility uses it.
@@ -489,7 +505,8 @@
   --color-glyph-rose-deep: oklch(0.55 0.198 14);
   /* ── Chip tones ───────────────────────────────────────────────────────
      Text and symbol of a thing named in a message (`ContextChip`): a file, a
-     skill, a chat. Each at least 5:1 on the page, a card and the bubble. */
+     skill, a chat. Each at least 5:1 on the page, a card and the bubble, and
+     7:1 with more contrast (above). */
   --color-chip-file: #006d80;
   --color-chip-skill: #92439f;
   --color-chip-blue: #2361be;
@@ -498,7 +515,7 @@
   --color-chip-green: #00724f;
   --color-chip-amber: #8c5800;
   --color-chip-rose: #b23649;
-  /* A word that was searched for, and its ink. */
+  /* A marked word (`<mark>`), and its ink. */
   --color-find: oklch(0.915 0.11 85);
   --color-find-ink: oklch(0.216 0.028 77.4);
   /* ── Project colours ─────────────────────────────────────────────────

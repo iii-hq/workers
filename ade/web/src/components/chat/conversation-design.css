@@ -372,11 +372,6 @@
   overflow-wrap: anywhere;
 }
 
-.chat-prose .chat-inline-code-link {
-  color: var(--color-accent-ink);
-  text-decoration: none;
-}
-
 .chat-prose .chat-inline-code-link:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;

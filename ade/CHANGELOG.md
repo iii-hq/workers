@@ -60,10 +60,6 @@
   table, `<sup>`, `<sub>`, `<kbd>`, `<mark>`, `<b>`, `<i>`, `<u>`, `<code>` or `<details>` shows
   them drawn; until now the tags stood there as text. Only these, never with an attribute: every
   other tag stays text.
-- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
-  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
-  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
-  has a reset. Nothing changes until something is chosen.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -94,10 +90,6 @@
   in settings search.
 - A Markdown block in a reply (a README, a prompt, the text of a pull request) has an eye in its head
   that shows it as the finished text.
-- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
-  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
-  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
-  has a reset. Nothing changes until something is chosen.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

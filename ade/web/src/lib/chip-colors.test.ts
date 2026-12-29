@@ -14,24 +14,31 @@ const contrast = (a: string, b: string) => {
   return (high + 0.05) / (low + 0.05)
 }
 
-/** The page, a card and the bubble, in the light and in the dark. */
-const GROUNDS = [
-  ['#ffffff', '#f5f5f5'],
-  ['#0a0a0a', '#171717', '#262626'],
+/** The page, a card and the bubble, in the sheet's order: with more contrast
+    in the light and in the dark, then as it comes. */
+const LOOKS = [
+  { grounds: ['#ffffff', '#e8e8e8'], least: 7 },
+  { grounds: ['#0a0a0a', '#171717', '#262626'], least: 7 },
+  { grounds: ['#ffffff', '#f5f5f5'], least: 5 },
+  { grounds: ['#0a0a0a', '#171717', '#262626'], least: 4.95 },
 ]
 
 it('gives a named thing a colour that reads wherever it stands', () => {
   const css = readFileSync('src/index.css', 'utf8')
   const tones = [...css.matchAll(/--color-chip-(\w+): (#[0-9a-f]{6});/g)]
-  expect(tones).toHaveLength(16)
-  for (const [index, [line, , tone]] of tones.entries())
-    for (const ground of GROUNDS[index < 8 ? 0 : 1])
-      expect(contrast(tone, ground), line).toBeGreaterThan(4.9)
+  expect(tones).toHaveLength(32)
+  for (const [index, [line, , tone]] of tones.entries()) {
+    const { grounds, least } = LOOKS[Math.floor(index / 8)]
+    for (const ground of grounds)
+      expect(contrast(tone, ground), line).toBeGreaterThan(least)
+  }
 })
 
 it('gives code colours that read on its block', () => {
   const css = readFileSync('src/components/ui/code-block.css', 'utf8')
-  for (const [index, part] of css.split('data-theme="dark"]:not').entries()) {
+  for (const [index, part] of css
+    .split('[data-theme="dark"] .chat-code-block.code-theme-editor')
+    .entries()) {
     const tones = [...part.matchAll(/--(?:color-)?syntax-\w+: (#\w+);/g)]
     expect(tones).toHaveLength(13)
     for (const [line, tone] of tones)

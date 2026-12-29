@@ -46,10 +46,24 @@ describe('Things a message names', () => {
       </FileNavigationContext>,
     )
 
-  it('calls a file by its short name, its path in the tooltip', () => {
+  it('calls a file by its short name, and still has its whole path', () => {
     const html = inChat('see `src/chat/timeline.ts` and `src/chat/index.ts`')
-    expect(html).toContain('context-chip__label">timeline.ts<')
-    expect(html).toContain('context-chip__label">chat/index.ts<')
+    expect(html).toContain('</span>timeline.ts</span>')
+    expect(html).toContain('</span>chat/index.ts</span>')
+    expect(html.replace(/<[^>]+>/g, '')).toContain(
+      'see src/chat/timeline.ts and src/chat/index.ts',
+    )
+  })
+
+  it('tells two files of one name apart', () => {
+    const html = inChat('`old/foo.ts` is `new/foo.ts` now')
+    expect(html).toContain('>old/foo.ts</span>')
+    expect(html).toContain('>new/foo.ts</span>')
+  })
+
+  it('leaves code that only looks like a file as code', () => {
+    const html = inChat('`constructor`, `this.props` and `app.config`')
+    expect(html).not.toContain('data-kind="file"')
   })
 
   it('draws a link as its file only when its words are the file', () => {

@@ -13,8 +13,8 @@
   background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
 }
 
-/* T3 Code's colours for code. A theme brings its own (`lib/theme/code.ts`). */
-:root:not([data-theme-id]) .chat-code-block {
+/* T3 Code's colours for code. */
+.chat-code-block.code-theme-editor {
   --syntax-plain: #0a0a0a;
   --syntax-punctuation: #4b4b4b;
   --syntax-comment: #5c5c5c;
@@ -30,7 +30,7 @@
   --syntax-flag: #735b02;
 }
 
-:root[data-theme="dark"]:not([data-theme-id]) .chat-code-block {
+[data-theme="dark"] .chat-code-block.code-theme-editor {
   --syntax-plain: #fafafa;
   --syntax-punctuation: #8f8f8f;
   --syntax-comment: #8b8b8b;
@@ -163,11 +163,11 @@
 
 /* The keys of an object, which Prism calls properties. */
 .chat-code-block .token.property:not(.macro) {
-  color: var(--syntax-property, var(--color-syntax-attribute));
+  color: var(--syntax-property);
 }
 
 /* What the shared colours leave plain or call punctuation: a variable's name,
-   an operator, a command's options. In a theme they stay as they are. */
+   an operator, a command's options. */
 .chat-code-block:is(
   [data-language="c"],
   [data-language="cpp"],
@@ -186,11 +186,11 @@
   [data-language="typescript"]
 )
 .token.plain {
-  color: var(--syntax-name, inherit);
+  color: var(--syntax-name);
 }
 
 .chat-code-block .token.operator {
-  color: var(--syntax-operator, var(--syntax-punctuation)) !important;
+  color: var(--syntax-operator) !important;
 }
 
 .chat-code-block[data-shell] .token.builtin {
@@ -198,7 +198,7 @@
 }
 
 .chat-code-block .token.flag {
-  color: var(--syntax-flag, inherit);
+  color: var(--syntax-flag);
 }
 
 /* Shell: the `$` is a pseudo-element, so it is never selected or copied. */
