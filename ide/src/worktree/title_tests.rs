@@ -14,7 +14,7 @@ async fn titled(path: &Path, title: &str) -> NameResponse {
 
 /// As for a chat: nobody says what the branch is called.
 async fn unnamed(r: &Repos) -> (PathBuf, String) {
-    let made = create(ask(&r.repo, None), cfg(), None).await.unwrap();
+    let made = create(ask(&r.repo, None), cfg(), None, None).await.unwrap();
     (made.path.into(), made.branch)
 }
 
