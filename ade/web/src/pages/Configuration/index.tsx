@@ -460,6 +460,7 @@ export function Configuration({
                     theme={theme}
                     onThemeChange={onThemeChange}
                     onClose={onClose}
+                    onDirtyChange={onDirtyChange}
                   />
                 </div>
               ) : settingsLoading ? (

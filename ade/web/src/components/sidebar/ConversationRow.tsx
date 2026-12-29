@@ -269,7 +269,11 @@ export function ConversationRow({
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
       {/* The lead, where the eye starts reading the row: the state, as a dot
  matrix in its colour, moving while the agent works. */}
-      <span className="conversation-row__status" title={glyphTitle}>
+      <span
+        className="conversation-row__status"
+        title={glyphTitle}
+        data-own-css-off=""
+      >
         <DotMatrix activity={activity} />
       </span>
       {/* A long title fades at its right edge and slides into view while the

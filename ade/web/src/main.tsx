@@ -19,10 +19,12 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { startAppearance } from '@/lib/appearance-prefs'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
+import { startOwnCss } from '@/lib/own-css/own-css'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
@@ -39,6 +41,10 @@ import { Standalone } from './Standalone'
 // (main.test.ts guards both). Runs before the injectable-UI boot below —
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
+
+// This device's chat width, contrast and panel speed, before anything renders.
+startAppearance()
+startOwnCss()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()

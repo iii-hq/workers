@@ -22,6 +22,15 @@
 
 ### Added
 
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
+- **Your own CSS, in Settings, Appearance.** Typed in by hand, for this device: colours, borders,
+  corners, letters and shadows for replies, your messages, the list of chats and the text you are
+  writing. Nothing else can be reached or set, so approvals, questions and dialogs always keep their
+  look, and nothing in it loads an address. The settings say how many rules are in use, and why a part
+  was left out. It needs a browser that knows `@scope`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
