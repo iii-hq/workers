@@ -168,9 +168,46 @@ fn validate_function(function_id: &str) -> Result<(), String> {
 /// Vet a guest observer. Observing an operator-only function would hand its
 /// inputs and outputs to a target the guest chose; targeting one would run
 /// it with every call the guest's source makes.
-pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String> {
+pub(crate) fn validate_observe(
+    source: &str,
+    target: &str,
+    metadata: Option<&Value>,
+) -> Result<(), String> {
     validate_function(source)?;
-    validate_observer_call(target)
+    validate_observer_call(target)?;
+    match metadata.and_then(harness_mark) {
+        Some(mark) => Err(format!(
+            "`{mark}` in an observer's metadata is the harness's alone to write, and is not \
+             available through code-runner"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A key of `metadata`, at any depth, that the harness marks its own calls and
+/// observers with: the session a call is for (`__harness_session`), what it
+/// checked of it (`__harness_…`), the binding an observer is of (`__binding`).
+/// The target of an observer gets its metadata as the call's, where the other
+/// workers believe those marks. A guest makes no other call with metadata.
+fn harness_mark(metadata: &Value) -> Option<&str> {
+    let mut left = vec![metadata];
+    while let Some(value) = left.pop() {
+        match value {
+            Value::Object(fields) => {
+                let mark = fields.keys().find(|key| {
+                    let key = key.trim().to_ascii_lowercase();
+                    key.starts_with("__harness") || key == "__binding"
+                });
+                if mark.is_some() {
+                    return mark.map(String::as_str);
+                }
+                left.extend(fields.values());
+            }
+            Value::Array(values) => left.extend(values),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Vet a guest's call through an observer, by the target its creator chose.

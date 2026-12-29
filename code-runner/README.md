@@ -115,7 +115,9 @@ Code you run gets a global `iii`:
   `deliver` was removed: an observe that sets it is refused with
   `INVALID_ARGS`, naming `capture`, as the 0.26 SDKs refuse it. `opts` takes
   `id` (inside this runtime's namespace), `metadata`, `max_fires`,
-  `expires_in_ms` and `max_in_flight`. Resolves to `{ id, dispose() }`; the
+  `expires_in_ms` and `max_in_flight`. `target` gets `metadata` as its call's,
+  so an observe whose `metadata` holds a key the harness marks its own calls
+  with (`__harness…`, `__binding`), at any depth, is refused. Resolves to `{ id, dispose() }`; the
   observer stays pending until `source` is registered and accepts it.
 - `iii.onObserverAdded(id, hook)` / `iii.onObserverRemoved(id, hook)` — run
   `hook(observer)` when an observer of your function `id` arrives or leaves.
