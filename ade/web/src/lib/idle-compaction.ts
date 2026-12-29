@@ -72,7 +72,7 @@ export function compactsBeforeSend(
 
 export const IDLE_TITLE = 'Compact idle chats'
 export const IDLE_HINT =
-  'After an hour or more, a provider may no longer have a chat cached and reads all of it again. For chats over 200k tokens, Send then compacts first, and one click keeps the full history. Shown where the provider says how long it caches.'
+  'After an hour or more, a provider may no longer have a chat cached and reads all of it again. For chats over 200k tokens, Send then compacts first, and one click keeps the full history. A schedule that wakes such a chat compacts it by itself. Shown where the provider says how long it caches.'
 export const IDLE_OPTIONS: readonly { value: IdleCompaction; label: string }[] =
   [
     { value: 'on_return', label: 'When you return' },

@@ -1118,7 +1118,8 @@ async fn start_with_delivery_lock(
         && match compact_first {
             Some(asked) => asked,
             None => {
-                by_a_schedule(iii_sdk::current_invocation().as_ref())
+                prev.status.is_terminal()
+                    && by_a_schedule(iii_sdk::current_invocation().as_ref())
                     && crate::autocompact::went_cold(deps, &prev.session_id).await
             }
         }
@@ -1518,17 +1519,22 @@ pub async fn inject_from(
     }
     let cfg = deps.cfg().await;
 
-    let mut options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
                  inherit model/options from"
             ))
         })?;
+    let mut options = last.options;
+    // A turn that ended before its first step still has its own.
+    crate::autocompact::take_compact_first(&mut options);
 
-    if scheduled && crate::autocompact::went_cold(deps, session_id).await {
+    if scheduled
+        && last.status.is_terminal()
+        && crate::autocompact::went_cold(deps, session_id).await
+    {
         crate::autocompact::mark_compact_first(&mut options);
     }
 
@@ -3579,8 +3585,6 @@ mod tests {
         assert!(!is_person(None, &note));
     }
 
-    // Prevents: a send that is no person's message settling the cards of the
-    // iii model (only a person's own text answers one).
     #[test]
     fn a_saved_schedule_is_told_by_its_worker() {
         let by = |worker: Option<&str>| iii_sdk::InvocationCtx {
@@ -3602,6 +3606,8 @@ mod tests {
         assert!(!by_a_schedule(None));
     }
 
+    // Prevents: a send that is no person's message settling the cards of the
+    // iii model (only a person's own text answers one).
     #[test]
     fn only_a_persons_text_to_an_existing_session_answers_a_card() {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };

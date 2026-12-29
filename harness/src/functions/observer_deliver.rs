@@ -624,15 +624,16 @@ pub(crate) fn inject_at(payload: Value, pointer: &str, value: Value) -> Value {
     root
 }
 
-/// Notify: the event becomes a message in the owner's session. Routed through
-/// `send::inject` rather than an engine call to `harness::send` so it keeps the
-/// notification origin marker (clients must not render it as human-typed) and a
-/// deterministic entry id (a redelivered event appends nothing new).
+/// The clock wakes the session: nobody is there.
 fn is_schedule(binding: &Binding) -> bool {
     let source = binding.source.as_ref();
     source.is_some_and(|source| source.function_id == super::observe::CRON_ON_TICK_FN)
 }
 
+/// Notify: the event becomes a message in the owner's session. Routed through
+/// `send::inject` rather than an engine call to `harness::send` so it keeps the
+/// notification origin marker (clients must not render it as human-typed) and a
+/// deterministic entry id (a redelivered event appends nothing new).
 async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<(), String> {
     let session_id = binding
         .target

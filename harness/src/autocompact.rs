@@ -708,7 +708,7 @@ pub fn asks_to_compact_first(options: &crate::types::turn::TurnOptions) -> bool 
 
 /// Take the mark off, so that neither a redelivered step nor a later turn
 /// with these options compacts again. True when it was there.
-fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
+pub(crate) fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
     let marked = options
         .metadata
         .as_mut()

@@ -464,7 +464,7 @@ pub enum IdleCompaction {
     /// person says to keep it whole.
     #[default]
     OnReturn,
-    /// Nobody offers it.
+    /// Nobody offers it, and no schedule does it by itself.
     Never,
 }
 

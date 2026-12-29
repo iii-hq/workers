@@ -32,8 +32,8 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
      `compaction.idle` says what happens with a conversation over 200,000 tokens its provider no longer has \
-     cached: \"on_return\" (the default) lets clients compact it before the next message, \"never\" does \
-     not. It is always there on a harness that has it.";
+     cached: \"on_return\" (the default) lets clients compact it before the next message \
+     and a schedule that wakes it do so itself, \"never\" does neither. It is always there on a harness that has it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
