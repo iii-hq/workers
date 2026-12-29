@@ -395,13 +395,11 @@ async fn the_mark_is_stored_before_the_message_leaves_the_queue() {
     crate::turn_loop::drain_queued(&stack.deps, &session, "s")
         .await
         .unwrap();
-    let data = stack.data.lock().unwrap();
-    let calls = &data.calls[from..];
+    let calls = stack.data.lock().unwrap().calls[from..].to_vec();
     let at = |what: &dyn Fn(&(String, Value)) -> bool| calls.iter().position(what).unwrap();
     let marked = at(&|(id, p)| id == "state::set" && p["value"]["at_most"] == "ask");
     let gone = at(&|(id, p)| id == "state::delete" && p["scope"] == crate::state::QUEUE_SCOPE);
     assert!(marked < gone, "{marked} {gone}");
-    drop(data);
     assert_eq!(now(&stack).await.at_most, ASKS);
 
     // Not stored: the message stays where it is.
