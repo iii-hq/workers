@@ -13,7 +13,7 @@ use support::replays::{agent_chunk, opencode_replay, user_chunk};
 use support::{Started, boot, eventually, fast_run};
 
 fn note() -> String {
-    iii_cli_note(Duration::from_secs(600))
+    iii_cli_note(Duration::from_secs(600), None)
 }
 
 fn req(s: &Started, id: &str) -> PreviewRequest {
