@@ -2212,8 +2212,9 @@ async fn a_stream_starts_while_its_page_is_loaded_again() {
 }
 
 /// A tab that Chromium holds for a capture that was lost is freed: the
-/// extension loads again, and the stream starts. The viewers of its other
-/// tabs hear that theirs ended.
+/// extension loads again, and the stream starts. That ends every stream of the
+/// browser, so while another tab is watched the viewer is refused first (it
+/// has pictures, and asks again).
 #[tokio::test]
 async fn a_tab_held_by_a_lost_capture_is_freed() {
     let Some(h) = boot("").await else {
@@ -2250,14 +2251,19 @@ async fn a_tab_held_by_a_lost_capture_is_freed() {
     in_host(&h, &lose).await;
     let hosts = live_hosts(&h).await;
     let viewer = json!({ "session_id": id, "viewer_id": "held", "scale": 1 });
+    let refused = try_call(&client, "browser::stream::start", viewer.clone()).await;
+    let refused = refused.expect_err("another tab is watched");
+    assert!(refused.contains("the tab is held"), "{refused}");
+    let renewed = call(&client, "browser::stream::renew", elsewhere.clone()).await;
+    assert_eq!(renewed["alive"], true);
+    assert_eq!(live_hosts(&h).await, hosts);
+    call(&client, "browser::stream::stop", elsewhere).await;
     let offer = call(&client, "browser::stream::start", viewer.clone()).await;
     assert!(offer["sdp"].is_string(), "{offer}");
     let fresh = live_hosts(&h).await;
     assert!(fresh.len() == 1 && fresh != hosts, "{hosts:?} {fresh:?}");
     let renewed = call(&client, "browser::stream::renew", viewer).await;
     assert_eq!(renewed["alive"], true);
-    let renewed = call(&client, "browser::stream::renew", elsewhere).await;
-    assert_eq!(renewed["alive"], false);
     client.shutdown_async().await;
 }
 
@@ -2309,6 +2315,150 @@ async fn a_capture_granted_late_is_shared_and_then_let_go() {
     in_host(&h, &state(0)).await;
     let offer = call(&client, "browser::stream::start", viewer("third")).await;
     assert!(offer["sdp"].is_string(), "{offer}");
+    client.shutdown_async().await;
+}
+
+/// While one viewer's stream opens, which takes seconds on a loaded machine,
+/// another of the same tab renews, resizes and stops its own as ever. One that
+/// is stopped before it is there does not stay.
+#[tokio::test]
+async fn a_viewer_does_not_wait_for_anothers_stream_to_open() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let viewer = |name: &str, scale: u32| {
+        json!({
+            "session_id": id, "viewer_id": name, "scale": scale,
+            "screen_width": 412, "screen_height": 760,
+        })
+    };
+    let size = json!({ "session_id": id, "width": 412, "height": 760, "fit": true });
+    call(&client, "browser::resize", size.clone()).await;
+    let offer = call(&client, "browser::stream::start", viewer("first", 1)).await;
+    assert_eq!(offer["frame_width"], 412, "{offer}");
+    in_host(
+        &h,
+        "(() => { const open = iiiLive.open; window.wait = 2500; iiiLive.open = async (wish) => {
+            await new Promise((resolve) => setTimeout(resolve, wait)); return open(wish) } })()",
+    )
+    .await;
+
+    let began = Instant::now();
+    let second = async {
+        let offer = call(&client, "browser::stream::start", viewer("second", 2)).await;
+        (offer, began.elapsed())
+    };
+    let first = async {
+        sleep(Duration::from_millis(300)).await;
+        let asked = Instant::now();
+        let renewed = call(&client, "browser::stream::renew", viewer("first", 1)).await;
+        assert_eq!(renewed["alive"], true, "{renewed}");
+        call(&client, "browser::resize", size.clone()).await;
+        let stopped = call(&client, "browser::stream::stop", viewer("first", 1)).await;
+        assert_eq!(stopped["ok"], true, "{stopped}");
+        asked.elapsed()
+    };
+    let ((offer, opened), waited) = tokio::join!(second, first);
+    assert!(opened > Duration::from_millis(2400), "nothing to wait for");
+    assert!(waited < Duration::from_millis(1500), "waited {waited:?}");
+    // A sharper viewer has a capture of its own density from the start.
+    assert_eq!(offer["frame_width"], 824, "{offer}");
+
+    let third = try_call(&client, "browser::stream::start", viewer("third", 1));
+    let stop = async {
+        sleep(Duration::from_millis(300)).await;
+        call(&client, "browser::stream::stop", viewer("third", 1)).await
+    };
+    let (third, stopped) = tokio::join!(third, stop);
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(third.expect_err("it was stopped").contains("stopped"));
+    in_host(
+        &h,
+        "if (streams.size !== 1 || captures.size !== 1) throw new Error('one stays')",
+    )
+    .await;
+    client.shutdown_async().await;
+}
+
+/// A host that says nothing for a while, on a machine that is busy, keeps the
+/// streams it has.
+#[tokio::test]
+async fn a_host_that_falls_behind_keeps_its_streams() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let seen = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let other = open(&client, &serve_html(STATIC_PAGE)).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = |id: &str| json!({ "session_id": id, "viewer_id": "v", "scale": 1 });
+    watch(&client, &watcher, &viewer(&seen)).await;
+    let hosts = live_hosts(&h).await;
+    let busy = "setTimeout(() => { const end = performance.now() + 3200\n\
+        while (performance.now() < end); }, 50)";
+    in_host(&h, busy).await;
+    sleep(Duration::from_millis(100)).await;
+    let offer = call(&client, "browser::stream::start", viewer(&other)).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
+    assert_eq!(live_hosts(&h).await, hosts, "another host");
+    evaluate(&client, &watcher, "window.frames = 0; true").await;
+    wait_for(&client, &watcher, "window.frames > 5").await;
+    client.shutdown_async().await;
+}
+
+/// The value of a password field never leaves the page, not even selected;
+/// a connection that blinks does not end a drag; and what is no message at
+/// all is nothing.
+#[tokio::test]
+async fn a_viewer_gets_no_password_and_keeps_a_drag_through_a_blink() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let page = "<!doctype html><body style='margin:0;height:900px'>\
+        <input id=name value=somebody><input id=word type=password value=opensesame>\
+        <script>window.ups = 0; addEventListener('mouseup', () => ups++)\n\
+        const pick = (el) => { el.focus(); el.select(); return true }</script>";
+    let id = open(&client, &serve_html(page)).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "v", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+    let selected = "said.findLast((m) => m.t === 'selection')?.text";
+    evaluate(&client, &id, "pick(document.getElementById('name'))").await;
+    wait_for(&client, &watcher, &format!("{selected} === 'somebody'")).await;
+    evaluate(&client, &id, "pick(document.getElementById('word'))").await;
+    wait_for(&client, &watcher, &format!("{selected} === ''")).await;
+    // Shown for a look, as many forms offer.
+    let show = "(() => { const el = document.getElementById('word'); el.type = 'text'; el.blur(); return pick(el) })()";
+    evaluate(&client, &id, show).await;
+    sleep(Duration::from_millis(300)).await;
+    let told = evaluate(&client, &watcher, "JSON.stringify(said)").await;
+    assert!(!told.to_string().contains("opensesame"), "{told}");
+
+    let press = "for (const message of ['null', '7', '[]', '{\"t\":\"d\",\"x\":50,\"y\":90,\"b\":1,\"button\":0}'])\
+        ch.send(message); true";
+    evaluate(&client, &watcher, press).await;
+    let state = |state: &str| {
+        format!(
+            "(() => {{ const [{{ pc }}] = streams.values()\n\
+             Object.defineProperty(pc, 'connectionState', {{ value: '{state}', configurable: true }})\n\
+             pc.onconnectionstatechange() }})()"
+        )
+    };
+    sleep(Duration::from_millis(200)).await;
+    in_host(&h, &state("disconnected")).await;
+    sleep(Duration::from_millis(1500)).await;
+    in_host(&h, &state("connected")).await;
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(evaluate(&client, &id, "ups").await, 0, "let go in a blink");
+    in_host(&h, &state("disconnected")).await;
+    wait_for(&client, &id, "ups === 1").await;
     client.shutdown_async().await;
 }
 

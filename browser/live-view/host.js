@@ -130,6 +130,17 @@ async function trulyNamed(frame, timestamp = frame.timestamp) {
   })
 }
 
+/** A frame for a track made here. False when the last one is still on its way:
+ * it is left out then. */
+function write(writer, frame) {
+  if (writer.desiredSize <= 0) {
+    frame.close()
+    return false
+  }
+  writer.write(frame).catch(() => frame.close())
+  return true
+}
+
 /**
  * `track`, its frames truly named. Chromium asks a capture for its picture
  * when a viewer needs one the page did not paint: once a second at rest, and
@@ -149,7 +160,9 @@ function namedTrack(track) {
   let soon = 0
   const send = (frame) => {
     sent = performance.now()
-    writer.write(frame).catch(() => frame.close())
+    // A sender that is behind gets the newest picture later, not a queue of
+    // old ones: at density 2 each holds 3 MB.
+    if (!write(writer, frame)) soon = Math.max(soon, 1)
   }
   const again = async () => {
     if (!last) return
@@ -415,6 +428,13 @@ function wantedSize(tabId) {
   return frameSize(width, height, Math.max(...mine.map((s) => s.density)))
 }
 
+/** Fit the tab when its turn comes (`job`, which does). One that ends after its
+ * time was up ran beside the next, and may have left the tab at the size it
+ * began with: then once more. */
+function fitSoon(tabId, job = () => fitTab(tabId)) {
+  return onTab(tabId, job, () => fitSoon(tabId).catch(() => {}))
+}
+
 /** Bring a tab's capture, and every stream of it, to that size. */
 async function fitTab(tabId) {
   const size = wantedSize(tabId)
@@ -508,8 +528,13 @@ const WATCHER = `(() => {
     const next = cursorOf(event)
     if (next !== cursor) { cursor = next; report({ t: 'cursor', cursor }) }
   }, { capture: true, passive: true })
+  // A field that was a password stays one here, also while it is shown.
+  const secrets = new WeakSet()
   const selected = () => {
-    const el = document.activeElement
+    let el = document.activeElement
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement
+    if (el?.type === 'password') secrets.add(el)
+    if (secrets.has(el)) return ''
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
       try { return el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0) } catch { return '' }
     }
@@ -527,14 +552,26 @@ const WATCHER = `(() => {
 
 async function attachDebugger(tabId) {
   let debuggee = debuggees.get(tabId)
-  if (debuggee) {
-    debuggee.refs++
-    return debuggee
+  if (!debuggee) {
+    debuggee = { tabId, target: { tabId }, refs: 0, scale: 1 }
+    debuggees.set(tabId, debuggee)
+    debuggee.ready = watchPage(debuggee)
   }
-  const target = { tabId }
+  // Counted before it is there: Chromium refuses a second attach, and two
+  // viewers that come at once share the one on its way.
+  debuggee.refs++
+  try {
+    await debuggee.ready
+  } catch (error) {
+    if (debuggees.get(tabId) === debuggee) debuggees.delete(tabId)
+    throw error
+  }
+  return debuggee
+}
+
+/** Attach to the tab, and have it report what a picture cannot show. */
+async function watchPage({ target }) {
   await chrome.debugger.attach(target, '1.3')
-  debuggee = { tabId, target, refs: 1, scale: 1 }
-  debuggees.set(tabId, debuggee)
   const send = (method, params) => chrome.debugger.sendCommand(target, method, params)
   // The watcher runs in an isolated world the page cannot see, on this
   // document and every one after it. Without `Page` on a new document gets no
@@ -553,7 +590,6 @@ async function attachDebugger(tabId) {
     worldName: 'iii-live',
     runImmediately: true,
   })
-  return debuggee
 }
 
 function detachDebugger(tabId) {
@@ -591,12 +627,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   // Closed tab: the capture ends too and closes the streams. Anything else
   // (another client took it over): attach again so input keeps working.
   if (reason === 'target_closed') return
-  const refs = debuggee.refs
-  attachDebugger(source.tabId)
-    .then((again) => {
-      again.refs = refs
-    })
-    .catch(() => {})
+  const { refs } = debuggee
+  attachDebugger(source.tabId).catch(() => {})
+  debuggees.get(source.tabId).refs = refs
 })
 
 /** Chromium on macOS maps editing shortcuts in AppKit, which CDP input
@@ -1102,6 +1135,7 @@ function closeStream(id, reason) {
   if (!stream) return false
   streams.delete(id)
   clearTimeout(stream.unanswered)
+  clearTimeout(stream.lost)
   stopPad(stream)
   const lifted = letGo(stream)
   try {
@@ -1120,6 +1154,11 @@ function closeStream(id, reason) {
   emit({ event: 'closed', stream_id: id, reason })
   return true
 }
+
+/** How long a connection that says nothing may take to come back before what
+ * its viewer holds on the page is let go: a radio that blinks does not end a
+ * drag. The viewers wait as long before they call it lost. */
+const LOST_MS = 2500
 
 /** How long a stream waits for its viewer's answer. The offer may never have
  * reached it, and the tab would stay captured for nobody. */
@@ -1174,7 +1213,7 @@ async function openStream(options) {
     // Beside other viewers: the page they see is this one's as well, and has
     // one size, at the density of the sharpest.
     for (const other of streams.values()) if (other.tabId === tabId) other.viewport = stream.viewport
-    await onTab(tabId, () => fitTab(tabId))
+    await fitSoon(tabId)
     const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' })
     stream.pc = pc
     const transceiver = pc.addTransceiver(stream.track, { direction: 'sendonly' })
@@ -1190,7 +1229,9 @@ async function openStream(options) {
         () => true,
         () => false,
       )
-      stream.debugger = attached
+      // Closed meanwhile, without this one to let go of.
+      if (attached && streams.get(id) !== stream) detachDebugger(tabId)
+      else stream.debugger = attached
       if (!attached) stream.inputAllowed = false
     }
     const pump = inputPump(stream)
@@ -1201,6 +1242,7 @@ async function openStream(options) {
       } catch {
         return
       }
+      if (typeof message !== 'object' || !message) return
       if (message.t === 'ping') {
         sendControl(stream, { t: 'pong', id: message.id, at: Date.now() })
         return
@@ -1220,7 +1262,8 @@ async function openStream(options) {
       const state = pc.connectionState
       emit({ event: 'state', stream_id: id, state })
       if (state === 'connected') showNow(stream)
-      if (state === 'disconnected') letGo(stream)
+      clearTimeout(stream.lost)
+      if (state === 'disconnected') stream.lost = setTimeout(() => letGo(stream), LOST_MS)
       if (state === 'failed' || state === 'closed') closeStream(id, state)
     }
     const params = transceiver.sender.getParameters()
@@ -1269,7 +1312,7 @@ function frameNow(tabId, size) {
 /** The latest size asked of each tab, by target id (see `resizeTab`). */
 const wantedSizes = new Map()
 
-/** The tab's viewport (CSS px) or the viewer's density changed. While the
+/** The tab's viewport (CSS px) or a viewer's density (`moved`) changed. While the
  * pane is dragged these come back to back: each waits for the one before
  * it, and only the newest still waiting is applied. */
 async function resizeTab(args) {
@@ -1277,18 +1320,19 @@ async function resizeTab(args) {
   const first = [...streams.values()].find((s) => s.targetId === targetId)
   if (!first) return null
   const { tabId } = first
+  // Its viewer went to another screen: at once, for of the sizes only the
+  // newest is applied.
+  const moved = streams.get(args.moved?.stream_id)
+  if (moved) moved.density = args.moved.density
   wantedSizes.set(targetId, args)
-  return onTab(tabId, async () => {
+  return fitSoon(tabId, async () => {
     const wanted = wantedSizes.get(targetId)
     const mine = [...streams.values()].filter((s) => s.targetId === targetId)
     if (!mine.length) return null
     if (!wanted) return frameNow(tabId)
     wantedSizes.delete(targetId)
-    const { width, height, density } = wanted
-    for (const stream of mine) {
-      stream.viewport = { width, height }
-      if (density != null) stream.density = density
-    }
+    const { width, height } = wanted
+    for (const stream of mine) stream.viewport = { width, height }
     await fitTab(tabId)
     for (const stream of mine) {
       if (stream.pad) {
@@ -1358,6 +1402,11 @@ async function padStream(stream) {
   // stretched to a size it has not reached yet.
   const source = capture.track.clone()
   await source.applyConstraints({ resizeMode: 'none', frameRate: { max: 60 } }).catch(() => {})
+  // Closed meanwhile: nobody would end what begins here.
+  if (streams.get(stream.id) !== stream || stream.pad) {
+    source.stop()
+    return
+  }
   const generator = new MediaStreamTrackGenerator({ kind: 'video' })
   generator.contentHint = 'motion'
   const canvas = new OffscreenCanvas(W, H)
@@ -1411,7 +1460,7 @@ async function padStream(stream) {
         out.close()
         return
       }
-      writer.write(out).catch(() => out.close())
+      write(writer, out)
     }
   })()
   await stream.transceiver.sender.replaceTrack(generator).catch(() => {})

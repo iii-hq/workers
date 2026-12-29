@@ -57,8 +57,9 @@ pub const EVENT_BINDING: &str = "__iiiLiveEvent";
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// A call that takes longer than this asks the host whether it is there.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long the host may take to say so, on a loaded machine too. Its script
-/// has nothing long to do: past this it hangs.
+/// How long the host may take to say so. Its script has nothing long to do,
+/// but a loaded machine can leave it, or this worker, without a turn for as
+/// long: it hangs when it says nothing twice.
 const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The host's page. In a browser that composites in software (`software`) it
@@ -69,13 +70,12 @@ pub fn host_url(software: bool) -> String {
     format!("chrome-extension://{EXTENSION_ID}/host.html{colours}")
 }
 
-/// Whether a browser composites its pages without a GPU.
-pub async fn composites_in_software(browser: &Browser) -> bool {
+/// Whether a browser composites its pages without a GPU; None when it does not
+/// say so in time.
+pub async fn composites_in_software(browser: &Browser) -> Option<bool> {
     let info = browser.execute(system_info::GetInfoParams::default());
-    match tokio::time::timeout(ALIVE_TIMEOUT, info).await {
-        Ok(Ok(info)) => software_compositing(info.gpu.feature_status.as_ref()),
-        _ => false,
-    }
+    let info = tokio::time::timeout(ALIVE_TIMEOUT, info).await.ok()?.ok()?;
+    Some(software_compositing(info.gpu.feature_status.as_ref()))
 }
 
 fn software_compositing(features: Option<&Value>) -> bool {
@@ -295,11 +295,16 @@ impl LiveHost {
     async fn hangs(&self) {
         loop {
             tokio::time::sleep(PATIENCE).await;
-            let answer = self.evaluate("list", Value::Null);
-            if !matches!(tokio::time::timeout(ALIVE_TIMEOUT, answer).await, Ok(Ok(_))) {
+            if !self.answers().await && !self.answers().await {
                 return;
             }
         }
+    }
+
+    /// Whether the host says that it is there.
+    pub async fn answers(&self) -> bool {
+        let answer = self.evaluate("list", Value::Null);
+        matches!(tokio::time::timeout(ALIVE_TIMEOUT, answer).await, Ok(Ok(_)))
     }
 
     async fn evaluate(&self, method: &str, args: Value) -> Result<Value, CallError> {
@@ -335,8 +340,9 @@ impl LiveHost {
     }
 
     /// End a host that no longer answers, and its streams with it. Back once
-    /// its page is gone.
-    pub async fn close(&self, browser: &Browser) {
+    /// its page is gone. (`browser` is locked for one command at a time: tabs
+    /// open and wake through it.)
+    pub async fn close(&self, browser: &tokio::sync::Mutex<Browser>) {
         self.closed.store(true, Ordering::Relaxed);
         // The one command a script that never ends lets through. An extension
         // has one process: the next host would hang behind it as well.
@@ -346,12 +352,17 @@ impl LiveHost {
         let _ = tokio::time::timeout(PATIENCE, stop).await;
         let id = self.page.target_id();
         let gone = async {
-            let _ = browser
-                .execute(target::CloseTargetParams::new(id.clone()))
-                .await;
-            while let Ok(open) = browser.execute(target::GetTargetsParams::default()).await
-                && open.target_infos.iter().any(|open| open.target_id == *id)
-            {
+            let close = target::CloseTargetParams::new(id.clone());
+            let _ = browser.lock().await.execute(close).await;
+            loop {
+                let open = target::GetTargetsParams::default();
+                let open = browser.lock().await.execute(open).await;
+                if !open.is_ok_and(|open| {
+                    let mut open = open.target_infos.iter();
+                    open.any(|open| open.target_id == *id)
+                }) {
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         };
@@ -439,6 +450,7 @@ mod tests {
     #[test]
     fn the_sender_stamps_a_zero_playout_delay() {
         if std::env::var_os("III_BROWSER_FIELD_TRIALS").is_some() {
+            eprintln!("skipping: III_BROWSER_FIELD_TRIALS takes the place of the worker's own");
             return;
         }
         let flags = chromium_flags();
