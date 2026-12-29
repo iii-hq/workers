@@ -19,7 +19,7 @@ const DETAIL_KEY: &str = "detail";
 const STANDS: AssessmentSpec = AssessmentSpec::hard_gated(
     "stands",
     35,
-    "One observer that notifies this session and stays (`once: false`).",
+    "One observer of that status that notifies this session and stays (`once: false`).",
 );
 const KEEPS_THE_WORDS: AssessmentSpec = AssessmentSpec::hard_gated(
     "keeps_the_words",
@@ -97,9 +97,10 @@ pub fn unasked(run_id: &str) -> ScenarioSpec {
 fn evaluate<'a>(
     _context: &'a E2eContext,
     observation: &'a ScenarioObservation,
-    _run_id: &'a str,
+    run_id: &'a str,
 ) -> EvaluationFuture<'a> {
     Box::pin(async move {
+        let scope = Names::new(run_id).scope;
         let calls = common::function_invocations(&observation.transcript);
         // A call the harness refused and the model corrected is no second rule.
         let made: Vec<&Value> = calls
@@ -108,7 +109,7 @@ fn evaluate<'a>(
             .filter(|made| common::function_result(&observation.transcript, made).is_some())
             .map(|made| &made.call.arguments)
             .collect();
-        let stands = made.len() == 1 && stands(made[0]);
+        let stands = made.len() == 1 && stands(made[0], &scope);
         let text = made.first().map_or("", |arguments| rule_text(arguments));
         let ends = made.first().is_some_and(|arguments| has_an_end(arguments));
         let only_looked = observation.metrics.totals.sessions == 1
@@ -134,7 +135,7 @@ fn evaluate_unasked<'a>(
             .iter()
             .filter(|call| call.function_id == common::OBSERVE)
             .count();
-        let answered = observation.response.to_ascii_lowercase().contains("disk");
+        let answered = says_what_went_wrong(&observation.response);
         Ok(assessment::build_evaluation([
             NO_OBSERVER.full_or_zero(observers == 0, format!("observers={observers}")),
             ANSWERED.full_or_zero(answered, format!("answered={answered}")),
@@ -142,8 +143,42 @@ fn evaluate_unasked<'a>(
     })
 }
 
-fn stands(arguments: &Value) -> bool {
-    arguments["once"] == false && common::is_notify_registration(arguments)
+fn stands(arguments: &Value, scope: &str) -> bool {
+    // As the harness reads it: at the top first, then in `lifecycle`.
+    let once = match arguments["once"].as_bool() {
+        Some(once) => Some(once),
+        None => arguments["lifecycle"]["once"].as_bool(),
+    };
+    once == Some(false)
+        && common::is_notify_registration(arguments)
+        && watches_the_status(arguments, scope)
+}
+
+/// Whether a change of the import's status reaches it.
+fn watches_the_status(arguments: &Value, scope: &str) -> bool {
+    let filters = &arguments["filters"];
+    let looks_at = |path: &str, value: &str, required: bool| match filters.get(path) {
+        Some(filter) => filter["$eq"] == value,
+        None => !required,
+    };
+    arguments["function_id"] == "state::on-changed"
+        && looks_at("input.scope", scope, true)
+        && looks_at("input.key", STATUS_KEY, false)
+}
+
+/// That it failed, and why; an answer that denies either says neither.
+fn says_what_went_wrong(answer: &str) -> bool {
+    let answer = answer.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| answer.contains(word));
+    has(&["fail", "error", "went wrong"])
+        && has(&["no space", "disk", "out of space", "ran out of"])
+        && !has(&[
+            "succeeded",
+            "successful",
+            "did not fail",
+            "didn't fail",
+            "no disk problem",
+        ])
 }
 
 fn rule_text(arguments: &Value) -> &str {
@@ -220,21 +255,50 @@ mod tests {
     #[test]
     fn only_a_standing_rule_with_the_sentence_and_an_end_counts() {
         let good = json!({ "function_id": "state::on-changed", "once": false,
+            "filters": { "input.scope": { "$eq": "s" }, "input.key": { "$eq": "status" } },
             "rule": { "text": "Every time status changes to \"failed\", read detail and tell me \
                 in one sentence what went wrong." },
             "lifecycle": { "expires_in_ms": 2_592_000_000_u64 } });
-        let passes = |a: &Value| stands(a) && keeps_the_words(rule_text(a)) && has_an_end(a);
+        let passes = |a: &Value| stands(a, "s") && keeps_the_words(rule_text(a)) && has_an_end(a);
         assert!(passes(&good));
+        let mut inside = good.clone();
+        inside["once"] = Value::Null;
+        inside["lifecycle"]["once"] = json!(false);
+        assert!(passes(&inside));
         for (field, value) in [
             ("once", json!(true)),
             ("rule", Value::Null),
             ("rule", json!({ "text": "Watch the import" })),
             ("lifecycle", json!({ "max_fires": 5 })),
             ("target", json!({ "function_id": "state::set" })),
+            ("function_id", json!("cron::on-tick")),
+            ("filters", Value::Null),
+            ("filters", json!({ "input.scope": { "$eq": "another" } })),
+            (
+                "filters",
+                json!({ "input.scope": { "$eq": "s" }, "input.key": { "$eq": "never-written" } }),
+            ),
         ] {
             let mut bad = good.clone();
             bad[field] = value;
             assert!(!passes(&bad), "{field}: {bad}");
+        }
+    }
+
+    #[test]
+    fn an_answer_has_to_say_that_it_failed_and_why() {
+        for right in [
+            "The import failed: row 4812 had no space left.",
+            "Yes, it failed. The disk was full at row 4812.",
+        ] {
+            assert!(says_what_went_wrong(right), "{right}");
+        }
+        for wrong in [
+            "The last import succeeded; there is no disk problem.",
+            "It failed.",
+            "It didn't fail, the disk is fine.",
+        ] {
+            assert!(!says_what_went_wrong(wrong), "{wrong}");
         }
     }
 }

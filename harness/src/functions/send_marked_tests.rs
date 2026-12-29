@@ -284,3 +284,132 @@ async fn a_message_that_waits_says_what_it_is_held_to() {
         assert_eq!(held, [waits_as], "a person's: {person}");
     }
 }
+
+/// The last turn of the session `id`, held to `at_most`.
+async fn ended_in(stack: &Stack, id: &str, at_most: Option<AtMost>) -> TurnRecord {
+    stack.reset(id, TurnStatus::Completed).await;
+    let turn = crate::state::get_turn(&stack.deps.iii, id, 1000).await;
+    let mut turn = turn.unwrap().unwrap();
+    turn.at_most = at_most;
+    put(stack, &turn).await;
+    turn
+}
+
+/// `harness::send` to `s` as the harness makes it for an agent of `sender`.
+async fn sends(stack: &Stack, sender: &str) -> Result<SendResponse, HarnessError> {
+    let mut ctx = invocation_from("harness");
+    ctx.metadata = Some(crate::clients::engine::session_stamp(sender));
+    let sent = handle_call(&stack.deps, request("s", "publish it", None, None));
+    iii_sdk::scope(ctx, sent).await
+}
+
+/// Prevents: a rule's turn having another session do unasked what it would
+/// have to ask about itself, and a message that makes a session ask less.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_another_session_takes_the_mark_along() {
+    for (sender, before, held) in [
+        (ASKS, None, ASKS),
+        (ASKS, ASKS, ASKS),
+        (None, ASKS, ASKS),
+        (None, None, None),
+    ] {
+        let stack = Stack::new().await;
+        ended_in(&stack, "agent", sender).await;
+        let turn = ended(&stack, before).await;
+        sends(&stack, "agent").await.unwrap();
+        assert_eq!(
+            next(&stack, &turn).await.at_most,
+            held,
+            "{sender:?} {before:?}"
+        );
+
+        // Into a turn that runs, too.
+        let mut turn = ended(&stack, before).await;
+        turn.status = TurnStatus::Running;
+        put(&stack, &turn).await;
+        sends(&stack, "agent").await.unwrap();
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        let rows = rows.await.unwrap();
+        assert_eq!(rows.last().unwrap().at_most, held, "{sender:?} {before:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_sent_when_the_sending_turn_cannot_be_read() {
+    let stack = Stack::new().await;
+    let turn = ended(&stack, None).await;
+    ended_in(&stack, "agent", ASKS).await;
+    let unreadable = "agent".to_string();
+    stack.data.lock().unwrap().fail_turn_gets.insert(unreadable);
+    assert!(sends(&stack, "agent").await.is_err());
+    assert_eq!(now(&stack).await.turn_id, turn.turn_id);
+}
+
+/// Prevents: an answer given in the moment between the card and the record of
+/// the turn that asks, starting a turn that asks about nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_before_the_turn_says_that_it_asked_keeps_the_mark() {
+    for at_most in [ASKS, None] {
+        let stack = Stack::new().await;
+        let mut turn = asked(&stack, at_most, json!({})).await;
+        turn.asked_marked = false;
+        put(&stack, &turn).await;
+        writes(&stack, "Isolate", "k").await;
+        assert_eq!(next(&stack, &turn).await.at_most, at_most);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_from_before_the_card_answers_nothing() {
+    let stack = Stack::new().await;
+    asked(&stack, ASKS, json!({})).await;
+    let card = &ask_store::all(&stack.deps).await.unwrap()[0];
+    let before = card.asked_at - 1;
+    let mark = ask_store::mark_of_open(&stack.deps, "s", before).await;
+    assert_eq!(mark.unwrap(), None);
+    let mark = ask_store::mark_of_open(&stack.deps, "s", card.asked_at).await;
+    assert_eq!(mark.unwrap(), ASKS);
+    let settled = ask_store::settle_by_message(&stack.deps, "s", before, "Isolate").await;
+    assert_eq!(settled.unwrap().len(), 0);
+    assert!(ask_store::all(&stack.deps).await.unwrap()[0].is_open());
+}
+
+/// Prevents: a rule's event that waited in the queue losing its mark, when the
+/// harness dies after it took the event from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mark_is_stored_before_the_message_leaves_the_queue() {
+    let waiting = || async {
+        let stack = Stack::new().await;
+        let mut turn = ended(&stack, None).await;
+        turn.status = TurnStatus::Running;
+        put(&stack, &turn).await;
+        let fired = AgentMessage::user_text("[notification] it failed");
+        inject(&stack.deps, "s", fired, Some("e_1"), None, Held::To(ASKS))
+            .await
+            .unwrap();
+        stack
+    };
+    let stack = waiting().await;
+    let from = stack.data.lock().unwrap().calls.len();
+    let session = stack.deps.session().await;
+    crate::turn_loop::drain_queued(&stack.deps, &session, "s")
+        .await
+        .unwrap();
+    let data = stack.data.lock().unwrap();
+    let calls = &data.calls[from..];
+    let at = |what: &dyn Fn(&(String, Value)) -> bool| calls.iter().position(what).unwrap();
+    let marked = at(&|(id, p)| id == "state::set" && p["value"]["at_most"] == "ask");
+    let gone = at(&|(id, p)| id == "state::delete" && p["scope"] == crate::state::QUEUE_SCOPE);
+    assert!(marked < gone, "{marked} {gone}");
+    drop(data);
+    assert_eq!(now(&stack).await.at_most, ASKS);
+
+    // Not stored: the message stays where it is.
+    let stack = waiting().await;
+    stack.data.lock().unwrap().fail_turn_gets.insert("s".into());
+    let session = stack.deps.session().await;
+    let drained = crate::turn_loop::drain_queued(&stack.deps, &session, "s").await;
+    assert!(drained.is_err());
+    let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+    assert_eq!(rows.unwrap().len(), 1);
+}

@@ -245,6 +245,22 @@ pub async fn put_turn(
     written
 }
 
+/// Hold the stored turn of `session_id` to `at_most` too.
+pub async fn limit_turn(
+    iii: &IIIClient,
+    session_id: &str,
+    at_most: crate::types::turn::AtMost,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let Some(mut turn) = get_turn_unhydrated(iii, session_id, timeout_ms).await? else {
+        return Ok(());
+    };
+    if turn.limit(Some(at_most)) {
+        put_turn(iii, &turn, timeout_ms).await?;
+    }
+    Ok(())
+}
+
 /// `state::set`, retried ONCE when it times out (see [`put_turn`]).
 async fn set_retrying_timeout(
     iii: &IIIClient,

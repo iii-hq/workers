@@ -3677,6 +3677,11 @@ async fn drain_rows(
         else {
             continue;
         };
+        // Stored before the row goes: after a restart nothing else says it.
+        if let Some(at_most) = row.at_most {
+            let timeout_ms = cfg.session_timeout_ms;
+            crate::state::limit_turn(&deps.iii, session_id, at_most, timeout_ms).await?;
+        }
         session
             .append(
                 session_id,

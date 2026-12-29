@@ -1421,22 +1421,28 @@ fn closed_by_message(entry: &Entry, text: &str) -> Entry {
     }
 }
 
-/// What the open cards a person's message to `session_id` answers were asked
-/// under. Only a session in which a marked turn asked reads the cards.
+/// What the open cards that a person's message to `session_id` of `sent_at`
+/// answers were asked under. Only a session with a marked turn, or in which one
+/// asked, reads the cards.
 pub(crate) async fn mark_of_open(
     deps: &Deps,
     session_id: &str,
+    sent_at: i64,
 ) -> Result<Option<AtMost>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
-    if !turn.is_some_and(|turn| turn.asked_marked) {
+    // A card is there before the turn that asks says so.
+    if !turn.is_some_and(|turn| turn.asked_marked || turn.at_most.is_some()) {
         return Ok(None);
     }
     let cards = all(deps).await?;
     Ok(cards
         .iter()
         .filter(|entry| {
-            entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+            entry.session_id == session_id
+                && entry.is_open()
+                && answered_by_next_message(entry)
+                && entry.asked_at <= sent_at
         })
         .filter_map(|entry| entry.asked_under?.at_most)
         .next())

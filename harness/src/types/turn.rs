@@ -873,28 +873,33 @@ pub enum Held {
     #[default]
     AsTheTurnBefore,
     /// To this: whoever starts it knows where it comes from. `None` is a turn
-    /// the person's own message starts, or one of an unmarked turn's making.
+    /// the person's own message starts, or one that knows what it answers.
     To(Option<AtMost>),
+    /// To what the turn that sends it is, and to what the session's turn before
+    /// it was: no message from another session loosens anything.
+    Also(Option<AtMost>),
 }
 
 impl Held {
-    /// What the turn `from` hands on; without one, whatever holds there.
+    /// What the turn `from` hands on with a message or a task.
     pub fn by(from: Option<&TurnRecord>) -> Self {
-        from.map_or(Self::AsTheTurnBefore, |turn| Self::To(turn.at_most))
+        Self::Also(from.and_then(|turn| turn.at_most))
     }
 
     /// The mark it brings along itself.
     pub fn known(self) -> Option<AtMost> {
         match self {
             Self::AsTheTurnBefore => None,
-            Self::To(at_most) => at_most,
+            Self::To(at_most) | Self::Also(at_most) => at_most,
         }
     }
 
     pub fn after(self, before: Option<&TurnRecord>) -> Option<AtMost> {
+        let before = before.and_then(|turn| turn.at_most);
         match self {
-            Self::AsTheTurnBefore => before.and_then(|turn| turn.at_most),
+            Self::AsTheTurnBefore => before,
             Self::To(at_most) => at_most,
+            Self::Also(at_most) => AtMost::stricter(at_most, before),
         }
     }
 }

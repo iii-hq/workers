@@ -3194,9 +3194,10 @@ the person (`harness::ask`) ask nothing, and neither does reading and searching
 with `coder::*` in the session's folder: such a turn is held to that folder and
 the ones the person opened to the session, with or without an approval gate. In
 a session without a folder it asks. That lasts until the turn ends, and goes
-along: to its sub-agents and back with their reports, to the sessions it sends
-to, to the turns that observers made in it start, and to the turn that the answer
-of its question starts, whoever answers. The person's own message starts a turn
+along: to its sub-agents and back with their reports, to the sessions it calls
+`harness::send` for, to the turns that observers made in it start, and to the turn
+that the answer of its question starts, whoever answers. A session that asked
+first before goes on asking, whatever another one sends it. The person's own message starts a turn
 of theirs. A turn that a program's send starts after such a turn asks too, until
 the person writes. So do the turns of an observer that a program makes then, for
 as long as it lives: when a canvas was connected to a chat just after a rule's
