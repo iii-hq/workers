@@ -225,11 +225,14 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
         create(ask(&r.repo, Some("same")), cfg.clone(), None),
         create(ask(&r.repo, Some("same")), cfg.clone(), None)
     );
-    assert_eq!(
-        [&a, &b].iter().filter(|r| r.is_ok()).count(),
-        1,
-        "{a:?} {b:?}"
-    );
+    // One of them makes it. The other is refused, or finds it in git's list
+    // already and gets the same one.
+    let both = [&a, &b];
+    let made = both.iter().filter_map(|r| r.as_ref().ok());
+    assert_eq!(made.filter(|r| r.created).count(), 1, "{a:?} {b:?}");
+    if let (Ok(a), Ok(b)) = (&a, &b) {
+        assert_eq!(a.path, b.path);
+    }
     let made = a.or(b).unwrap();
     assert_eq!(sh(Path::new(&made.path), &["status", "--porcelain"]), "");
     assert_eq!(
@@ -359,6 +362,15 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
         .await
         .unwrap();
     assert_eq!(lost.folder, lost.path);
+    // One that is denied is not handed out, the worktree is.
+    let mut config = ShellConfig::clone(&cfg());
+    config.fs.denylist_paths = vec![r.repo.with_file_name("repo.d").join("web/app")];
+    let config = Arc::new(config);
+    for created in [true, false] {
+        let from = ask(&r.repo.join("web/app"), Some("d"));
+        let denied = create(from, config.clone(), None).await.unwrap();
+        assert_eq!((denied.created, &denied.folder), (created, &denied.path));
+    }
     // From one worktree into another.
     let next = create(ask(Path::new(&web.folder), Some("c")), cfg(), None)
         .await
@@ -515,6 +527,12 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
         assert!(made.note.unwrap().contains("post-checkout hook failed"));
         assert!(Path::new(&made.path).join("base.txt").exists());
     }
+    // And git's own words about this very branch, from a git the hook runs.
+    let again = "#!/bin/sh\ngit branch \"$(git branch --show-current)\"\n";
+    std::fs::write(&hook, again).unwrap();
+    let made = create(ask(&r.repo, Some("c")), cfg(), None).await.unwrap();
+    assert!(made.note.unwrap().contains("post-checkout hook failed"));
+    assert!(Path::new(&made.path).join("base.txt").exists());
 }
 
 /// A hook of the repository's own, as `sh`.
@@ -764,6 +782,103 @@ async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
     let refused = add(at, &folder, "a", Some(&start), None).await;
     assert_eq!(refused.unwrap_err().code, "S216");
     assert!(!folder.exists());
+    assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
+}
+
+// Prevents: a worktree over something that is there already, an empty folder
+// too, which git by itself would take.
+#[cfg(unix)]
+#[tokio::test]
+async fn whatever_has_the_name_already_stays_as_it_is() {
+    let r = repos();
+    let elsewhere = r.repo.with_file_name("elsewhere");
+    let at = |branch: &str| r.repo.with_file_name(format!("repo.{branch}"));
+    for dir in [&elsewhere, &at("full"), &at("empty")] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(at("full").join("theirs.txt"), "theirs").unwrap();
+    std::fs::write(at("file"), "a file").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, at("link")).unwrap();
+    std::os::unix::fs::symlink("no/such/folder", at("dangling")).unwrap();
+    for branch in ["full", "empty", "file", "link", "dangling"] {
+        let error = create(ask(&r.repo, Some(branch)), cfg(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "S213", "{branch}: {}", error.message);
+    }
+    let theirs = std::fs::read_to_string(at("full").join("theirs.txt"));
+    assert_eq!(theirs.unwrap(), "theirs");
+    assert_eq!(std::fs::read_to_string(at("file")).unwrap(), "a file");
+    for empty in [&elsewhere, &at("empty")] {
+        assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
+    }
+    assert!(at("link").is_symlink() && at("dangling").is_symlink());
+    let branches = sh(&r.repo, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "main");
+}
+
+// Prevents: a branch's name that leads the folder somewhere else.
+#[tokio::test]
+async fn it_is_always_right_beside_the_main_checkout() {
+    let r = repos();
+    let beside = r.repo.parent().unwrap().to_path_buf();
+    for name in [
+        "a/b/c",
+        "a.b",
+        "~x",
+        "a\\b",
+        "../x",
+        "a/../../x",
+        "/etc/x",
+        "C:x",
+    ] {
+        match create(ask(&r.repo, Some(name)), cfg(), None).await {
+            Ok(made) => {
+                let folder = PathBuf::from(&made.path);
+                assert_eq!(folder.parent(), Some(&*beside), "{name}: {}", made.path);
+                let last = folder.file_name().unwrap().to_string_lossy().into_owned();
+                assert!(last.starts_with("repo."), "{name}: {last}");
+            }
+            Err(error) => assert_eq!(error.code, "S210", "{name}: {}", error.message),
+        }
+    }
+    // Also when it is asked for from inside another worktree.
+    let first = create(ask(&r.repo, Some("one")), cfg(), None)
+        .await
+        .unwrap();
+    let second = ask(Path::new(&first.path), Some("two"));
+    let second = create(second, cfg(), None).await.unwrap();
+    assert_eq!(PathBuf::from(second.path), beside.join("repo.two"));
+}
+
+// Prevents: the same, when it moves on once more during the checkout.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_checkout_leaves_no_branch_when_its_base_moves_twice() {
+    let r = repos();
+    let first = sh(&r.repo, &["rev-parse", "main"]);
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    let second = commit(&r.repo, "file.no", "cannot be checked out");
+    let third = commit(&r.repo, "later.txt", "later");
+    sh(&r.repo, &["update-ref", "refs/heads/main", &second]);
+    let moves = format!("git update-ref refs/heads/main {third}; false");
+    sh(&r.repo, &["config", "filter.no.smudge", &moves]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let start = Start {
+        rev: "main".into(),
+        name: "main".into(),
+        commit: first,
+        note: None,
+        remote: Remote::NotAsked,
+    };
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let folder = folder_for(&r.repo, "a");
+    assert!(add(at, &folder, "a", Some(&start), None).await.is_err());
+    assert_eq!(sh(&r.repo, &["rev-parse", "main"]), third);
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
 }
 

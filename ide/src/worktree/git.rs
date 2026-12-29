@@ -101,8 +101,8 @@ pub async fn git_for(
     };
     let mut child = cmd.spawn().map_err(failed)?;
     let pid = child.id();
-    let stdout = Pipe::read(child.stdout.take());
-    let stderr = Pipe::read(child.stderr.take());
+    let stdout = Pipe::read(child.stdout.take(), usize::MAX);
+    let stderr = Pipe::read(child.stderr.take(), PART);
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
         tokio::pin!(ended);
@@ -213,26 +213,37 @@ struct Pipe {
 
 /// The first and the last part of what a command printed. A hook can print
 /// without an end, and what counts stands at one of the two.
-#[derive(Default)]
 struct Said {
+    /// How much of each part is kept.
+    part: usize,
     first: Vec<u8>,
     last: Vec<u8>,
     /// Something between the two was dropped.
     cut: bool,
 }
 
-/// How much of each part is kept.
+/// For stderr, where hooks print, also what they print on their stdout. Git's
+/// own answer on stdout is kept whole.
 const PART: usize = 1024 * 1024;
 
 impl Said {
+    fn new(part: usize) -> Self {
+        Self {
+            part,
+            first: Vec::new(),
+            last: Vec::new(),
+            cut: false,
+        }
+    }
+
     fn add(&mut self, mut chunk: &[u8]) {
-        let room = PART.saturating_sub(self.first.len()).min(chunk.len());
+        let room = self.part.saturating_sub(self.first.len()).min(chunk.len());
         self.first.extend_from_slice(&chunk[..room]);
         chunk = &chunk[room..];
         self.last.extend_from_slice(chunk);
         // Not at every chunk: moving it costs as much as reading it.
-        if self.last.len() > 2 * PART {
-            self.last.drain(..self.last.len() - PART);
+        if self.last.len() > self.part.saturating_mul(2) {
+            self.last.drain(..self.last.len() - self.part);
             self.cut = true;
         }
     }
@@ -254,8 +265,8 @@ impl Said {
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 impl Pipe {
-    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
-        let read = Arc::new(Mutex::new(Some(Said::default())));
+    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>, part: usize) -> Self {
+        let read = Arc::new(Mutex::new(Some(Said::new(part))));
         let into = read.clone();
         let task = tokio::spawn(async move {
             let Some(mut pipe) = pipe else { return };
@@ -279,7 +290,7 @@ impl Pipe {
     async fn text(mut self) -> String {
         let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        read.take().unwrap_or_default().text()
+        read.take().map(|said| said.text()).unwrap_or_default()
     }
 }
 
@@ -413,6 +424,26 @@ pub async fn somebody_waits(path: &Path) {
 mod tests {
     use super::*;
 
+    // Prevents: a hook that prints without an end taking all the memory.
+    #[test]
+    fn only_the_first_and_the_last_part_are_kept() {
+        let mut said = Said::new(PART);
+        said.add(b"first\n");
+        for _ in 0..1000 {
+            said.add(&[b'x'; 8192]);
+        }
+        said.add(b"\nlast");
+        assert!(said.first.len() + said.last.len() <= 3 * PART);
+        let text = said.text();
+        assert!(text.starts_with("first\n") && text.ends_with("\nlast"));
+        assert!(text.contains("\n[...]\n"));
+        let mut whole = Said::new(usize::MAX);
+        for _ in 0..1000 {
+            whole.add(&[b'x'; 8192]);
+        }
+        assert_eq!(whole.text().len(), 1000 * 8192);
+    }
+
     #[test]
     fn the_newest_percent_counts() {
         let said = b"Preparing worktree\nUpdating files:   1% (30/3000)\rUpdating files:  43% (1290/3000)\r";
@@ -432,7 +463,7 @@ mod tests {
 
     #[test]
     fn endless_output_keeps_its_first_and_last_words() {
-        let mut said = Said::default();
+        let mut said = Said::new(PART);
         said.add(b"first ");
         said.add(b"words");
         assert_eq!(said.text(), "first words");
