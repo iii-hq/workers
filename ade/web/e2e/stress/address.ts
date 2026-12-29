@@ -25,11 +25,14 @@ export async function address(to: number, latency = 0) {
     browser.once('data', async (first) => {
       const engine = /^GET \/ws[? ]/.test(first.toString('latin1'))
       if (engine) await sleep(state.holdEngine)
+      // Gone while it was held back: nobody would end the other half.
+      if (browser.destroyed) return
       const port = (engine && state.engineTo) || state.to
       const ade = net.connect(port, '127.0.0.1')
       ade.on('error', () => browser.destroy())
       ade.setNoDelay(true)
       await sleep(latency)
+      if (browser.destroyed) return void ade.destroy()
       ade.write(first)
       pass(browser, ade)
       pass(ade, browser)
