@@ -713,7 +713,10 @@ export function ConversationSidebar({
   }, [])
   const isFolded = useCallback(
     (
-      group: Pick<ConversationGroup, 'key' | 'archived' | 'shelf' | 'chatGroup'>,
+      group: Pick<
+        ConversationGroup,
+        'key' | 'archived' | 'shelf' | 'chatGroup'
+      >,
     ) =>
       startsFolded(group)
         ? !collapsedGroups.has(OPEN_PREFIX + group.key)
@@ -1509,7 +1512,8 @@ export function ConversationSidebar({
       // Its place among the headings of the same part of the list.
       const order = sections
         .filter(
-          (s) => s.group.chatGroup && !s.group.shelf && s.group.lifted === lifted,
+          (s) =>
+            s.group.chatGroup && !s.group.shelf && s.group.lifted === lifted,
         )
         .map((s) => ({ id: s.group.key, title: s.group.label }))
       return (
