@@ -971,10 +971,6 @@ async fn an_agent_links_its_own_chat_as_the_agent() {
     let policy = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
         allow: vec!["*".into()],
         deny: vec![],
-<<<<<<< ours
-        expose: Default::default(),
-=======
->>>>>>> theirs
         ..Default::default()
     }));
     let result = crate::functions::observe::invoke(
