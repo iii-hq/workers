@@ -680,10 +680,13 @@ async fn held_end(deps: &Deps, child: &str, over: Option<&str>) -> Result<(), Ha
 
 /// The turn a session waits after for its usage limit, for a caller that drops the wait
 /// and the turn, and tells the end afterwards ([`say_over`]).
-pub(crate) async fn waited_after(deps: &Deps, session_id: &str) -> Option<ChildTurn> {
-    match crate::limit_wait::holds_report(deps, session_id).await {
-        Ok(true) => read_child(deps, session_id, None).await.ok().flatten(),
-        _ => None,
+pub(crate) async fn waited_after(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    match crate::limit_wait::holds_report(deps, session_id).await? {
+        true => read_child(deps, session_id, None).await,
+        false => Ok(None),
     }
 }
 

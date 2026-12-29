@@ -82,7 +82,7 @@ pub(crate) async fn waiting_after(
     turn_id: &str,
     status: TurnStatus,
 ) -> Option<WaitingForLimit> {
-    waiting(deps, session_id, turn_id, status)
+    store::persistently(|| waiting(deps, session_id, turn_id, status))
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
