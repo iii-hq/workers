@@ -13,6 +13,7 @@ pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
 const HARNESS_SEND_FN: &str = "harness::send";
 const HARNESS_STATUS_FN: &str = "harness::status";
+const SESSION_GET_FN: &str = "session::get";
 pub const FUNCTION_INFO_FN: &str = "engine::functions::info";
 
 /// What the engine answers for a call whose worker went away before its own
@@ -251,6 +252,9 @@ impl Firing<'_> {
                 if let Some(outcome) = status.as_ref().and_then(ended) {
                     return outcome;
                 }
+                if status.is_some_and(|s| s.is_null()) && is_gone(bus, &session_id).await {
+                    return Outcome::Failed("its chat was deleted".to_string());
+                }
             }
         };
         tokio::time::timeout_at(deadline, follow)
@@ -269,6 +273,14 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
     bus.call(Outgoing::new(HARNESS_STATUS_FN, request, patience))
         .await
         .ok()
+}
+
+/// Whether a chat `harness::status` knows nothing of was deleted: its turn went
+/// with it, and nothing is left that could end.
+async fn is_gone(bus: &dyn Bus, session_id: &str) -> bool {
+    let request = json!({ "session_id": session_id });
+    let call = Outgoing::new(SESSION_GET_FN, request, STATUS_TIMEOUT);
+    bus.call(call).await.is_ok_and(|chat| chat.is_null())
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
@@ -380,6 +392,8 @@ mod tests {
     struct Harness {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
+        /// What `session::get` answers.
+        chat: Result<Value, Error>,
         calls: Mutex<Vec<Outgoing>>,
         /// How long each answer takes.
         slow: Duration,
@@ -390,6 +404,7 @@ mod tests {
             Self {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
+                chat: Ok(json!({ "meta": {} })),
                 calls: Mutex::default(),
                 slow: Duration::ZERO,
             }
@@ -415,6 +430,8 @@ mod tests {
                     statuses.pop_front();
                 }
                 Ok(next)
+            } else if call.function_id == SESSION_GET_FN {
+                self.chat.clone()
             } else {
                 self.sends.clone().map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
@@ -544,6 +561,27 @@ mod tests {
             outcome,
             Outcome::Failed("INVALID_REQUEST: no model".to_string())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_ends_when_its_chat_is_deleted() {
+        let running = json!({ "status": "running" });
+        let goes_on = "the agent was still working after 1 h; its chat goes on";
+        for (chat, why, after) in [
+            (Ok(Value::Null), "its chat was deleted", 10),
+            // Without a turn, or with nobody to ask, it may still begin.
+            (Ok(json!({ "meta": {} })), goes_on, 3600),
+            (Err(Error::Timeout), goes_on, 3600),
+        ] {
+            let started = Instant::now();
+            let harness = Harness {
+                chat,
+                ..Harness::with(&[running.clone(), Value::Null])
+            };
+            let outcome = run(&harness, &schedule(Some("chat-7"), None)).await;
+            assert_eq!(outcome, Outcome::Failed(why.to_string()));
+            assert_eq!(started.elapsed().as_secs(), after);
+        }
     }
 
     /// The time a run may take is of all of it, the asking included.

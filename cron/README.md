@@ -207,7 +207,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 | `status` | What happened |
 |---|---|
 | `running`, `ok` | |
-| `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
+| `failed` | The target answered with an error, was not there or took longer than `timeout_ms`, or an agent's chat was deleted while it worked. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
 | `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`. |
