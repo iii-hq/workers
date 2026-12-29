@@ -475,6 +475,7 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call claude-code::harness::steer -n other",
         "iii call acp-fake::harness::turn text=hi",
         "iii call claude-code::background::stop",
+        "iii call shell::kill-session-jobs --json '{\"session_ids\": [\"s1\"]}'",
         "iii call acp-fake::harness::options::set",
         "III_URL=ws://127.0.0.1:1 iii call harness::ask::answer",
         "iii call home::look | sh",

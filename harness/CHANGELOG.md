@@ -4,35 +4,17 @@
 
 ### Added
 
-- **An event for the end of a session's work.** `harness::on-session-finished`
-  with args `{ session_id }`, for agents, workers and code: it comes once
-  nothing goes on in that session by itself, says how it ended and carries its
-  last answer, and at once when the session had finished before. It replaces the
-  recipe with `session::on-status-changed`, whose `done` also means "waits for
-  your answer" and "waits for its own timer". `harness::status` says what a
-  session still waits for, as `waits_for`.
-- **An observer says how far it is.** A row of `harness::observers::list` has
-  `progress: { have, of }` when its condition says so, as `state::barrier` does
-  (7 of 10 arrived), and `made_by`: `agent` or `client`.
-  `harness::on-observers-changed` comes with every step.
-- **A rule's turn asks first.** A turn started by an observer with a `rule` asks
-  before each call but a plain read, whatever its session is allowed, and so do
-  its sub-agents, the observers it makes and the turn an answer to its question
-  starts.
-- **An observer can collect.** With `collect: true` on `harness::observe`, and by
-  itself with a `rule`, a repeating observer that notifies delivers its first
-  event at once and what comes right after it together, `{ collected, events }`;
-  past `rule_turns_per_hour` (20) and `rule_turns_per_day` (100) it slows down.
-  One that only sets itself off stops: `harness::observers::list` has
-  `stopped { at, missed }`, and the transcript says why. Other observers are
-  delivered as before.
-- **A standing rule keeps the user's own words.** `harness::observe` takes
-  `rule: { text }`, the sentence the user asked for ("every time the build
-  fails, look why"). Each notification of that observer ends with it, so a session still
-  knows what to do after a compaction, and `harness::observers::list` and the
-  `observer_fired` records show it. The prompt and the function's description
-  say how "every time" is set up: `once: false`, the rule and an end. An
-  observer without a `rule` works and reads as before.
+- **The Chat shows what an iii agent left running** (chat-activity D8). iii's
+  row of `harness::harnesses::list` says `capabilities.background: true`, and
+  `iii::background::list|read|stop|on-changed` (internal) give the commands of
+  `shell::exec_bg`, a conversation's and its sub-agents', in the wire Claude
+  Code's already have (chat-harnesses H26): the apps show them, their output as
+  it comes, and stop them. A job whose shell worker restarted is `lost`, not
+  running for ever. An older shell worker, or none, is an empty list. Agents
+  cannot call these, nor the shell worker's `shell::background::*` behind them.
+  A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
+  its conversation's too: the person sees it, and `harness::stop` ends it.
+
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
@@ -67,6 +49,35 @@
   person knows: `unheld: true`, which its turns carry too. A worker may say why it
   holds nobody to one now (`limits_detail` of its description, in
   `harness::harnesses::list` and in the refusal).
+- **A rule's turn asks first.** A turn started by an observer with a `rule` asks
+  before each call but a plain read, whatever its session is allowed, and so do
+  its sub-agents, the observers it makes and the turn an answer to its question
+  starts.
+- **An observer can collect.** With `collect: true` on `harness::observe`, and by
+  itself with a `rule`, a repeating observer that notifies delivers its first
+  event at once and what comes right after it together, `{ collected, events }`;
+  past `rule_turns_per_hour` (20) and `rule_turns_per_day` (100) it slows down.
+  One that only sets itself off stops: `harness::observers::list` has
+  `stopped { at, missed }`, and the transcript says why. Other observers are
+  delivered as before.
+- **An event for the end of a session's work.** `harness::on-session-finished`
+  with args `{ session_id }`, for agents, workers and code: it comes once
+  nothing goes on in that session by itself, says how it ended and carries its
+  last answer, and at once when the session had finished before. It replaces the
+  recipe with `session::on-status-changed`, whose `done` also means "waits for
+  your answer" and "waits for its own timer". `harness::status` says what a
+  session still waits for, as `waits_for`.
+- **An observer says how far it is.** A row of `harness::observers::list` has
+  `progress: { have, of }` when its condition says so, as `state::barrier` does
+  (7 of 10 arrived), and `made_by`: `agent` or `client`.
+  `harness::on-observers-changed` comes with every step.
+- **A standing rule keeps the user's own words.** `harness::observe` takes
+  `rule: { text }`, the sentence the user asked for ("every time the build
+  fails, look why"). Each notification of that observer ends with it, so a session still
+  knows what to do after a compaction, and `harness::observers::list` and the
+  `observer_fired` records show it. The prompt and the function's description
+  say how "every time" is set up: `once: false`, the rule and an end. An
+  observer without a `rule` works and reads as before.
 - **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
   `options.voice.returnable` gives words said aloud back in every conversation when
   something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
@@ -159,6 +170,14 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **A call that a worker's hook holds is settled by that worker.** `harness::function::resolve`,
+  with `execute` or `deliver`, goes by the connection that registers the holding function, in
+  the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
+  keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
+  settled by that card. A pending call that no hook holds takes its result from any worker.
+- **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **A message that comes out of a queue answers no question card.** A queued `harness::send`
+  doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 
 ### Changed
 
