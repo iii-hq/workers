@@ -101,7 +101,7 @@ pub async fn git_for(
     };
     let mut child = cmd.spawn().map_err(failed)?;
     let pid = child.id();
-    let stdout = Pipe::read(child.stdout.take(), usize::MAX);
+    let stdout = Pipe::read(child.stdout.take(), ANSWER);
     let stderr = Pipe::read(child.stderr.take(), PART);
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
@@ -141,7 +141,7 @@ pub async fn git_for(
     }
     Ok(Output {
         code,
-        stdout: stdout.text().await,
+        stdout: stdout.answer().await?,
         stderr: without_progress(&stderr.text().await),
         left,
     })
@@ -222,9 +222,11 @@ struct Said {
     cut: bool,
 }
 
-/// For stderr, where hooks print, also what they print on their stdout. Git's
-/// own answer on stdout is kept whole.
+/// For stderr, where hooks print, also what they print on their stdout.
 const PART: usize = 1024 * 1024;
+/// For git's own answer on stdout: far more than the longest list needs. A
+/// longer one is an error.
+const ANSWER: usize = 64 * 1024 * 1024;
 
 impl Said {
     fn new(part: usize) -> Self {
@@ -287,10 +289,24 @@ impl Pipe {
             .map_or_else(Vec::new, |said| said.newest(most))
     }
 
-    async fn text(mut self) -> String {
+    async fn said(mut self) -> Said {
         let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        read.take().map(|said| said.text()).unwrap_or_default()
+        read.take().unwrap_or_else(|| Said::new(0))
+    }
+
+    async fn text(self) -> String {
+        self.said().await.text()
+    }
+
+    /// The same, but all of it: a list that was cut would be read as a shorter
+    /// one.
+    async fn answer(self) -> Result<String, FsError> {
+        let said = self.said().await;
+        if said.cut {
+            return Err(FsError::new("S216", "git's answer is too long to read"));
+        }
+        Ok(said.text())
     }
 }
 
@@ -437,10 +453,12 @@ mod tests {
         let text = said.text();
         assert!(text.starts_with("first\n") && text.ends_with("\nlast"));
         assert!(text.contains("\n[...]\n"));
-        let mut whole = Said::new(usize::MAX);
+        assert!(said.cut);
+        let mut whole = Said::new(ANSWER);
         for _ in 0..1000 {
             whole.add(&[b'x'; 8192]);
         }
+        assert!(!whole.cut);
         assert_eq!(whole.text().len(), 1000 * 8192);
     }
 
@@ -489,5 +507,15 @@ mod tests {
         let stopped = "Updating files:   1% (1/90)\rfatal: no space left\n";
         assert_eq!(without_progress(stopped), "fatal: no space left\n");
         assert_eq!(without_progress("a\r\nb"), "a\r\nb");
+    }
+
+    // Prevents: the beginning of a list taken for the whole list.
+    #[tokio::test]
+    async fn an_answer_that_was_cut_is_an_error() {
+        let long = [b'x'; 100];
+        for (part, fits) in [(10, false), (100, true)] {
+            let answer = Pipe::read(Some(std::io::Cursor::new(long)), part).answer();
+            assert_eq!(answer.await.is_ok(), fits);
+        }
     }
 }

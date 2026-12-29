@@ -356,7 +356,9 @@ async fn branch_at(repo: At<'_>, folder: &Path) -> Result<Option<String>, FsErro
 }
 
 /// The commit the new `branch` was made at, when nothing has moved it since: the
-/// only one in its reflog. `None` also where git keeps no reflogs.
+/// only one in its reflog. `None` also where git keeps no reflogs: nobody can
+/// tell then whether it was moved, and a branch that stays is better than one
+/// deleted by guess.
 async fn made_at(repo: At<'_>, branch: &str) -> Result<Option<String>, FsError> {
     let full = format!("refs/heads/{branch}");
     let args = ["rev-list", "--walk-reflogs", &full, "--"];
