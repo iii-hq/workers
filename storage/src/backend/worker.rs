@@ -504,6 +504,8 @@ impl Backend for WorkerBackend {
             etag: reply.etag,
             last_modified: reply.last_modified,
             size: reply.size,
+            // The provider contract does not say.
+            may_need_key: true,
         })
     }
 
@@ -658,6 +660,10 @@ impl Backend for WorkerBackend {
 
     fn provider(&self) -> &'static str {
         "worker"
+    }
+
+    fn source(&self) -> String {
+        super::source_name("worker", None, &[&self.worker, &self.bucket])
     }
 
     fn direct_downloads(&self) -> bool {
