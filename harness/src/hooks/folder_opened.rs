@@ -66,7 +66,7 @@ impl HookRegistry {
             Ok(row) => match serde_json::from_value(row) {
                 Ok(opened) => opened,
                 Err(error) => {
-                    tracing::warn!(folder, scope = SCOPE, %key, %error, "the note of which hooks ran for this folder is damaged; none runs until it is deleted from State");
+                    tracing::warn!(folder, scope = SCOPE, %key, %error, "the note of which hooks ran for this folder is damaged; none runs there again");
                     return Vec::new();
                 }
             },
