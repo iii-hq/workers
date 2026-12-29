@@ -233,7 +233,7 @@ function SavedRow({
           <span className="cron-saved-facts">
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
-                {status === 'ok' && last?.quiet ? 'Nothing to report' : RUN_LABELS[status]}
+                {status === 'ok' && last?.quiet ? 'Nothing to report' : (RUN_LABELS[status] ?? status)}
               </Badge>
             ) : null}
             {chat && open ? (
