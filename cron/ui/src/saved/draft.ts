@@ -227,11 +227,22 @@ function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
 const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
-/** `0 0 9 30 12 * 2026`: one time, written as an expression. */
-const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]+) \S+ \d{4}$/i
-const isOnce = (draft: Draft): boolean =>
-  draft.mode === 'once' ||
-  (draft.mode === 'expression' && ONE_TIME.test(draft.expression.trim().split(/\s+/).join(' ')))
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+/** Whether a field of an expression names one value, however often: `9`, `09`, `9,9`, `9-9`, `Dec`. */
+const isOne = (field: string): boolean => {
+  const values = field.split(/[,-]/).map((value) => {
+    const month = MONTHS.indexOf(value.slice(0, 3).toLowerCase())
+    return month >= 0 ? month + 1 : /^\d+$/.test(value) ? Number(value) : Number.NaN
+  })
+  return values.every((value) => value === values[0])
+}
+
+/** `0 0 9 30 12 * 2026`: one time, written as an expression. The weekday can only rule it out. */
+function isOnce(draft: Draft): boolean {
+  if (draft.mode !== 'expression') return draft.mode === 'once'
+  const fields = draft.expression.trim().split(/\s+/)
+  return fields.length === 7 && fields.every((field, index) => index === 5 || isOne(field))
+}
 
 /** The payload of `cron::schedules::create`. */
 export function createRequest(draft: Draft, id: string): Json {
