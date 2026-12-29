@@ -428,7 +428,9 @@ pub fn lost_a_denial(said: &[String], kept: &[String], taken_back: &[bool]) -> b
             return false;
         }
         let from = takes_back_from(said, at, 2 * super::TAKEN_BACK_WITHIN);
-        let part = said[..from].iter().rposition(|word| is(word, &[CLAUSES]));
+        // "Keinen Kaffee und Kuchen nein Tee": that "und" begins no other part.
+        let begins = |word: &String| is(word, &[CLAUSES]) && word != "and" && word != "or";
+        let part = said[..from].iter().rposition(begins);
         said[part.unwrap_or(0)..at].iter().any(|word| denies(word))
     };
     let stands = |at: &usize| {
@@ -1843,6 +1845,14 @@ mod tests {
             (
                 "ähm die Bank schuldet der Firma Geld",
                 "Der Bank schuldet die Firma Geld.",
+            ),
+            (
+                "ich brauche keinen Kaffee und Kuchen nein Tee",
+                "Ich brauche keinen Kaffee und Tee.",
+            ),
+            (
+                "schick das nicht an Tom und Eva nein Max",
+                "Schick das nicht an Tom und Max.",
             ),
             // The words of two languages.
             (

@@ -811,24 +811,33 @@ fn lost_one_of_two(said: &[String], kept: &[String]) -> bool {
 }
 
 /// A false start: the word at `at` and a few beside it come again right after,
-/// "I don't, uh, I don't want to".
+/// "I don't, you know, I don't want to".
 fn is_said_again(words: &[String], at: usize) -> bool {
     const MOST: usize = 6;
+    let after_fillers = |mut at: usize| loop {
+        let two = words.get(at..at + 2).unwrap_or_default();
+        at += match two {
+            [a, b] if a == "you" && b == "know" || a == "i" && b == "mean" => 2,
+            _ if words.get(at).is_some_and(|word| is(word, &[AMID])) => 1,
+            _ => return at,
+        };
+    };
     (1..=MOST).any(|long| {
         let first = (at + 1).saturating_sub(long);
         (first..=at).any(|from| {
             let end = from + long;
-            let fillers = words
-                .iter()
-                .skip(end)
-                .take_while(|word| is(word, &[&["uh", "um", "er", "know"]]));
-            let next = end + fillers.count();
-            words
-                .get(from..end)
-                .is_some_and(|said| words.get(next..next + long) == Some(said))
+            let next = after_fillers(end);
+            let said = words.get(from..end);
+            said.is_some()
+                && [end, next]
+                    .iter()
+                    .any(|next| words.get(*next..next + long) == said)
         })
     })
 }
+
+/// Said between a false start and what comes after it.
+const AMID: &[&str] = &["uh", "um", "er", "erm", "like", "well", "so"];
 
 /// "Is the server down" is a statement now.
 fn asks_no_more(said: &str, kept: &str, cleaned: &str) -> bool {
@@ -2698,9 +2707,21 @@ mod tests {
                 "Please don't send the email yet.",
             ),
             ("I can't can't make it today", "I can't make it today."),
+            (
+                "I'm not you know I'm not ready for that",
+                "I'm not ready for that.",
+            ),
+            (
+                "I can't like I can't open the file",
+                "I can't open the file.",
+            ),
         ] {
             assert!(takes(raw, cleaned), "{raw}: {cleaned}");
         }
+        assert!(!takes(
+            "if you don't know don't guess the number",
+            "If you know, don't guess the number."
+        ));
         assert!(!takes(
             "I don't know and I don't care about it",
             "I know and I don't care about it."
