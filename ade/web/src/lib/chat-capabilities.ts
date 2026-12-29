@@ -12,6 +12,7 @@
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
+ * | `linkStandings`  | `harness::links::standing`  | a row's badges name what is linked, no more    |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
@@ -59,6 +60,8 @@ export interface ChatCapabilities {
   contextItems: boolean
   /** `harness::link`: pull requests and issues linked to a chat by hand. */
   links: boolean
+  /** `harness::links::standing`: how the linked items of many chats stand. */
+  linkStandings: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -121,6 +124,7 @@ export const CAPABILITY_FUNCTIONS = {
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   links: 'harness::link',
+  linkStandings: 'harness::links::standing',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -141,6 +145,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   setDescription: false,
   contextItems: false,
   links: false,
+  linkStandings: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -232,6 +237,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     links: ids.has(CAPABILITY_FUNCTIONS.links),
+    linkStandings: ids.has(CAPABILITY_FUNCTIONS.linkStandings),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),

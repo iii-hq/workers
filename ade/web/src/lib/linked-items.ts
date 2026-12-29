@@ -11,7 +11,7 @@ import {
   parsePullRequestUrl,
   sideChatOf,
 } from '@/lib/chat-aside'
-import { getIiiClient } from '@/lib/iii-client'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { readItemAddress } from '@/lib/item-address'
 import type { CheckCounts } from '@/lib/pull-request-checks'
 import type { Conversation } from '@/types/chat'
@@ -20,6 +20,8 @@ export const LINKED_ITEMS_KEY = 'linked_items'
 export const LINK_FUNCTION_ID = 'harness::link'
 export const UNLINK_FUNCTION_ID = 'harness::unlink'
 export const LINKS_FUNCTION_ID = 'harness::links'
+/** The same for many chats at once, only how the items stand. */
+export const LINKS_STANDING_FUNCTION_ID = 'harness::links::standing'
 /** Says which items of a chat to read again, never how they stand. */
 export const LINKS_CHANGED_FUNCTION_ID = 'harness::links::on-changed'
 
@@ -97,6 +99,12 @@ function parseStack(raw: unknown): LinkedItemStack | undefined {
     : undefined
 }
 
+function parseState(raw: unknown): LinkedItem['state'] {
+  const { category, name } = (raw ?? {}) as Record<string, unknown>
+  const known = STATES.find((state) => state === category)
+  return known && { category: known, name: text(name) }
+}
+
 function parseItem(raw: unknown): LinkedItem | null {
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
@@ -105,8 +113,6 @@ function parseItem(raw: unknown): LinkedItem | null {
   const key = text(item.key)
   if (!id || !kind || !key) return null
   const url = text(item.url)
-  const state = (item.state ?? {}) as Record<string, unknown>
-  const category = STATES.find((known) => known === state.category)
   return {
     id,
     kind,
@@ -118,7 +124,7 @@ function parseItem(raw: unknown): LinkedItem | null {
     // Metadata is anybody's to write: only a web page is ever opened.
     url: url && /^https?:\/\//i.test(url) ? url : undefined,
     title: text(item.title),
-    state: category && { category, name: text(state.name) },
+    state: parseState(item.state),
     checks: parseChecks(item.checks),
     readAtMs: count(item.read_at_ms),
     linkedAtMs: count(item.linked_at_ms),
@@ -145,6 +151,60 @@ export function linkedItems(
   return parseItems(conversation?.sessionMetadata?.[LINKED_ITEMS_KEY])
 }
 
+/** How a linked item stands, without what names it. */
+export type LinkReading = Pick<
+  LinkedItem,
+  'id' | 'title' | 'state' | 'checks' | 'stack' | 'readAtMs'
+>
+
+function parseReading(raw: unknown): LinkReading | null {
+  const item = (raw ?? {}) as Record<string, unknown>
+  const id = text(item.id)
+  return id
+    ? {
+        id,
+        title: text(item.title),
+        state: parseState(item.state),
+        checks: parseChecks(item.checks),
+        stack: parseStack(item.stack),
+        readAtMs: count(item.read_at_ms),
+      }
+    : null
+}
+
+/** The most chats one call of `harness::links::standing` takes. */
+export const STANDING_LIMIT = 200
+
+/**
+ * How the linked items of many chats stand, by chat. One that nobody read
+ * anything for, and one that is gone, is left out.
+ */
+export async function readLinkStandings(
+  client: Pick<IiiClient, 'call'>,
+  sessionIds: readonly string[],
+): Promise<Map<string, LinkReading[]>> {
+  const answer = await client.call<{ sessions?: unknown } | null>(
+    LINKS_STANDING_FUNCTION_ID,
+    { session_ids: sessionIds },
+    // One lost with the socket must not hold up the ones after it.
+    { timeoutMs: 10_000 },
+  )
+  // An answer without the list says nothing about any chat.
+  if (!Array.isArray(answer?.sessions)) {
+    throw new Error(`${LINKS_STANDING_FUNCTION_ID} answered no list of chats`)
+  }
+  const standings = new Map<string, LinkReading[]>()
+  for (const raw of answer.sessions) {
+    const { session_id: id, items } = (raw ?? {}) as Record<string, unknown>
+    if (typeof id !== 'string' || !Array.isArray(items)) continue
+    standings.set(
+      id,
+      items.flatMap((item) => parseReading(item) ?? []),
+    )
+  }
+  return standings
+}
+
 /** The chat's linked items with how they stand, as the harness read them. */
 export async function readLinkedItems(
   sessionId: string,
@@ -163,15 +223,16 @@ export async function readLinkedItems(
  */
 export function withReadings(
   items: LinkedItem[],
-  read: readonly LinkedItem[],
+  read: readonly LinkReading[],
 ): LinkedItem[] {
   if (read.length === 0) return items
   const readings = new Map(read.map((item) => [item.id, item]))
   return items.map((item) => {
     const reading = readings.get(item.id)
     if (!reading) return item
-    const { title = item.title, state = item.state, stack } = reading
-    return { ...item, title, state, stack }
+    const { title = item.title, state = item.state } = reading
+    const { checks, stack, readAtMs } = reading
+    return { ...item, title, state, checks, stack, readAtMs }
   })
 }
 

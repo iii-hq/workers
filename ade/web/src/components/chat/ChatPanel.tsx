@@ -18,6 +18,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
+import { useConversationsWithLinkReadings } from '@/hooks/use-link-readings'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
 import {
@@ -676,7 +677,10 @@ export function ChatPanel({
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
   const listedConversations = useConversationsWithNeeds(
-    useConversationsWithWaiting(conversations, observerWaiting),
+    useConversationsWithWaiting(
+      useConversationsWithLinkReadings(conversations, realBackend && showList),
+      observerWaiting,
+    ),
     backend,
     showList,
   )

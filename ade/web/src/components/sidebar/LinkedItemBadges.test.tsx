@@ -2,7 +2,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
-import type { LinkedItem } from '@/lib/linked-items'
+import type { LinkedItem, LinkReading } from '@/lib/linked-items'
 import { conversationBadges } from './conversation-badges'
 import { linkedItemBadges } from './LinkedItemBadges'
 import {
@@ -345,6 +345,39 @@ describe('conversationBadges', () => {
     expect(badges?.label).toBe('PR #1, state unknown: Change 1')
     expect(conversationBadges({ sessionMetadata })).toBe(badges)
     expect(read([pr(1), pr(2)])?.label).toContain('and 1 more linked')
+  })
+
+  it('says how the items stand once that was read, and only then again', () => {
+    const { state: _state, ...named } = pr(1)
+    const sessionMetadata = { linked_items: [named] }
+    const label = (linkReadings?: LinkReading[]) =>
+      conversationBadges({ sessionMetadata, linkReadings })?.label
+    expect(label()).toBe('PR #1, state unknown: Change 1')
+    const read: LinkReading[] = [
+      { id: named.id, title: 'Fix the totals', state: { category: 'merged' } },
+      { id: 'pull_request:gone', state: { category: 'open' } },
+    ]
+    expect(label(read)).toBe('PR #1, merged: Fix the totals')
+    const checks = { total: 3, passed: 1, failed: 0, running: 2 }
+    const open: LinkReading[] = [
+      { id: named.id, state: { category: 'open' }, checks },
+    ]
+    const box = document.createElement('div')
+    box.innerHTML = renderToStaticMarkup(
+      conversationBadges({ sessionMetadata, linkReadings: open })?.pullRequests,
+    )
+    expect(box.textContent).toBe('12/3')
+    const badges = conversationBadges({ sessionMetadata, linkReadings: read })
+    expect(conversationBadges({ sessionMetadata, linkReadings: read })).toBe(
+      badges,
+    )
+    // Unlinked while it was read: the metadata says what is linked.
+    expect(
+      conversationBadges({
+        sessionMetadata: { linked_items: [] },
+        linkReadings: read,
+      }),
+    ).toBeUndefined()
   })
 
   it('has none without links, from an engine or a worker that knows none', () => {

@@ -1,5 +1,6 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
+import type { LinkReading } from '@/lib/linked-items'
 import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
@@ -856,6 +857,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when nothing does.
    */
   needsYou?: ChatNeed
+  /**
+   * How what the chat is linked to stands (`harness::links::standing`): its
+   * metadata only names it. Joined onto the list by the chat panel.
+   */
+  linkReadings?: readonly LinkReading[]
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

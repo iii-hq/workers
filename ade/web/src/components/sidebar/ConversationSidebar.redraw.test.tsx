@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { linkReadingCopies, withLinkReadings } from '@/hooks/use-link-readings'
 import { withNeedsYou } from '@/hooks/use-needs-you'
 import {
   waitingCopies,
@@ -170,6 +171,45 @@ it('draws no row again when a count of checks changes, only its badge', () => {
   )
   expect(texts.sort()).toEqual(['19/22', '2'])
   expect(drawn).toEqual([])
+})
+
+it('draws only the row whose linked item stands otherwise', () => {
+  const linked = (id: string) =>
+    chat(id, {
+      sessionMetadata: { linked_items: [{ id: 'i', kind: 'issue', key: '1' }] },
+    })
+  const list = [linked('chat-a'), linked('chat-b'), ...chats]
+  const read = (category: 'open' | 'closed') => [
+    { id: 'i', state: { category } },
+  ]
+  const [a, b] = [read('open'), read('open')]
+  const copies = linkReadingCopies()
+  render(
+    withLinkReadings(
+      list,
+      new Map([
+        ['chat-a', a],
+        ['chat-b', b],
+      ]),
+      copies,
+    ),
+  )
+  const next = new Map([
+    ['chat-a', read('closed')],
+    ['chat-b', b],
+  ])
+  render(withLinkReadings(list, next, copies))
+  expect(drawn).toEqual(['chat-a'])
+  // Another chat's reply: the rows with readings are left alone.
+  const [first, second, streaming, ...others] = list
+  render(
+    withLinkReadings(
+      [first, second, { ...streaming, updatedAt: 2 }, ...others],
+      next,
+      copies,
+    ),
+  )
+  expect(drawn).toEqual(['streaming'])
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {
