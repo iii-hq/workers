@@ -47,19 +47,29 @@ use serde_json::json;
 
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::events;
+use crate::frontmatter_list::{ListEdit, edit_string_list};
 use crate::fs_source::{self, FsAgent, FsSkill};
-use crate::functions::error::{NextAction, invalid_input_message, not_found_message};
+use crate::functions::error::{
+    NextAction, conflict_message, invalid_input_message, not_found_message,
+};
 use crate::functions::prompts::validate_name;
 use crate::functions::skills::{
     RegisteredWorkersCache, SKILL_BODY_MAX_BYTES, find_fs_skill_in, resolve_visible_skills,
 };
+use crate::kits::lock::sha256_hex;
 use crate::kits::origin::{AgentSource, OriginIndex, SourceKind};
-use crate::sources::{mark_self_write, write_file_atomic};
+use crate::sources::{lock_agent_writes, mark_self_write, write_file_atomic};
 
 /// Recovery pointer attached to a `directory::agents::get` / write miss.
 const AGENT_NOT_FOUND_NEXT: &[NextAction] = &[NextAction::new(
     "directory::agents::list",
     "browse agent profile ids",
+)];
+
+/// Attached when the list cannot be changed without the rest of the file.
+const AGENT_EDIT_WHOLE_NEXT: &[NextAction] = &[NextAction::new(
+    "directory::agents::update",
+    "send the whole file, as directory::agents::get gives it with raw: true, with the list changed",
 )];
 
 /// Recovery pointer attached to a `directory::agents::functions::*` miss.
@@ -70,6 +80,13 @@ const AGENT_FUNCTIONS_NEXT: &[NextAction] = &[
     ),
     NextAction::new("directory::agents::list", "browse agent profile ids"),
 ];
+
+/// Recovery pointer attached to an update of a profile that changed since
+/// the caller read it.
+const AGENT_CHANGED_NEXT: &[NextAction] = &[NextAction::new(
+    "directory::agents::get",
+    "read it again (raw: true) and put your change in what is there now",
+)];
 
 const AGENT_CREATE_CONFLICT_NEXT: &[NextAction] = &[
     NextAction::new(
@@ -241,6 +258,10 @@ pub struct AgentGetOutput {
     /// excluded). Present only when the request set `raw: true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// SHA-256 (lowercase hex) of the text `raw` returns. Pass it to
+    /// `directory::agents::update` as `expected_sha256` to write only over
+    /// what you read.
+    pub sha256: String,
     /// Where the file came from (see `list`).
     pub source: AgentSource,
     /// File mtime as RFC 3339; empty for a bundled profile.
@@ -264,6 +285,12 @@ pub struct AgentUpdateInput {
     /// FULL new file content, frontmatter block included — the string
     /// `directory::agents::get { raw: true }` returns, edited.
     pub content: String,
+    /// The `sha256` that `directory::agents::get` (or your last write)
+    /// returned. When the profile is another by now, nothing is written and
+    /// the call fails with `D417`, which carries the current sum. Omitted:
+    /// whatever is there is replaced.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -275,6 +302,9 @@ pub struct AgentWriteOutput {
     pub logo: Option<String>,
     /// Bytes written.
     pub bytes: usize,
+    /// SHA-256 (lowercase hex) of the content written: the
+    /// `expected_sha256` of a next update.
+    pub sha256: String,
     /// File mtime after the write, RFC 3339.
     pub modified_at: String,
 }
@@ -304,6 +334,8 @@ pub struct AgentFunctionsOutput {
     pub unchanged: bool,
     /// Bytes on disk after the call.
     pub bytes: usize,
+    /// SHA-256 (lowercase hex) of the file after the call.
+    pub sha256: String,
     /// File mtime after the call, RFC 3339.
     pub modified_at: String,
 }
@@ -382,7 +414,8 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              start without the skills index), the profile's own `options` (composer run \
              settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
-             edit with directory::agents::update.",
+             edit with directory::agents::update, and pass its `sha256` back there as \
+             expected_sha256.",
         ),
     );
 }
@@ -433,6 +466,8 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             "Overwrite one existing agent profile with full-file markdown \
              (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` \
              and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). \
+             With expected_sha256 (the `sha256` of the get you edited) nothing is written when \
+             the profile changed since (D417). \
              Updating a bundled profile creates a local file that shadows it. To change \
              only the preloaded functions, prefer directory::agents::functions::add / remove.",
         )
@@ -813,11 +848,9 @@ pub fn get_agent(
     let (chain, inheritance_error) = resolve_chain(&catalog, agent);
     let inherited = inherit(&chain);
     let system_prompt = compose_prompt(&chain)?;
-    let raw = if req.raw.unwrap_or(false) {
-        Some(read_agent_raw(agent)?)
-    } else {
-        None
-    };
+    let text = read_agent_raw(agent)?;
+    let sha256 = sha256_hex(text.as_bytes());
+    let raw = req.raw.unwrap_or(false).then_some(text);
     // `find_fs_skill_in` resolves the `<ns>` ↔ `<ns>/index` overview
     // alias, so both id forms an author might write count as known.
     let unknown_skills = inherited
@@ -852,6 +885,7 @@ pub fn get_agent(
         builtin: agent.builtin,
         inheritance_error,
         raw,
+        sha256,
         source: agent_source(cfg, &origin_index(cfg), agent),
     })
 }
@@ -861,6 +895,7 @@ pub fn create_agent(
     req: &AgentCreateInput,
 ) -> Result<AgentWriteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     // Only a FILE collides: creating a bundled id writes the local shadow,
     // exactly like creating a bundled system prompt.
@@ -887,7 +922,7 @@ pub fn create_agent(
     }
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
     write_file_atomic(&dest, req.content.as_bytes())?;
-    Ok(write_output(&agent, req.content.len()))
+    Ok(write_output(&agent, &req.content))
 }
 
 pub fn update_agent(
@@ -895,10 +930,25 @@ pub fn update_agent(
     req: &AgentUpdateInput,
 ) -> Result<AgentWriteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(existing) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
     };
+    if let Some(expected) = req.expected_sha256.as_deref() {
+        let current = sha256_hex(read_agent_raw(existing)?.as_bytes());
+        if !current.eq_ignore_ascii_case(expected.trim()) {
+            return Err(conflict_message(
+                "D417",
+                &format!(
+                    "agent profile {:?} changed since you read it: its sha256 is now {current}. \
+                     Nothing was written.",
+                    req.id
+                ),
+                AGENT_CHANGED_NEXT,
+            ));
+        }
+    }
     let dest = if existing.builtin {
         // A bundled profile has no file until first edited: updating it
         // copy-on-writes the local file, which shadows the bundled copy from
@@ -913,7 +963,7 @@ pub fn update_agent(
     };
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
     write_file_atomic(&dest, req.content.as_bytes())?;
-    Ok(write_output(&agent, req.content.len()))
+    Ok(write_output(&agent, &req.content))
 }
 
 pub fn delete_agent(
@@ -921,6 +971,7 @@ pub fn delete_agent(
     req: &AgentDeleteInput,
 ) -> Result<AgentDeleteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(agent) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
@@ -988,6 +1039,7 @@ fn edit_agent_functions(
             AGENT_FUNCTIONS_NEXT,
         ));
     }
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(existing) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
@@ -1026,6 +1078,7 @@ fn edit_agent_functions(
             removed,
             unchanged: true,
             bytes: raw.len(),
+            sha256: sha256_hex(raw.as_bytes()),
             modified_at: fs_modified_at(&existing.abs_path),
         });
     }
@@ -1038,8 +1091,19 @@ fn edit_agent_functions(
     } else {
         existing.abs_path.clone()
     };
-    let content = fs_source::set_frontmatter_string_list(&raw, "functions", &next)?;
+    let change = match edit {
+        FunctionsEdit::Add => ListEdit::Add(&added),
+        FunctionsEdit::Remove => ListEdit::Remove(&removed),
+    };
+    let content = edit_string_list(&raw, "functions", change)
+        .map_err(|why| not_editable_alone(&req.id, &why))?;
     let agent = validate_agent_content(&req.id, &content, &dest)?;
+    if agent.functions != next {
+        return Err(not_editable_alone(
+            &req.id,
+            "the list would not be as asked",
+        ));
+    }
     write_file_atomic(&dest, content.as_bytes())?;
     Ok(AgentFunctionsOutput {
         id: agent.name.clone(),
@@ -1048,8 +1112,21 @@ fn edit_agent_functions(
         removed,
         unchanged: false,
         bytes: content.len(),
+        sha256: sha256_hex(content.as_bytes()),
         modified_at: fs_modified_at(&agent.abs_path),
     })
+}
+
+/// `functions::add` / `::remove` change one list of the file or nothing.
+fn not_editable_alone(id: &str, why: &str) -> String {
+    invalid_input_message(
+        "D416",
+        &format!(
+            "the `functions` of agent profile {id:?} cannot be changed alone: {why}. \
+             Nothing was written; edit the file whole."
+        ),
+        AGENT_EDIT_WHOLE_NEXT,
+    )
 }
 
 // ---------- validation ----------
@@ -1058,8 +1135,9 @@ fn edit_agent_functions(
 /// enforces: size cap on the raw file and required valid frontmatter
 /// ([`fs_source::parse_agent_frontmatter`]). The body — the system
 /// prompt — may be empty. Returns the row the next scan will serve for
-/// `dest` (the write receipt reads from it).
-fn validate_agent_content(
+/// `dest` (the write receipt reads from it). A merged text of a kit's plan
+/// passes it too (`kits::apply`).
+pub(crate) fn validate_agent_content(
     id: &str,
     content: &str,
     dest: &std::path::Path,
@@ -1114,14 +1192,15 @@ fn agent_not_found(agents: &[FsAgent], missed: &str) -> String {
     )
 }
 
-fn write_output(agent: &FsAgent, bytes: usize) -> AgentWriteOutput {
+fn write_output(agent: &FsAgent, content: &str) -> AgentWriteOutput {
     AgentWriteOutput {
         modified_at: fs_modified_at(&agent.abs_path),
         id: agent.name.clone(),
         name: agent.display_name.clone(),
         description: agent.description.clone(),
         logo: agent.logo.clone(),
-        bytes,
+        bytes: content.len(),
+        sha256: sha256_hex(content.as_bytes()),
     }
 }
 
@@ -1290,6 +1369,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "helper".into(),
                 content: edited,
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1706,6 +1786,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: "---\nname: Captain v2\ndescription: New.\n---\nNew prompt.\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1730,6 +1811,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: CAPTAIN.into(),
+                expected_sha256: None,
             },
         )
         .unwrap_err();
@@ -1737,6 +1819,126 @@ mod tests {
             err.starts_with("D410 not_found: agent profile"),
             "got: {err}"
         );
+    }
+
+    fn save(
+        cfg: &SkillsConfig,
+        id: &str,
+        content: &str,
+        expected: Option<&str>,
+    ) -> Result<AgentWriteOutput, String> {
+        update_agent(
+            cfg,
+            &AgentUpdateInput {
+                id: id.into(),
+                content: content.into(),
+                expected_sha256: expected.map(str::to_string),
+            },
+        )
+    }
+
+    /// `expected_sha256` is the `sha256` of a read or of a write; any other
+    /// version there now refuses the update and is named by its sum.
+    #[test]
+    fn update_with_an_expected_sum_writes_only_over_what_was_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        let file = tmp.path().join("agents/captain.md");
+        let created = create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "captain".into(),
+                content: CAPTAIN.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.sha256, sha256_hex(CAPTAIN.as_bytes()));
+        // With or without `raw`, and for a file of another tool's line ends.
+        assert_eq!(get(&cfg, "captain", false).unwrap().sha256, created.sha256);
+        let theirs = "---\r\nname: Captain\r\n---\r\nTheirs.\r\n";
+        std::fs::write(&file, theirs).unwrap();
+        let read = get(&cfg, "captain", true).unwrap();
+        assert_eq!(read.sha256, sha256_hex(theirs.as_bytes()));
+
+        let mine = "---\nname: Captain\n---\nMine.\n";
+        for stale in [created.sha256.as_str(), "", "not a sum"] {
+            let err = save(&cfg, "captain", mine, Some(stale)).unwrap_err();
+            assert!(
+                err.starts_with("D417 conflict: agent profile \"captain\""),
+                "{err}"
+            );
+            assert!(err.contains(&read.sha256), "{err}");
+            assert!(err.contains("Next: call directory::agents::get"), "{err}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        }
+        let out = save(&cfg, "captain", mine, Some(&read.sha256.to_uppercase())).unwrap();
+        assert_eq!(out.sha256, sha256_hex(mine.as_bytes()));
+        // A write's own sum is the next one's; no sum replaces what is there.
+        let out = save(&cfg, "captain", CAPTAIN, Some(&out.sha256)).unwrap();
+        save(&cfg, "captain", mine, None).unwrap();
+        assert!(save(&cfg, "captain", CAPTAIN, Some(&out.sha256)).is_err());
+
+        let out = add_agent_functions(&cfg, &functions_req("captain", &["coder::tree"])).unwrap();
+        let on_disk = std::fs::read(&file).unwrap();
+        assert_eq!(out.sha256, sha256_hex(&on_disk));
+        let same = add_agent_functions(&cfg, &functions_req("captain", &["coder::tree"])).unwrap();
+        assert!(same.unchanged);
+        assert_eq!(same.sha256, out.sha256);
+
+        // The content is checked as ever, and a profile that is gone is gone.
+        let err = save(&cfg, "captain", "no frontmatter\n", Some(&out.sha256)).unwrap_err();
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        std::fs::remove_file(&file).unwrap();
+        let err = save(&cfg, "captain", mine, Some(&out.sha256)).unwrap_err();
+        assert!(err.starts_with("D410"), "{err}");
+    }
+
+    /// A bundled profile's sum is its own text's: the first edit goes through,
+    /// a second one made on the same text does not.
+    #[test]
+    fn update_with_an_expected_sum_covers_a_bundled_profiles_first_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        let read = get(&cfg, "iii", true).unwrap();
+        assert!(read.builtin);
+        assert_eq!(read.sha256, sha256_hex(read.raw.unwrap().as_bytes()));
+        let mine = "---\nname: iii\n---\nMine.\n";
+        save(&cfg, "iii", mine, Some(&read.sha256)).unwrap();
+        let err = save(&cfg, "iii", CAPTAIN, Some(&read.sha256)).unwrap_err();
+        assert!(err.starts_with("D417 conflict:"), "{err}");
+        assert_eq!(get(&cfg, "iii", true).unwrap().raw.as_deref(), Some(mine));
+    }
+
+    /// Many savers of the same version at once: one passes, and the file is
+    /// that one's.
+    #[test]
+    fn of_two_updates_at_once_only_one_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(tmp.path(), "agents/captain.md", CAPTAIN);
+        for _ in 0..20 {
+            let sum = get(&cfg, "captain", false).unwrap().sha256;
+            let start = std::sync::Barrier::new(8);
+            let passed: Vec<String> = std::thread::scope(|s| {
+                let savers: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (cfg, sum, start) = (&cfg, &sum, &start);
+                        s.spawn(move || {
+                            let text = format!("---\nname: Captain {n}\n---\n{sum}\n");
+                            start.wait();
+                            save(cfg, "captain", &text, Some(sum))
+                                .ok()
+                                .map(|o| o.sha256)
+                        })
+                    })
+                    .collect();
+                savers
+                    .into_iter()
+                    .filter_map(|t| t.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(passed, vec![get(&cfg, "captain", false).unwrap().sha256]);
+        }
     }
 
     #[test]
@@ -1814,6 +2016,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "hollow".into(),
                 content: "---\nname: Hollow\nextends: base\n---\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1912,6 +2115,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: updated.clone(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1994,6 +2198,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "flow".into(),
                 content: edited,
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -2298,6 +2503,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "iii".into(),
                 content: "---\nname: iii\ndescription: Mine.\n---\nMy own base.\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -2464,6 +2670,300 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    /// One edit of the `functions` of a profile whose frontmatter is `fm`:
+    /// `+a::b` adds, `-a::b` removes. The frontmatter that is there then, or
+    /// the refusal (and then the file is as it was).
+    fn edited(fm: &str, edit: &str) -> Result<String, String> {
+        let eol = if fm.contains("\r\n") { "\r\n" } else { "\n" };
+        let (head, tail) = (
+            format!("---{eol}"),
+            format!("---{eol}Body.{eol}- not::mine{eol}"),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agents/x.md");
+        let text = format!("{head}{fm}{tail}");
+        write_fixture(tmp.path(), "agents/x.md", &text);
+        let (cfg, req) = (cfg_for(tmp.path()), functions_req("x", &[&edit[1..]]));
+        let done = match &edit[..1] {
+            "+" => add_agent_functions(&cfg, &req),
+            _ => remove_agent_functions(&cfg, &req),
+        };
+        let now = std::fs::read_to_string(&file).unwrap();
+        match done {
+            Ok(out) => {
+                assert_eq!(out.sha256, sha256_hex(now.as_bytes()));
+                let inside = now.strip_prefix(&head).and_then(|n| n.strip_suffix(&tail));
+                Ok(inside.expect("only the frontmatter changes").to_string())
+            }
+            Err(why) => {
+                assert_eq!(now, text, "a refused edit writes nothing");
+                Err(why)
+            }
+        }
+    }
+
+    /// Every form YAML has for a list, each edited right, with everything
+    /// else (comments, quotes, order, line ends) byte for byte as it was.
+    #[test]
+    fn functions_edits_know_the_forms_of_a_list() {
+        let cases = [
+            // At the margin, after another list at the margin.
+            (
+                "name: X\nskills:\n- s\nfunctions:\n- a::b\n",
+                "-a::b",
+                "name: X\nskills:\n- s\n",
+            ),
+            (
+                "name: X\nskills:\nfunctions:\n- a::b\n",
+                "-a::b",
+                "name: X\nskills:\n",
+            ),
+            (
+                "name: X\nskills:\n- s\nfunctions:\n- a::b\n- c::d\ncolor: blue\n",
+                "-a::b",
+                "name: X\nskills:\n- s\nfunctions:\n- c::d\ncolor: blue\n",
+            ),
+            (
+                "functions:\n- a::b\nskills:\n- s\nname: X\n",
+                "+c::d",
+                "functions:\n- a::b\n- c::d\nskills:\n- s\nname: X\n",
+            ),
+            // Comments at the margin, inside a list.
+            (
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n",
+                "+e::f",
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n- e::f\n",
+            ),
+            (
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n",
+                "-c::d",
+                "name: X\nfunctions:\n- a::b\n# why\n",
+            ),
+            (
+                "name: X\nfunctions:\n  - a::b\n# why\n  - c::d\ncolor: blue\n",
+                "-a::b",
+                "name: X\nfunctions:\n# why\n  - c::d\ncolor: blue\n",
+            ),
+            // Comments beside, between and after the items; blank lines.
+            (
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+                "+e::f",
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n  - e::f\n\n# The look\nname: X\n",
+            ),
+            (
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+                "-a::b",
+                "functions: # known\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+            ),
+            (
+                "color: blue\nfunctions:\n  # reads\n  - a::b\n\n# The look\nname: X\n",
+                "-a::b",
+                "color: blue\n  # reads\n\n# The look\nname: X\n",
+            ),
+            // Other indents, items over two lines, the same id twice.
+            (
+                "name: X\nfunctions:\n    -   a::b\n    -   c::d\n",
+                "+e::f",
+                "name: X\nfunctions:\n    -   a::b\n    -   c::d\n    - e::f\n",
+            ),
+            (
+                "name: X\nfunctions:\n- >-\n  a::b\n-\n  c::d\n",
+                "-a::b",
+                "name: X\nfunctions:\n-\n  c::d\n",
+            ),
+            (
+                "name: X\nfunctions:\n  - a::b\n  - c::d\n  - a::b\n",
+                "-a::b",
+                "name: X\nfunctions:\n  - c::d\n",
+            ),
+            // Quotes.
+            (
+                "name: X\nfunctions:\n- \"a::b\"\n- 'c::d'\n",
+                "-a::b",
+                "name: X\nfunctions:\n- 'c::d'\n",
+            ),
+            (
+                "name: X\nfunctions: [\"a::b\", 'c,d]#e' ] # known\n",
+                "+e::f",
+                "name: X\nfunctions: [\"a::b\", 'c,d]#e', e::f ] # known\n",
+            ),
+            // Flow lists stay flow lists.
+            (
+                "functions: [a::b, c::d]\nname: X\n",
+                "-a::b",
+                "functions: [c::d]\nname: X\n",
+            ),
+            (
+                "name: X\nfunctions: [ a::b, c::d ]\nskills: [s]\n",
+                "-c::d",
+                "name: X\nfunctions: [ a::b ]\nskills: [s]\n",
+            ),
+            (
+                "name: X\nfunctions: [a::b, c::d, a::b]\n",
+                "-a::b",
+                "name: X\nfunctions: [c::d]\n",
+            ),
+            (
+                "name: X\nfunctions: [a::b,]\n",
+                "+c::d",
+                "name: X\nfunctions: [a::b, c::d,]\n",
+            ),
+            (
+                "name: X\nskills: [s]\nfunctions: [a::b]\n",
+                "-a::b",
+                "name: X\nskills: [s]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d\n]\n",
+                "+e::f",
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d, e::f\n]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d\n]\n",
+                "-a::b",
+                "name: X\nfunctions: [\n  # writes\n  c::d\n]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  # reads\n  a::b\n]\n",
+                "-a::b",
+                "name: X\nfunctions: [\n  # reads\n]\n",
+            ),
+            (
+                "name: X\nfunctions:\n  [a::b,\n   c::d]\ncolor: blue\n",
+                "-c::d",
+                "name: X\nfunctions:\n  [a::b]\ncolor: blue\n",
+            ),
+            // Nothing in the list yet, or no list.
+            (
+                "name: X\nfunctions: []\n",
+                "+a::b",
+                "name: X\nfunctions: [a::b]\n",
+            ),
+            (
+                "name: X\nfunctions:\ncolor: blue\n",
+                "+a::b",
+                "name: X\nfunctions:\n  - a::b\ncolor: blue\n",
+            ),
+            (
+                "functions: # none yet\n# The look\nname: X\n",
+                "+a::b",
+                "functions: # none yet\n  - a::b\n# The look\nname: X\n",
+            ),
+            (
+                "name: X\nskills:\n- s\n",
+                "+a::b",
+                "name: X\nskills:\n- s\nfunctions:\n  - a::b\n",
+            ),
+            (
+                "name: X\ndescription: |\n  Two\n  lines\n",
+                "+a::b",
+                "name: X\ndescription: |\n  Two\n  lines\nfunctions:\n  - a::b\n",
+            ),
+            (
+                "name: X\nfunctions::x: 1\n",
+                "+a::b",
+                "name: X\nfunctions::x: 1\nfunctions:\n  - a::b\n",
+            ),
+            // Text that looks like the field, inside another one.
+            (
+                "name: X\ndescription: |\n  functions:\n  - no::no\nfunctions:\n- a::b\n- c::d\n",
+                "-c::d",
+                "name: X\ndescription: |\n  functions:\n  - no::no\nfunctions:\n- a::b\n",
+            ),
+            // An anchor nobody uses.
+            (
+                "name: X\nfunctions: &known\n- a::b\n",
+                "+c::d",
+                "name: X\nfunctions: &known\n- a::b\n- c::d\n",
+            ),
+            (
+                "name: X\nfunctions: &known [a::b]\n",
+                "+c::d",
+                "name: X\nfunctions: &known [a::b, c::d]\n",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (before, edit, after) in cases {
+            let crlf = |t: &str| t.replace('\n', "\r\n");
+            for (before, after) in [
+                (before.to_string(), after.to_string()),
+                (crlf(before), crlf(after)),
+            ] {
+                match edited(&before, edit) {
+                    Ok(now) if now == after => {}
+                    other => wrong.push(format!(
+                        "{edit} in {before:?}\n  got  {other:?}\n  want {after:?}"
+                    )),
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// What cannot be changed alone is refused, and the file stays as it was.
+    #[test]
+    fn functions_edits_refuse_what_would_change_something_else() {
+        let cases = [
+            // The list is another field's too.
+            ("name: X\nfunctions: &f\n- a::b\nskills: *f\n", "+c::d"),
+            ("name: X\nfunctions: &f [a::b, c::d]\nskills: *f\n", "-a::b"),
+            ("name: X\nskills: &f [a::b]\nfunctions: *f\n", "+c::d"),
+            ("name: X\nskills: &f [a::b]\nfunctions: *f\n", "-a::b"),
+            (
+                "name: X\nfunctions: [&i a::b, c::d]\nskills: [*i]\n",
+                "-a::b",
+            ),
+            // Fields written in another way.
+            ("name: X\n\"functions\": [a::b]\n", "+c::d"),
+            ("{name: X, functions: [a::b]}\n", "+c::d"),
+            ("{name: X}\n", "+c::d"),
+            (" name: X\n functions:\n - a::b\n", "-a::b"),
+            // The comment would become a line of the description.
+            (
+                "name: X\ndescription: |\n  Text\nfunctions:\n  # why\n  - a::b\n",
+                "-a::b",
+            ),
+        ];
+        for (before, edit) in cases {
+            match edited(before, edit) {
+                Err(why) => {
+                    assert!(why.starts_with("D416 invalid_input:"), "{before:?}: {why}");
+                    assert!(why.contains("Nothing was written"), "{before:?}: {why}");
+                    assert!(
+                        why.contains("directory::agents::update"),
+                        "{before:?}: {why}"
+                    );
+                }
+                Ok(now) => panic!("{edit} in {before:?} gave {now:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn functions_edits_leave_a_file_without_a_last_line_end_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agents/x.md");
+        for (before, after) in [
+            (
+                "---\nname: X\nfunctions:\n- a::b\n---",
+                "---\nname: X\nfunctions:\n- a::b\n- c::d\n---",
+            ),
+            (
+                "---\nname: X\n---\nBody.",
+                "---\nname: X\nfunctions:\n  - c::d\n---\nBody.",
+            ),
+        ] {
+            write_fixture(tmp.path(), "agents/x.md", before);
+            add_agent_functions(&cfg_for(tmp.path()), &functions_req("x", &["c::d"])).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        }
     }
 
     #[test]
