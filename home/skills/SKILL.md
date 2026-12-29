@@ -80,6 +80,9 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - **An answer is a temporary view**: `add_view` with `"temp": true`. Only the
   device that is looking shows it, for a day. When nobody is looking you get
   `HOME_BAD_OP`: then answer in words.
+- **One view for one thing.** When a view already shows what they ask for, bring
+  that one up to date instead of making a second: add what is missing, take away
+  what you added and is over.
 - **"Tidy this up"** is `move` and `resize`, never `remove`: first what waits for
   the person (`asks` has `me`), then what may be wrong (`ok`), then the rest with
   its like. Close the gaps: two `S` side by side, no `S` alone between two `M`.
@@ -100,7 +103,8 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 
 ## Functions
 
-- `home::look`: Home in words: who is looking, the views, one view's widgets.
+- `home::look`: Home in words: who is looking, the views, one view's widgets, and
+  which other chats work or wait for the person now.
 - `home::widgets`: the widgets there are, by what they show; one with its settings.
 - `home::apply`: changes Home, all ops together.
 - `home::undo`: takes back your chat's last change, or the one with `change_id`.
