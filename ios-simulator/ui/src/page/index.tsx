@@ -72,7 +72,7 @@ export function SimulatorsPage({
     handlerId: `iii::ios-simulator-ui::devices::${instance}`,
   })
   const devices = data?.api === api ? data.devices : NO_DEVICES
-  const fresh = current && data?.api === api
+  const fresh = current && !error && data?.api === api
   const lastApi = useRef(api)
   useEffect(() => {
     if (lastApi.current === api) return

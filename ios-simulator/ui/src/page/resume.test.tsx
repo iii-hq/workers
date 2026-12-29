@@ -97,6 +97,7 @@ afterEach(() => {
 it('resumes Media once and waits for both lists before allowing deletion or live input', async () => {
   const devices = vi.fn(async () => ({ devices: [device] }))
   const files = vi.fn(async () => ({ media: [media] }))
+  let deviceChanged!: (event: unknown) => void
   const handlers = new Set<string>()
   const observers = new Set<string>()
   const register = (set: Set<string>, id: string) => {
@@ -117,7 +118,10 @@ it('resumes Media once and waits for both lists before allowing deletion or live
     iii: {
       browserId: 'test',
       call,
-      on: (id: string) => register(handlers, id),
+      on(id: string, handler: (event: unknown) => void) {
+        if (id.includes('::devices::')) deviceChanged = handler
+        return register(handlers, id)
+      },
       observe: ({ function_id }: { function_id: string }) => register(observers, function_id),
     },
   } as unknown as Host
@@ -200,4 +204,15 @@ it('resumes Media once and waits for both lists before allowing deletion or live
   expect(button('Phone')).toBeUndefined()
   await act(async () => answerDevices())
   expect(button('Phone')).toBeTruthy()
+  expect(observers.has('ios-simulator::on-frame-event')).toBe(true)
+  devices.mockRejectedValueOnce(new Error('Device list unavailable'))
+  await act(async () => deviceChanged({ tenant: 'default', udid: device.udid }))
+  expect(el.textContent).toContain('Device list unavailable')
+  expect(el.textContent).not.toContain('REC')
+  expect(observers.has('ios-simulator::on-frame-event')).toBe(false)
+  expect(button('Home')).toBeUndefined()
+  await act(async () => button('Media')?.click())
+  expect(button('Delete')?.disabled).toBe(true)
+  await act(async () => button('Retry')?.click())
+  expect(button('Delete')?.disabled).toBe(false)
 })
