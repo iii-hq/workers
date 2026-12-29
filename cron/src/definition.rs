@@ -145,7 +145,7 @@ pub struct AgentWork {
     /// Before a scheduled run, ask this function whether to start the agent.
     /// Only false or { "run": false } leaves the chat alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub only_if: Option<FunctionWork>,
+    pub only_if: Option<Box<FunctionWork>>,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -501,7 +501,7 @@ impl Definition {
         self.expression = self.expression.trim().to_string();
         let function = match &mut self.target {
             Work::Function(target) => Some(target),
-            Work::Agent { agent } => agent.only_if.as_mut(),
+            Work::Agent { agent } => agent.only_if.as_deref_mut(),
         };
         if let Some(target) = function {
             if target.input.is_null() {
@@ -853,7 +853,16 @@ mod tests {
             grant: "g".into(),
             session_id: None,
         };
-        assert_eq!(code(with("acme::pending", Some(grant))), "INVALID_TARGET");
+        assert_eq!(
+            code(with("acme::pending", Some(grant.clone()))),
+            "INVALID_TARGET"
+        );
+        let change = Wanted {
+            target: Some(with("acme::other", None).unwrap().target),
+            authority: Some(Some(grant)),
+            ..Wanted::default()
+        };
+        assert_eq!(code(saved.changed(change, 0, now())), "INVALID_TARGET");
         for invalid in [
             json!({ "function_id": "acme::sync", "only_if": { "function_id": "acme::pending" } }),
             json!({ "agent": { "prompt": "Look", "only_if": { "command": "look" } } }),

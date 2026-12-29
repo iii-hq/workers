@@ -1192,11 +1192,11 @@ mod tests {
         let Work::Agent { agent } = &mut saved.target else {
             unreachable!()
         };
-        agent.only_if = Some(FunctionWork {
+        agent.only_if = Some(Box::new(FunctionWork {
             function_id: CHECK.into(),
             namespace: Some("shop".into()),
             input: json!({ "team": 3 }),
-        });
+        }));
         saved
     }
 

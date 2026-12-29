@@ -1173,7 +1173,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
                 harness: agent.other_harness().map(str::to_string),
                 each_run: Some(agent.each_run).filter(|each| *each != EachRun::default()),
                 quiet: agent.quiet,
-                only_if: agent.only_if.as_ref().map(function),
+                only_if: agent.only_if.as_deref().map(function),
             },
         },
     }
