@@ -238,9 +238,15 @@ fn a_provider_that_is_away_holds_only_the_chat_that_waits_for_it() {
         (own.ready, own.reason, own.until_ms, own.provider_named),
         (false, Some(NotReady::ProviderAway), Some(NOW + 60), false)
     );
-    let other = answer(&[away], asked(json!({ "session_id": "s2" })), NOW);
-    assert_eq!(
-        (other.ready, other.reason, other.met_at_ms),
-        (true, None, Some(40))
-    );
+    // Nor does it pass for a limit that was met: a schedule would be held for that.
+    let of_another = || asked(json!({ "session_id": "s2" }));
+    let mut signed_out = away.clone();
+    signed_out.shown.reason = NotReady::SignedOut;
+    for wait in [&away, &signed_out] {
+        assert_eq!(answer(std::slice::from_ref(wait), of_another(), NOW), READY);
+    }
+    // A limit beside it still counts, and only that.
+    let limit = wait(json!({ "session_id": "s3", "resets_at_ms": null, "met_at_ms": 30 }));
+    let both = answer(&[away, limit], of_another(), NOW);
+    assert_eq!((both.ready, both.met_at_ms), (true, Some(30)));
 }

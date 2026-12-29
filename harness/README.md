@@ -2205,8 +2205,8 @@ then and nobody said when it is back. With `ready: false`, ask again at
 `account` are what stands at the limit: another model than you asked for is that
 of a chat that waits. `reason` is `limit`, or for a chat that waits for it
 `provider_away` or `signed_out`: treat one you don't know as not ready. Another
-chat's provider that is away holds nobody back (`ready: true` with `met_at_ms`),
-or no one would find out that it is back.
+chat's provider that is away, or its missing sign-in, holds nobody back, or no one
+would find out that it is back: `met_at_ms` with `ready: true` is only of limits.
 
 - **`waiting`**: the chat carries on at `due_at_ms`, once, as `harness::retry`
   runs a failed turn again: no second message, and what was written stays. `by`
