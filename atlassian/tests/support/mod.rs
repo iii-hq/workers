@@ -96,8 +96,13 @@ impl World {
 
     /// From now on this path answers so.
     pub async fn at(&self, place: &str, reply: ResponseTemplate) {
+        self.on("GET", place, reply).await;
+    }
+
+    /// The same for another kind of request.
+    pub async fn on(&self, kind: &str, place: &str, reply: ResponseTemplate) {
         // The newest counts.
-        Mock::given(method("GET"))
+        Mock::given(method(kind))
             .and(path(place))
             .respond_with(reply)
             .with_priority(self.next_priority())
@@ -117,6 +122,18 @@ impl World {
 
     pub async fn requests(&self) -> Vec<Request> {
         self.server.received_requests().await.unwrap()
+    }
+
+    /// What was sent to change something.
+    pub async fn changes(&self) -> Vec<(String, String, Value)> {
+        let mut all = self.requests().await;
+        all.retain(|request| request.method.as_str() != "GET");
+        let told = all.iter().map(|request| {
+            let body = serde_json::from_slice(&request.body).unwrap();
+            let path = request.url.path().to_owned();
+            (request.method.to_string(), path, body)
+        });
+        told.collect()
     }
 
     /// The paths asked so far.

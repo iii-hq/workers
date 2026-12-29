@@ -232,3 +232,59 @@ fn a_document_as_deep_and_as_wide_as_it_likes_is_read() {
     );
     assert!(all.contains("/ c149 |"), "{all}");
 }
+
+#[test]
+fn what_would_be_lost_is_named() {
+    let of = |content: Value| {
+        not_in_markdown(&json!({ "type": "doc", "version": 1, "content": content }))
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let colour = marked(
+        "x",
+        json!([{ "type": "textColor", "attrs": { "color": "#f00" } }]),
+    );
+    let bold = marked(
+        "x",
+        json!([{ "type": "strong" }, { "type": "link", "attrs": { "href": "https://a.example" } }]),
+    );
+    let simple = cell(json!([paragraph(json!([text("x")]))]));
+    for (content, lost) in [
+        (
+            json!([
+                paragraph(
+                    json!([bold, code("y"), { "type": "hardBreak" }, { "type": "emoji", "attrs": { "text": "😀" } }])
+                ),
+                table(json!([row(vec![simple.clone()])]))
+            ]),
+            vec![],
+        ),
+        (
+            json!([{ "type": "mediaSingle", "content": [{ "type": "media" }] }, paragraph(json!([{ "type": "mention" }]))]),
+            vec!["mentions", "pictures and files"],
+        ),
+        (
+            json!([{ "type": "panel", "content": [paragraph(json!([colour]))] }]),
+            vec!["colours, underlines or special links", "panels"],
+        ),
+        (
+            json!([table(json!([row(vec![cell(json!([paragraph(json!(
+                [code("x")]
+            ))]))])]))]),
+            vec!["tables with merged cells, or with more than words in one"],
+        ),
+        (
+            json!([{ "type": "bodiedExtension", "content": [] }]),
+            vec!["other parts only Jira knows"],
+        ),
+        (
+            json!([paragraph(
+                json!([{ "type": "emoji", "attrs": { "text": ":logo:" } }])
+            )]),
+            vec!["emoji of the site"],
+        ),
+    ] {
+        assert_eq!(of(content.clone()), lost, "{content}");
+    }
+    assert!(not_in_markdown(&json!(null)).is_empty() && not_in_markdown(&json!("text")).is_empty());
+}

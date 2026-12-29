@@ -6,6 +6,8 @@
 //!
 //! A long document comes in parts, and each is safe by itself: none begins or ends inside of something.
 //! `tests/hostile.rs` reads them as whoever shows them would.
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use crate::text::clean;
@@ -83,6 +85,71 @@ fn as_document(document: &Value) -> Value {
     let line =
         |text: &str| json!({ "type": "paragraph", "content": [{ "type": "text", "text": text }] });
     json!({ "type": "doc", "content": text.lines().map(line).collect::<Vec<_>>() })
+}
+
+/// What `document` holds that doesn't come back when its Markdown is written again. In words for a person.
+pub fn not_in_markdown(document: &Value) -> BTreeSet<&'static str> {
+    let (mut lost, mut left) = (BTreeSet::new(), vec![document]);
+    while let Some(node) = left.pop() {
+        let what = match kind(node) {
+            "media" | "mediaInline" | "mediaSingle" | "mediaGroup" | "caption" => {
+                Some("pictures and files")
+            }
+            "mention" => Some("mentions"),
+            "panel" => Some("panels"),
+            "expand" | "nestedExpand" => Some("fold-outs"),
+            "taskList" | "taskItem" | "decisionList" | "decisionItem" => Some("checkboxes"),
+            "status" => Some("status labels"),
+            "date" => Some("dates"),
+            "inlineCard" | "blockCard" | "embedCard" => Some("link cards"),
+            // One that is a character of its own is only text.
+            "emoji" if matches!(attr(node, "text").chars().next(), None | Some(':')) => {
+                Some("emoji of the site")
+            }
+            "tableCell" | "tableHeader" if !is_simple_cell(node) => {
+                Some("tables with merged cells, or with more than words in one")
+            }
+            "text" if has_other_marks(node) => Some("colours, underlines or special links"),
+            "doc" | "paragraph" | "heading" | "bulletList" | "orderedList" | "listItem"
+            | "blockquote" | "codeBlock" | "rule" | "table" | "tableRow" | "tableCell"
+            | "tableHeader" | "text" | "hardBreak" | "emoji" => None,
+            // Nothing at all, and a plain string.
+            "" if children(node).is_empty() => None,
+            _ => Some("other parts only Jira knows"),
+        };
+        lost.extend(what);
+        left.extend(children(node));
+    }
+    lost
+}
+
+fn is_simple_cell(cell: &Value) -> bool {
+    let is_single = |name: &str| cell["attrs"][name].as_u64().unwrap_or(1) == 1;
+    let is_code = |node: &Value| {
+        let marks = node["marks"].as_array().into_iter().flatten();
+        marks.into_iter().any(|mark| kind(mark) == "code")
+    };
+    let is_words = match children(cell) {
+        [] => true,
+        [one] => {
+            let inside = children(one);
+            kind(one) == "paragraph"
+                && !inside
+                    .iter()
+                    .any(|node| is_code(node) || kind(node) == "hardBreak")
+        }
+        _ => false,
+    };
+    is_single("colspan") && is_single("rowspan") && is_words
+}
+
+fn has_other_marks(node: &Value) -> bool {
+    let mut marks = node["marks"].as_array().into_iter().flatten();
+    marks.any(|mark| match kind(mark) {
+        "strong" | "em" | "strike" | "code" => false,
+        "link" => safe_address(attr(mark, "href")).is_none(),
+        _ => true,
+    })
 }
 
 fn split(node: &Value, most: usize, into: &mut Vec<String>) {

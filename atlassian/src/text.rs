@@ -45,6 +45,12 @@ pub fn plain(text: &str) -> String {
     line.replace("![", "! [")
 }
 
+/// The same for a text of several lines.
+pub fn plain_lines(text: &str) -> String {
+    let lines: Vec<String> = clean(text).lines().map(plain).collect();
+    lines.join("\n")
+}
+
 /// The most characters of a name in an error, and the most names.
 const MOST_NAME: usize = 60;
 const MOST_NAMES: usize = 20;

@@ -27,6 +27,8 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Markdown into Jira's own format. The tests also read with it what this worker makes of a hostile text.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Names the setting that cannot be read, never its value.
 serde_path_to_error = "0.1"
 schemars = "0.8"
@@ -39,8 +41,6 @@ clap = { version = "4", features = ["derive", "env"] }
 
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
-# Reads what this worker makes of a hostile text as whoever shows it would.
-pulldown-cmark = { version = "0.13", default-features = false }
 wiremock = "0.6"
 
 [profile.release]

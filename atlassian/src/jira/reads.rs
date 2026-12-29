@@ -1,12 +1,13 @@
 //! The reads. Each is one request, or two where a name has to be looked up first.
 use std::sync::Arc;
 
+use reqwest::Method;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::{Live, Site};
-use crate::connection::{Atlassian, Get};
+use crate::connection::{Atlassian, Change, Get};
 use crate::error::{Failure, Res, codes};
 use crate::jira::adf::parts;
 use crate::jira::issue_ref::{IssueRef, project_key};
@@ -144,12 +145,29 @@ impl<'a> Jira<'a> {
         Ok((own, key))
     }
 
-    async fn read(&self, path: &[&str], query: &[(&str, &str)]) -> Res<Value> {
+    pub(super) async fn read(&self, path: &[&str], query: &[(&str, &str)]) -> Res<Value> {
         self.atlassian.get(&self.site, Get { path, query }).await
     }
 
+    pub(super) async fn change(&self, method: Method, path: &[&str], body: &Value) -> Res<Value> {
+        let change = Change { method, path, body };
+        self.atlassian.change(&self.site, change).await
+    }
+
+    /// The key of an issue that has to be on this site.
+    pub(super) fn own_key(&self, issue: &str) -> Res<String> {
+        let IssueRef { key, host } = IssueRef::parse(issue)?;
+        match host {
+            Some(host) if host != self.site.host => Err(Failure::new(
+                codes::INVALID_REQUEST,
+                "all issues of a call are on one site",
+            )),
+            _ => Ok(key),
+        }
+    }
+
     /// Made here: Jira's own `self` is an address of its API.
-    fn browse(&self, key: &str) -> String {
+    pub(super) fn browse(&self, key: &str) -> String {
         format!("https://{}/browse/{key}", self.site.host)
     }
 

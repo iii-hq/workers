@@ -21,6 +21,10 @@ pub mod codes {
     pub const UNREACHABLE: &str = "ATLASSIAN_UNREACHABLE";
     pub const UNREADABLE: &str = "UNREADABLE_ANSWER";
     pub const NOT_FOUND: &str = "NOT_FOUND";
+    /// The old text holds something the new one will not have, and the call doesn't say so.
+    pub const WOULD_LOSE: &str = "WOULD_LOSE";
+    /// A change was sent, and what became of it isn't known.
+    pub const OUTCOME_UNKNOWN: &str = "OUTCOME_UNKNOWN";
     pub const REFUSED: &str = "JIRA_REFUSED";
 }
 
@@ -66,6 +70,13 @@ impl Failure {
 
     pub fn unreachable() -> Self {
         Self::new(codes::UNREACHABLE, "Atlassian didn't answer")
+    }
+
+    pub fn outcome_unknown() -> Self {
+        Self::new(
+            codes::OUTCOME_UNKNOWN,
+            "Atlassian's answer to this change got lost, so it may have been made: look in Jira before trying again",
+        )
     }
 
     pub fn unreadable(why: &str) -> Self {

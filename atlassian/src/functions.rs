@@ -18,6 +18,10 @@ use crate::jira::reads::{
     ProjectsRequest, SearchRequest, SprintsRequest,
 };
 use crate::jira::shapes::{Board, Comment, Field, Issue, IssueList, Page, Person, Project, Sprint};
+use crate::jira::writes::{
+    Changed, CommentChanged, CommentRequest, CommentUpdateRequest, CreateRequest, Created,
+    SprintAddRequest, SprintChanged, TransitionRequest, UpdateRequest,
+};
 use crate::status::{self, Status};
 
 pub mod ids {
@@ -30,6 +34,12 @@ pub mod ids {
     pub const FIELDS: &str = "atlassian::jira::fields::list";
     pub const BOARDS: &str = "atlassian::jira::boards::list";
     pub const SPRINTS: &str = "atlassian::jira::sprints::list";
+    pub const CREATE: &str = "atlassian::jira::issues::create";
+    pub const UPDATE: &str = "atlassian::jira::issues::update";
+    pub const TRANSITION: &str = "atlassian::jira::issues::transition";
+    pub const COMMENT: &str = "atlassian::jira::comments::create";
+    pub const CHANGE_COMMENT: &str = "atlassian::jira::comments::update";
+    pub const ADD_TO_SPRINT: &str = "atlassian::jira::sprints::add-issues";
 }
 
 pub struct Ctx {
@@ -147,6 +157,101 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         },
         sprints,
     );
+    register_writes(iii, ctx);
+}
+
+/// None of these stands in `iii-permissions.yaml` as allowed: others see what they do, so each asks.
+fn register_writes(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    register_fn::<CreateRequest, Created, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::CREATE,
+            title: "Create an issue",
+            description: "Create a Jira issue, with its description in Markdown. atlassian::jira::fields::list says what a kind of issue needs. OUTCOME_UNKNOWN: it may have been made, so search before trying again. Whoever follows the issue may get a mail, in a service desk project the customer too.",
+        },
+        create,
+    );
+    register_fn::<UpdateRequest, Changed, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::UPDATE,
+            title: "Change an issue",
+            description: "Change a Jira issue's title, description, assignee, priority, due date, labels or own fields. Answers what each was before, to put it back. To write more, use add_to_description: a new description takes the place of the whole old one, and WOULD_LOSE names what that would take with it. Somebody else's change of the same moment is overwritten: Jira has no check for that. Whoever follows the issue may get a mail, in a service desk project the customer too.",
+        },
+        update,
+    );
+    register_fn::<TransitionRequest, Changed, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::TRANSITION,
+            title: "Move an issue to another status",
+            description: "Move a Jira issue by one of its steps, named by the step or by the status it leads to. When several fit, the error lists them with their ids. Answers the status before. Whoever follows the issue may get a mail, in a service desk project the customer too.",
+        },
+        transition,
+    );
+    register_fn::<CommentRequest, Comment, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::COMMENT,
+            title: "Comment on an issue",
+            description: "Comment on a Jira issue in Markdown. [@Name](accountid:<id>) mentions a person and mails them; a plain @Name is only text. Refused in a service desk project, where the customer could read it.",
+        },
+        comment,
+    );
+    register_fn::<CommentUpdateRequest, CommentChanged, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::CHANGE_COMMENT,
+            title: "Change a comment",
+            description: "Give a comment on a Jira issue a new text. WOULD_LOSE names what the old one holds and the new one won't have. Who may read it stays the same. Answers the comment as it was. Refused in a service desk project.",
+        },
+        change_comment,
+    );
+    register_fn::<SprintAddRequest, SprintChanged, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::ADD_TO_SPRINT,
+            title: "Put issues into a sprint",
+            description: "Put up to 20 Jira issues into a sprint that is active or to come. Each leaves the sprint it was in. Answers which that was.",
+        },
+        add_to_sprint,
+    );
+}
+
+async fn create(ctx: Arc<Ctx>, request: CreateRequest) -> Res<Created> {
+    ctx.jira(request.site.as_deref())?.create(&request).await
+}
+
+async fn update(ctx: Arc<Ctx>, request: UpdateRequest) -> Res<Changed> {
+    let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
+    jira.update(&key, &request).await
+}
+
+async fn transition(ctx: Arc<Ctx>, request: TransitionRequest) -> Res<Changed> {
+    let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
+    jira.transition(&key, &request).await
+}
+
+async fn comment(ctx: Arc<Ctx>, request: CommentRequest) -> Res<Comment> {
+    let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
+    jira.comment(&key, &request).await
+}
+
+async fn change_comment(ctx: Arc<Ctx>, request: CommentUpdateRequest) -> Res<CommentChanged> {
+    let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
+    jira.change_comment(&key, &request).await
+}
+
+async fn add_to_sprint(ctx: Arc<Ctx>, request: SprintAddRequest) -> Res<SprintChanged> {
+    ctx.jira(request.site.as_deref())?
+        .add_to_sprint(&request)
+        .await
 }
 
 async fn search(ctx: Arc<Ctx>, request: SearchRequest) -> Res<IssueList> {

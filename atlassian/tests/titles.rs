@@ -31,8 +31,45 @@ async fn every_public_function_has_a_title() {
         ids::FIELDS,
         ids::BOARDS,
         ids::SPRINTS,
+        ids::CREATE,
+        ids::UPDATE,
+        ids::TRANSITION,
+        ids::COMMENT,
+        ids::CHANGE_COMMENT,
+        ids::ADD_TO_SPRINT,
         configuration::RELOAD_FN_ID,
     ];
     expected.sort_unstable();
     assert_eq!(registered, expected);
+}
+
+/// Whatever others see asks: no write is allowed for good, and every read is.
+#[test]
+fn only_reads_run_without_asking() {
+    let rules = include_str!("../iii-permissions.yaml");
+    let allowed = |id: &str| rules.lines().any(|line| line.trim() == format!("- {id}"));
+    for id in [
+        ids::CREATE,
+        ids::UPDATE,
+        ids::TRANSITION,
+        ids::COMMENT,
+        ids::CHANGE_COMMENT,
+        ids::ADD_TO_SPRINT,
+    ] {
+        assert!(!allowed(id), "{id}");
+    }
+    assert!(!rules.contains('*'));
+    for id in [
+        ids::STATUS,
+        ids::SEARCH,
+        ids::GET,
+        ids::COMMENTS,
+        ids::PEOPLE,
+        ids::PROJECTS,
+        ids::FIELDS,
+        ids::BOARDS,
+        ids::SPRINTS,
+    ] {
+        assert!(allowed(id), "{id}");
+    }
 }

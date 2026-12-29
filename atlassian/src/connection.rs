@@ -121,6 +121,13 @@ pub struct Get<'a> {
     pub query: &'a [(&'a str, &'a str)],
 }
 
+/// A change. It is sent once and never again by itself.
+pub struct Change<'a> {
+    pub method: Method,
+    pub path: &'a [&'a str],
+    pub body: &'a Value,
+}
+
 pub struct Atlassian {
     http: reqwest::Client,
     places: Places,
@@ -157,6 +164,31 @@ impl Atlassian {
             return Err(refusal);
         }
         answer.json(&site.email)
+    }
+
+    /// Makes `change` at `site`. Null when Jira has nothing to say to it.
+    pub async fn change(&self, site: &Site, change: Change<'_>) -> Res<Value> {
+        let token = self.vault.read(&site.token).await?;
+        let door = self.door(site, &token).await?;
+        let url = self.address(site, &door, change.path);
+        let what = Some((change.method, change.body));
+        let answer = self.request(site, Some(&token), url, &[], what).await?;
+        if let Some(refusal) = answer.refuses_the_token() {
+            self.rest(site, &token, &refusal).await;
+            return Err(refusal);
+        }
+        if answer.status.is_success() {
+            return match answer.body.is_empty() {
+                true => Ok(Value::Null),
+                false => answer
+                    .json(&site.email)
+                    .map_err(|_| Failure::outcome_unknown()),
+            };
+        }
+        if answer.status.is_server_error() || answer.status == StatusCode::REQUEST_TIMEOUT {
+            return Err(Failure::outcome_unknown());
+        }
+        Err(answer.failure(&site.email))
     }
 
     /// Whether the token works right now, and where.
@@ -262,22 +294,47 @@ impl Atlassian {
         *turn.lock().await = Some(self.settled(digest(site, token), Err(refusal.clone())));
     }
 
-    /// The only place a token leaves this worker.
     async fn send(
+        &self,
+        site: &Site,
+        token: Option<&Secret>,
+        url: Url,
+        query: &[(&str, &str)],
+    ) -> Res<Answer> {
+        self.request(site, token, url, query, None).await
+    }
+
+    /// The only place a token leaves this worker.
+    async fn request(
         &self,
         site: &Site,
         token: Option<&Secret>,
         mut url: Url,
         query: &[(&str, &str)],
+        change: Option<(Method, &Value)>,
     ) -> Res<Answer> {
+        // reqwest's own errors carry the address. A change that never got there wasn't made.
+        let is_change = change.is_some();
+        let lost = |error: reqwest::Error| match is_change && !error.is_connect() {
+            true => Failure::outcome_unknown(),
+            false => Failure::unreachable(),
+        };
         let at_gateway = url.as_str().starts_with(self.places.gateway().as_str());
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
+        let method = change
+            .as_ref()
+            .map_or(Method::GET, |(method, _)| method.clone());
         let mut request = self
             .http
-            .request(Method::GET, url)
+            .request(method, url)
             .header(ACCEPT, "application/json");
+        if let Some((_, body)) = change {
+            request = request
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
         if let Some(token) = token {
             let pair = BASE64.encode(format!("{}:{}", site.email, token.expose()));
             let mut value = reqwest::header::HeaderValue::from_str(&format!("Basic {pair}"))
@@ -285,13 +342,15 @@ impl Atlassian {
             value.set_sensitive(true);
             request = request.header(AUTHORIZATION, value);
         }
-        // reqwest's own errors carry the address.
-        let mut response = request.send().await.map_err(|_| Failure::unreachable())?;
+        let mut response = request.send().await.map_err(lost)?;
         let (status, headers) = (response.status(), response.headers().clone());
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::unreachable())? {
+        while let Some(chunk) = response.chunk().await.map_err(lost)? {
             if body.len() + chunk.len() > MOST_BYTES {
-                return Err(Failure::unreadable("Atlassian's answer is too large"));
+                return Err(match is_change {
+                    true => Failure::outcome_unknown(),
+                    false => Failure::unreadable("Atlassian's answer is too large"),
+                });
             }
             body.extend_from_slice(&chunk);
         }
