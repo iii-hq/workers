@@ -13,6 +13,9 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **On a phone, Return starts a new line, and the send button sends.** With the default
+  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
+  still follows the send key chosen in Settings.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
