@@ -18,6 +18,8 @@
   Each skill says where it comes from: this project, you, a worker or a kit (needs an
   iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
   files attached keeps them and says why it did not run.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -34,8 +36,9 @@
 
 ### Added
 
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
   while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
   `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
@@ -44,24 +47,25 @@
   that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
   as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
   own.
-- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
-  writes the address of the one you pick into the text. They are those of the folder's repository on
-  GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files
-  as before.
-- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
-  stays open as long as a found name contains it, and in ordinary prose Enter sends.
-- **The message box's menus open as fast with hundreds of skills.** Past 50 rows only those near the
-  view are drawn, and the highlighted one. In both message boxes.
-- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
-  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
-  into the message, for you to change before it goes out. Enter waits while it is read, and if you
-  write on meanwhile your words stay as they are.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
 - **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
   list, the same order, workers' commands, `/side` and `/model` included.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files
+  as before.
+- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
+  stays open as long as a found name contains it, and in ordinary prose Enter sends.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -72,6 +76,8 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **The message box's menus open as fast with hundreds of skills.** Past 50 rows only those near the
+  view are drawn, and the highlighted one. In both message boxes.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -94,16 +100,15 @@
   the row you are on. Not on a touch screen, where it would cover the others.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
-  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
-  the command and answers with words for the composer, which you send yourself, or a line in the
-  chat. When iii, the chat's agent or another worker has the same name, it is written
-  `/worker:name`. How to add one: the skill `ade/commands`.
 - **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
   bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
   boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
   loaded, the usual one takes over and says so. A build starts everybody on it with
   `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
+- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
+  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
+  into the message, for you to change before it goes out. Enter waits while it is read, and if you
+  write on meanwhile your words stay as they are.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -118,6 +123,9 @@
 
 ### Fixed
 
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -127,38 +135,46 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
-- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
-  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
-- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
-  it counted as empty, and the queued message took its place.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
+  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
+  name contains what was typed; in ordinary prose it closes and Enter sends, as before.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
-- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
-  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
-  name contains what was typed; in ordinary prose it closes and Enter sends, as before.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -167,6 +183,9 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
@@ -195,6 +214,8 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

@@ -11,10 +11,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
   a request to run one that calls iii goes to the harness, which allows it, refuses
-  it or has the person asked, `auto_allow` allows nothing, and no card has an
-  "always" of the agent's own. A turn whose commands would not know their engine, or
-  whose message is a command no person wrote, fails and says why. The description of
-  that built-in declares `limits`; no other agent's does. While a rule of the
+  it or has the person asked, `auto_allow` allows nothing, and no card has an "always"
+  of the agent's own. A yes holds for one command, so a request for access for a whole
+  turn is refused. A turn whose commands would not know their engine, or whose message
+  is a command no person wrote, fails and says why. The description of that built-in
+  declares `limits`; no other agent's does. While a rule of the
   person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
@@ -28,6 +29,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in.
+- **Agents link the chats they name.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
@@ -246,12 +250,17 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A command of Codex that does several things shows without its shell.** Its row and card read
+  `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
+  shell and its script stays whole.
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are
   saved when the original can't be fetched, or is a picture that agents don't
   open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
   `IMG_1.jpg` on the disk.
+- **A warning an agent gives twice in a row shows once.** Codex gives some for each
+  session it opens, as a `/review` does.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
