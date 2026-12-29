@@ -806,6 +806,8 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
 const LIST_IS_FULL: &str = "the turn changed more files than its list holds";
 const NO_ROOM_FOR_MODES: &str =
     "the turn changed the permissions or links of more files than its list has room for";
+const NOT_ALONE: &str = "another chat worked in the same folder meanwhile, so permissions and \
+                         links that the turn changed may be missing";
 const NOT_COMPARED: &str = "the snapshots around the turn couldn't be compared, so permissions \
                             and links that it changed may be missing";
 
@@ -1330,8 +1332,9 @@ impl TurnLog {
     }
 
     /// Whether what changed in `root` between two photos can only be this session's: it
-    /// had a hooked call since the first, and no other session had one there.
-    fn worked_alone_since(&self, root: &Path, session_id: &str, since: u64) -> bool {
+    /// had a hooked call since the first, and no other session had one there. `None` when
+    /// it had none itself.
+    fn worked_alone_since(&self, root: &Path, session_id: &str, since: u64) -> Option<bool> {
         let busy: Vec<(bool, Vec<Option<String>>)> = self
             .activity()
             .iter()
@@ -1353,10 +1356,10 @@ impl TurnLog {
                 other.starts_with(root) || root.starts_with(&other)
             })
         };
-        busy.iter().any(|(own, _)| *own)
-            && !busy
-                .iter()
-                .any(|(own, roots)| !own && roots.iter().any(meets))
+        let others = busy
+            .iter()
+            .any(|(own, roots)| !own && roots.iter().any(meets));
+        busy.iter().any(|(own, _)| *own).then_some(!others)
     }
 
     /// A `turn-started` event: a top-level turn opens its record and takes
@@ -1703,7 +1706,7 @@ impl TurnLog {
             .await;
         let canonical_root = repo.root().to_string_lossy().into_owned();
         let unseen = match side {
-            Side::Before => Some(Vec::new()),
+            Side::Before => Some(Unseen::default()),
             Side::After => self.unseen_changes(&repo, target, &tree).await,
         };
         let at = now_ms();
@@ -1746,9 +1749,13 @@ impl TurnLog {
                     turn.leaves_out(NOT_COMPARED);
                     return;
                 };
-                for path in unseen {
+                for path in unseen.paths {
                     if turn.files.iter().any(|file| file.path == path) {
                         continue;
+                    }
+                    if unseen.can_be_anothers {
+                        turn.leaves_out(NOT_ALONE);
+                        break;
                     }
                     // A `chmod -R` leaves room for what else the turn changes.
                     if turn.files.len() >= MAX_FILES_PER_TURN / 2 {
@@ -1767,17 +1774,17 @@ impl TurnLog {
         }
     }
 
-    /// What the trees around the turn show and no hook or watch told, by path. Not where
-    /// another chat worked in the same folder meanwhile, or the photo comes from after
-    /// the turn: it can be somebody else's. `None` when the trees can't be compared.
+    /// What the trees around the turn show and no hook or watch told, by path. Nothing for
+    /// a turn without calls, or when the photo comes from after it: it is somebody else's.
+    /// `None` when the trees can't be compared.
     async fn unseen_changes(
         &self,
         repo: &SnapshotRepo,
         target: &RootTurn,
         after: &str,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Unseen> {
         let Ok(record) = self.store.load(&target.session_id).await else {
-            return Some(Vec::new());
+            return Some(Unseen::default());
         };
         let snapshot = record
             .turns
@@ -1787,17 +1794,20 @@ impl TurnLog {
             .filter(|snapshot| Path::new(&snapshot.root) == repo.root());
         let Some((before, since)) = snapshot.and_then(|s| Some((s.before.clone()?, s.before_at?)))
         else {
-            return Some(Vec::new());
+            return Some(Unseen::default());
         };
-        if !self.worked_alone_since(repo.root(), &target.session_id, since) {
-            return Some(Vec::new());
-        }
+        let Some(alone) = self.worked_alone_since(repo.root(), &target.session_id, since) else {
+            return Some(Unseen::default());
+        };
         let changed = repo.unseen_changes(&before, after).await?;
         let changed = changed
             .into_iter()
             .map(|rel| repo.root().join(rel).to_string_lossy().into_owned())
             .filter(|path| !self.claimed_by_other(path, &target.session_id));
-        Some(changed.collect())
+        Some(Unseen {
+            paths: changed.collect(),
+            can_be_anothers: !alone,
+        })
     }
 
     /// Open a top-level turn without a title (tests and older callers).
@@ -2722,6 +2732,14 @@ async fn still_there(paths: Vec<String>) -> Vec<String> {
         }
     }
     there
+}
+
+/// What the trees around a turn show that nobody told of.
+#[derive(Default)]
+struct Unseen {
+    paths: Vec<String>,
+    /// Another chat worked in the folder too: whose a change is can't be told.
+    can_be_anothers: bool,
 }
 
 /// What an undo knows of the turn's files besides their old bodies.

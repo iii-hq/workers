@@ -952,6 +952,7 @@ async fn a_permission_somebody_else_changed_is_not_the_turns() {
     change(&work);
     work.end("t").await;
     assert!(work.listed().await.is_empty());
+    assert_eq!(work.undo(None).await.unlisted, None);
 
     // Another chat worked in the folder too, or in one of its own.
     for (elsewhere, listed) in [(false, 0), (true, 1)] {
@@ -968,6 +969,10 @@ async fn a_permission_somebody_else_changed_is_not_the_turns() {
             .await;
         work.end("t").await;
         assert_eq!(work.listed().await.len(), listed, "elsewhere: {elsewhere}");
+        // What isn't listed is said, as it can be this turn's all the same.
+        let why = work.undo(None).await.unlisted;
+        let said = (!elsewhere).then_some(NOT_ALONE);
+        assert_eq!(why.as_deref(), said, "elsewhere: {elsewhere}");
     }
 
     // A sub-agent that ends after the turn takes the photo again.
@@ -979,6 +984,15 @@ async fn a_permission_somebody_else_changed_is_not_the_turns() {
     change(&work);
     work.end("t").await;
     assert!(work.listed().await.is_empty());
+
+    // Two chats in one folder, and nothing changed that nobody told of.
+    let work = new().await;
+    for session in ["other", "s"] {
+        work.call(session, &work.root(), "shell::exec", nothing, || {})
+            .await;
+    }
+    work.end("t").await;
+    assert_eq!(work.undo(None).await.unlisted, None);
 }
 
 #[tokio::test]
