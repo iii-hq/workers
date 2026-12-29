@@ -2635,6 +2635,7 @@ pub async fn status(
             .filter(|_| record.status == TurnStatus::Failed),
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
+        waits_for: None,
     }))
 }
 

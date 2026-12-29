@@ -1126,6 +1126,9 @@ pub async fn relay(
 /// for `entry`, with the root of its session tree when the tree resolves.
 /// Nothing is looked up while nobody observes the event.
 async fn announce(deps: &Deps, function_id: &str, entry: &Entry) {
+    if function_id == crate::events::ON_ASK_SETTLED_FN {
+        crate::finished::look(deps, &entry.session_id);
+    }
     if !deps.events.observed(function_id) {
         return;
     }

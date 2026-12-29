@@ -1443,6 +1443,18 @@
               "integer",
               "null"
             ]
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitsFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the session still waits for before its work is over: a turn, an answer to its question, something it observes once, a sub-agent or a queued message. Absent once nothing goes on by itself, which is when `harness::on-session-finished` comes."
           }
         },
         "required": [
@@ -1788,6 +1800,52 @@
           "user"
         ],
         "type": "string"
+      },
+      "WaitsFor": {
+        "description": "What a session still waits for.",
+        "oneOf": [
+          {
+            "enum": [
+              "subagent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It has not begun.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn runs, or waits for an approval.",
+            "enum": [
+              "turn"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An answer to its question.",
+            "enum": [
+              "answer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something it observes once, a timer included.",
+            "enum": [
+              "observer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message in its queue.",
+            "enum": [
+              "queue"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "title": "Nullable_StatusReport"

@@ -638,6 +638,9 @@ pub(crate) fn on_completed(
     observer_deliver::turn_ended(deps, &record.session_id);
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
     crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = report_parent(record) {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = ended(record, terminal) else {
         return;
     };
@@ -649,6 +652,9 @@ pub(crate) fn on_completed(
 pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal: bool) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
     crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = record.parent_session_id.as_deref() {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = foreign_ended(record, terminal) else {
         return;
     };

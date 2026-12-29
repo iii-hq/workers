@@ -8,9 +8,10 @@
 //! that is added after the session finished gets the event at once
 //! (`already`), so nobody has to look first and lose the race.
 //!
-//! Every way a turn ends calls [`look`]. What ends a wait without a turn (a
-//! dismissed card, a message taken back, an observer whose call answered) is
-//! found by looking again while somebody observes a session that waits.
+//! Whatever ends a wait calls [`look`]: every way a turn ends, a sub-agent's
+//! end, a settled card, a message taken back and a change among the session's
+//! observers. `harness::status` says what a session still waits for
+//! ([`waits_for`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,8 +34,12 @@ const DESC: &str = "A session finished: its last turn ended and nothing goes on 
      { session_id } name it. An observer added after it finished gets the event at once, with `already`. \
      `outcome` is finished, failed, stopped or deleted; `result` is its last answer.";
 
-/// How often a session that waits is looked at while somebody observes it.
-const LOOK_AGAIN_MS: i64 = 30_000;
+/// When an end that could not be read or told is tried again.
+const TRY_AGAIN_MS: i64 = 30_000;
+
+/// A session that waits is looked at when one of its waits ends. This is for an
+/// end nobody told, so that no observer is left waiting for good.
+const LOOK_AGAIN_MS: i64 = 10 * 60_000;
 
 /// How often an end is told to a one-time observer that did not take it.
 const TELLINGS: u64 = 3;
@@ -120,21 +125,22 @@ pub enum State {
 /// again when the harness is back.
 #[derive(Clone, Default)]
 pub struct Observers {
-    by_session: Arc<Mutex<HashMap<String, Vec<Observer>>>>,
+    by_session: Arc<Mutex<HashMap<String, Vec<String>>>>,
 }
 
 impl Observers {
-    fn add(&self, session_id: &str, observer: Observer) {
+    pub(crate) fn add(&self, session_id: &str, observer_id: &str) {
         let mut map = self.by_session.lock().unwrap_or_else(|p| p.into_inner());
         let observers = map.entry(session_id.to_string()).or_default();
-        observers.retain(|known| known.id() != observer.id());
-        observers.push(observer);
+        if !observers.iter().any(|known| known == observer_id) {
+            observers.push(observer_id.to_string());
+        }
     }
 
     fn remove(&self, session_id: &str, observer_id: &str) {
         let mut map = self.by_session.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(observers) = map.get_mut(session_id) {
-            observers.retain(|known| known.id() != observer_id);
+            observers.retain(|known| known != observer_id);
             if observers.is_empty() {
                 map.remove(session_id);
             }
@@ -143,19 +149,24 @@ impl Observers {
 
     fn of(&self, session_id: &str) -> Vec<String> {
         let map = self.by_session.lock().unwrap_or_else(|p| p.into_inner());
-        let observers = map.get(session_id).into_iter().flatten();
-        observers.map(|known| known.id().to_string()).collect()
+        map.get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn sessions(&self) -> Vec<String> {
+        let map = self.by_session.lock().unwrap_or_else(|p| p.into_inner());
+        map.keys().cloned().collect()
     }
 }
 
 pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+    follow_observers(deps);
     let added = deps.clone();
     iii.on_observer_added_for(ON_SESSION_FINISHED_FN, move |obs: Observer| {
         let deps = added.clone();
         async move {
             crate::events::refuse_spawn_target(obs.clone()).await?;
             let args: FinishedArgs = obs.args()?;
-            deps.finished.add(&args.session_id, obs.clone());
+            deps.finished.add(&args.session_id, obs.id());
             // Observed first, then looked: an end between the two is told by
             // one of them, and `told` keeps it at one.
             tokio::spawn(async move {
@@ -191,8 +202,30 @@ pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     );
 }
 
-/// A turn of `session_id` ended, or the session is gone: tell whoever observes
-/// it, if it finished with that. Detached: the caller holds the session's lock.
+/// Look at a session whenever its observers change: one it waited for may be
+/// gone.
+pub(crate) fn follow_observers(deps: &Deps) {
+    use tokio::sync::broadcast::error::RecvError;
+    let (deps, mut changed) = (deps.clone(), deps.events.observers_changed());
+    tokio::spawn(async move {
+        loop {
+            match changed.recv().await {
+                Ok(session_id) => look(&deps, &session_id),
+                // Some were missed, and nobody knows whose.
+                Err(RecvError::Lagged(_)) => {
+                    for session_id in deps.finished.sessions() {
+                        look(&deps, &session_id);
+                    }
+                }
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+/// Something `session_id` may have waited for ended, or the session is gone:
+/// tell whoever observes it, if it finished with that. Detached: the caller may
+/// hold the session's lock.
 pub(crate) fn look(deps: &Deps, session_id: &str) {
     if deps.finished.of(session_id).is_empty() {
         return;
@@ -211,10 +244,10 @@ async fn tell(deps: &Deps, session_id: &str, added: Option<&str>) {
     }
     let event = match state(deps, session_id).await {
         Ok(State::Finished(event)) => *event,
-        Ok(State::Waits(_)) => return look_later(deps, session_id),
+        Ok(State::Waits(_)) => return look_later(deps, session_id, LOOK_AGAIN_MS),
         Err(error) => {
             tracing::warn!(session_id, %error, "could not tell whether a session finished; looking again");
-            return look_later(deps, session_id);
+            return look_later(deps, session_id, TRY_AGAIN_MS);
         }
     };
     let mut missed = false;
@@ -223,13 +256,13 @@ async fn tell(deps: &Deps, session_id: &str, added: Option<&str>) {
         missed |= !told(deps, &observer, &event, already).await;
     }
     if missed {
-        look_later(deps, session_id);
+        look_later(deps, session_id, TRY_AGAIN_MS);
     }
 }
 
-fn look_later(deps: &Deps, session_id: &str) {
+fn look_later(deps: &Deps, session_id: &str, in_ms: i64) {
     let (worker, id) = (deps.clone(), session_id.to_string());
-    let at = AgentMessage::now_ms() + LOOK_AGAIN_MS;
+    let at = AgentMessage::now_ms() + in_ms;
     deps.finished_timers.arm(session_id, at, async move {
         tell(&worker, &id, None).await;
     });
@@ -294,7 +327,7 @@ async fn waits_still(deps: &Deps, observer: &str) -> Result<bool, HarnessError> 
 /// good: a worker that restarts adds its observers again, and an agent's one
 /// stands as long as its binding.
 async fn forget(deps: &Deps, session_id: &str, observer: &str) {
-    tokio::time::sleep(std::time::Duration::from_millis(LOOK_AGAIN_MS as u64)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(TRY_AGAIN_MS as u64)).await;
     let _one_at_a_time = deps.finished_locks.guard(session_id).await;
     let back = deps.finished.of(session_id).iter().any(|id| id == observer);
     if back || !matches!(deps.bindings().await.get(observer).await, Ok(None)) {
@@ -323,36 +356,53 @@ pub async fn state(deps: &Deps, session_id: &str) -> Result<State, HarnessError>
     let Some(turn) = crate::child_report::read_child(deps, session_id, None).await? else {
         return Ok(State::Waits(WaitsFor::Message));
     };
-    if !turn.ended_for_good() {
-        return Ok(State::Waits(WaitsFor::Turn));
-    }
-    if crate::ask_store::open_count(deps, session_id).await? > 0 {
-        return Ok(State::Waits(WaitsFor::Answer));
-    }
-    let bindings = deps.bindings().await.list_for_owner(session_id).await?;
-    for binding in &bindings {
-        if let Some(waits) = waits_on(binding, deps.deliveries.contains(&binding.id)) {
-            return Ok(State::Waits(waits));
-        }
-        if runs_silently(deps, binding).await? {
-            return Ok(State::Waits(WaitsFor::Subagent));
-        }
-    }
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let queued = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
-    if !queued.is_empty() {
-        return Ok(State::Waits(WaitsFor::Queue));
-    }
-    // What ended one of these waits started a turn, maybe after the turn was
-    // read above. Read last, because every wait passes on in this order.
-    let last = crate::child_report::read_child(deps, session_id, None).await?;
-    if !last.is_some_and(|last| last.turn_id() == turn.turn_id() && last.ended_for_good()) {
-        return Ok(State::Waits(WaitsFor::Turn));
+    if let Some(waits) = waits_beside(deps, session_id, &turn).await? {
+        return Ok(State::Waits(waits));
     }
     let title = Some(summary.title).filter(|title| !title.is_empty());
     Ok(State::Finished(Box::new(
         event(deps, session_id, title, &turn).await?,
     )))
+}
+
+/// What `session_id` still waits for; `None` when its work is over.
+pub async fn waits_for(deps: &Deps, session_id: &str) -> Result<Option<WaitsFor>, HarnessError> {
+    match crate::child_report::read_child(deps, session_id, None).await? {
+        Some(turn) => waits_beside(deps, session_id, &turn).await,
+        None => Ok(Some(WaitsFor::Message)),
+    }
+}
+
+async fn waits_beside(
+    deps: &Deps,
+    session_id: &str,
+    turn: &ChildTurn,
+) -> Result<Option<WaitsFor>, HarnessError> {
+    if !turn.ended_for_good() {
+        return Ok(Some(WaitsFor::Turn));
+    }
+    if crate::ask_store::open_count(deps, session_id).await? > 0 {
+        return Ok(Some(WaitsFor::Answer));
+    }
+    let bindings = deps.bindings().await.list_for_owner(session_id).await?;
+    for binding in &bindings {
+        if let Some(waits) = waits_on(binding, deps.deliveries.contains(&binding.id)) {
+            return Ok(Some(waits));
+        }
+        if runs_silently(deps, binding).await? {
+            return Ok(Some(WaitsFor::Subagent));
+        }
+    }
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let queued = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+    if !queued.is_empty() {
+        return Ok(Some(WaitsFor::Queue));
+    }
+    // What ended one of these waits started a turn, maybe after the turn was
+    // read above. Read last, because every wait passes on in this order.
+    let last = crate::child_report::read_child(deps, session_id, None).await?;
+    let same = last.is_some_and(|last| last.turn_id() == turn.turn_id() && last.ended_for_good());
+    Ok((!same).then_some(WaitsFor::Turn))
 }
 
 /// What `binding` keeps its session waiting for. A standing observer does not:
@@ -471,10 +521,14 @@ fn cut_text(result: Option<Value>) -> (Option<Value>, bool) {
 }
 
 #[cfg(test)]
+#[path = "finished_tests.rs"]
+mod end_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn binding(once: bool, fires: u64) -> crate::bindings::Binding {
+    pub(super) fn binding(once: bool, fires: u64) -> crate::bindings::Binding {
         serde_json::from_value(json!({
             "id": "sub_1",
             "owner": { "session_id": "s1" },
