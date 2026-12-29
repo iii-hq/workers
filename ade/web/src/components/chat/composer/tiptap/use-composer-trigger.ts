@@ -46,9 +46,24 @@ export function useComposerTrigger(
     // The `@` search in which an input method's open word began.
     let began: { start: number; at: number; text: string } | null = null
     let composed = false
-    const follow = ({ transaction }: { transaction?: Transaction } = {}) => {
+    const follow = ({
+      transaction,
+      appendedTransactions = [],
+    }: {
+      transaction?: Transaction
+      appendedTransactions?: Transaction[]
+    } = {}) => {
       if (editor.isDestroyed) return
       const { doc } = editor.state
+      // A file that arrives in front of a sign moves it.
+      for (const { mapping } of transaction
+        ? [transaction, ...appendedTransactions]
+        : []) {
+        dismissed.current = dismissed.current.map((from) => {
+          const { pos, deletedAfter } = mapping.mapResult(from)
+          return deletedAfter ? from : pos
+        })
+      }
       if (transaction && isDraftLoad(transaction)) untouched.current = doc
       const asks = doc !== untouched.current
       let next = asks

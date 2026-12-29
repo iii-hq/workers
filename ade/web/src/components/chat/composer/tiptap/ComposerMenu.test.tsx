@@ -400,6 +400,21 @@ it('goes on searching for what is pasted into an open menu', async () => {
   expect(onSubmit.mock.lastCall?.[0].text).toBe('look at /skill:review')
 })
 
+// Prevents: a file that arrives late, and the menu is back under the next Enter.
+it('stays closed when something comes in front of its sign', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('see /rev')
+  await press('Escape')
+  await act(async () => {
+    const { view } = editor()
+    view.dispatch(view.state.tr.insertText('Please ', 1))
+  })
+  await settle()
+  expect(rows()).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('Please see /rev')
+})
+
 // Prevents: a command that acts at once and takes the draft with it.
 it('runs a command of the page, and only its letters go', async () => {
   const run = vi.fn()
