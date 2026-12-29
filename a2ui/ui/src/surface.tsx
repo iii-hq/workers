@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -16,24 +16,40 @@ interface SurfaceProps {
   host: Host
   surface: SurfaceRecord
   compact?: boolean
+  disabled?: boolean
 }
 
 const MAX_RENDER_NODES = 320
 
-export function Surface({ host, surface, compact = false }: SurfaceProps) {
-  const [model, setModel] = useState<JsonValue>(surface.data_model)
+export function Surface(props: SurfaceProps) {
+  const { session_id, surface_id, created_at_ms } = props.surface
+  return <SurfaceForm key={JSON.stringify([session_id, surface_id, created_at_ms])} {...props} />
+}
+
+function SurfaceForm({ host, surface, compact = false, disabled = false }: SurfaceProps) {
+  const [stored, setStored] = useState<JsonValue>(surface.data_model)
+  const [edits, setEdits] = useState(new Map<string, JsonValue>())
+  const edit = (path: string, value: JsonValue) => setEdits((previous) => new Map(previous).set(path, value))
   const [revision, setRevision] = useState(surface.revision)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const pendingActionIds = useRef(new Map<string, string>())
-  useEffect(() => {
-    setModel(surface.data_model)
-    setRevision(surface.revision)
-  }, [surface.data_model, surface.revision])
+  const [previous, setPrevious] = useState(surface)
+  if (previous !== surface) {
+    setPrevious(surface)
+    if (surface.revision >= revision) {
+      setStored(surface.data_model)
+      setRevision(surface.revision)
+    }
+  }
   useLiveBindings(host, surface, (path, value, nextRevision) => {
-    setModel((current) => setPath(current, path, value))
+    if (nextRevision < revision) return
+    setStored((current) => setPath(current, path, value))
     setRevision(nextRevision)
   })
+  // Reapply only the fields the person changed over the latest server model.
+  let model = stored
+  for (const [path, value] of edits) model = setPath(model, path, value)
 
   const components = useMemo(
     () => new Map(surface.components.map((component) => [component.id, component])),
@@ -111,9 +127,9 @@ export function Surface({ host, surface, compact = false }: SurfaceProps) {
             className="a2ui-button"
             variant={component.variant === 'ghost' ? 'ghost' : 'primary'}
             size="sm"
-            disabled={!event || busy != null}
+            disabled={disabled || !event || busy != null}
             onClick={async () => {
-              if (!event) return
+              if (disabled || !event) return
               setBusy(component.id)
               setError(null)
               const actionId = pendingActionIds.current.get(component.id) ?? crypto.randomUUID()
@@ -129,7 +145,15 @@ export function Surface({ host, surface, compact = false }: SurfaceProps) {
                   dataModel: surface.send_data_model ? model : undefined,
                   expectedRevision: revision,
                 })
-                setRevision(response.revision)
+                setRevision((current) => Math.max(current, response.revision))
+                if (surface.send_data_model) {
+                  setStored((current) => current === stored ? model : current)
+                  setEdits((current) => {
+                    const remaining = new Map(current)
+                    for (const [path, value] of edits) if (remaining.get(path) === value) remaining.delete(path)
+                    return remaining
+                  })
+                }
                 if (response.forward_error) {
                   throw new Error(`Action was saved, but Harness delivery failed: ${response.forward_error}`)
                 }
@@ -154,7 +178,7 @@ export function Surface({ host, surface, compact = false }: SurfaceProps) {
               preserveCase
               value={stringValue(path ? getPath(model, path) : '')}
               placeholder={stringValue(component.placeholder)}
-              onChange={(value) => path && setModel(setPath(model, path, value))}
+              onChange={(value) => path && edit(path, value)}
             />
           </label>
         )
@@ -167,7 +191,7 @@ export function Surface({ host, surface, compact = false }: SurfaceProps) {
               type="checkbox"
               checked={Boolean(path ? getPath(model, path) : false)}
               onChange={(event) =>
-                path && setModel(setPath(model, path, event.currentTarget.checked))
+                path && edit(path, event.currentTarget.checked)
               }
             />
             <span>{stringValue(component.label)}</span>
@@ -187,7 +211,7 @@ export function Surface({ host, surface, compact = false }: SurfaceProps) {
   const retiredDetail = compact ? null : retiredBindingDetail(surface.retired_bindings ?? [])
 
   return (
-    <div className={`a2ui-surface${compact ? ' compact' : ''}`}>
+    <div data-unmount-when-left={busy ? '' : undefined} className={`a2ui-surface${compact ? ' compact' : ''}`}>
       {deprecatedBindings.length > 0 ? (
         <StatusPanel
           variant="warn"
