@@ -139,6 +139,8 @@
   again. When that read failed, or the store did, or the session's own harness
   had not connected yet, the session heard nothing before the observer's
   deadline. The harness now tries again until then.
+- **A skipped question is dimmed once.** Its boxes and its text field were fainter than the words
+  beside them.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
