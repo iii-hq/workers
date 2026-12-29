@@ -1528,12 +1528,16 @@ async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
     );
     assert!(started.is_ok(), "{started:?}");
     let mut seen: Vec<u64> = Vec::new();
+    // While two calls wait, one may come back at once without a picture, to
+    // measure the way there and back: again after 30 s, or 1 s when it could
+    // not be told.
+    let (began, mut without) = (Instant::now(), 0);
     for answer in [first, second] {
         let answer = answer.expect("a first call");
         assert_eq!(answer["active"], true, "{}", answer["active"]);
-        // One of the two may come back at once, to measure the way.
-        if answer["frame"].is_string() {
-            seen.push(answer["frame_seq"].as_u64().expect("frame_seq"));
+        match answer["frame"].is_string() {
+            true => seen.push(answer["frame_seq"].as_u64().expect("frame_seq")),
+            false => without += 1,
         }
     }
     let mut behind = Vec::new();
@@ -1549,10 +1553,10 @@ async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
         let mut latest = 0;
         for answer in [a, b] {
             let answer = answer.expect("a call");
-            assert!(
-                answer["frame"].is_string(),
-                "a page that moves had no picture"
-            );
+            if answer["frame"].is_null() {
+                without += 1;
+                continue;
+            }
             let seq = answer["frame_seq"].as_u64().expect("frame_seq");
             assert!(!seen.contains(&seq), "{seq} was handed out twice: {seen:?}");
             assert!(
@@ -1562,9 +1566,15 @@ async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
             seen.push(seq);
             latest = latest.max(seq);
         }
-        behind.push(newest.saturating_sub(latest));
+        if latest > 0 {
+            behind.push(newest.saturating_sub(latest));
+        }
         sleep(Duration::from_millis(150)).await;
     }
+    assert!(
+        without <= 1 + began.elapsed().as_secs(),
+        "{without} calls of a page that moves were empty"
+    );
     behind.sort_unstable();
     assert!(
         behind[behind.len() / 2] < 2,
@@ -1581,7 +1591,7 @@ async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
     .await;
     let mut since = seen.iter().max().copied();
     loop {
-        let mut args = json!({ "session_id": id, "viewer_id": "puller", "wait_ms": 1_000 });
+        let mut args = json!({ "session_id": id, "viewer_id": "puller", "wait_ms": 3_000 });
         args["since_frame"] = json!(since);
         let answer = call(&client, "browser::frame", args).await;
         if answer["frame"].is_null() {

@@ -37,6 +37,8 @@ const ENOUGH: usize = 3;
 const RECENT: usize = 7;
 /// An answer nobody answered in this long went with its connection.
 const LOST: Duration = Duration::from_secs(5);
+/// After an answer without a picture, the next one that only measures.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// How long pictures stay light at least, and at most when each return to
 /// sharp ones failed.
 const HOLD: Duration = Duration::from_secs(10);
@@ -61,6 +63,8 @@ pub struct Pace {
     /// There and back without a picture (ms).
     trip: Option<f64>,
     trip_at: Option<Instant>,
+    /// When the last answer without a picture left.
+    nothing_at: Option<Instant>,
     /// What each KB added (ms), for the last pictures since the last change.
     per_kb: VecDeque<f64>,
     sharp_kb: Option<f64>,
@@ -105,6 +109,7 @@ impl Pace {
 
     /// An answer without a picture went out.
     pub fn sent_nothing(&mut self, now: Instant) {
+        self.nothing_at = Some(now);
         self.out.push_back(Sent {
             at: now,
             seq: 0,
@@ -114,9 +119,12 @@ impl Pace {
     }
 
     /// Whether an answer without a picture would tell something: the time of
-    /// the way is unknown or old, and nothing else is on it.
+    /// the way is unknown or old, and nothing else is on it. One that told
+    /// nothing (another call came back meanwhile) is not tried again at once:
+    /// each costs the viewer a call.
     pub fn wants_the_trip(&self, now: Instant) -> bool {
         self.out.is_empty()
+            && self.nothing_at.is_none_or(|at| now - at > ASK_AGAIN)
             && self
                 .trip_at
                 .is_none_or(|at| now - at > Duration::from_secs(30))
@@ -369,6 +377,22 @@ mod tests {
         assert!(!pace.light());
         net.moves(&mut pace, 3.0);
         assert!(!pace.light());
+    }
+
+    /// An empty answer that measured nothing is not repeated at every call.
+    #[test]
+    fn a_measure_that_failed_waits_before_the_next() {
+        let (mut pace, net) = (Pace::default(), Net::new(40.0, 5.0));
+        let at = |ms: u64| net.now + Duration::from_millis(ms);
+        assert!(pace.wants_the_trip(at(0)));
+        // A call sent before it comes back first, so it is not the measure.
+        pace.back(at(5), 0, 1);
+        pace.sent(at(1), 1, 100.0, true);
+        pace.sent_nothing(at(2));
+        pace.back(at(10), 1, 1);
+        pace.back(at(20), 1, 1);
+        assert!(!pace.wants_the_trip(at(30)));
+        assert!(pace.wants_the_trip(at(1100)));
     }
 
     /// Without the way there and back nothing tells a far network from a
