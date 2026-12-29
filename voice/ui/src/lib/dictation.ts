@@ -165,6 +165,9 @@ export class DictationController {
     if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
   }
 
+  /** Say something about the dictation that just ended. */
+  tell = (outcome: string): void => this.set((s) => ({ ...s, outcome }))
+
   dismissOutcome = (): void => {
     if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
   }
@@ -291,6 +294,7 @@ export class DictationController {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
     this.said = null
+    this.lastDiscard = false
     const generation = ++this.generation
     this.seq = 0
     this.queue = []

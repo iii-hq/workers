@@ -165,7 +165,7 @@ pub fn resolve_with(project: Option<&Project>, global: bool) -> TurnSkipPermissi
     }
 }
 
-fn project_id_of(metadata: &Map<String, Value>) -> Option<&str> {
+pub(crate) fn project_id_of(metadata: &Map<String, Value>) -> Option<&str> {
     metadata
         .get(crate::projects::METADATA_KEY)
         .and_then(Value::as_str)
@@ -180,7 +180,7 @@ const MAX_HOPS: usize = 16;
 /// The session one level up: a sub-agent's parent (`parent_session_id`),
 /// else a side chat's conversation (`side_chat_of`; a side chat kept as a
 /// conversation of its own has none).
-fn link_up(metadata: &Map<String, Value>) -> Option<String> {
+pub(crate) fn link_up(metadata: &Map<String, Value>) -> Option<String> {
     metadata
         .get("parent_session_id")
         .and_then(Value::as_str)
@@ -198,7 +198,7 @@ fn link_up(metadata: &Map<String, Value>) -> Option<String> {
 /// that still exists. `Ok(None)`: no project (`"none"` included). `Err`:
 /// the project cannot be told (a read failed, the session itself is gone,
 /// the parents loop or run deeper than [`MAX_HOPS`]).
-async fn conversation_project(
+pub(crate) async fn conversation_project(
     session: &SessionClient,
     session_id: &str,
     parent: Option<&str>,

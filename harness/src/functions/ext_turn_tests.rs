@@ -553,7 +553,8 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work",
+            "tools_off": {"skills": [], "servers": []}
         })]
     );
     assert_eq!(
@@ -1041,6 +1042,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         said: false,
         account: None,
         skip_permissions: None,
+        tools_off: Default::default(),
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -1179,6 +1181,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         said: false,
         account: None,
         skip_permissions: None,
+        tools_off: Default::default(),
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -2008,6 +2011,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         said: false,
         account: None,
         skip_permissions: None,
+        tools_off: Default::default(),
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -3345,6 +3349,7 @@ async fn codex_project(stack: &Stack, account: &str) -> String {
         account: None,
         autocompact: None,
         skip_permissions: None,
+        tools: None,
     };
     let id = projects.create(&path, new, None).await.unwrap().project.id;
     let pin = json!({"mode":"pinned","account_id":account});
@@ -3815,6 +3820,7 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
         turns[1],
         json!({"session_id":"s1","turn_id":retried.turn_id,"harness":"cc-fake","retry":true,
             "model":"m","provider":"claude-code","thinking_level":"high",
+            "tools_off":{"skills":[],"servers":[]},
             "cwd": turns[0]["cwd"],
             "account":{"id":"main","source":"session"}})
     );
@@ -4471,6 +4477,7 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": mode })),
+                tools: None,
             },
             None,
         )
@@ -5127,3 +5134,131 @@ mod aloud;
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+// ── Skills and MCP servers switched off ──
+
+/// Switch `tools` for the project `id`.
+async fn switch(stack: &Stack, id: &str, tools: Value) {
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    let patch = crate::projects::ProjectPatch {
+        tools: Some(tools),
+        ..Default::default()
+    };
+    let projects = &stack.deps.projects;
+    projects.update(&path, id, patch, None).await.unwrap();
+}
+
+/// The names of the skills that are off for `session`.
+async fn skills_off(stack: &Stack, session: &str, parent: Option<&str>) -> Value {
+    let off = crate::tool_switches::resolve(&stack.deps, session, parent, None).await;
+    off.names()["skills"].clone()
+}
+
+// Prevents: a worker that takes an older harness for one with nothing
+// switched off, and a status that can't say who switched a name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_harness_is_told_what_is_off_also_when_nothing_is() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    start(&stack, "hello").await;
+    let turn = &stack.calls("acp-fake::harness::turn")[0];
+    assert_eq!(turn["tools_off"], json!({ "skills": [], "servers": [] }));
+    assert_eq!(
+        verbose_status(&stack).await["tools_off"],
+        json!({ "skills": [], "servers": [] })
+    );
+
+    let (stack, _dir) = claude_code_harness(false).await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.tools = crate::tool_switches::ToolSwitches::read(
+        &json!({ "skills": { "release": false, "review": false } }),
+    );
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    let id = project_with(&stack, "acme-web", "inherit").await;
+    let tools = json!({ "skills": { "Review": true }, "servers": { "linear": false } });
+    switch(&stack, &id, tools).await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        turn["tools_off"],
+        json!({ "skills": ["release"], "servers": ["linear"] })
+    );
+    assert_eq!(
+        verbose_status(&stack).await["tools_off"],
+        json!({ "skills": [{ "name": "release", "by": "global" }],
+            "servers": [{ "name": "linear", "by": "project" }] })
+    );
+    let lean = StatusRequest {
+        session_id: "s1".into(),
+        verbose: false,
+    };
+    let lean = status(&stack.deps, &lean).await.unwrap().unwrap();
+    let lean = serde_json::to_value(lean).unwrap();
+    assert!(lean.get("tools_off").is_none(), "{lean}");
+}
+
+// Prevents: a sub-agent or a side chat that follows the copy of the project
+// it was given, a chat that moved and keeps the old switches, and a deleted
+// project that still switches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_switches_are_the_root_conversations_projects() {
+    let (stack, _dir) = claude_code_harness(false).await;
+    let web = project_with(&stack, "acme-web", "inherit").await;
+    let api = project_with(&stack, "acme-api", "inherit").await;
+    switch(&stack, &web, json!({ "skills": { "review": false } })).await;
+    switch(&stack, &api, json!({ "skills": { "deploy": false } })).await;
+    let store = |id: &str, metadata: Value| {
+        let row = json!({ "session_id": id, "metadata": metadata });
+        stack.data.lock().unwrap().sessions.insert(id.into(), row);
+    };
+    store("root", json!({ "project_id": web }));
+    store("side", json!({ "side_chat_of": "root", "project_id": api }));
+    store(
+        "agent",
+        json!({ "parent_session_id": "side", "project_id": api }),
+    );
+    for session in ["root", "side", "agent"] {
+        assert_eq!(
+            skills_off(&stack, session, None).await,
+            json!(["review"]),
+            "{session}"
+        );
+    }
+    store("root", json!({ "project_id": api }));
+    assert_eq!(skills_off(&stack, "agent", None).await, json!(["deploy"]));
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    stack.deps.projects.delete(&path, &api).await.unwrap();
+    assert_eq!(skills_off(&stack, "agent", None).await, json!([]));
+}
+
+// Prevents: a skill that comes back on, or a turn that fails, because the
+// projects or the conversation could not be read for a moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_projects_leave_off_what_was_off() {
+    let (stack, _dir) = claude_code_harness(false).await;
+    let id = project_with(&stack, "acme-web", "inherit").await;
+    switch(&stack, &id, json!({ "skills": { "review": false } })).await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+    claude_code_turn(&stack).await;
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    std::fs::write(&path, b"{ not json").unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.tools =
+        crate::tool_switches::ToolSwitches::read(&json!({ "servers": { "linear": false } }));
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+
+    let end = json!({ "session_id": "s1", "kind": "completed",
+        "turn_id": stack.record("s1").await.turn_id });
+    assert!(report(&stack.deps, report_req(end)).await.unwrap().ok);
+    let again = request(json!({ "session_id": "s1", "message": "again" }));
+    handle(&stack.deps, again).await.unwrap();
+
+    let turns = stack.calls("claude-code::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[1]["tools_off"],
+        json!({ "skills": ["review"], "servers": ["linear"] })
+    );
+}

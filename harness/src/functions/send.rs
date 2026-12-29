@@ -16,6 +16,7 @@ use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
+use crate::tool_switches::{self, ToolsOff};
 use crate::turn_loop;
 use crate::types::attachment_names::words;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
@@ -1017,7 +1018,37 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions).await?;
+    // What a new conversation's prompt is made of leaves out what is off for
+    // it; its first step works it out again, as every turn's does.
+    let tools_off = match &prev {
+        Some(_) => None,
+        None => {
+            let metadata = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
+            let own = req.options.as_ref().and_then(|o| o.metadata.as_ref());
+            let root = own
+                .and_then(Value::as_object)
+                .into_iter()
+                .chain(existing_metadata.as_ref())
+                .find_map(|m| {
+                    m.get(crate::types::turn::FS_SCOPE_KEY)?
+                        .get("root")?
+                        .as_str()
+                })
+                .map(str::to_string)
+                .or_else(|| cfg.resolved_default_filesystem_root());
+            let off = tool_switches::resolve_new(deps, metadata, root.as_deref());
+            Some(Box::pin(off).await)
+        }
+    };
+    let agent = resolve_send_agent(
+        deps,
+        &cfg,
+        &req,
+        prev.as_ref(),
+        &mut functions,
+        tools_off.as_ref(),
+    )
+    .await?;
 
     // A profile-associated model is authoritative for that profile. Console
     // locks its picker to the same value, while this server-side precedence
@@ -1173,6 +1204,7 @@ async fn start_with_delivery_lock(
             .as_ref()
             .and_then(|options| options.skills.as_deref()),
         agent.as_ref().is_none_or(|profile| profile.skills_index),
+        tools_off.as_ref(),
     )
     .await?;
 
@@ -1370,7 +1402,10 @@ async fn start_with_delivery_lock(
                 message: &message,
                 entry_id: entry_id.as_deref(),
                 origin: None,
-                lineage: &TurnLineage::default(),
+                lineage: &TurnLineage {
+                    tools_off: tools_off.map(Box::new),
+                    ..TurnLineage::default()
+                },
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
                     .options
@@ -2039,6 +2074,9 @@ pub(crate) struct TurnLineage {
     pub display_parent_session_id: Option<String>,
     /// See `TurnRecord::dispatch_only_functions`.
     pub dispatch_only_functions: Vec<String>,
+    /// What was found switched off for a conversation that starts, which stays
+    /// off when its first step can't tell.
+    pub tools_off: Option<Box<ToolsOff>>,
 }
 
 impl TurnLineage {
@@ -2068,6 +2106,7 @@ impl TurnLineage {
             parent: record.parent.clone(),
             display_parent_session_id: record.display_parent_session_id.clone(),
             dispatch_only_functions: record.dispatch_only_functions.clone(),
+            tools_off: record.tools_off.clone(),
         }
     }
 }
@@ -2478,7 +2517,7 @@ pub(crate) async fn next_turn_options(
     options.functions = functions;
     inherit_prior_system_prompt(&mut options, &prev.options);
     inherit_prior_reasoning(&mut options, &prev.options);
-    prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
+    prepare_skill_context(deps, &mut options, Some(&prev.options), None, true, None).await?;
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
@@ -2807,10 +2846,11 @@ pub(crate) async fn prepare_skill_context(
     previous: Option<&TurnOptions>,
     requested: Option<&[String]>,
     index: bool,
+    off: Option<&ToolsOff>,
 ) -> Result<(), HarnessError> {
     let functions = deps.functions().await;
     let skills = deps.skills().await;
-    let policy = policy::CompiledPolicy::from(options.functions.as_ref());
+    let policy = tool_switches::policy_with(deps, options.functions.as_ref(), off).await;
     let view = crate::skills::effective_view(&skills, requested, &policy, &functions.functions);
     options.skill_context = select_skill_context(previous, requested, &view, index)?;
     if options.skill_context.is_none() {
@@ -2979,11 +3019,13 @@ async fn resolve_send_agent(
     req: &SendRequest,
     prev: Option<&TurnRecord>,
     functions: &mut Option<FunctionPolicy>,
+    off: Option<&ToolsOff>,
 ) -> Result<Option<crate::agents::ResolvedAgent>, HarnessError> {
     let Some(id) = agent_send_id(req.options.as_ref(), prev.is_some())? else {
         return Ok(None);
     };
-    crate::agents::resolve(deps, cfg, id, functions)
+    let nothing = ToolsOff::default();
+    crate::agents::resolve(deps, cfg, id, functions, off.unwrap_or(&nothing))
         .await
         .map(Some)
 }
@@ -3446,6 +3488,12 @@ pub(crate) async fn seed_new(
         account: None,
         // Resolved at the first step.
         autocompact: None,
+        // Its first step works it out; until then the turn before's.
+        tools_off: match prior {
+            Some(record) => record.tools_off.clone(),
+            None => lineage.tools_off.clone(),
+        },
+        skills_off_told: prior.and_then(|record| record.skills_off_told.clone()),
         compacting: None,
         compaction_stopped: false,
         stopped_at,
@@ -4570,6 +4618,8 @@ mod tests {
             failure: None,
             account: None,
             autocompact: None,
+            tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
@@ -6071,7 +6121,7 @@ mod tests {
         });
         let error = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            resolve_send_agent(&deps, &cfg, &invalid, None, &mut None),
+            resolve_send_agent(&deps, &cfg, &invalid, None, &mut None, None),
         )
         .await
         .expect("validation must run before profile RPC")

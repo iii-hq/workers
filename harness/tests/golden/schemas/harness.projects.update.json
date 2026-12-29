@@ -2,6 +2,35 @@
   "function_id": "harness::projects::update",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ToolsPatch": {
+        "additionalProperties": false,
+        "description": "A change of the switches: only the names it changes, `null` takes one away.",
+        "properties": {
+          "servers": {
+            "additionalProperties": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "default": {},
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "default": {},
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
     "properties": {
       "account": {
         "additionalProperties": true,
@@ -77,6 +106,18 @@
           "object",
           "null"
         ]
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolsPatch"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Switch skills and MCP servers on or off for the project, by name. Only the names it holds change, so send only those; `null` takes a name's switch away. Anything else is `bad_setting`."
       }
     },
     "required": [
@@ -146,6 +187,17 @@
             "description": "Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: \"inherit\"}` (the default: the global Chat setting), `{mode: \"on\"}` or `{mode: \"off\"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).",
             "type": "object"
           },
+          "tools": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ToolSwitches"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
+          },
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -159,6 +211,28 @@
           "name",
           "updated_at_ms"
         ],
+        "type": "object"
+      },
+      "ToolSwitches": {
+        "description": "The switches of one level. Names count without regard to case.",
+        "properties": {
+          "servers": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "MCP servers, by their name in mcp-client (`mcp::<name>::*`).",
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "Skills, by the name agents call them (`name` in `directory::skills::list`): `true` is on, `false` is off.",
+            "type": "object"
+          }
+        },
         "type": "object"
       }
     },

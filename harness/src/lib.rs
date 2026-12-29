@@ -75,6 +75,7 @@ pub mod surface;
 pub mod timer;
 pub mod titles;
 pub mod todo;
+pub mod tool_switches;
 pub(crate) mod trace_tags;
 pub mod turn_compaction;
 pub mod turn_loop;

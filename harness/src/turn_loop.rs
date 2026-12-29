@@ -837,6 +837,12 @@ async fn generate_step(
         }
     }
 
+    // What a person switched off, worked out once per turn, so a switch
+    // counts from the next one.
+    if payload.step == 0 && record.turn_count == 0 {
+        record.tools_off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
+    }
+
     // Autocompact (chat-projects phase 3), resolved once per turn next to
     // its account and kept on the record: the budget every assembly of the
     // turn sends and the threshold its snapshots mark. A record from before
@@ -916,7 +922,7 @@ async fn generate_step(
     }
 
     let functions = deps.functions().await;
-    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let policy = crate::tool_switches::policy(deps, &record).await;
     sync_skills(deps, &session, &mut record, &policy, &functions.functions).await?;
 
     // Only Memory's pre_generate hook reads recall provenance: a step that does
@@ -1065,7 +1071,9 @@ async fn generate_step(
     // session's own function registering as its first step stamps hit that).
     // ponytail: a broad policy (`*`) still hears every change to any function;
     // judging only the contracts the session fetched (function_contract_ledger) is the upgrade.
-    let current_surface = functions.permitted_digests(&policy);
+    // What a person switched off is not gone from the registry, and one of its
+    // contracts can change while it is off.
+    let current_surface = functions.permitted_digests(&policy.with_all_switched_on());
     let registry_changed = registry_notice(
         record.functions_acknowledged.as_deref(),
         &current_surface,
@@ -1097,6 +1105,19 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
+    // A skill the conversation has loaded and that is switched off since. Said
+    // as the turn starts, and again when a compaction cut that away.
+    let skills_off = (payload.step == 0 || skills_off_notice_cut(&anchor, &entries, &window))
+        .then(|| {
+            let prompt = record.options.system_prompt.as_deref();
+            let before = record.skills_off_told.as_deref();
+            let cut = before.filter(|_| anchor.summary.is_some());
+            crate::tool_switches::loaded_skills_notice(&policy, prompt, &entries, &window, cut)
+        })
+        .flatten();
+    if skills_off.is_some() {
+        record.skills_off_told.clone_from(&skills_off);
+    }
     // The read ledger (chat-ux W2.2): a turn's first step checks the files
     // the session read; a change found then, or before an edit, is told here.
     let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
@@ -1165,6 +1186,7 @@ async fn generate_step(
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
+        (crate::tool_switches::SKILLS_OFF_NOTICE_KIND, skills_off),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
         (
@@ -2545,7 +2567,7 @@ async fn finish_step(
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
-        let policy = CompiledPolicy::from(record.options.functions.as_ref());
+        let policy = crate::tool_switches::policy(deps, &record).await;
         let engine = deps.engine().await;
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
@@ -2656,7 +2678,10 @@ async fn finish_step(
             } else {
                 None
             };
-            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+            let off = policy.switch_refusal(&namespace, &call.function_id, &call.arguments);
+            let permitted = if off.is_some() {
+                false
+            } else if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 policy.permits_own(&call.function_id)
             } else if consult.is_some() {
                 true
@@ -2664,14 +2689,22 @@ async fn finish_step(
                 policy.offers_in(&namespace, &call.function_id)
             };
             if !permitted {
+                let id = &call.function_id;
                 let functions = deps.functions().await;
-                let did_you_mean =
-                    call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
+                // What a person switched off runs under no other name or place.
+                let (did_you_mean, elsewhere) = match off {
+                    Some(_) => (None, Vec::new()),
+                    None => (
+                        call::closest_permitted(&namespace, id, &policy, &functions),
+                        call::permitted_namespaces(id, &policy, &functions),
+                    ),
+                };
                 let data = call::denied_result_with_hint(
-                    &call.function_id,
+                    id,
+                    off.as_deref(),
                     record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
-                    &call::permitted_namespaces(&call.function_id, &policy, &functions),
+                    &elsewhere,
                 );
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
@@ -2947,6 +2980,7 @@ async fn finish_step(
                 let mut data = Box::pin(agent_extend_result(
                     deps,
                     &cfg,
+                    &policy,
                     &mut record.options,
                     call_args,
                 ))
@@ -3525,6 +3559,7 @@ async fn todo_result(
 async fn agent_extend_result(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
+    policy: &CompiledPolicy,
     options: &mut crate::types::turn::TurnOptions,
     args: &Value,
 ) -> call::ResultData {
@@ -3534,12 +3569,11 @@ async fn agent_extend_result(
         Decision::Answer(response) => return result(&response),
         Decision::Resolve(profile) => profile,
     };
-    let policy = CompiledPolicy::from(options.functions.as_ref());
     match crate::agents::resolve_extension(
         deps,
         cfg,
         &profile,
-        &policy,
+        policy,
         options.preloaded_contracts.as_ref(),
         options.skill_context.is_some(),
     )
@@ -6806,6 +6840,17 @@ fn todo_notice_open(
         && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
 }
 
+/// A compaction is in effect and the window shows no notice about skills that
+/// are off: a profile's skill still stands in the prompt then.
+fn skills_off_notice_cut(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    let kind = crate::tool_switches::SKILLS_OFF_NOTICE_KIND;
+    anchor.summary.is_some() && crate::window::latest_notice_text(entries, window, kind).is_none()
+}
+
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6851,7 +6896,8 @@ fn notice_message(text: String) -> Value {
 /// ([`FunctionsSnapshot::permitted_digests`]), or when it is being stamped for
 /// the first time; `Some` only when one it may call changed or left. A function
 /// that only joined the permitted set is no staleness: nothing the session
-/// fetched before describes it. The caller stamps the current digests regardless.
+/// fetched before describes it. The caller stamps the current digests regardless,
+/// those of the MCP servers that are switched off among them.
 ///
 /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
 pub(crate) fn registry_notice(
@@ -7669,6 +7715,42 @@ mod tests {
             compaction("k2", Value::Null),
             user("u3")
         ]));
+    }
+
+    /// Prevents: a profile's skill that is off followed again in the middle of
+    /// a turn, once a compaction took away what was said about it.
+    #[test]
+    fn a_notice_about_skills_that_are_off_is_due_again_once_it_is_cut() {
+        use super::{LoadedEntry, compaction_anchor, skills_off_notice_cut};
+        use serde_json::json;
+        let row = |value| -> LoadedEntry { serde_json::from_value(value).unwrap() };
+        let user = |id: &str| {
+            row(
+                json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": id }] } }),
+            )
+        };
+        let notice = || {
+            row(
+                json!({ "entry_id": "n1", "custom": { "custom_type": "model_notice",
+                "data": { "kind": "skills-switched-off", "text": "switched off now" } } }),
+            )
+        };
+        let compaction = || {
+            row(
+                json!({ "entry_id": "k1", "custom": { "custom_type": "compaction",
+                "data": { "summary": "S", "tail_start_entry_id": null } } }),
+            )
+        };
+        let cut = |path: &[LoadedEntry]| {
+            let anchor = compaction_anchor("s", path);
+            let window =
+                crate::window::build("s", path, anchor.window_start, &anchor.files, None, None);
+            skills_off_notice_cut(&anchor, path, &window)
+        };
+        assert!(!cut(&[notice(), user("u1")]));
+        assert!(cut(&[notice(), user("u1"), compaction(), user("u2")]));
+        assert!(!cut(&[user("u1"), compaction(), notice(), user("u2")]));
     }
 
     #[test]
@@ -9374,6 +9456,45 @@ mod tests {
         assert!(
             super::registry_notice(Some(&acknowledged), &current, &exec_only, &changed).is_some()
         );
+    }
+
+    /// Prevents: a server a person switched off taken for one that left the
+    /// registry, and a contract that did change in that turn going unsaid.
+    #[tokio::test]
+    async fn a_server_that_is_switched_off_has_not_left_the_registry() {
+        use serde_json::json;
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let functions = crate::types::turn::FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        let off = json!({ "servers": [{ "name": "linear", "by": "global" }] });
+        let off = serde_json::from_value(off).unwrap();
+        let before = crate::policy::CompiledPolicy::from(Some(&functions));
+        let policy = crate::tool_switches::policy_with(&deps, Some(&functions), Some(&off)).await;
+        let object = json!({ "type": "object" });
+        let server = || exec_fn("mcp::linear::whoami", object.clone());
+        let at_first = snap(&[exec_fn("task::exec", object.clone()), server()]);
+        let acknowledged = at_first.permitted_digests(&before);
+        assert_eq!(
+            at_first.permitted_digests(&policy).len(),
+            1,
+            "it is not offered"
+        );
+        let notice = |now: &crate::discovery::FunctionsSnapshot| {
+            let current = now.permitted_digests(&policy.with_all_switched_on());
+            super::registry_notice(Some(&acknowledged), &current, &policy, now)
+        };
+        assert_eq!(notice(&at_first), None);
+        let changed = json!({ "type": "object", "required": ["command"] });
+        let another = snap(&[exec_fn("task::exec", changed.clone()), server()]);
+        assert!(notice(&another).is_some());
+        // Its own contract too, for when it is on again.
+        let its_own = snap(&[
+            exec_fn("task::exec", object.clone()),
+            exec_fn("mcp::linear::whoami", changed),
+        ]);
+        assert!(notice(&its_own).is_some());
     }
 
     /// The E2E race behind the notice that survived scoping (kanban_c1, PR

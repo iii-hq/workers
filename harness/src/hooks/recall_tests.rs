@@ -1324,6 +1324,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
         }),
         display_parent_session_id: None,
         dispatch_only_functions: Vec::new(),
+        tools_off: None,
     };
     crate::functions::send::deliver(
         &stack.deps,

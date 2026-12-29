@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -327,6 +328,8 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const switchable =
+    useChatProjects(getDefaultBackend().id === 'real').toolSwitches.length > 0
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -334,6 +337,7 @@ export function Configuration({
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
+      tools: switchable && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
     }),
     [
@@ -343,6 +347,7 @@ export function Configuration({
       chatCaps.harnessRetry,
       skipPermissions,
       chatCaps.autocompact,
+      switchable,
       chatCaps.harnesses,
     ],
   )

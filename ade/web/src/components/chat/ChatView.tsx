@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
@@ -36,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useChatSkills } from '@/hooks/use-chat-skills'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -75,6 +77,7 @@ import {
   chipText as autocompactChipText,
   conversationAutocompact,
   effectiveTokens,
+  sideChatParentId,
 } from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'
 import { approvalBelongsToConversationTree } from '@/lib/backend/approval-events-live'
@@ -97,7 +100,7 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { NO_PROJECT, projectOf, tildePath } from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -129,7 +132,12 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
-import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { useComposerChoice } from '@/lib/composer-choice'
+import {
+  claimDraftSend,
+  draftSendIsMessage,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -178,6 +186,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
+  COMPACT_COMMAND,
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
@@ -279,11 +288,6 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
-import {
-  Composer,
-  type ComposerSubmitPayload,
-  composerControlNodes,
-} from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -294,6 +298,9 @@ import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { ChatComposer } from './composer/ChatComposer'
+import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -309,6 +316,12 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import {
+  beginStop,
+  endStop,
+  isStopGoingOut,
+  onStopGoingOut,
+} from './stop-going-out'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -329,6 +342,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useChatCommands } from './use-chat-commands'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
@@ -494,6 +508,9 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/** How long a Stop waits for a queue the console has not read. */
+const STOP_READS_QUEUE_MS = 2_000
+
 /**
  * The composer clears itself right after it hands a message over. One turned
  * away at once waits for that, or it would be cleared with the draft it is
@@ -522,6 +539,16 @@ const unsureCopies = new Map<
  * view that is gone put back.
  */
 const composerRefills = new Map<string, Set<() => void>>()
+
+/**
+ * At once: a key pressed before the composer is replaced would save the old
+ * one's text over what was just put back.
+ */
+function refillComposers(conversationId: string): void {
+  flushSync(() => {
+    for (const refill of composerRefills.get(conversationId) ?? []) refill()
+  })
+}
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -576,6 +603,7 @@ export function ChatView({
   // This chat's composer on the insert bus: its own palette row focuses it,
   // not whichever chat beside it was used last.
   const composerId = useId()
+  const composerChoice = useComposerChoice()
   const viewRef = useRef<HTMLElement>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
@@ -799,19 +827,13 @@ export function ChatView({
           (project) => project.id === conversation.projectId,
         ) ?? null)
       : null
+  const folderProject = projectOf(
+    conversation.workingDir,
+    chatProjects.projects,
+  )
   // The folder chip's colour: the chat's project, else (a chat with none
   // yet) the project the chosen folder belongs to.
-  const composerProjectColor =
-    chatProject?.color ??
-    (conversation.workingDir
-      ? chatProjects.projects.find((project) =>
-          project.folders.some(
-            (folder) =>
-              conversation.workingDir === folder ||
-              conversation.workingDir?.startsWith(`${folder}/`),
-          ),
-        )?.color
-      : undefined)
+  const composerProjectColor = (chatProject ?? folderProject)?.color
   // Claude Code accounts (chat-projects §4.3): the chip and the limit card,
   // for claude-code conversations on an engine with the whole feature.
   const claudeAccounts = useClaudeAccounts(realBackend)
@@ -1150,6 +1172,13 @@ export function ChatView({
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)
+  // A Stop of this chat, from any view, is still going out: an Enter waits in
+  // the composer until it has.
+  const stopGoingOut = useSyncExternalStore(
+    onStopGoingOut,
+    () => isStopGoingOut(conversation.id),
+    () => false,
+  )
   useEffect(() => {
     if (!serverWorking && !isStreaming) setStopRequested(false)
   }, [serverWorking, isStreaming])
@@ -1235,15 +1264,26 @@ export function ChatView({
   const [composerGeneration, setComposerGeneration] = useState(0)
   const composerGenerationRef = useRef(composerGeneration)
   composerGenerationRef.current = composerGeneration
-  // The composer a returned message came back in takes the caret only from
-  // the one it replaces: whoever writes elsewhere goes on writing there.
-  const [refilled, setRefilled] = useState({ generation: 0, hadCaret: false })
+  // The composer a returned message came back in takes the caret from the one
+  // it replaces, and otherwise as a chat that opens does, but never from
+  // somebody who is elsewhere by then.
+  const [refilled, setRefilled] = useState({
+    generation: 0,
+    caret: 'free' as 'box' | 'free' | 'elsewhere',
+  })
   useEffect(() => {
     const refill = () => {
-      const caret = document.activeElement?.closest('.composer-editor')
+      const { activeElement: at, body } = document
+      const shell = at?.closest('.composer-shell')
+      const free =
+        !at || at === body || viewRef.current?.contains(shell ?? null)
       setRefilled({
         generation: composerGenerationRef.current + 1,
-        hadCaret: Boolean(caret && viewRef.current?.contains(caret)),
+        caret: !free
+          ? 'elsewhere'
+          : at?.closest('.composer-editor')
+            ? 'box'
+            : 'free',
       })
       setComposerGeneration((generation) => generation + 1)
     }
@@ -1285,8 +1325,10 @@ export function ChatView({
   const sendQueuedEditRef = useRef<
     (payload: QueuedEditPayload, reason: KeptReason) => void
   >(() => {})
-  const conversationIdRef = useRef(conversation.id)
-  conversationIdRef.current = conversation.id
+  const caret =
+    composerGeneration > 0 && refilled.generation === composerGeneration
+      ? refilled.caret
+      : 'free'
   // Messages that were not sent, back in the chat's draft with their files,
   // ahead of what is there by now.
   const putBack = useCallback(
@@ -1318,9 +1360,7 @@ export function ChatView({
     ) => {
       if (!conversationsCtx) return
       putBack(conversationId, [{ id: 'queued-edit', ...payload }])
-      if (conversationIdRef.current === conversationId) {
-        setComposerGeneration((generation) => generation + 1)
-      }
+      refillComposers(conversationId)
       onAppendMessage(
         conversationId,
         makeSystemNotice(
@@ -1343,7 +1383,10 @@ export function ChatView({
         sendQueuedEditRef.current(payload, reason),
       [],
     ),
-    canSend: useCallback(() => !submitBlockedRef.current, []),
+    canSend: useCallback(
+      () => !submitBlockedRef.current && !isStopGoingOut(conversation.id),
+      [conversation.id],
+    ),
     keepAsDraft: keepQueuedAsDraft,
     warn: useCallback(
       (conversationId: string, text: string) =>
@@ -1383,27 +1426,53 @@ export function ChatView({
   // events signal that another tab or a subagent/observer notification parked
   // a row — refetch `harness::status` → `queued` so the strip shows them, not
   // just this tab's drafts. One catch-up fetch on stream start covers rows
-  // queued before the observer was active; cleared when idle (the transcript
-  // owns everything by then).
+  // queued before the observer was active, and one after a reconnect
+  // (`onQueuedMessage`) those of the outage; a fetch that fails is made
+  // again. Cleared when idle (the transcript owns everything by then).
   const [serverQueued, setServerQueued] = useState<QueuedMessagePreview[]>([])
+  // Whether `serverQueued` is what the last fetch found: not while one is
+  // out, nor after one that failed. A Stop then asks for itself.
+  const queueKnownRef = useRef(true)
+  useEffect(() => {
+    if (connectionState !== undefined && connectionState !== 'connected') {
+      queueKnownRef.current = false
+    }
+  }, [connectionState])
   useEffect(() => {
     const listQueued = backend.listQueued
     if (!streamingIndicator || !listQueued) {
       setServerQueued([])
       return
     }
-    let alive = true
+    // Only the newest fetch counts: one from before an outage may answer
+    // late, or never.
+    let newest = 0
+    let failures = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
     // The conversation id IS the engine session_id (see `sessionId` below).
-    const refresh = () =>
-      listQueued(conversation.id)
-        .then((rows) => {
-          if (alive) setServerQueued(rows)
-        })
-        .catch(() => {})
-    void refresh()
-    const off = backend.onQueuedMessage?.(conversation.id, () => void refresh())
+    const refresh = () => {
+      clearTimeout(retry)
+      const mine = ++newest
+      queueKnownRef.current = false
+      listQueued(conversation.id).then(
+        (rows) => {
+          if (mine !== newest) return
+          failures = 0
+          queueKnownRef.current = true
+          setServerQueued(rows)
+        },
+        () => {
+          if (mine !== newest) return
+          retry = setTimeout(refresh, Math.min(1_000 * 2 ** failures, 30_000))
+          failures += 1
+        },
+      )
+    }
+    refresh()
+    const off = backend.onQueuedMessage?.(conversation.id, refresh)
     return () => {
-      alive = false
+      newest += 1
+      clearTimeout(retry)
       off?.()
     }
   }, [
@@ -1735,6 +1804,7 @@ export function ChatView({
           id: d.id,
           text: d.content,
           attachments: d.attachments ?? [],
+          ...(d.skills ? { skills: d.skills } : {}),
         })),
     [queuedDrafts, pendingQueueIds],
   )
@@ -1939,7 +2009,10 @@ export function ChatView({
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
   submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+    executionBlocked ||
+    modelSwitch.pending ||
+    harnessSwitch.pending ||
+    stopGoingOut
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -2063,8 +2136,27 @@ export function ChatView({
   const sideChatParent = useSideChatParent({
     conversation,
     conversations: listedConversations,
-    enabled: chatCaps.autocompact,
+    enabled: chatCaps.autocompact || chatCaps.projects,
   })
+  // As the harness tells the project: a side chat goes by its conversation's,
+  // and a folder decides only for a chat without a choice.
+  const homeProjectId = (
+    listedConversations?.find((c) => c.id === sideChatParentId(conversation)) ??
+    sideChatParent ??
+    conversation
+  ).projectId
+  const chatSkills = useChatSkills({
+    chatId: conversation.id,
+    project: homeProjectId
+      ? (chatProjects.projects.find((p) => p.id === homeProjectId) ?? null)
+      : folderProject,
+    agentObeys: harnessControls.tools_off === true,
+    enabled: realBackend,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  const chatSkillsRef = useRef(chatSkills)
+  chatSkillsRef.current = chatSkills
   const resolvedAutocompact = chatCaps.autocompact
     ? conversationAutocompact({
         conversation,
@@ -2569,16 +2661,22 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // The claimed words that are a message even when they read like a command.
+  const messageRef = useRef<string | null>(null)
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      // Edited, the words are the person's again and can be a command.
+      messageRef.current = null
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
   )
-  const claimComposerSend = useCallback(
-    () => claimDraftSend(conversation.id),
-    [conversation.id],
-  )
+  const claimComposerSend = useCallback(() => {
+    const message = draftSendIsMessage(conversation.id)
+    const text = claimDraftSend(conversation.id)
+    messageRef.current = message ? (text ?? null) : null
+    return text
+  }, [conversation.id])
   // The chips follow the same route as the text. The composer is remounted
   // per conversation (ChatPanel keys this view), so without the seed every
   // switch dropped them — the reported bug. `getDraftAttachments` falls back
@@ -2666,24 +2764,66 @@ export function ChatView({
         attachments: shiftOffsets(payload.attachments, -lead),
       }
       putBack(conversation.id, [copy])
-      // At once: a key pressed before the composer is replaced would save
-      // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      refillComposers(conversation.id)
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // Whether this view is still there when something it started answers.
+  const onScreenRef = useRef(false)
+  useEffect(() => {
+    onScreenRef.current = true
+    return () => {
+      onScreenRef.current = false
+    }
+  }, [])
+  const chatCommands = useChatCommands({
+    conversationId: conversation.id,
+    harness: harnessUi ? harnessId : undefined,
+    enabled: backend.id === 'real' && !readOnly,
+    loading: !chatCaps.loaded,
+    inSideChat: Boolean(side),
+    sideChats: chatCaps.sideChats,
+    hasReply: conversation.messages.some((m) => m.role === 'assistant'),
+    modelFixed: side
+      ? "A side chat keeps its conversation's model."
+      : !harnessControls.model
+        ? `${harness.name} chooses its model itself.`
+        : modelLocked
+          ? "This chat's agent sets its model."
+          : streamingIndicator
+            ? 'The model can be changed once this reply has ended.'
+            : modelSwitch.pending || harnessSwitch.pending
+              ? 'This chat is changing its model or harness right now.'
+              : null,
+    modelIsTheAgents: !side && !harnessControls.model,
+    openModelPicker: handleOpenModelPicker,
+    showSideChat: (id) => {
+      if (onScreenRef.current) openSideChat(id)
+      return onScreenRef.current
+    },
+    addToDraft: (id, typed) => {
+      putBack(id, [{ id: 'side-chat', ...typed }])
+      return conversationsCtx?.getDraftText(id)
+    },
+    giveBack: async (typed) => {
+      await composerCleared()
+      restoreDraft(typed)
+    },
+    stopCount: () => stops.get(conversation.id) ?? 0,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
+  })
+  const runChatCommandRef = useRef(chatCommands.run)
+  runChatCommandRef.current = chatCommands.run
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (submitBlockedRef.current) {
+      if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
@@ -2848,6 +2988,18 @@ export function ChatView({
         ? parseCompactCommand(trimmed)
         : null
       const isCompact = compact !== null
+      if (isCompact && payload.attachments.length > 0) {
+        await composerCleared()
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            '/compact takes no files. Remove them, or write a message to send with them.',
+            'warn',
+          ),
+        )
+        return
+      }
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
         role: 'user',
@@ -2855,6 +3007,7 @@ export function ChatView({
         attachments:
           payload.attachments.length > 0 ? payload.attachments : undefined,
         createdAt: Date.now(),
+        ...(payload.skills ? { skills: payload.skills } : {}),
         ...(isCompact ? { command: true } : {}),
       }
 
@@ -2942,7 +3095,8 @@ export function ChatView({
             await backend.sendCompactCommand(
               sessionId,
               model,
-              trimmed,
+              // The harness knows the command in lower case only.
+              trimmed.replace(/^\S+/, COMPACT_COMMAND),
               messageId,
             )
           } catch (err) {
@@ -3174,6 +3328,8 @@ export function ChatView({
           ? await expandSlashInvocations(
               trimmed,
               loadedSkillIds(messagesRef.current),
+              payload.skills,
+              chatSkillsRef.current,
             )
           : []
       const slashChips: Attachment[] = []
@@ -3181,6 +3337,13 @@ export function ChatView({
         if (expansion.status === 'attached') {
           attachedBlocks = [...(attachedBlocks ?? []), expansion.block]
           slashChips.push(slashChip(expansion.inv, expansion.block.length))
+        } else if (expansion.status === 'off') {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `The skill ${expansion.name} is ${expansion.where}, so ${expansion.command} went out as plain words. To use it once, or to switch it on, type /${expansion.name} and pick it in the menu.`,
+            ),
+          )
         } else {
           onAppendMessage(
             conversationId,
@@ -3675,10 +3838,31 @@ export function ChatView({
   // A side chat's pending quote goes out ahead of the question, in the
   // blockquote its transcript later shows as a card.
   const sideQuote = side?.quote ?? null
+  // What a command was asked for may take a moment: then the chat is sent to
+  // as it is by then.
+  const submitRef = useRef(submit)
+  submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (!sideQuote) return submit(payload)
+      const stopsBefore = stops.get(conversation.id) ?? 0
+      const message = messageRef.current?.trim() === payload.text
+      messageRef.current = null
+      const command = message ? null : runChatCommandRef.current(payload)
+      if (command) {
+        if (await command) return
+        // A Stop while it was looked up holds this back too.
+        if ((stops.get(conversation.id) ?? 0) !== stopsBefore) {
+          await composerCleared()
+          restoreDraft(payload)
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(pulledBackNotice(1)),
+          )
+          return
+        }
+      }
+      if (!sideQuote) return submitRef.current(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -3686,7 +3870,7 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submit({
+        await submitRef.current({
           ...payload,
           text: prefix + payload.text,
           attachments: shiftOffsets(payload.attachments, prefix.length),
@@ -3696,7 +3880,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [sideQuote, onQuoteSent, conversation.id, restoreDraft, onAppendMessage],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
@@ -3733,6 +3917,8 @@ export function ChatView({
 
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
+    // One is enough: a second would stop what waits for the first.
+    if (isStopGoingOut(conversation.id)) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -3757,17 +3943,56 @@ export function ChatView({
     // the chat as a message nothing will answer.
     const removeQueued = backend.removeQueued
     const queued = stopPullBackRef.current
-    if (!removeQueued || !conversationsCtx || queued.length === 0) {
+    const listQueued = queueKnownRef.current ? undefined : backend.listQueued
+    if (
+      !removeQueued ||
+      !conversationsCtx ||
+      (queued.length === 0 && !listQueued)
+    ) {
       stopServer()
       return
     }
     const conversationId = conversation.id
+    // Asked while the connection is down, the queue would only time out.
+    const online = Promise.resolve(backend.connected?.())
+    const takeBack = (rows: typeof queued) =>
+      online.then(() =>
+        pullBackQueued(rows, (id) => removeQueued(conversationId, id)),
+      )
+    // What the console does not know of, after an outage: read now, but Stop
+    // does not wait long for it once it can go out itself. A message being
+    // edited is the composer's.
+    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const takeBackUnknown = async () => {
+      await online
+      const rows = await Promise.race([
+        listQueued?.(conversationId).catch(() => []),
+        new Promise<undefined>((resolve) =>
+          setTimeout(resolve, STOP_READS_QUEUE_MS),
+        ),
+      ])
+      const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
+      return takeBack(
+        (rows ?? []).filter(
+          (row) => isPersonQueuedRow(row) && !seen.has(row.id),
+        ),
+      )
+    }
     // Out of the strip now: the indicator just went idle, and the end-of-turn
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
-    void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
-      .then((outcome) => {
+    // A message sent before the stop is out would be stopped with the rest.
+    beginStop(conversationId)
+    void Promise.all([
+      takeBack(queued),
+      ...(listQueued ? [takeBackUnknown()] : []),
+    ])
+      .then((parts) => {
+        const outcome = {
+          restored: parts.flatMap((part) => part.restored),
+          kept: parts.flatMap((part) => part.kept),
+        }
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),
@@ -3802,14 +4027,17 @@ export function ChatView({
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
-          setComposerGeneration((generation) => generation + 1)
+          refillComposers(conversationId)
         }
         onAppendMessage(
           conversationId,
           makeSystemNotice(pulledBackNotice(back.length)),
         )
       })
-      .finally(stopServer)
+      .finally(() => {
+        stopServer()
+        endStop(conversationId)
+      })
   }, [
     backend,
     sessionId,
@@ -4738,6 +4966,148 @@ export function ChatView({
       </>
     ) : undefined
 
+  const judgeProvider = conversation.sessionMetadata?.judge_provider
+  /* All the composer may use of this chat (`composer/host`). */
+  const composerHost: ComposerHost = {
+    chat: {
+      sessionId: conversation.id,
+      composerId,
+      externalInput: !side,
+      harness: harnessUi ? harnessId : undefined,
+      capabilities: harnessControls,
+      judge:
+        typeof judgeProvider === 'string' && judgeProvider
+          ? judgeProvider
+          : undefined,
+      blocked: harnessBlocked,
+      blockedPlaceholder: conversationsCtx
+        ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
+        : undefined,
+      idlePlaceholder:
+        side?.placeholder ??
+        idleComposerPlaceholder(
+          conversation.agentProfile,
+          conversation.messages.length > 0,
+        ),
+      inputLabel: side?.placeholder,
+      autoFocus:
+        (caret === 'box' ||
+          (caret === 'free' &&
+            (side ? side.autoFocus === true : focusComposerOnOpen))) &&
+        !harnessBlocked,
+      compact: side?.compact,
+      showSuggestions: welcome,
+      header: side?.quote ? (
+        <QuoteChip
+          quote={side.quote}
+          onRemove={side.onRemoveQuote}
+          compact={side.compact}
+        />
+      ) : undefined,
+    },
+    draft: {
+      initialText: composerInitialText,
+      initialAttachments: composerInitialAttachments,
+      syncedAttachments: conversation.draftAttachments,
+      onTextChange: handleComposerTextChange,
+      onAttachmentsChange: handleComposerAttachmentsChange,
+    },
+    models: {
+      selected: effectiveModel ?? side?.locked?.model ?? null,
+      options: modelOptions,
+      loading: catalogLoading,
+      providers: ownModelList ? ownModels.presentProviders : undefined,
+      openRequest: modelPickerOpenRequest,
+      locked:
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        (!importedAwaitingSetup && (modelLocked || sessionHydrating)),
+      fixed: side?.locked
+        ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+        : undefined,
+      onSelect: modelSwitch.request,
+      thinkingLevel,
+      onThinkingLevelChange: handleThinkingLevelChange,
+      speed,
+      onSpeedChange: side ? undefined : handleSpeedChange,
+      harnessPicker,
+    },
+    commands: {
+      functions: functionEntries,
+      slash: chatCommands.commands,
+      skills: chatSkills,
+      mentionContext,
+    },
+    files: {
+      search: searchFiles,
+      onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
+      folder: {
+        shown: workingDirEnabled && !side,
+        pending: workingDirPending && !side,
+        value: conversation.workingDir ?? null,
+        fallback: defaultWorkingDir,
+        color: composerProjectColor,
+        noProject: workingDirNoProject,
+        worktrees: worktreeEnabled
+          ? { enabled: true, onPick: handlePickWorktree }
+          : undefined,
+        onChange: handleWorkingDirChange,
+      },
+    },
+    send: {
+      submit: handleSubmit,
+      stop: handleStop,
+      streaming: streamingIndicator,
+      stopping: stopping || stopGoingOut,
+      queueWhileStreaming: !!backend.queueMessage,
+      submitBlocked:
+        submitBlocked ||
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        stopGoingOut,
+      // An Enter while the transcript still loads (a side chat just
+      // opened) waits for it instead of doing nothing.
+      holdSubmit: sessionHydrating || stopGoingOut,
+      heldSends: heldSendsRef,
+      claimDraftSend: claimComposerSend,
+    },
+    queue: backend.removeQueued
+      ? {
+          messages: queuedForEdit,
+          onEdit: queuedEdits.edit,
+          onReserve: queuedEdits.reserve,
+          onRelease: queuedEdits.release,
+          onAbandon: queuedEdits.abandon,
+        }
+      : undefined,
+    onBrowseQueued: setBrowsedQueuedId,
+    editQueuedRequest,
+    options: {
+      permissions: {
+        shown: approvalEnabled,
+        mode: approvalSettings.settings.mode,
+        loading: !approvalSettings.loaded,
+        onChange: (next) => void approvalSettings.setMode(next),
+      },
+      memory: {
+        shown:
+          !side &&
+          backend.id === 'real' &&
+          (conversationsCtx?.memoryAvailable ?? false),
+        bank: conversation.memoryBank ?? null,
+        onChange: (next) =>
+          conversationsCtx?.setMemoryBank(conversation.id, next),
+      },
+      agent: agentOptions,
+      agentPicker,
+    },
+    workers: {
+      actions: composerActions,
+      controls: composerControls?.footer,
+      projectControls: composerControls?.project,
+    },
+  }
+
   const view = (
     <section
       ref={viewRef}
@@ -5319,142 +5689,10 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <Composer
-                attachmentSessionId={conversation.id}
-                projectColor={composerProjectColor}
+              <ChatComposer
                 key={composerGeneration}
-                model={effectiveModel ?? side?.locked?.model ?? null}
-                lockedModel={
-                  side?.locked
-                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
-                    : undefined
-                }
-                modelOptions={modelOptions}
-                catalogLoading={catalogLoading}
-                modelPickerOpenRequest={modelPickerOpenRequest}
-                modelLocked={
-                  modelSwitch.pending ||
-                  harnessSwitch.pending ||
-                  (!importedAwaitingSetup && (modelLocked || sessionHydrating))
-                }
-                functionEntries={functionEntries}
-                searchFiles={searchFiles}
-                mentionContext={mentionContext}
-                onOpenFileMention={
-                  workingDirEnabled ? handleOpenFileMention : undefined
-                }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
-                showPermissionMode={approvalEnabled}
-                thinkingLevel={thinkingLevel}
-                onThinkingLevelChange={handleThinkingLevelChange}
-                speed={speed}
-                onSpeedChange={side ? undefined : handleSpeedChange}
-                onModelChange={modelSwitch.request}
-                showWorkingDir={workingDirEnabled && !side}
-                workingDirPending={workingDirPending && !side}
-                workingDir={conversation.workingDir ?? null}
-                workingDirNoProject={workingDirNoProject}
-                showMemoryBank={
-                  !side &&
-                  backend.id === 'real' &&
-                  (conversationsCtx?.memoryAvailable ?? false)
-                }
-                memoryBank={conversation.memoryBank ?? null}
-                onMemoryBankChange={(next) =>
-                  conversationsCtx?.setMemoryBank(conversation.id, next)
-                }
-                agentOptions={agentOptions}
-                workingDirLocked={false}
-                defaultWorkingDir={defaultWorkingDir}
-                onWorkingDirChange={handleWorkingDirChange}
-                worktreePicker={
-                  worktreeEnabled
-                    ? { enabled: true, onPick: handlePickWorktree }
-                    : undefined
-                }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
-                initialText={composerInitialText}
-                onTextChange={handleComposerTextChange}
-                initialAttachments={composerInitialAttachments}
-                onAttachmentsChange={handleComposerAttachmentsChange}
-                syncedAttachments={conversation.draftAttachments}
-                composerActions={composerActions}
-                agentPicker={agentPicker}
-                harnessPicker={harnessPicker}
-                harnessControls={harnessControls}
-                harness={harnessUi ? harnessId : undefined}
-                modelProviders={
-                  ownModelList ? ownModels.presentProviders : undefined
-                }
-                showSuggestions={welcome}
-                composerControls={composerControls?.footer}
-                projectControls={composerControls?.project}
-                onSubmit={handleSubmit}
-                onStop={handleStop}
-                stopping={stopping}
-                queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
-                onEditQueued={
-                  backend.removeQueued ? queuedEdits.edit : undefined
-                }
-                onReserveQueued={
-                  backend.removeQueued ? queuedEdits.reserve : undefined
-                }
-                onReleaseQueued={
-                  backend.removeQueued ? queuedEdits.release : undefined
-                }
-                onAbandonQueued={
-                  backend.removeQueued ? queuedEdits.abandon : undefined
-                }
-                onBrowseChange={setBrowsedQueuedId}
-                editQueuedRequest={editQueuedRequest}
-                isStreaming={streamingIndicator}
-                queueWhileStreaming={!!backend.queueMessage}
-                blocked={harnessBlocked}
-                submitBlocked={
-                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
-                }
-                // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
-                heldSends={heldSendsRef}
-                claimDraftSend={claimComposerSend}
-                autoFocus={
-                  (composerGeneration > 0 &&
-                  refilled.generation === composerGeneration
-                    ? refilled.hadCaret
-                    : side
-                      ? side.autoFocus === true
-                      : focusComposerOnOpen) && !harnessBlocked
-                }
-                externalInput={!side}
-                composerId={composerId}
-                sessionId={conversation.id}
-                compact={side?.compact}
-                header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
-                  ) : undefined
-                }
-                inputLabel={side?.placeholder}
-                idlePlaceholder={
-                  side?.placeholder ??
-                  idleComposerPlaceholder(
-                    conversation.agentProfile,
-                    conversation.messages.length > 0,
-                  )
-                }
-                blockedPlaceholder={
-                  conversationsCtx
-                    ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
-                    : undefined
-                }
+                host={composerHost}
+                choice={composerChoice}
               />
             </div>
           </footer>

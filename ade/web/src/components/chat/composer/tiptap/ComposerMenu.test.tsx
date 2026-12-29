@@ -1,0 +1,454 @@
+// @vitest-environment jsdom
+import type { Editor } from '@tiptap/core'
+import { act, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { chatSkills as chatSkillsOf } from '@/lib/chat-skills'
+import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import type { SlashCommand } from '@/lib/slash-commands'
+import { RichComposerFromProps } from './like-classic/props.fixture'
+
+/**
+ * The `/` menu in the rich composer: the cases of the classic one's
+ * (`lexical/SlashCommandsPlugin.dom.test.tsx`) that the editor around it can
+ * get wrong. What is listed, and in which order, is tested with the lists.
+ */
+
+const SKILLS = 'directory::skills::list'
+const COMMANDS = 'harness::harnesses::commands'
+const FUNCTIONS = 'engine::functions::list'
+
+const call = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<object>()),
+  getIiiClient: async () => ({ call }),
+}))
+
+type Props = ComponentProps<typeof RichComposerFromProps>
+let root: Root
+/** What each function answers; one that throws fails the call. */
+let answers: Record<string, () => unknown>
+let now = Date.now()
+const onSubmit = vi.fn()
+
+const skills = (...ids: string[]) => ({
+  skills: ids.map((id) => ({ id, title: id, description: `about ${id}` })),
+})
+const commands = (...names: string[]) => ({
+  commands: names.map((name) => ({ name, description: `does ${name}` })),
+})
+const ofWorker = (worker: string, name: string) => ({
+  function_id: `${worker}::command::${name}`,
+  worker_name: worker,
+  metadata: { command: { name, description: `from ${worker}` } },
+})
+/** An answer that comes when `land` is called. */
+function late(value: unknown) {
+  let land = () => {}
+  const answer = () =>
+    new Promise((resolve) => {
+      land = () => resolve(value)
+    })
+  return { answer, land: () => act(async () => land()) }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const nowhere = new DOMRect()
+  for (const prototype of [Range.prototype, Element.prototype]) {
+    Object.assign(prototype, {
+      getClientRects: () => [nowhere],
+      getBoundingClientRect: () => nowhere,
+    })
+  }
+  Object.assign(document, { elementFromPoint: () => null })
+  // The lists are kept for the page: each test finds them old.
+  now += 60_000
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  onSubmit.mockReset()
+  answers = {}
+  call.mockReset()
+  call.mockImplementation(async (fn: string) => answers[fn]?.())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+  })
+const field = () => document.querySelector<HTMLElement>('.composer-rich')!
+const editor = () => (field() as unknown as { editor: Editor }).editor
+const words = () =>
+  editor().state.doc.textBetween(
+    0,
+    editor().state.doc.content.size,
+    '\n',
+    '\uFFFC',
+  )
+
+const render = (
+  harness?: string,
+  page?: SlashCommand[],
+  over?: Partial<Props>,
+) =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <RichComposerFromProps
+          model="made-up::model"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={vi.fn()}
+          onThinkingLevelChange={vi.fn()}
+          onPermissionModeChange={vi.fn()}
+          onSubmit={onSubmit}
+          harness={harness}
+          harnessControls={{ ...ALL_HARNESS_CAPABILITIES, compact: !harness }}
+          slashCommands={page}
+          {...over}
+        />
+      </TooltipProvider>,
+    ),
+  )
+const type = async (text: string) => {
+  await act(async () => {
+    editor().view.focus()
+    for (const char of text) {
+      if (char === '\n') editor().commands.splitBlock()
+      else editor().view.dispatch(editor().state.tr.insertText(char))
+    }
+  })
+  await settle()
+}
+const open = async (text: string, harness?: string, page?: SlashCommand[]) => {
+  await render(harness, page)
+  await type(text)
+}
+const press = async (key: string) => {
+  await act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    )
+  })
+  await settle()
+}
+const options = () => [
+  ...document.querySelectorAll<HTMLElement>(
+    '[data-composer-menu] [role="option"]',
+  ),
+]
+const nameOf = (row: Element | null | undefined) =>
+  row?.children[1]?.textContent
+const rows = () => options().map(nameOf)
+const highlighted = () =>
+  nameOf(options().find((row) => row.getAttribute('aria-selected') === 'true'))
+
+it('lists the page, the harness, the workers and the skills together', async () => {
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init', 'model'),
+    [FUNCTIONS]: () => ({ functions: [ofWorker('kanban', 'standup')] }),
+  }
+  await open('/', 'acp-rich-all', [
+    { command: '/model', description: 'pick one' },
+  ])
+  expect(rows()).toEqual(['model', 'init', 'standup', 'review'])
+  const list = document.querySelector('[data-composer-menu] [role="listbox"]')
+  expect(list?.getAttribute('aria-label')).toBe('Commands and skills')
+})
+
+// Prevents: a skill that is off in the project offered like the others, one that
+// cannot be found any more, and the switch flipped by picking the skill.
+it('leaves out what is off, and offers it once it is named in full', async () => {
+  answers = { [SKILLS]: () => skills('review', 'code-review', 'release') }
+  const write = vi.fn()
+  const chatSkills = chatSkillsOf({
+    chatId: 'menu',
+    project: { skills: { Review: false }, servers: {} },
+    general: { skills: {}, servers: {} },
+    write,
+  })
+  await render(undefined, undefined, { chatSkills })
+  await type('/')
+  expect(rows()).toEqual(['compact', 'code-review', 'release'])
+  await type('revie')
+  expect(rows()).toEqual(['code-review'])
+  await type('w')
+  expect(rows()).toEqual(['review', 'review', 'code-review'])
+  expect(
+    options()
+      .map((row) => row.textContent)
+      .slice(0, 2),
+  ).toEqual([
+    '/reviewUse it for this message. It is off in this project',
+    '/reviewSwitch it on in this project',
+  ])
+  expect(chatSkills.picked('review')).toBe(false)
+  // Enter takes the one that was named, not the one with a longer name.
+  await press('Enter')
+  expect(chatSkills.picked('review')).toBe(true)
+  expect(write).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
+
+  await type('/review')
+  await press('ArrowDown')
+  await press('Enter')
+  expect(write.mock.calls).toEqual([[{ skills: { review: null } }, 'review']])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
+})
+
+// Prevents: a skill that is off still offered as the agent's own command, or
+// taken from an agent that doesn't go by the switches and has it.
+it("leaves an agent's own skill out where the agent does", async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('init', '$review', 'review'),
+  }
+  const inChat = (agentObeys: boolean) =>
+    chatSkillsOf({
+      chatId: 'agent',
+      project: null,
+      general: { skills: { review: false }, servers: {} },
+      agentObeys,
+      write: vi.fn(),
+    })
+  await render('acp-rich-off', undefined, { chatSkills: inChat(true) })
+  await type('/')
+  expect(rows()).toEqual(['init', 'review'])
+  await render('acp-rich-off', undefined, { chatSkills: inChat(false) })
+  expect(rows()).toEqual(['init', '$review', 'review'])
+})
+
+// Prevents: `/compact` picked where it is only a word.
+it('offers behind other words only what works there', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('please /')
+  expect(rows()).toEqual(['review'])
+  await act(async () => root.render(null))
+  await open('please\n/')
+  expect(rows()).toEqual(['review'])
+  await act(async () => root.render(null))
+  await open('\n/')
+  expect(rows()).toEqual(['compact', 'review'])
+})
+
+// Prevents: a menu that holds Enter back, or turns a path into a skill.
+it('leaves Enter to the message when nothing is what was typed', async () => {
+  answers = { [SKILLS]: () => skills('template-picker') }
+  await open('look in /tmp')
+  expect(rows()).toEqual(['template-picker'])
+  expect(highlighted()).toBeUndefined()
+  expect(field().hasAttribute('aria-activedescendant')).toBe(false)
+  expect(document.body.textContent).toContain('No command of this name')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('look in /tmp')
+
+  await type('/zzz')
+  expect(rows()).toEqual([])
+  expect(document.body.textContent).toContain('No matching command')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/zzz')
+})
+
+it('picks a close spelling once somebody moves to it', async () => {
+  answers = { [SKILLS]: () => skills('template-picker') }
+  await open('look in /tmp')
+  await press('ArrowUp')
+  expect(highlighted()).toBe('template-picker')
+  const active = field().getAttribute('aria-activedescendant') ?? ''
+  expect(document.getElementById(active)?.textContent).toContain('template')
+  await press('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(
+    'look in /skill:template-picker',
+  )
+})
+
+// Prevents: Enter on another command than the highlighted one.
+it('keeps the highlight on its row when a list lands late', async () => {
+  const { answer, land } = late(commands('init', 'login'))
+  answers = { [SKILLS]: () => skills('review'), [COMMANDS]: answer }
+  await open('/', 'acp-rich-late')
+  expect(highlighted()).toBe('review')
+  await land()
+  await settle()
+  expect(rows()).toEqual(['init', 'login', 'review'])
+  expect(highlighted()).toBe('review')
+})
+
+it('takes no Enter for a close spelling that lands late', async () => {
+  const { answer, land } = late(commands('atlas', 'template-picker'))
+  answers = { [SKILLS]: () => skills(), [COMMANDS]: answer }
+  await open('/tmp', 'acp-rich-slow')
+  await land()
+  await settle()
+  expect(rows()).toEqual(['template-picker'])
+  expect(highlighted()).toBeUndefined()
+})
+
+// Prevents: the command under the highlight goes away, and Enter runs another.
+it('picks no other command when the highlighted one goes away', async () => {
+  answers = {
+    [SKILLS]: () => skills('stand-down'),
+    [FUNCTIONS]: () => ({ functions: [ofWorker('kanban', 'stand')] }),
+  }
+  await open('/')
+  await act(async () => root.render(null))
+  now += 60_000
+  const { answer, land } = late({ functions: [] })
+  answers[FUNCTIONS] = answer
+  await open('/stand')
+  expect(highlighted()).toBe('stand')
+  await land()
+  await settle()
+  expect(rows()).toEqual(['stand-down'])
+  expect(highlighted()).toBeUndefined()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/stand')
+})
+
+it('stays on the command somebody looked at when its name changes', async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('plan'),
+    [FUNCTIONS]: () => ({ functions: [ofWorker('kanban', 'review')] }),
+  }
+  await open('/', 'acp-rich-names')
+  await act(async () => root.render(null))
+  now += 60_000
+  const { answer, land } = late(commands('review', 'preview'))
+  answers[COMMANDS] = answer
+  await open('/rev', 'acp-rich-names')
+  expect(highlighted()).toBe('review')
+  await land()
+  await settle()
+  expect(highlighted()).toBe('kanban:review')
+  await press('Enter')
+  expect(words()).toBe('/kanban:review ')
+})
+
+// Prevents: a command that acts at once and takes the draft with it.
+it('runs a command of the page, and only its letters go', async () => {
+  const run = vi.fn()
+  await open('fix it /mod', undefined, [
+    { command: '/model', description: 'pick one', anywhere: true, run },
+    { command: '/side', description: 'ask aside' },
+  ])
+  expect(rows()).toEqual(['model'])
+  await press('Enter')
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(words()).toBe('fix it ')
+})
+
+it('shows why a command cannot run, and does not pick it', async () => {
+  const run = vi.fn()
+  const disabled = 'Not while it answers.'
+  await open('/mod', undefined, [
+    { command: '/model', description: 'pick one', disabled, run },
+  ])
+  const [row] = options()
+  expect(row.getAttribute('aria-disabled')).toBe('true')
+  expect(row.textContent).toContain(disabled)
+  await press('Enter')
+  await act(async () => {
+    row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  })
+  expect(run).not.toHaveBeenCalled()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(words()).toBe('/mod')
+})
+
+// Prevents: a menu that opens under a resting pointer picks the row below it.
+it('follows the pointer only once it moves', async () => {
+  answers = { [SKILLS]: () => skills('one', 'two') }
+  await open('/')
+  const move = (movementY: number) =>
+    act(async () => {
+      const event = new MouseEvent('mousemove', { bubbles: true })
+      Object.defineProperties(event, {
+        movementX: { value: 0 },
+        movementY: { value: movementY },
+      })
+      options()[2].dispatchEvent(event)
+    })
+  await move(0)
+  expect(highlighted()).toBe('compact')
+  await move(3)
+  expect(highlighted()).toBe('two')
+})
+
+// Prevents: `/model` doing nothing in a side chat on a phone.
+it("opens the settings for the model where a phone's one row has no picker", async () => {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: true,
+    media,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  const dialog = () => document.querySelector('[role="dialog"]')
+  await render(undefined, undefined, {
+    compact: true,
+    modelPickerOpenRequest: 1,
+  })
+  expect(dialog()).toBeNull()
+  await render(undefined, undefined, {
+    compact: true,
+    modelPickerOpenRequest: 2,
+  })
+  expect(dialog()?.textContent).toContain('Model')
+})
+
+// Prevents: a menu that waits for the commands of the harness the chat has left.
+it("reads the new harness's commands when it changes under the open menu", async () => {
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init'),
+  }
+  await open('/', 'acp-rich-before')
+  answers[COMMANDS] = () => commands('login')
+  await render('acp-rich-after')
+  await settle()
+  expect(rows()).toEqual(['login', 'review'])
+})
+
+it('takes `(/` for a word, and a file in front of `/` for none', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('(/')
+  expect(rows()).toEqual(['review'])
+  await act(async () => root.render(null))
+  await render(undefined, undefined, {
+    initialAttachments: [
+      { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 },
+    ],
+  })
+  await act(async () => editor().commands.focus('end'))
+  await type(' /')
+  expect(rows()).toEqual(['compact', 'review'])
+})

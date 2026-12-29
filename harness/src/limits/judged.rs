@@ -167,6 +167,55 @@ fn at_depth(
     }
 }
 
+/// Calls inside one another, deeper than anybody looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooDeep;
+
+/// The first thing `look` finds in what `call` runs on this engine, as far as
+/// its payload says: the call itself, then each one it makes, with where another
+/// step's result lands in its payload. What can't be read is left out.
+pub(super) fn find<T>(
+    call: Called,
+    look: &mut dyn FnMut(Called, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    find_at_depth(call, None, 0, look)
+}
+
+fn find_at_depth<T>(
+    call: Called,
+    landing: Option<&str>,
+    depth: usize,
+    look: &mut dyn FnMut(Called, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    if let Some(found) = look(call, landing) {
+        return Ok(Some(found));
+    }
+    // On the machine an old mesh writes before it, its calls run there.
+    let machine = call.function_id.strip_suffix(bare(call.function_id));
+    if !matches!(machine, Some("" | "engine::")) {
+        return Ok(None);
+    }
+    for inner in inside(call) {
+        let Inside::Call(inner) = inner else { continue };
+        if inner.elsewhere {
+            continue;
+        }
+        if depth == DEEPEST {
+            return Err(TooDeep);
+        }
+        let call = Called {
+            function_id: &inner.function_id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        let found = find_at_depth(call, inner.landing.as_deref(), depth + 1, look)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
 enum Inside {
     Call(Inner),
     /// It makes one, and which can't be read: what the card says of it.
@@ -226,17 +275,15 @@ fn inside(call: Called) -> Vec<Inside> {
     match bare(function_id) {
         "fp::pipe" => {
             let list = &payload["through"];
-            let mut inner = steps(list);
-            let into = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|step| &step["into"]);
-            // The first step gets no other's result.
-            for (step, into) in inner.iter_mut().zip(into).skip(1) {
-                step.landing = Some(into.as_str().unwrap_or("/value").to_string());
-            }
-            all(list, inner)
+            let steps = list.as_array().into_iter().flatten().enumerate();
+            let steps = steps.filter_map(|(at, step)| {
+                let mut inner = named(step, "function", "payload")?;
+                // The first step gets no other's result.
+                let into = step["into"].as_str().unwrap_or("/value");
+                inner.landing = (at > 0).then(|| into.to_string());
+                Some(inner)
+            });
+            all(list, steps.collect())
         }
         "fp::batch" => all(&payload["calls"], steps(&payload["calls"])),
         "cron::schedules::create" | "cron::schedules::update" => match &payload["target"] {

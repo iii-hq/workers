@@ -29,12 +29,27 @@ export interface PromptBody extends PromptEntry {
   body: string
 }
 
+/** Where a skill's file came from; `kit` and `worker` name their owner. */
+export interface SkillSource {
+  kind: 'kit' | 'worker' | 'local' | 'global' | 'builtin'
+  kit?: string
+  worker?: string
+}
+
 export interface SkillEntry {
   id: string
+  /** The name agents call it by; absent on older Directory workers. */
+  name?: string
   title: string
   description: string
   modified_at: string
   disable_model_invocation: boolean
+  /** Absent on older Directory workers. */
+  source?: SkillSource
+  /** Words in a message that ask for it, and who chose them. Absent when it
+   *  has none, and on older Directory workers. */
+  phrases?: string[]
+  phrases_by?: 'person' | 'skill'
 }
 
 export interface SkillBody {

@@ -409,7 +409,7 @@ pub async fn resolve(
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
-            let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
+            let policy = crate::tool_switches::policy(deps, &record).await;
             let engine = deps.engine().await;
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner

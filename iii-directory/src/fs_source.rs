@@ -127,6 +127,9 @@ pub struct SkillFrontmatter {
     /// Whether model-facing indexes should omit this skill from invocation candidates.
     #[serde(default, rename = "disable-model-invocation")]
     pub disable_model_invocation: bool,
+    /// Phrases in a person's message that ask for this skill.
+    #[serde(default, deserialize_with = "crate::phrases::in_file")]
+    pub triggers: crate::phrases::Phrases,
 }
 
 // ───────────────────────── pure helpers ──────────────────────────────
@@ -228,7 +231,7 @@ fn walk_markdown(base_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
 /// `<ns>/SKILLS.md` and `<ns>/SKILL.md` both produce the id
 /// `<ns>/index`. The alias runs on the final path component only —
 /// directories named `SKILLS` or `SKILL` are *not* renamed.
-fn rel_to_id(rel: &Path) -> Result<String, String> {
+pub(crate) fn rel_to_id(rel: &Path) -> Result<String, String> {
     let rel_str = rel
         .to_str()
         .ok_or_else(|| format!("non-UTF-8 path: {}", rel.display()))?;

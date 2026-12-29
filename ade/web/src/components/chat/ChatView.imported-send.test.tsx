@@ -6,7 +6,7 @@ import { buildTurnMetadata } from '@/lib/backend/real'
 import { sideChatQuote } from '@/lib/chat-aside'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from './system-prompt-selection'
 
 const statusCall = vi.hoisted(() => vi.fn())

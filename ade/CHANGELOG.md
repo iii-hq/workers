@@ -6,6 +6,18 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. A skill in a draft from before a reload is attached again instead of going out as bare words.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -24,10 +36,30 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
+  keeps the place while the person types on, sends or opens another chat, and puts the text there in
+  one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
+- **Skills and MCP servers, on or off.** Settings › Chat has "Skills and servers": one row per
+  name with its description, where it comes from and a switch, "On in every project", and a search
+  over both. Two skills under one name share a row that names both places. A switched name that is
+  no longer installed stays listed until its switch is removed. A server turned off on the MCP
+  client page is shown off, with a link there. The row is absent on a harness that doesn't know the
+  switches. The page names the installed agents that don't go by them yet.
+  The project dialog (new and edit) has the same table with a choice per name: as everywhere (it
+  says whether that is on or off), on here, off here, or only in this project, which also switches
+  the name off in general.
+  In a chat, a skill that is off is not in the `/` menu and no phrase brings it. Its full name does:
+  "Use it for this message" sends it along once, and "Switch it on" does that for good. A
+  `/skill:…` that was pasted or typed out goes as plain words then, and a line says so.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -56,8 +88,36 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when you
+  gave a skill the phrase `babysit`, and the message takes the skill with it, as if you had picked
+  it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
+  takes it back. A phrase out of a skill's own file is only offered, with a dotted line, until you
+  press Tab or choose "Use it" in its card. Dictated words light up too ("baby sit this PR"), but not
+  a phrase that only the clean-up wrote. Pasted text, quotes and code never light up, nor do the
+  words of a command that no agent of the chat gets (`/side`, `/compact`, a worker's); those of
+  `/goal` and of the agent's own commands do. Settings › Chat has the switch. Needs an
+  iii-directory that answers `phrases`.
+  **Skills by meaning**, a second switch there, is off by default: "tell me when CI is done" gets
+  the same dotted offer without any phrase. For that the sentences you write, each with the
+  names and descriptions of your skills, go to your judge's provider while you write, before you
+  send, so it needs the `judge` worker.
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. So far only a chat that iii runs itself can have side chats; an agent
+  that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
+- **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
+  list, the same order, workers' commands, `/side` and `/model` included.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -104,6 +164,8 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -145,6 +207,8 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

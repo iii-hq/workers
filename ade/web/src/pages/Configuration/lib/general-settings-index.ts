@@ -17,11 +17,15 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  composer: 'settings-general-composer',
+  skillPhrases: 'settings-general-skill-phrases',
+  skillMeaning: 'settings-general-skill-meaning',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
+  tools: 'settings-general-tools',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
   permissions: 'settings-general-permissions',
@@ -126,6 +130,32 @@ const BASE_FIELDS: SettingsSearchField[] = [
     ],
     anchor: A.sendKey,
   },
+  {
+    key: 'composer',
+    label: 'Rich text composer',
+    trail: ['Chat'],
+    description: 'Shows bold, headings, lists and code as you type.',
+    keywords: ['message box', 'editor', 'markdown', 'formatting'],
+    anchor: A.composer,
+  },
+  {
+    key: 'skill-phrases',
+    label: 'Skill phrases',
+    trail: ['Chat'],
+    description: 'Words in your message take a skill along.',
+    keywords: ['skills', 'triggers', 'highlight', 'composer'],
+    anchor: A.skillPhrases,
+    fallbackAnchor: A.composer,
+  },
+  {
+    key: 'skill-meaning',
+    label: 'Skills by meaning',
+    trail: ['Chat'],
+    description: 'Offers a skill that fits a sentence, without its phrase.',
+    keywords: ['skills', 'judge', 'decision model', 'suggest', 'privacy'],
+    anchor: A.skillMeaning,
+    fallbackAnchor: A.composer,
+  },
 ]
 
 /** Chat › Projects, on an engine with chat projects (chat-projects §1.3.7). */
@@ -219,6 +249,18 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
       'limit',
     ],
     anchor: A.autocompact,
+  },
+]
+
+/** Chat › Skills and servers, on a harness that can switch them. */
+const TOOL_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'tools',
+    label: 'Skills and servers',
+    trail: ['Chat'],
+    description: 'Switch skills and MCP servers on or off.',
+    keywords: ['skill', 'mcp', 'server', 'tools', 'disable', 'turn off'],
+    anchor: A.tools,
   },
 ]
 
@@ -341,8 +383,8 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
- * Auto-compact only when they render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts,
+ * Auto-compact and Skills and servers only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -352,6 +394,7 @@ export function generalSearchFields(
     claudeAccounts?: boolean
     skipPermissions?: boolean
     autocompact?: boolean
+    tools?: boolean
     harnesses?: boolean
   } = {},
 ): SettingsSearchField[] {
@@ -363,6 +406,7 @@ export function generalSearchFields(
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
+    ...(chat.tools ? TOOL_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
   ]

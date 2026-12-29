@@ -62,6 +62,55 @@ Feature: filesystem-backed reads (directory::skills::list / directory::skills::g
     And  the listing entry "ns/branded" has type "how-to"
     And  the listing entry "ns/branded" has description "First paragraph summary."
 
+  # ── phrases that ask for a skill ─────────────────────────────────────
+
+  Scenario: phrases come from the skill's file until the person sets their own
+    Given a skill file at "ns/babysit.md" with body:
+      """
+      ---
+      title: Babysit
+      triggers: [babysit, c++]
+      ---
+      # Babysit
+
+      Follow a pull request.
+      """
+    When I list skills
+    Then the listing entry "ns/babysit" answers:
+      | source          | {"kind":"local"}                                                         |
+      | phrases         | ["babysit"]                                                              |
+      | phrases_by      | "skill"                                                                  |
+      | phrases_refused | [{"phrase":"c++","problem":"must start and end with a letter or digit"}] |
+    When the person sets the phrases of "ns/babysit" to ["watch it", "ab"]
+    And  I list skills
+    Then the listing entry "ns/babysit" answers:
+      | phrases         | ["watch it"]                                              |
+      | phrases_by      | "person"                                                  |
+      | phrases_refused | [{"phrase":"ab","problem":"has fewer than 3 characters"}] |
+    When the person sets the phrases of "ns/babysit" to []
+    And  I list skills
+    Then the listing entry "ns/babysit" answers:
+      | phrases         |  |
+      | phrases_by      |  |
+      | phrases_refused |  |
+
+  Scenario: a light row says nothing about phrases
+    Given a skill file at "ns/babysit.md" with body:
+      """
+      ---
+      title: Babysit
+      triggers: [babysit, c++]
+      ---
+      # Babysit
+      """
+    When I list skills without descriptions
+    Then the listing entry "ns/babysit" answers:
+      | title           | "Babysit" |
+      | source          |           |
+      | phrases         |           |
+      | phrases_by      |           |
+      | phrases_refused |           |
+
   # ── nested directory hierarchy ───────────────────────────────────────
 
   Scenario: nested folders derive slashed ids
