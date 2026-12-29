@@ -22,6 +22,9 @@
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -84,12 +87,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
-- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
-  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
-  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
-  opens like any other, among the best 100 matches (30 before). Conversations archived with
-  `session::archive` and side chats stay out, as before. A search also no longer starts over with
-  every token another chat streams.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -107,6 +106,9 @@
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
@@ -115,9 +117,6 @@
   opened. A row whose arguments are not fetched either still shows the function id.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
-- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
-  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
-  chat picked before is still being read.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -139,6 +138,12 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
