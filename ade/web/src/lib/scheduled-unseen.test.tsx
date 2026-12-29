@@ -155,24 +155,26 @@ it('a provisional finish cannot displace an older unread id', () => {
   expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe(full)
 })
 
-it('moves the oldest mark to plain ids and forgets a new quiet finish', () => {
-  for (let i = 1_000; i > 0; i--) {
-    localStorage.setItem(key(i, `other:${i}`), '1')
-  }
+it('keeps the first and last finishes of a chat nobody opens', () => {
+  localStorage.setItem(key(1, 'other'), '1')
+  for (let at = 1; at <= 40; at++) localStorage.setItem(key(at), '1')
   const reader = tab()
-  reader.show(chat('working', 1_001))
-  reader.show(chat('done', 1_002))
-  expect(stored(1_002)).toBe('1')
-  expect(localStorage.getItem(key(1, 'other:1'))).toBeNull()
-  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe('["other:1"]')
-  const row = chat('done', 1_002, { previous: 1_000, through: 1_002 })
+  reader.show(chat('working', 41))
+  reader.show(chat('done', 42))
+  const kept = Array.from({ length: 42 }, (_, i) => i + 1).filter(stored)
+  expect(kept).toHaveLength(20)
+  expect(kept.slice(9, 11)).toEqual([10, 32])
+  expect(stored(42)).toBe('1')
+  // Its verdict takes back that one alone, after a reload too.
+  const row = chat('done', 42, { previous: 40, through: 42 })
   reader.show(row)
-  expect(stored(1_002)).toBeNull()
-  expect(reader.state()).toBe('read')
+  expect(stored(42)).toBeNull()
+  expect(stored(40)).toBe('1')
   const reload = tab()
   reload.show(row)
-  expect(reload.state()).toBe('read')
-  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe('["other:1"]')
+  expect(reload.state()).toBe('unread')
+  expect(localStorage.getItem(key(1, 'other'))).toBe('1')
+  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
 })
 
 it('keeps a finding in this tab when storage fills up', () => {

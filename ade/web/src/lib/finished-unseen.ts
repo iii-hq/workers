@@ -7,7 +7,8 @@ import type { Conversation } from '@/types/chat'
 export const FINISHED_UNSEEN_KEY = 'iii-chat-finished-unseen'
 export const SCHEDULED_UNSEEN_PREFIX = 'iii-chat-scheduled-unseen:'
 const MAX_UNSEEN = 200
-const MAX_SCHEDULED = 1_000
+/** Of one chat, from each end: enough to know that something is unread. */
+const KEPT_FINISHES = 10
 
 type Row = Pick<
   Conversation,
@@ -23,7 +24,8 @@ type Statuses = ReadonlyMap<string, Conversation['status']>
 type Finish = { id: string; at: number }
 
 function load(local = new Map<string, Finish>()) {
-  const plain = new Set<string>()
+  const ids = new Set<string>()
+  const plain: ReadonlySet<string> = ids
   const dated = new Map(local)
   try {
     for (const key of storageKeys(localStorage)) {
@@ -34,9 +36,9 @@ function load(local = new Map<string, Finish>()) {
       if (id && Number.isSafeInteger(at)) dated.set(key, { id, at })
     }
     const raw = localStorage.getItem(FINISHED_UNSEEN_KEY)
-    const ids: unknown = raw && JSON.parse(raw)
-    if (Array.isArray(ids)) {
-      for (const id of ids) if (typeof id === 'string') plain.add(id)
+    const saved: unknown = raw && JSON.parse(raw)
+    if (Array.isArray(saved)) {
+      for (const id of saved) if (typeof id === 'string') ids.add(id)
     }
   } catch {
     // Storage may be unavailable. This tab can still keep its marks.
@@ -118,6 +120,11 @@ function update(
   visible: ReadonlySet<string>,
 ) {
   const { dated, local } = marks
+  const forget = (key: string) => {
+    write(key, null)
+    dated.delete(key)
+    local.delete(key)
+  }
   const quiet = new Map(rows.map((c) => [c.id, quietRun(c)]))
   for (const c of rows) {
     const at = c.serverStatusUpdatedAt
@@ -137,32 +144,23 @@ function update(
   for (const [key, { id, at }] of dated) {
     const run = quiet.get(id)
     if (visible.has(id) || (run && run.previous < at && at <= run.through)) {
-      write(key, null)
-      dated.delete(key)
-      local.delete(key)
+      forget(key)
     }
   }
 
-  const next = new Set(nextFinishedUnseen(marks.plain, previous, rows, visible))
-  // Keep the newest dates. Save the older ids before retiring their keys.
-  const oldest =
-    dated.size > MAX_SCHEDULED
-      ? [...dated].sort((a, b) => a[1].at - b[1].at).slice(0, -MAX_SCHEDULED)
-      : []
-  for (const [, { id }] of oldest) next.add(id)
-  if (oldest.length || !sameIds(next, marks.plain)) {
-    const saved = write(
-      FINISHED_UNSEEN_KEY,
-      next.size ? JSON.stringify([...next]) : null,
-    )
+  // Any one of them keeps the chat unread, so those in between can go.
+  const byChat = new Map<string, string[]>()
+  for (const [key, { id }] of [...dated].sort((a, b) => a[1].at - b[1].at)) {
+    byChat.set(id, [...(byChat.get(id) ?? []), key])
+  }
+  for (const keys of byChat.values()) {
+    for (const key of keys.slice(KEPT_FINISHES, -KEPT_FINISHES)) forget(key)
+  }
+
+  const next = nextFinishedUnseen(marks.plain, previous, rows, visible)
+  if (!sameIds(next, marks.plain)) {
+    write(FINISHED_UNSEEN_KEY, next.size ? JSON.stringify([...next]) : null)
     marks.plain = next
-    if (saved) {
-      for (const [key] of oldest) {
-        write(key, null)
-        dated.delete(key)
-        local.delete(key)
-      }
-    }
   }
   return unread(marks)
 }
