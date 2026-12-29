@@ -251,7 +251,9 @@ export function PaletteHost({
   // changes with every token a chat streams, and a search that started over
   // each time would not answer until the chat was done.
   const conversationsRef = useRef(conversations)
-  conversationsRef.current = conversations
+  useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
       if (!live) return { entries: [], unread: 0 }
