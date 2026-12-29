@@ -47,7 +47,7 @@ const state = (filters: TracesViewState['list']['filters'], search = '') => ({
   list: {
     groupBy: 'none',
     hiddenFunctions: [],
-    label: { mode: 'function' as const },
+    label: { mode: 'attribute' as const, attribute: 'iii.tag.message' },
     filters,
   },
   viewId: null,
