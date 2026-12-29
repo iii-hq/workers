@@ -59,7 +59,8 @@ describe('files a filter rewrites on commit', () => {
   beforeEach(() => {
     writeFileSync(join(repo, '.gitattributes'), '*.env filter=strip\nplain.env -filter\n')
     for (const file of ['a.env', 'plain.env']) commit(repo, file, 'one\n', file)
-    for (const file of ['a.env', 'plain.env', 'new.env', 'new.md']) writeFileSync(join(repo, file), `on disk: ${file}\n`)
+    for (const file of ['a.env', 'plain.env', 'new.env', 'new.md'])
+      writeFileSync(join(repo, file), `on disk: ${file}\n`)
   })
 
   it('are named to the model that writes the message, without what is in them', async () => {

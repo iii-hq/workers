@@ -430,9 +430,9 @@ describe('a patch of local changes', () => {
     const patch = (answer: ReturnType<typeof reply>, tracked: string[], untracked: string[]) =>
       gitLocalPatch(hostWith(noFilter(...tracked, ...untracked), answer).host, '/r', tracked, untracked)
     await expect(patch(reply(), ['a.ts'], [])).rejects.toThrow('no changes')
-    await expect(
-      patch(reply({ exit_code: 1, stdout: 'x', stdout_truncated: true }), [], ['big.bin']),
-    ).rejects.toThrow('too large')
+    await expect(patch(reply({ exit_code: 1, stdout: 'x', stdout_truncated: true }), [], ['big.bin'])).rejects.toThrow(
+      'too large',
+    )
     await expect(patch(reply({ exit_code: 128, stderr: 'fatal: could not open' }), [], ['x'])).rejects.toThrow(
       'fatal: could not open',
     )

@@ -434,7 +434,9 @@ export async function gitLocalPatch(
   const [filtered, ...more] = await gitFiltered(host, root, [...tracked, ...untracked])
   if (filtered !== undefined) {
     const what = more.length === 0 ? filtered : `${filtered} and ${more.length} more`
-    throw new Error(`leave out ${what}: a git filter changes such a file on commit, and a patch would have it as on disk`)
+    throw new Error(
+      `leave out ${what}: a git filter changes such a file on commit, and a patch would have it as on disk`,
+    )
   }
   const parts: string[] = []
   const take = (out: ExecResponse) => {
