@@ -12,8 +12,8 @@
  * scope (a React-owned subscription would be disposed by Strict Mode).
  * Delivery over the bus is NOT ordered, so frames apply through an ordered
  * writer: only contiguous sequences reach xterm, gaps hold in a pending map,
- * and a stalled gap re-attaches to replay the missing range from the
- * worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
+ * and a gap that stays (`output-gap.ts`) re-attaches to replay the missing
+ * range from the worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
  * live agent across remounts and reloads; because a remount builds an empty
  * xterm, that reattach replays the WHOLE buffer — an agent TUI paints on
  * change, so a tail replay would leave an empty pane.
@@ -36,6 +36,7 @@ import { Terminal } from '@xterm/xterm'
 import { Minus, Plus } from '@iii-workers/icons'
 import { type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { FolderPill } from './folder-pill'
+import { createOutputGap } from './output-gap'
 import {
   describePayload,
   type Lease,
@@ -47,7 +48,6 @@ import {
   writeLease,
 } from './session'
 
-const STALL_MS = 250
 const MAX_QUEUED_EVENTS = 4096
 const CALL_TIMEOUT_MS = 10_000
 // Describe prepares the session: on a folder's first start it installs the
@@ -209,10 +209,10 @@ interface OrderedWriterOptions {
 /**
  * Applies frames to the terminal strictly in sequence order. Out-of-order
  * frames wait in `pending`; duplicates (sequence already applied) drop. A
- * gap that persists past STALL_MS calls onStall — the caller re-attaches and
- * replays the missing range.
+ * frame that is lost, not only late, calls onStall — the caller re-attaches
+ * and replays the missing range.
  */
-function createOrderedWriter(opts: OrderedWriterOptions) {
+export function createOrderedWriter(opts: OrderedWriterOptions) {
   let last = 0
   const pending = new Map<number, PtyOutputEvent>()
   // An EOF frame carries no sequence, so it cannot be ordered against frames
@@ -220,7 +220,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
   // `last + 1` ended the session before its last output arrived AND took the
   // sequence that output was about to use, which dropped the final chunk.
   let eof: PtyOutputEvent | null = null
-  let timer: number | null = null
+  const gap = createOutputGap(opts.onStall)
 
   const flush = () => {
     while (pending.has(last + 1)) {
@@ -236,17 +236,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       eof = null
       opts.onEof(event)
     }
-    if (pending.size > 0) {
-      if (timer === null) {
-        timer = window.setTimeout(() => {
-          timer = null
-          opts.onStall()
-        }, STALL_MS)
-      }
-    } else if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
-    }
+    gap.arrived(pending.size > 0 ? last + 1 : null)
   }
 
   return {
@@ -266,10 +256,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       pending.clear()
       eof = null
       last = sequence
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
+      gap.clear()
     },
     feed(event: PtyOutputEvent) {
       if (event.eof && event.sequence == null) {
@@ -284,7 +271,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
     },
     lastSeq: () => last,
     dispose() {
-      if (timer !== null) window.clearTimeout(timer)
+      gap.clear()
       pending.clear()
       eof = null
     },
@@ -565,6 +552,9 @@ function AgentTerminal({
     if (!container) return
     let disposed = false
     let recovering = false
+    // The same until an attach gets through: when only the answer to one was
+    // lost, the worker knows the next for the same, old token and all.
+    let recoverRequest: string | null = null
     let unsubscribe: (() => void) | null = null
     let conn: { sessionId: string; accessKey: string } | null = null
     // The token this terminal was last given: storage is shared with the other windows.
@@ -608,6 +598,13 @@ function AgentTerminal({
       book(sessionId, reconnectToken, held.key)
       if (folderPicker && held.cwd && !disposed) setFolder(held.cwd)
       show(sessionId)
+    }
+    /** Another window has the session now, with a lease and a token of its own. */
+    const lostToWindow = () => {
+      conn = null
+      show(null)
+      setStatus('error')
+      setDetail(OPEN_ELSEWHERE)
     }
     const release = (sessionId: string) => {
       // Another window on this tab may have left it another session.
@@ -671,18 +668,23 @@ function AgentTerminal({
     const recover = async () => {
       if (disposed || recovering || !conn) return
       const { sessionId } = conn
+      const lease = readLease(leasePrefix, tabId)
+      // Its token would take the session back from the window that shows it.
+      if (lease?.sessionId === sessionId && lease.reconnectToken !== heldToken) return lostToWindow()
       recovering = true
+      recoverRequest ??= crypto.randomUUID()
       try {
-        const lease = readLease(leasePrefix, tabId)
         const attached = await call<AttachResponse>('shell::pty::attach', {
+          request_id: recoverRequest,
           session_id: conn.sessionId,
-          // Not the book's: that one may be another window's, and a stall must not take it.
-          reconnect_token: lease?.sessionId === sessionId ? lease.reconnectToken : heldToken,
+          // Not the book's either: that one may be another window's, too.
+          reconnect_token: heldToken,
           output_function_id: router.outputFunctionId,
           after_sequence: writer.lastSeq(),
           cols: term.cols,
           rows: term.rows,
         })
+        recoverRequest = null
         if (disposed) {
           // The cleanup detached with the key this attach replaced: keep the new token, let go again.
           book(sessionId, attached.reconnect_token)
@@ -716,6 +718,8 @@ function AgentTerminal({
         }
       } finally {
         recovering = false
+        // Still a gap, and maybe no more output to notice it: waits again.
+        if (!disposed) writer.base(writer.lastSeq())
       }
     }
 
@@ -867,6 +871,9 @@ function AgentTerminal({
           ...(cwd ? { cwd } : {}),
         })
         if (orphan) {
+          // Before the first event: what arrives ahead of the answer stays.
+          term.reset()
+          writer.reset(0)
           unsubscribe = router.subscribe(orphan, handleEvent)
           try {
             const adopted = await call<AttachResponse>('shell::pty::adopt', {
@@ -878,11 +885,10 @@ function AgentTerminal({
             })
             conn = { sessionId: orphan, accessKey: adopted.access_key }
             hold(orphan, adopted.reconnect_token, { cwd })
-            term.reset()
             if (adopted.truncated) {
-              writer.reset(adopted.frames.at(-1)?.sequence ?? 0)
+              term.reset()
+              writer.base(adopted.frames.at(-1)?.sequence ?? 0)
             } else {
-              writer.reset(0)
               for (const frame of adopted.frames) writer.feed(frameToEvent(orphan, frame))
             }
             setStatus('running')
@@ -932,10 +938,7 @@ function AgentTerminal({
         // window's now. A recovery replaces the key too, and that one is ours.
         if (!options.sidebar || disposed || recovering || conn?.accessKey !== accessKey) return
         if (!errorText(error).includes('terminal session credentials are invalid')) return
-        conn = null
-        show(null)
-        setStatus('error')
-        setDetail(OPEN_ELSEWHERE)
+        lostToWindow()
       })
     }
     const onData = term.onData((data) => send('write', { data: encodeB64(data) }))
