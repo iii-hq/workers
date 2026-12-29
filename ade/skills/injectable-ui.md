@@ -244,9 +244,9 @@ rowSummary(message) {
   Ship it", "Failed to move Ship it", "Declined to move Ship it", "Stopped
   moving Ship it".
 - `title` replaces the function id and the agent's own `description`, which
-  then stands under it. Return `null` when you cannot say it better, and the
+  then follows it. Return `null` when you cannot say it better, and the
   description leads again.
-- `subtitle` is the line under the title, such as `exit 1`. Leave it out and a
+- `subtitle` follows the title, such as `exit 1`. Leave it out and a
   failed call says why, one the turn left without a result says that, any other
   shows the agent's description. A pending approval and a denial always keep the
   console's line.

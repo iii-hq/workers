@@ -24,8 +24,8 @@
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
 - **A row in the chat says what happened in the worker's words, and links to the thing.** A
-  renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
-  it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
+  renderer's `rowSummary` title now leads over the agent's description, which follows on the
+  same line, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
 - **What the agent did reads as quiet lines.** One call is one line without a card around it; several

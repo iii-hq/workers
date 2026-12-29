@@ -16,7 +16,11 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation, Message } from '@/types/chat'
+import type {
+  Conversation,
+  FunctionCallMessage,
+  Message,
+} from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -1490,6 +1494,24 @@ describe('mergeHydratedTranscript', () => {
       })) as Message[]
       const merged = mergeHydratedTranscript(older, newer, [], working)
       expect(merged.find((m) => m.id === 'e1:0')).toEqual(older[0])
+    })
+
+    it('gives a call that was cut off no result of a later one with its id', () => {
+      const later = [
+        { ...call(true), entry_id: 'e9' },
+        { ...result(true), entry_id: 'r9' },
+      ]
+      const merged = mergeHydratedTranscript(
+        page([call(true), ...later]),
+        page([call(false)]),
+        [],
+        working,
+      )
+      const row = (id: string) =>
+        merged.find((m) => m.id === id) as FunctionCallMessage
+      expect(row('e1:0').resultEntryId).toBeUndefined()
+      expect(row('e1:0').unloaded).toBeFalsy()
+      expect(row('e9:0').resultEntryId).toBe('r9')
     })
 
     it('keeps a result that only this window has', () => {

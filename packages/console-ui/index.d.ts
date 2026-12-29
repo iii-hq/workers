@@ -342,10 +342,10 @@ export interface FunctionCallRowSummary {
   /**
    * One plain sentence for what happened, in the tense of the call's state
    * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
-   * replaces the agent's description, which moves to the line under it.
+   * replaces the agent's description, which then follows it on the line.
    */
   title: string
-  /** Replaces the line under the title, including a failed call's error digest. */
+  /** What follows the title, in place of a failed call's error too. */
   subtitle?: string
   /**
    * The settled call failed though its output is no `{ error }` envelope (a
@@ -409,7 +409,7 @@ export interface FunctionCallRenderer {
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
    * replaces the function id and the agent's own `description`, which moves
-   * to the line under it; `subtitle` replaces that line, a failed call's
+   * behind it; `subtitle` takes that place, a failed call's
    * error digest included (a pending approval and a gate denial keep theirs).
    * Plain text: the host makes both one line and clips them. Receives the
    * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.

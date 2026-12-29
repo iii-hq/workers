@@ -2137,9 +2137,12 @@ export function mergeHydratedTranscript(
     if (!pageElided || rows.some(isPlaceholder)) continue
     // The page may know what the window missed: that a held call is over. Its
     // result is not on the page, so the row asks for it once it is opened.
+    // Only rows of this entry: a later turn can use the same id again.
     const paged = new Map(
       messages.flatMap((m) =>
-        m.role === 'function-call' && m.functionCallId
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
           ? [[m.functionCallId, m] as const]
           : [],
       ),
