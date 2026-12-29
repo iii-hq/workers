@@ -22,7 +22,7 @@ const SHAPES = [
   /(\bhttps?:\/\/)[^\s"'/@?\\#<>]+@/gi,
   /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/@?\\#<>:]{20,}@/gi,
   // `scheme://user:password@host`, `user:password@tcp(host)`.
-  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']{0,200}:)[^\s"'/@]+@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']*:)[^\s"'/@]+@/gi,
   /(?<![^\s:/@"'])[^\s:/@"']{1,200}:[^\s@"']{1,200}@(?:tcp|unix)\(/g,
   // A signed address, and one that is a key itself.
   /((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s"'`<>()[\]]+/gi,
@@ -79,7 +79,7 @@ const NAMED = [
  * and `DB_PASSWORD=horses` do not.
  */
 function isSecret(value: string, name: string): boolean {
-  const inner = value.replace(/^[\\"']+|[\\"']+$/g, '')
+  const inner = value.replace(/^[\\"']+|(?<![\\"'])[\\"']+$/g, '')
   if (!inner || inner.includes(MASK)) return false
   if (/^[$%/.&*]/.test(inner) || inner.includes('::')) return false
   const quoted = /^\\*["']/.test(value)
@@ -98,16 +98,30 @@ export function masked(text: string): string {
     out = out.replace(shape, (_found, ...rest: unknown[]) =>
       typeof rest[0] === 'string' ? `${rest[0]}${MASK}` : MASK,
     )
-  for (const pattern of NAMED)
-    out = out.replace(pattern, (found, name: string, value: string) =>
-      isSecret(value, name) ? `${name}${MASK}` : found,
-    )
+  for (const pattern of NAMED) out = maskNamed(out, pattern)
   return out
 }
 
-/** The end of a database address that still shows its password. It looks back
- *  only from there: from every letter, a long text would take half a minute. */
-const STILL_SHOWN = /@(?:tcp|unix)\((?<=:[^\s@"']+@(?:tcp|unix)\()/
+function maskNamed(text: string, pattern: RegExp): string {
+  return text.replace(pattern, (found, name: string, value: string) => {
+    if (isSecret(value, name)) return `${name}${MASK}`
+    // What stands in quotes can be a whole line with a secret further on. It
+    // holds no quote of its own kind, so this goes two deep at most.
+    return /^\\?["']/.test(value)
+      ? `${name}${value[0]}${maskNamed(value.slice(1), pattern)}`
+      : found
+  })
+}
+
+/** Whether a database address (`user:password@tcp(host)`) still shows its
+ *  password: one with an `@` or a quote in it has no end that can be told. */
+function showsPassword(text: string): boolean {
+  return text.split(/\s+/).some((word) => {
+    const end = Math.max(word.lastIndexOf('@tcp('), word.lastIndexOf('@unix('))
+    const colon = word.indexOf(':')
+    return colon >= 0 && end > colon + 1
+  })
+}
 
 /** `text` as it may be kept, or nothing when its secrets can't be told. */
 export function maskedOrNothing(
@@ -116,7 +130,7 @@ export function maskedOrNothing(
 ): string | undefined {
   try {
     const kept = mask(text)
-    return STILL_SHOWN.test(kept) ? undefined : kept
+    return showsPassword(kept) ? undefined : kept
   } catch {
     return undefined
   }
