@@ -24,7 +24,7 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
    3 the tolerated unclosed id. `findMentions` then checks the name and
    decodes the id, so a reserved name or an over-long id is rejected the
    same way the Rust parser rejects it. */
-const TOKEN_SOURCE = String.raw`(?<![\p{L}\p{N}_])@([a-z][a-z0-9-]*)\(id="(?:((?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)"|([^"\\)\u0000-\u001f]+))\)`
+const TOKEN_SOURCE = String.raw`(?<![\p{Alphabetic}\p{N}_])@([a-z][a-z0-9-]*)\(id="(?:((?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)"|([^"\\)\u0000-\u001f]+))\)`
 
 /** Whether `name` can be a token name. */
 export function isValidMentionName(name: string): boolean {

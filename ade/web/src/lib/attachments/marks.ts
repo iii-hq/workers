@@ -32,7 +32,8 @@ export const readsMarks = (harness: string = DEFAULT_HARNESS_ID): boolean =>
 
 /** Words that are a command or a heading while nothing stands before them. */
 const LEADS = /^\s*[/!&#]\S*/
-const WORD = /[\p{L}\p{N}_]/u
+/** As `char::is_alphanumeric` in the workers' reader: a vowel sign counts too. */
+const WORD = /[\p{Alphabetic}\p{N}_]/u
 
 /**
  * `prompt` with a mark for each stored file that has a place in it, and `rest`,

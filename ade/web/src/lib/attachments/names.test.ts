@@ -87,6 +87,13 @@ describe('names in the store', () => {
     ])
   })
 
+  // Prevents: `image-2-2.png`, asked for once the store called the first one
+  // `image-2.png`.
+  it('go on counting when the first one was renamed meanwhile', () => {
+    const renamed = { ...chip('image-2.png', 'image.png'), attachmentId: 'a_1' }
+    expect(nameToAsk(second, [renamed, second])).toBe('image.png')
+  })
+
   it('leave a name alone that only looks numbered', () => {
     const own = chip('image-2.png')
     expect(nameToAsk(own, [first, own])).toBe('image-2.png')

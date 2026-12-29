@@ -66,6 +66,11 @@ describe('writeMarks', () => {
     })
   })
 
+  // Prevents: the raw mark behind a vowel sign, a letter for the workers.
+  it.each(['ดู', 'में', 'ছবি'])('keeps it apart from %s', (word) => {
+    expect(written(word, word.length)).toEqual([`${word} <a>`])
+  })
+
   // Prevents: the raw mark in what a worker reads as code, or a command or a
   // heading that is none any more.
   it('leaves the place as it is before the end of a command', () => {

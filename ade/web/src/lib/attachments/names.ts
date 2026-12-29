@@ -45,6 +45,7 @@ function numberOf({ name, file }: Named): { plain: string; n: number } {
 interface Named {
   name: string
   file?: File
+  attachmentId?: string
 }
 
 /**
@@ -62,13 +63,18 @@ export const inNameOrder = <T extends Named>(files: readonly T[]): T[] =>
  * What to ask the store for: `image.png` for an `image-2.png` made here beside
  * an `image.png`. In a chat that has an `image.png` already the two become
  * `image-2.png` and `image-3.png`; asked for `image-2.png` it would answer
- * `image-2-2.png`.
+ * `image-2-2.png`. One that is stored counts whatever its number is now: the
+ * store may have given it this file's.
  */
 export function nameToAsk(file: Named, beside: readonly Named[]): string {
   const { plain, n } = numberOf(file)
   const follows = beside.some((other) => {
     const its = numberOf(other)
-    return key(its.plain) === key(plain) && its.n < n
+    return (
+      other !== file &&
+      key(its.plain) === key(plain) &&
+      (its.n < n || other.attachmentId !== undefined)
+    )
   })
   return follows ? plain : file.name
 }
