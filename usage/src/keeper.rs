@@ -147,7 +147,7 @@ impl Keeper {
             self.records.set_closed(*day, None).await?;
         }
         open.closed.retain(|day| !days.contains(day));
-        open.over = None;
+        open.over = open.over.filter(|(day, _)| !days.contains(day));
         let today = (from..=to).contains(&open.day);
         if today {
             open.so_far = Day::default();
