@@ -1421,7 +1421,8 @@ see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,
 Chromium's major version with matching client hints
 (`navigator.userAgentData.mobile`, platform `Android`). A left click from
 `browser::act` then arrives as a tap (`Input.dispatchTouchEvent`: touch
-events, then the click the page makes of them). `mobile: false` (or
+events, then the click the page makes of them; in a frame of another site, a
+mouse click). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
 agent reaches the page on its next load, so reload once when it is true.
@@ -1506,6 +1507,14 @@ CDP lifts all fingers or none, so when
 one of several leaves, the page hears of it once another moves: all are
 lifted and those left touch again. The `size` message says `touch: true`
 when the page takes them.
+
+Over a frame of another site a gesture is a mouse instead, because Chromium
+misplaces an injected touch there: a tap is a click, a drag turns the wheel
+(the frame's, then the page's), and a finger held still for half a second
+holds the button down. A finger that comes over such a frame while it scrolls
+the page scrolls on by the wheel. A pinch with a finger there does not zoom.
+What the page has over the frame (a menu, a carousel over a map) is touched
+as the rest of the page is.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
