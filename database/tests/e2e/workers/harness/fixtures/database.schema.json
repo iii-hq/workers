@@ -213,7 +213,7 @@
           "type": "integer"
         },
         "reset_on_return": {
-          "description": "Postgres: reset a connection's session (settings, role, locks, temporary tables) when a call gives it back, while nobody waits. `false` resets it when the next call draws it, and that call waits. Either way no call sees what another one left.",
+          "description": "Postgres: reset a connection's session (settings, role, locks, temporary tables) right after a write or a transaction, while nobody waits. `false`, the default, resets it when the next call draws it, and that call waits. Either way no call sees what another one left.",
           "type": "boolean"
         },
         "statement_cache": {

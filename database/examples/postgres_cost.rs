@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 #[derive(Parser)]
@@ -40,6 +40,9 @@ struct Args {
     /// Callers at the same time.
     #[arg(long, default_value_t = 8)]
     callers: usize,
+    /// How long each caller waits between two calls.
+    #[arg(long, default_value_t = 0)]
+    pause_ms: u64,
 }
 
 const ROWS: usize = 10_000;
@@ -72,15 +75,11 @@ async fn call(state: &AppState, function: &str, n: usize) -> Result<(), String> 
 }
 
 /// The milliseconds of each call, in order of length.
-async fn run(
-    state: &Arc<AppState>,
-    function: &'static str,
-    calls: usize,
-    callers: usize,
-) -> Vec<f64> {
+async fn run(state: &Arc<AppState>, function: &'static str, calls: usize, args: &Args) -> Vec<f64> {
+    let pause = Duration::from_millis(args.pause_ms);
     let next = Arc::new(AtomicUsize::new(0));
     let mut tasks = Vec::new();
-    for _ in 0..callers {
+    for _ in 0..args.callers {
         let (state, next) = (state.clone(), next.clone());
         tasks.push(tokio::spawn(async move {
             let mut times = Vec::new();
@@ -92,6 +91,9 @@ async fn run(
                 let started = Instant::now();
                 call(&state, function, n).await.unwrap();
                 times.push(started.elapsed().as_secs_f64() * 1000.0);
+                if !pause.is_zero() {
+                    tokio::time::sleep(pause).await;
+                }
             }
         }));
     }
@@ -154,11 +156,14 @@ async fn main() {
         let req = serde_json::from_value(json!({ "sql": sql })).unwrap();
         execute::handle(&state, req).await.unwrap();
     }
-    println!("pool {}, {} callers", args.pool, args.callers);
+    println!(
+        "pool {}, {} callers, {} ms between two calls",
+        args.pool, args.callers, args.pause_ms
+    );
     for function in ["query", "execute", "transaction"] {
-        run(&state, function, args.calls / 10, args.callers).await;
+        run(&state, function, args.calls / 10, &args).await;
         let before = cpu(args.cpu.as_deref());
-        let times = run(&state, function, args.calls, args.callers).await;
+        let times = run(&state, function, args.calls, &args).await;
         let after = cpu(args.cpu.as_deref());
         let server = match (before, after) {
             (Some(before), Some(after)) => {

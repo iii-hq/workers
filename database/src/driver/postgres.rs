@@ -2255,7 +2255,7 @@ mod tests {
     /// way the connection came back.
     #[tokio::test(flavor = "multi_thread")]
     async fn pg_session_state_does_not_reach_the_next_caller() {
-        for (reset_on_return, statement_cache) in [(true, 0), (true, 128), (false, 0)] {
+        for (reset_on_return, statement_cache) in [(false, 0), (false, 128), (true, 128)] {
             let changed = pool_with(|cfg| {
                 cfg.reset_on_return = reset_on_return;
                 cfg.statement_cache = statement_cache;
@@ -2293,6 +2293,7 @@ mod tests {
     async fn pg_session_state_does_not_leak_between_concurrent_callers() {
         let busy = pool_with(|cfg| {
             cfg.max = 3;
+            cfg.reset_on_return = true;
             cfg.statement_cache = 128;
             cfg.acquire_timeout_ms = 60_000;
         });
@@ -2329,7 +2330,9 @@ mod tests {
     /// A lock that a write took is free without another call on the pool.
     #[tokio::test(flavor = "multi_thread")]
     async fn pg_a_write_is_reset_while_nobody_waits() {
-        let Some(p) = pool_of_one().await else { return };
+        let Some(p) = pool_with(|cfg| cfg.reset_on_return = true).await else {
+            return;
+        };
         let Some(other) = pool_of_one().await else {
             return;
         };

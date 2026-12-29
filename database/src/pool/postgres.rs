@@ -122,8 +122,9 @@ impl PostgresPool {
         client.mark_as_new();
     }
 
-    /// Give `client` back and reset its session, on a task of its own: the
-    /// caller has its answer first. A connection that can't be reset is closed.
+    /// Give `client` back after a write. With `pool.reset_on_return` its session
+    /// is reset at once, on a task of its own: the caller has its answer first.
+    /// A connection that can't be reset is closed.
     pub(crate) fn give_back_used(&self, mut client: PgClient) {
         if !self.inner.manager().resets_on_return() || client.is_closed() {
             return;

@@ -4,16 +4,17 @@
 //! **Reset.** A caller can leave settings, a role, advisory locks, `LISTEN`s,
 //! temporary tables, held cursors and sequence values in the session, and none
 //! of it may reach the next caller. deadpool's `RecyclingMethod::Clean`, seven
-//! commands, takes all of it back. It used to run whenever a connection was
-//! drawn, while the caller waited. Now it runs between two callers like this:
+//! commands, takes all of it back when the next caller draws the connection,
+//! and that caller waits. There are two exceptions:
 //!
-//! - after a write or a transaction, when the connection is given back, while
-//!   nobody waits. It is in the pool again only when all of it worked.
-//! - not at all after a finished read: that was a read-only transaction that
-//!   was rolled back, which takes back everything but the advisory locks, and
-//!   the read has released those itself.
-//! - when the connection is drawn, as before, if it came back in any other
-//!   way: its caller was cancelled, or had it pinned.
+//! - After a finished read nothing is reset. That was a read-only transaction
+//!   that was rolled back, which takes back everything but the advisory locks,
+//!   and the read has released those itself.
+//! - With `pool.reset_on_return` the reset runs right after a write or a
+//!   transaction, while nobody waits. The connection is in the pool again only
+//!   when all of it worked. This is not the default: the next call may come
+//!   before that and take another connection, and a client that writes without a
+//!   pause then keeps two of them busy, which costs the server more.
 //!
 //! The reset also found out that a connection is dead. One that rested for
 //! [`ANSWERED_LATELY`] or longer is asked with an empty query instead.
@@ -105,8 +106,7 @@ impl deadpool::managed::Manager for PgManager {
 
     async fn recycle(&self, session: &mut PgSession, metrics: &Metrics) -> RecycleResult<Error> {
         // Taken: from here on somebody may leave something in the session.
-        let as_new_since = session.as_new_since.take();
-        let Some(since) = as_new_since.filter(|_| self.reset_on_return) else {
+        let Some(since) = session.as_new_since.take() else {
             return self.connections.recycle(&mut session.client, metrics).await;
         };
         if session.client.is_closed() {

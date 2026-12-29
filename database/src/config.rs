@@ -908,13 +908,10 @@ pub struct PoolConfig {
     #[schemars(range(min = 1, max = 600_000))]
     pub acquire_timeout_ms: u64,
     /// Postgres: reset a connection's session (settings, role, locks,
-    /// temporary tables) when a call gives it back, while nobody waits. `false`
-    /// resets it when the next call draws it, and that call waits. Either way
-    /// no call sees what another one left.
-    #[serde(
-        default = "default_reset_on_return",
-        skip_serializing_if = "is_default_reset_on_return"
-    )]
+    /// temporary tables) right after a write or a transaction, while nobody
+    /// waits. `false`, the default, resets it when the next call draws it, and
+    /// that call waits. Either way no call sees what another one left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_on_return: bool,
     /// Postgres: how many statements each connection keeps prepared, so that
     /// the server does not parse and plan them for every call (at most 1000).
@@ -966,7 +963,7 @@ impl Default for PoolConfig {
             max: default_pool_max(),
             idle_timeout_ms: default_idle_timeout_ms(),
             acquire_timeout_ms: default_acquire_timeout_ms(),
-            reset_on_return: default_reset_on_return(),
+            reset_on_return: false,
             statement_cache: 0,
         }
     }
@@ -980,12 +977,6 @@ fn default_idle_timeout_ms() -> u64 {
 }
 fn default_acquire_timeout_ms() -> u64 {
     5_000
-}
-fn default_reset_on_return() -> bool {
-    true
-}
-fn is_default_reset_on_return(v: &bool) -> bool {
-    *v == default_reset_on_return()
 }
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -1519,16 +1510,16 @@ databases:
     #[test]
     fn pool_session_settings_have_safe_defaults_and_are_stored_only_when_changed() {
         let db = entry_ok("    url: postgres://u@h/db\n");
-        assert!(db.pool.reset_on_return);
+        assert!(!db.pool.reset_on_return);
         assert_eq!(db.pool.statement_cache, 0);
         let stored = serde_json::to_value(&db.pool).unwrap();
         assert!(stored.get("reset_on_return").is_none() && stored.get("statement_cache").is_none());
 
         let db = entry_ok(
-            "    url: postgres://u@h/db\n    pool: { reset_on_return: false, statement_cache: 128 }\n",
+            "    url: postgres://u@h/db\n    pool: { reset_on_return: true, statement_cache: 128 }\n",
         );
         let stored = serde_json::to_value(&db.pool).unwrap();
-        assert_eq!(stored["reset_on_return"], false);
+        assert_eq!(stored["reset_on_return"], true);
         assert_eq!(stored["statement_cache"], 128);
         assert!(unknown_entry_keys(&serde_json::json!({ "pool": stored })).is_empty());
     }

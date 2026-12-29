@@ -229,21 +229,20 @@ The worker opens one SSH session per connection (pure Rust, no OpenSSL), listens
 
 ### What a Postgres call costs
 
-Two settings of `pool` decide what the server does for a call besides its statement:
+Between two callers a connection's session is reset, so that no call sees what another one left ([Isolation between callers](#isolation-between-callers)). A read leaves nothing: it is rolled back, and its locks are released. So the reset runs only for a connection whose last call was something else. A connection that finished a read less than 500 ms ago is not asked either whether it still answers. If the server closed it, it is replaced all the same. But one that was cut without a word (a cable, a firewall) within that time reaches a caller: a read then fails with `QUERY_TIMEOUT`, and a write waits until the operating system gives the connection up. The same happens to a statement that was running when the connection was cut.
+
+Two settings of `pool` change what else a call costs. Both are off by default:
 
 ```yaml
 databases:
   primary:
     url: postgres://app@db.example.com:5432/app
     pool:
-      reset_on_return: true       # default
+      reset_on_return: true       # default false
       statement_cache: 128        # default 0: off
 ```
 
-**`reset_on_return`** (default `true`). Between two callers a connection's session is reset. With `true` this happens when a write or a transaction gives the connection back, while nobody waits. A read needs no reset: it is rolled back, and its locks are released. With `false` every call, reads too, first waits for the reset of the connection that it draws, as up to 0.6.13. Neither lets a caller see what another one left ([Isolation between callers](#isolation-between-callers)). With `true`:
-
-- A connection that was in use less than 500 ms ago is not asked whether it still answers. One that the server closed is replaced all the same. But one that was cut without a word (a cable, a firewall) within that time reaches a caller: a read then fails with `QUERY_TIMEOUT`, and a write waits until the operating system gives the connection up. The same happens to a statement that was running when the connection was cut.
-- While a connection is being reset, the next call takes another one. So calls that come one after the other can open a second connection. There are never more than `pool.max`.
+**`reset_on_return`**. The reset after a write or a transaction runs when the next call draws the connection, and that call waits for it. With `true` it runs right after the write, while nobody waits. This helps calls that come with a pause between them. A client that writes without a pause gets no faster: its next call comes before the reset is done and takes another connection, and two busy connections cost the server more than one. There are never more than `pool.max`. A session lock that `database::execute` took is then released when the call ends, not when the next one draws the connection.
 
 **`statement_cache`** (default `0`, at most `1000`). How many statements each connection keeps prepared, the last ones used, so that the server does not parse and plan them for every call. It helps an application that sends the same SQL again and again with other `params`. `query`, `execute`, `transaction` and `executeBatch` use it; interactive transactions and prepared handles do not. Before you turn it on:
 
@@ -602,7 +601,7 @@ Worth knowing:
 
 ## Isolation between callers
 
-- **Postgres** pooled connections are reset between two callers (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. A named `dblink` connection and the seed of `setseed()` are not reset: they stay on the pooled session. The reset runs right after a write or a transaction, so a session lock that `database::execute` took is released when the call ends; if the caller gave up, or had pinned the connection, it runs when the next call draws the connection. A read releases its locks when it ends. A read that timed out or was cancelled is cancelled on the server too, and its connection is closed. So is a `database::transaction` that was cancelled: nothing of it stays.
+- **Postgres** pooled connections are reset when the next call draws them (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. A named `dblink` connection and the seed of `setseed()` are not reset: they stay on the pooled session. Until then a session lock that `database::execute` took still blocks other clients of the server. `pool.reset_on_return` resets right after the write instead. A read releases its locks when it ends. A read that timed out or was cancelled is cancelled on the server too, and its connection is closed. So is a `database::transaction` that was cancelled: nothing of it stays.
 - **MySQL** pooled connections are reset (`COM_RESET_CONNECTION`) when they come back. A read that timed out or was cancelled closes its connection instead; the server may still finish that statement.
 - **Postgres prepared statements.** Session-level `PREPARE` / `EXECUTE` / `DEALLOCATE` are refused in every statement a call carries — `query`, `execute`, `transaction` / `executeBatch`, the interactive transaction calls and `prepareStatement` (`INVALID_PARAM`): a named statement would outlive the call on the pooled session (the reset cannot `DEALLOCATE ALL`: the statements that the worker keeps live there too), where the next caller could run it. Use `prepareStatement` / `runStatement`, which pin a connection.
 - **SQLite** connections refuse `ATTACH` (and so `VACUUM`, which attaches underneath): a call can only ever see and write its own database file. They also refuse setting `writable_schema`, `schema_version`, `ignore_check_constraints`, `trusted_schema`, `legacy_alter_table`, `temp_store_directory` and `data_store_directory` (reading them is fine), and run with double-quoted string literals off, so `"name"` is always an identifier — a misspelt column is an error, not the string `'name'`.
