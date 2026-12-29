@@ -27,6 +27,7 @@ import {
   shortcutPlatform,
   splitSequence,
 } from './bindings'
+import { ownKeysFor } from './own-keys'
 
 export type { Platform }
 
@@ -347,11 +348,16 @@ export function resolveBindings(
       ]
 }
 
+/** The keys an action has now: the person's own, else the default. */
 export function bindingsFor(
   id: KeybindingActionId,
   platform: Platform = shortcutPlatform(),
 ): readonly string[] {
-  return resolveBindings(keybinding(id).bindings, platform)
+  const definition = keybinding(id)
+  // The palette's keys belong to its list, as the arrows do.
+  const own =
+    definition.scope === 'global' ? ownKeysFor(id, platform) : undefined
+  return own ?? resolveBindings(definition.bindings, platform)
 }
 
 /** A hover title that teaches the key: `New workspace (t)`, `Close (⇧ W)`. */
@@ -375,6 +381,8 @@ export function hoverTitle(
 export function shortcutClaimReason(
   binding: string,
   platform: Platform = shortcutPlatform(),
+  /** The action the keys are for, which may have them already. */
+  except?: string,
 ): string | null {
   if (!parseSequence(binding)) return 'it does not parse'
   if (isBareKey(binding)) return 'it has no modifier'
@@ -382,8 +390,8 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
-    if (definition.scope !== 'global') continue
-    for (const own of resolveBindings(definition.bindings, platform)) {
+    if (definition.scope !== 'global' || definition.id === except) continue
+    for (const own of bindingsFor(definition.id, platform)) {
       const variants = definition.digitIndex
         ? DIGITS.map((digit) => own.replace(/[1-9]$/, digit))
         : [own]

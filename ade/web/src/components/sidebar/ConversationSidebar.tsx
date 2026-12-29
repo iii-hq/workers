@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -63,11 +64,7 @@ import {
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  hoverTitle,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import type { KeybindingActionId } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
@@ -206,7 +203,7 @@ const NAV_ROW = cn(
  */
 function ShortcutHint({ id }: { id: KeybindingActionId }) {
   const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
+  const binding = useBindingsFor(id, platform)[0]
   if (!binding) return null
   const caps = formatBinding(binding, platform)
   return (
@@ -278,6 +275,11 @@ export function ConversationSidebar({
   onEditProject,
   finishedUnseen,
 }: ConversationSidebarProps) {
+  const titles = {
+    create: useHoverTitle('New chat', 'chat.new'),
+    folder: useHoverTitle('Add folder', 'project.add'),
+    search: useHoverTitle('Search and commands', 'palette.toggle'),
+  }
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -1133,7 +1135,7 @@ export function ConversationSidebar({
             {onCreate ? (
               <Pressable
                 onClick={onCreate}
-                title={hoverTitle('New chat', 'chat.new')}
+                title={titles.create}
                 className={cn(
                   NAV_ROW,
                   'min-w-0 flex-1',
@@ -1176,7 +1178,7 @@ export function ConversationSidebar({
         {onAddProject && !(onNewProject && projectsMode) ? (
           <Pressable
             onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
+            title={titles.folder}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
@@ -1189,7 +1191,7 @@ export function ConversationSidebar({
         <Pressable
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
-          title={hoverTitle('Search and commands', 'palette.toggle')}
+          title={titles.search}
           className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
         >
           <Search className="size-4 shrink-0" aria-hidden />

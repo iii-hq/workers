@@ -12,6 +12,9 @@ const CAP = {
   /** On the picked row of a searched list (⌘K): the caps rise to full ink
    *  on the row's muted highlight, like a menu item's shortcut. */
   pick: 'h-5 min-w-5 rounded-sm border border-input bg-popover px-1 font-inter text-meta font-medium text-foreground shadow-xs',
+  /** In the shortcuts sheet: a flat hairline box that reads as a label. */
+  sheet:
+    'h-6 min-w-6 rounded-md border border-border bg-muted px-1.5 font-inter text-meta font-medium text-foreground shadow-none',
 } as const
 
 /**
@@ -22,11 +25,14 @@ export function KeyHint({
   binding,
   platform,
   tone = 'outline',
+  digitRange,
   className,
 }: {
   binding: string
   platform?: Platform
   tone?: keyof typeof CAP
+  /** It stands for any of 1 to 9 (see `KeyCombo`). */
+  digitRange?: boolean
   /** Layout only (a margin, shrink). */
   className?: string
 }) {
@@ -34,6 +40,7 @@ export function KeyHint({
     <KeyCombo
       binding={binding}
       platform={platform}
+      digitRange={digitRange}
       className={cn('gap-0.5', className)}
       capClassName={CAP[tone]}
     />

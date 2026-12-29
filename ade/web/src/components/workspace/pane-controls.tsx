@@ -31,7 +31,7 @@ import {
 } from 'react'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { Pressable } from '@/components/ui/Pressable'
-import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -426,7 +426,8 @@ export function SplitPreview({
 }: SplitPreviewProps) {
   const splitLabel = `Split ${side}`
   const action = side === 'left' ? 'panel.splitLeft' : 'panel.split'
-  const binding = bindingsFor(action)[0]
+  const binding = useBindingsFor(action)[0]
+  const title = useHoverTitle(splitLabel, action)
   const existing = Math.min(Math.max(Math.trunc(columns), 1), SCHEMATIC_MAX)
   const newColumn = side === 'left' ? 0 : existing
   const reduced = useReducedMotion() ?? false
@@ -439,7 +440,7 @@ export function SplitPreview({
       type="button"
       disabled={disabled}
       aria-label={splitLabel}
-      title={hoverTitle(splitLabel, action)}
+      title={title}
       onClick={onAdd}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
