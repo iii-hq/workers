@@ -363,23 +363,25 @@ export function EngineDisconnectOverlay({
   // but over the dialogs, which may be open too. No "Reload" here: it would
   // take what was written since with it.
   return createPortal(
-    <div
-      data-engine-overlay={phase}
-      role="alert"
-      aria-live="assertive"
-      className="fixed top-14 left-1/2 z-[70] flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge max-sm:top-28 max-sm:py-2"
-    >
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {offline ? 'You are offline' : 'Connection lost. Reconnecting…'}
-        </p>
-        <p className="text-ink-faint max-sm:sr-only">
-          {`Nothing reaches ${name} right now. You can go on reading, and what you write stays in the message box.`}
-        </p>
+    <div className="pointer-events-none fixed inset-x-0 top-0 z-[70] @container">
+      <div
+        data-engine-overlay={phase}
+        role="alert"
+        aria-live="assertive"
+        className="pointer-events-auto absolute top-28 left-1/2 flex w-max max-w-[min(32rem,calc(100cqw-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-lg bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge @xl:top-14 @xl:py-3"
+      >
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            {offline ? 'You are offline' : 'Connection lost. Reconnecting…'}
+          </p>
+          <p className="sr-only text-ink-faint @xl:not-sr-only">
+            {`Nothing reaches ${name} right now. You can go on reading, and what you write stays in the message box.`}
+          </p>
+        </div>
+        <Button type="button" variant="secondary" onClick={engineUi.openList}>
+          Switch engine
+        </Button>
       </div>
-      <Button type="button" variant="secondary" onClick={engineUi.openList}>
-        Switch engine
-      </Button>
     </div>,
     document.body,
   )
