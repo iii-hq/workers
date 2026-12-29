@@ -1,27 +1,20 @@
-import { Info, RefreshCw } from '@iii-workers/icons'
+import { RefreshCw } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
-import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
-import { accountOf } from '@/lib/provider-accounts'
 import { cn } from '@/lib/utils'
 import { DEFAULT_SPEED } from '@/types/chat'
-import { AccountDot } from './AccountCard'
-import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { DockedModelPicker } from './model-picker/DockedModelPicker'
 import { toggledFast } from './model-picker/lib/iii-models'
+import { ModelDetailsRow } from './model-picker/ModelDetailsRow'
 import { ProviderModelPicker } from './model-picker/ProviderModelPicker'
 import type { ModelPickerAutomatic } from './model-picker/types'
 import {
   type PickerBridgeInput,
   usePickerBridge,
 } from './model-picker/use-picker-bridge'
-import {
-  formatModelLabel,
-  modelNameFromId,
-  providerPresentationFor,
-} from './model-picker-presentation'
+import { formatModelLabel } from './model-picker-presentation'
 import { TOGGLE_FAST_BINDING } from './speed'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -106,11 +99,6 @@ export function ModelPicker({
   }, [pickerDisabled])
 
   const selected = options.find((option) => option.id === value)
-  const providers = input.providers ?? ctx?.presentProviders ?? []
-  const accounts = useModelAccounts(providers)
-  const provider = providerPresentationFor(value ?? undefined, providers)
-  const account = accountOf(accounts, provider.id)
-  const accountColor = account?.multiple ? account.color : undefined
   const runner = choice?.entries.find(({ id }) => id === input.harness)
   const ownsModel = runner !== undefined && !runner.capabilities.model
   const triggerLabel =
@@ -149,6 +137,11 @@ export function ModelPicker({
     >
       <ProviderModelPicker
         {...picker}
+        details={
+          triggerAppearance === 'subtle' ? (
+            <ModelDetailsRow {...input} onLeave={() => changeOpen(false)} />
+          ) : null
+        }
         open={open}
         onOpenChange={(next) => {
           setAsked(({ at }) => ({ query: '', at }))
@@ -167,26 +160,6 @@ export function ModelPicker({
           triggerClassName,
         )}
       />
-      {triggerAppearance === 'subtle' && value && provider.id && !ownsModel ? (
-        <ModelDetailsPopover
-          modelId={value}
-          modelLabel={
-            selected ? formatModelLabel(selected.label) : modelNameFromId(value)
-          }
-          providerId={provider.id}
-          providerLabel={provider.label}
-          provider={providers.find((one) => one.id === provider.id)}
-          account={account}
-          unavailable={!selected && !loading}
-          size={accountColor ? 'xs' : 'icon-xs'}
-          className="ml-0.5"
-        >
-          {/* Iconly's Info Circle stands its dot at the foot (a "!"):
-              turned over it reads as the "i" of details. */}
-          <Info className="size-4 rotate-180" aria-hidden />
-          {accountColor ? <AccountDot color={accountColor} /> : null}
-        </ModelDetailsPopover>
-      ) : null}
       {ctx && showRefresh ? (
         <IconButton
           label="refresh model list"
@@ -221,6 +194,7 @@ export function ModelPickerPanel({
   return (
     <DockedModelPicker
       {...picker}
+      details={<ModelDetailsRow {...input} onLeave={onClose} />}
       searchInputRef={searchInputRef}
       onRequestClose={onClose}
       modelLabel={selected ? formatModelLabel(selected.label) : ''}

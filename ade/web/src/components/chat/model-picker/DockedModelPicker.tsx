@@ -21,6 +21,8 @@ export interface DockedModelPickerProps
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
   footer?: ReactNode
+  /** The last line: usable also while nothing can be changed. */
+  details?: ReactNode
   /** The model's options can be looked at, not changed. */
   optionsDisabled?: boolean
   className?: string
@@ -55,6 +57,7 @@ export function DockedModelPicker({
   modelLabel,
   effortColumn,
   footer,
+  details,
   optionsDisabled = false,
   className,
   ...picker
@@ -74,6 +77,16 @@ export function DockedModelPicker({
   const content = (
     <ModelPickerContent
       {...picker}
+      listFooter={
+        effortColumn ? (
+          picker.listFooter
+        ) : (
+          <>
+            {picker.listFooter}
+            {details}
+          </>
+        )
+      }
       {...(effortColumn
         ? {
             docked: true,
@@ -134,6 +147,7 @@ export function DockedModelPicker({
             {footer}
           </fieldset>
         ) : null}
+        {details}
       </div>
     </DockedPickerContext>
   )

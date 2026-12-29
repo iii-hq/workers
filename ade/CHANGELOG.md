@@ -6,6 +6,10 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -13,6 +17,10 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
 - **One picker for the harness, the model and its options.** The composer's model button opens
   T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
   their models beside them, and the effort, speed and other options of the current model next to

@@ -145,6 +145,36 @@ it('prints what must be known of a level under it, and only there', async () => 
   expect(onButton()).not.toContain('composer-model-effort')
 })
 
+it.each([
+  ['Default (Medium)', [], 'Medium'],
+  ['Default', [], ''],
+  ['High', [], 'High'],
+  // With several levels it takes the name from their bars.
+  ['Default (Medium)', ['low', 'high'], 'Medium'],
+  ['Default', ['low', 'high'], ''],
+])(
+  'the button calls the level "%s" beside %j "%s"',
+  async (label, more, said) => {
+    await open([
+      {
+        id: 'effort',
+        label: 'Reasoning',
+        type: 'select',
+        options: [
+          { id: 'default', label, isDefault: true },
+          ...more.map((id) => ({ id, label: id })),
+        ],
+      },
+    ])
+    const { suffix } = describeComposerEffort(traits, 'label', 'sm')
+    const button = document.createElement('div')
+    button.innerHTML = renderToStaticMarkup(suffix)
+    expect(button.textContent).toBe(said)
+    // No bars either, which would call an unknown default the lowest level.
+    expect(button.childElementCount).toBe(said ? 1 : 0)
+  },
+)
+
 it('has Ultracode and Fast in the footer, each a click away', async () => {
   await open()
   await click(named('Ultracode'))

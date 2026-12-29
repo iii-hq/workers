@@ -297,6 +297,40 @@ describe('a pick', () => {
   })
 })
 
+describe('the last line', () => {
+  const settings = () =>
+    [...document.querySelectorAll('button')].find((one) =>
+      one.textContent?.includes('Provider settings'),
+    )
+
+  it('says who serves the model, and its settings close the picker', async () => {
+    const asked = vi.fn()
+    const stop = onModelLibraryRequest(asked)
+    await render({ triggerAppearance: 'subtle' })
+    expect(document.querySelector('[data-model-details-trigger]')).toBeNull()
+    await act(async () => trigger().click())
+    expect(get('[data-model-details-trigger]').textContent).toContain('OpenAI')
+    await click('[data-model-details-trigger]')
+    await act(async () => settings()?.click())
+    expect(asked).toHaveBeenCalledOnce()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+    stop()
+  })
+
+  it('is in a phone’s sheet too, and closes that', async () => {
+    const onClose = await panel()
+    await click('[data-model-details-trigger]')
+    await act(async () => settings()?.click())
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('is not in a form that stores a model', async () => {
+    await render()
+    await act(async () => trigger().click())
+    expect(document.querySelector('[data-model-details-trigger]')).toBeNull()
+  })
+})
+
 describe('the automatic choice', () => {
   const automatic = { label: 'Automatic · Luna', onSelect: vi.fn() }
 

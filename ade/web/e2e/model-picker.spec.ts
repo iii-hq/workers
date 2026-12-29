@@ -544,11 +544,19 @@ test('the phone sheet keeps its box, and adding a provider comes back', async ({
     await page.getByPlaceholder(SEARCH).fill(text)
     expect(await boxOf(page, SHEET), text).toEqual(box)
   }
-  // The list takes what the levels leave, down to the sheet's foot.
-  const levels = await page.locator('[data-model-picker-effort]').boundingBox()
-  const foot = (levels?.y ?? 0) + (levels?.height ?? 0)
+  // The list takes what the levels and the last line leave, down to the
+  // sheet's foot.
+  const footOf = async (selector: string) => {
+    const { y, height } = await boxOf(page, selector)
+    return y + height
+  }
+  const last = '[data-model-details-trigger]'
+  const foot = await footOf(last)
   expect(foot).toBeLessThanOrEqual(box.y + box.height)
   expect(foot).toBeGreaterThan(box.y + box.height - 40)
+  expect(await footOf('[data-model-picker-effort]')).toBeLessThanOrEqual(
+    (await boxOf(page, last)).y,
+  )
   await option(page, 'acme::model-2').click()
   await expect(page.locator('[data-effort-level="Medium"]')).toBeVisible()
 })

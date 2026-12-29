@@ -386,7 +386,7 @@ export const AddProvider: Story = {
   ),
 }
 
-/** Two Claude Code accounts: the details button wears the chat's one's colour. */
+/** Two Claude Code accounts: the picker's last line wears the chat's one's colour. */
 const ACCOUNTS: ProviderAccounts = new Map([
   [
     'claude-code',
