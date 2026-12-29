@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.4
+
+- **A card shows on the board what it waits for.** The orchestrator already opened a card with `Depends on:` when it needs another one's result, and went by it to start the card. The board didn't know: it now gets the same keys in the ticket's `after`, so in the iii app the card reads `After` and the ones still open, and the ticket's page lists all it waits for and all that waits for it. The keys follow the line when the plan changes.
+- **It only informs.** The run still starts a card by its `Depends on:` line: changing `After` on the board, by hand, holds nothing back and starts nothing.
+- **Requires kanban 0.3.1, and accepts any later one.** The kit asked for `^0.2.6`, which no 0.3 release meets: on a board already on 0.3, installing or updating the kit planned to take it back to 0.2.
+- **An agent below the orchestrator can't write a ticket's plan, its criteria or a milestone.** The functions kanban 0.3 added for them are denied to it, beside the other board writes: the orchestrator alone writes the board.
+
 ## 0.10.3
 
 - **The agents speak of observers, not wakes.** The orchestrator, lead and verifier prompts now say observe, observer, observing and notify, the words iii uses, where they said arm a wake, an armed wake or the session wakes. Every rule keeps its conditions. They read `observing` from `harness::status` (`completed` with `observing:true` is a parked session), match the renamed notices `[notification] observer expired without firing:` and `[notification] observer removed:`, and a removed observer is created again under `<id>-again<n>`. The kit requires harness 1.23.6, the first release that reports `observing` and sends those notices.
