@@ -3,10 +3,11 @@
  * `<worker>::items::sources`, `list`, `read`, `files`, `file`, `choices` and
  * the event `on-change`; a page finds them by these names and knows no worker
  * by its own. A field a service doesn't have is left out, never filled in.
- * What changes comes as `on-change`. A list is asked for again no sooner than
- * its `refresh_after_ms`. So is an item while something on it is under way,
- * which a worker sees later than a person who waits for it wants to, and else
- * only every few minutes.
+ * What changes comes as `on-change`. A worker that says in `sources` what it
+ * `watches` looks after it at the pace of its `refresh_after_ms` while a page
+ * observes that, and the page has no clock for it. Else a list is asked for
+ * again no sooner than its `refresh_after_ms`, and so is an item while
+ * something on it is under way, otherwise only every few minutes.
  */
 
 export type ItemKind = 'pull_request' | 'issue'

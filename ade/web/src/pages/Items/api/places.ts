@@ -21,6 +21,12 @@ export const isOn = (
   { host }: Pick<Place, 'host'>,
 ) => source.host.toLowerCase() === host.toLowerCase()
 
+/** Of a place as a worker is asked for it. */
+export const placeOf = (name: string): Place => {
+  const at = name.indexOf('/')
+  return { host: name.slice(0, at), scope: name.slice(at + 1) }
+}
+
 export const samePlace = (a: Place, b: Place) => placeKey(a) === placeKey(b)
 
 /**

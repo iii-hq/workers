@@ -26,6 +26,13 @@ vi.mock('../api/calls', async (original) => ({
   },
 }))
 
+const observed = vi.hoisted(() => [] as [string, object][])
+vi.mock('@/lib/observe-events', () => ({
+  subscribeObserved: async (name: string, { args }: { args: object }) => {
+    observed.push([name, args])
+    return () => {}
+  },
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => ({ views: [] }) }),
 }))
@@ -79,6 +86,7 @@ const onSelect = vi.fn()
 beforeEach(() => {
   localStorage.clear()
   calls.length = 0
+  observed.length = 0
   onSelect.mockClear()
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -492,6 +500,11 @@ it('asks only the service a chosen place is on', async () => {
   )
   const lists = calls.filter(([, called]) => called === 'list')
   expect(new Set(lists.map(([worker]) => worker))).toEqual(new Set(['pier']))
+  // What it hears of is what it shows, not only what concerns the person.
+  const places = [{ host: 'pier.example.com', scope: 'quay/tide' }]
+  expect(observed).toEqual([
+    ['pier::items::on-change', { kinds: ['pull_request'], places }],
+  ])
   expect(host.textContent).toContain('Change 1')
 })
 

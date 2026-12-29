@@ -73,7 +73,7 @@ it('keeps a worker that restarts, and reads all again once it is back', async ()
   expect(workers).toEqual(['github', 'gitlab'])
 
   const list = ['items', 'list', 'all']
-  queries.setQueryData(list, 'rows')
+  queries.setQueryData(list, { parts: [] })
   await change([])
   expect(workers).toEqual(['github', 'gitlab'])
   expect(queries.getQueryState(list)?.isInvalidated).toBe(false)
@@ -89,11 +89,15 @@ it('keeps a worker that restarts, and reads all again once it is back', async ()
   vi.spyOn(Date, 'now').mockImplementation(() => later)
   await change(['github'])
   expect(workers).toEqual(['github'])
-  // Put in again, nothing old of it is shown.
-  queries.setQueryData(list, 'rows')
+  // Put in again, no failure of its time away is left.
+  const failed = [{ code: 'unavailable', message: 'Away.' }]
+  queries.setQueryData(list, { parts: [{ worker: 'jira', failed }] })
+  const accounts = ['items', 'sources', 'jira']
+  queries.setQueryData(accounts, { sources: [], problems: failed })
   await change(['github', 'jira'])
   expect(workers).toEqual(['github', 'jira'])
   expect(queries.getQueryState(list)?.isInvalidated).toBe(true)
+  expect(queries.getQueryState(accounts)?.isInvalidated).toBe(true)
   await act(async () => root.unmount())
 })
 
@@ -128,7 +132,7 @@ it('looks for one that is away by itself, past what is kept', async () => {
     { search: '::items::list' },
   ])
   const list = ['items', 'list', 'all']
-  queries.setQueryData(list, 'rows')
+  queries.setQueryData(list, { parts: [] })
   // Gone within the ten seconds the list of functions is kept.
   mocks.there = []
   await act(async () => mocks.changed())

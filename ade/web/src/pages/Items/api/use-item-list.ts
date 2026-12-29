@@ -24,6 +24,7 @@ import {
 const LIMIT = 100
 const START: Cursors = {}
 const NO_PAGES: Cursors[] = []
+const NOBODY: string[] = []
 
 type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
 
@@ -48,13 +49,15 @@ function isNear(
 
 /**
  * One list over all workers. Only its first page is asked for again by itself,
- * no sooner than the workers say and never while nobody sees it. The pages
+ * no sooner than the workers say and never while nobody sees it; by the clock
+ * only for those that don't tell when it changed (`told`). The pages
  * after it are read again when the first one has other rows than before.
  */
 export function useItemList(
   request: Request,
   asked: readonly Asked[],
   visible: boolean,
+  told: readonly string[] = NOBODY,
 ) {
   const queries = useQueryClient()
   const enabled = visible && asked.length > 0
@@ -96,8 +99,18 @@ export function useItemList(
       asked.length > 0 && isNear(query?.queryKey[2], request, asked)
         ? before
         : undefined,
-    refetchInterval: ({ state }) =>
-      visible && state.data ? mergeLists([state.data]).refreshAfterMs : false,
+    refetchInterval: ({ state }) => {
+      // Of a failure nobody tells.
+      const parts = (state.data?.parts ?? []).filter(
+        ({ worker, answer }) =>
+          !told.includes(worker) ||
+          !answer ||
+          (answer.items.length === 0 && answer.problems.length > 0),
+      )
+      return visible && parts.length > 0
+        ? mergeLists([{ parts }]).refreshAfterMs
+        : false
+    },
     refetchOnWindowFocus: true,
     staleTime: 15_000,
   })
@@ -123,11 +136,15 @@ export function useItemList(
     seen.current = { list, rows }
     if (before.list !== list || before.rows === null || before.rows === rows)
       return
-    void queries.invalidateQueries({
-      queryKey: ['items', 'list', list],
-      predicate: ({ queryKey }) =>
-        Object.keys(queryKey[3] as Cursors).length > 0,
-    })
+    void queries.invalidateQueries(
+      {
+        queryKey: ['items', 'list', list],
+        predicate: ({ queryKey }) =>
+          Object.keys(queryKey[3] as Cursors).length > 0,
+      },
+      // After a gap they are being read beside the first one.
+      { cancelRefetch: false },
+    )
   }, [list, rows, queries])
 
   // Only what a service has answered: not the rows kept over a failure.

@@ -13,7 +13,7 @@ import {
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
 import { lookAgain } from './api/fresh'
-import { useItemSources, useItemsChange, useItemWorkers } from './api/queries'
+import { useItemSources, useItemWorkers, useReadAfterDrop } from './api/queries'
 import { ItemDetail } from './detail/ItemDetail'
 import type { OpenItem } from './list/address'
 import { ItemsList } from './list/ItemsList'
@@ -51,8 +51,9 @@ export default function ItemsPage({
     sources,
     failed,
     isPending: readsSources,
+    watching,
   } = useItemSources(kind, workers, visible)
-  useItemsChange(kind, workers, visible)
+  useReadAfterDrop()
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
   const [open, setOpen] = usePaneState<OpenItem | null>(
     `items:${kind}:${paneId}`,
@@ -133,6 +134,7 @@ export default function ItemsPage({
                 workers={workers}
                 sources={sources}
                 sourceProblems={failed}
+                watching={watching.list}
                 readsSources={readsSources}
                 visible={visible && !(open && narrow)}
                 selected={open}
