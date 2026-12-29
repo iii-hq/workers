@@ -62,7 +62,7 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 
-    /// How often a standing rule (an observer with a `rule`) wakes its session
+    /// How often a standing rule (an observer with a `rule`) notifies its session
     /// within an hour before it slows down to every five minutes, with what it
     /// collected in between; 0 is no limit. A clock is not slowed down.
     // Left out of the stored entry while default, like the next: an older

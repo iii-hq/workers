@@ -1,4 +1,4 @@
-//! How often an observer that collects wakes its session. Nothing throttles an observer,
+//! How often an observer that collects notifies its session. Nothing throttles an observer,
 //! so a busy source would start a paid turn per event, and a rule whose own
 //! turn causes its next event would run until somebody notices.
 //!
