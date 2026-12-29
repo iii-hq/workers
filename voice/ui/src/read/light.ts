@@ -159,6 +159,7 @@ export class Lights {
     this.listen(true)
     if (heard.passage !== this.passage) {
       this.passage = heard.passage
+      this.said = null
       // One that nobody asked for only takes the page along once it is in view.
       this.scrolledAt = heard.passage.asked ? null : Number.NEGATIVE_INFINITY
     }
@@ -173,7 +174,11 @@ export class Lights {
     const said = (stays && this.said) || heard.word
     const place = this.align(heard.text, shown.value.slice(from)).shownAt(said.start, said.end)
     const word = place && rangeAt(shown, { start: place.start + from, end: place.end + from })
-    if (!word) return
+    if (!word) {
+      // None of the page: a dash behind it has no word to go back to.
+      if (!stays) this.said = null
+      return
+    }
     this.add('block', -2, blockAround(word))
     this.add('word', -1, word)
     this.watch(elements[0].closest<HTMLElement>('[data-message-list]'))

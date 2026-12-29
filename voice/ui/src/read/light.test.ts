@@ -39,7 +39,7 @@ function rig({ asked = true, claims = true } = {}) {
   const order: string[] = []
   list.addEventListener('iii:stop-following', (event) => { order.push('asked'); if (claims) event.preventDefault() })
   list.addEventListener('wheel', () => order.push('wheel'))
-  const passage: Passage = { id: 'reply', session: 'chat', elements: () => [document.querySelector<HTMLElement>('#said')!], asked }
+  let passage: Passage = { id: 'reply', session: 'chat', elements: () => [document.querySelector<HTMLElement>('#said')!], asked }
   let heard: Heard | null = null
   let paint = () => {}
   const goTo = vi.fn()
@@ -57,7 +57,8 @@ function rig({ asked = true, claims = true } = {}) {
     caret = { offsetNode: textOf(selector), offset }
     document.querySelector(selector)!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail, clientX: 10, clientY: 410 }))
   }
-  return { list, scrolled, order, goTo, hear, click, lights }
+  const another = () => { passage = { ...passage, id: 'another' } }
+  return { list, scrolled, order, goTo, hear, click, lights, another }
 }
 
 describe('the light', () => {
@@ -106,6 +107,15 @@ describe('the light', () => {
     hear('two')
     expect(scrolled).not.toHaveBeenCalled()
     expect(list.dataset.tailScroll).toBe('following')
+  })
+  it('lights nothing for a dash at the beginning of another message, wherever the last one ended', () => {
+    const { hear, another } = rig()
+    hear('five')
+    hear(null)
+    another()
+    hear('—')
+    hear('—')
+    expect(lit('word')).toEqual([])
   })
   it('goes to the new place of its word while a dash is heard, when the reply is drawn anew', () => {
     const { hear } = rig()
