@@ -528,7 +528,12 @@ it('shows no change of a chat that nobody can save', async () => {
   setConnectionGone(true)
   await act(async () => api.rename('s_1', 'Orchard'))
   expect(title()).toBe('Garden')
-  const details = { title: 'Orchard', description: '', projectId: 'none' }
+  const details = {
+    title: 'Orchard',
+    description: '',
+    agentKeepsIt: false,
+    projectId: 'none',
+  }
   await expect(api.saveDetails('s_1', details)).rejects.toMatchObject({
     code: 'NOT_CONNECTED',
   })
