@@ -4,7 +4,7 @@ import type { Install } from '@/lib/backend/acp-registry'
 
 export const SECTION = 'Agents from the registry'
 export const SECTION_ABOUT =
-  'The ACP registry is a public list of coding agents. Before you add one, iii shows what it will install and where it comes from.'
+  'The ACP registry is a public list of coding agents. iii shows what would come and from where before it installs one.'
 export const UPDATE_BY_ITSELF = 'Update by itself'
 export const UPDATE_RISK =
   'Someone who takes over the publisher’s account could send a version nobody looks at first.'
