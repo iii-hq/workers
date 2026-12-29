@@ -84,7 +84,12 @@ import {
   hoverTitle,
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
-import { listSections, openRows, startsFolded } from '@/lib/list-sections'
+import {
+  listSections,
+  openRows,
+  SETTLED_GROUP_KEY,
+  startsFolded,
+} from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
@@ -109,6 +114,7 @@ import {
 } from './conversation-thread'
 import { FiledHereLine } from './FiledHereLine'
 import { GroupHeader } from './groups/GroupHeader'
+import { groupTint } from './groups/GroupMark'
 import { groupStatus } from './groups/GroupStatus'
 import { someNeedPerson } from './groups/group-status'
 import { groupFolders, useListGroups } from './groups/use-list-groups'
@@ -706,7 +712,9 @@ export function ConversationSidebar({
     })
   }, [])
   const isFolded = useCallback(
-    (group: Pick<ConversationGroup, 'key' | 'archived' | 'shelf'>) =>
+    (
+      group: Pick<ConversationGroup, 'key' | 'archived' | 'shelf' | 'chatGroup'>,
+    ) =>
       startsFolded(group)
         ? !collapsedGroups.has(OPEN_PREFIX + group.key)
         : collapsedGroups.has(group.key),
@@ -720,14 +728,11 @@ export function ConversationSidebar({
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
-  const held = useMemo(
-    () => [
-      ...conversations.filter((c) => !c.draft),
-      ...inArchive,
-      ...belowArchived,
-    ],
+  const known = useMemo(
+    () => [...conversations, ...inArchive, ...belowArchived],
     [conversations, inArchive, belowArchived],
   )
+  const held = useMemo(() => known.filter((c) => !c.draft), [known])
   // Archived chats too: nothing else says that words wait in one.
   const unsentText = useUnsentTexts(held, activeId)
   // A side chat (and what it spawned) lives in its conversation's side
@@ -859,7 +864,8 @@ export function ConversationSidebar({
   const listGroups = useListGroups({
     actions: groups,
     snooze,
-    held,
+    settle,
+    held: known,
     pinned: savedPinned,
     archivedIds,
     archiveHolds: holds,
@@ -906,6 +912,10 @@ export function ConversationSidebar({
           {
             asleep,
             settled,
+            expandSettled:
+              canGroup &&
+              canSettle &&
+              !isFolded({ key: SETTLED_GROUP_KEY, shelf: 'settled' }),
             working,
             groupOrder: preview?.scope.startsWith(CHAT_GROUPS_SCOPE)
               ? preview.order
@@ -950,7 +960,7 @@ export function ConversationSidebar({
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
                 : group.chatProject || group.shelf || group.chatGroup
-                  ? group.roots.length
+                  ? group.roots.length + (group.inGroups ?? 0)
                   : countConversations(group.roots) + (group.inGroups ?? 0),
             hidden: folded ? 0 : capped.hidden,
             rows: folded
@@ -976,6 +986,8 @@ export function ConversationSidebar({
       shownArrangement,
       archivedCount,
       archiveFailed,
+      canGroup,
+      canSettle,
       asleep,
       settled,
       working,
@@ -1065,12 +1077,15 @@ export function ConversationSidebar({
           (group.key.startsWith('project:') &&
             group.key !== NO_PROJECT_GROUP_KEY)
         const expanded = projectsExpanded.has(group.key)
+        const tint = group.chatGroup && groupTint(group.chatGroup)
         return [
           ...(headers
             ? [
                 {
                   kind: 'header' as const,
                   key: `header:${group.key}`,
+                  tint,
+                  lastInGroup: rows.length === 0,
                   group,
                   folded,
                   count,
@@ -1090,6 +1105,8 @@ export function ConversationSidebar({
             : []),
           ...rows.map((row, position) => ({
             kind: 'row' as const,
+            tint,
+            lastInGroup: position === rows.length - 1,
             // Not by section: a chat changing bucket keeps its menu or dialog.
             key: isInactiveToggle(row)
               ? `inactive:${row.parentId}`
@@ -1491,7 +1508,9 @@ export function ConversationSidebar({
       const { chatGroup, lifted } = group
       // Its place among the headings of the same part of the list.
       const order = sections
-        .filter((s) => s.group.chatGroup && s.group.lifted === lifted)
+        .filter(
+          (s) => s.group.chatGroup && !s.group.shelf && s.group.lifted === lifted,
+        )
         .map((s) => ({ id: s.group.key, title: s.group.label }))
       return (
         <GroupHeader
@@ -1519,7 +1538,7 @@ export function ConversationSidebar({
           pinned={lifted === true}
           folders={groupFolders(group)}
           reorder={
-            order.length > 1
+            !group.shelf && order.length > 1
               ? reorderFor(
                   `${CHAT_GROUPS_SCOPE}${lifted ? 'pinned' : ''}`,
                   group.key,
@@ -1652,6 +1671,10 @@ export function ConversationSidebar({
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
+      {...('tint' in item && item.tint)}
+      data-group-end={
+        'tint' in item && item.tint && item.lastInGroup ? '' : undefined
+      }
       data-chat-group={
         item.kind === 'unsent' ? undefined : item.group.chatGroup?.id
       }

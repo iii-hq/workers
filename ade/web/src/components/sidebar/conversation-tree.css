@@ -364,6 +364,42 @@
 
 /* ── groups of chats ──────────────────────────────────────────────── */
 
+/* Each item can be windowed out separately. Leave the gap above the heading
+   clear and put the wash behind the row's hover and selection surfaces. */
+.conversation-tree > [data-group-color] {
+  --group-wash: color-mix(in srgb, var(--group-tint) 8%, var(--sidebar));
+  --color-ink-faint: color-mix(
+    in oklab,
+    var(--muted-foreground) 75%,
+    var(--foreground)
+  );
+  --color-ink-ghost: var(--color-ink-faint);
+}
+
+:where([data-group-color]) > [data-chat-group-header] {
+  background: var(--group-wash);
+}
+
+[data-group-color]:not([data-group-end]) > [data-chat-group-header] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.conversation-group-rows[data-group-color] {
+  background: var(--group-wash);
+  box-shadow: 0 -1px var(--group-wash);
+}
+
+.conversation-group-rows[data-group-end] {
+  border-end-start-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+}
+
+/* A working row already has quieter text. Fading it again loses contrast. */
+.conversation-group-rows[data-group-color] [data-row-variant].opacity-70 {
+  opacity: 1;
+}
+
 /* A group's chats hang off a line from under its chevron. They keep their
    cards, since they can come from any project. */
 .conversation-tree .conversation-group-rows {

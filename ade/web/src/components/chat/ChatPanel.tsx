@@ -762,7 +762,7 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
-  const { pinned: pinnedChats } = usePinnedConversations()
+  const { pinned: pinnedChats } = usePinnedConversations(pinning)
   const settleOf = useMemo(
     () => settleViews(listedConversations, pinnedChats),
     [listedConversations, pinnedChats],
@@ -787,6 +787,7 @@ export function ChatPanel({
   const settle = useSettleActions({
     settling,
     snoozing,
+    pinning,
     conversations: listedConversations,
     openId: openBeside,
     onLeave: openNext,

@@ -7,11 +7,13 @@
  * time (the sleeping chats of a group stand under Snoozed).
  */
 import {
+  Check,
   ChevronRight,
   Ellipsis,
   Pencil,
   Pin,
   PinOff,
+  RotateCcw,
   SquarePen,
   X,
 } from '@iii-workers/icons'
@@ -50,7 +52,8 @@ import { GroupMark } from './GroupMark'
 export interface GroupHeaderActions {
   /** Absent when no new chat can be started from here. */
   onNewChat?: (folder?: string) => void
-  onTogglePin: () => void
+  onTogglePin?: () => void
+  settle?: { reopen: boolean; toggle: (keyboard: boolean) => void }
   onSnooze?: (to: { until?: number }, keyboard: boolean) => void
   onArchive: () => void
   onEdit: () => void
@@ -216,10 +219,24 @@ export function GroupHeader({
               New chat in group
             </ChatMenuItem>
           )}
-          <ChatMenuItem onClick={actions.onTogglePin}>
-            {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-            {pinned ? 'Unpin group' : 'Pin group'}
-          </ChatMenuItem>
+          {actions.onTogglePin ? (
+            <ChatMenuItem onClick={actions.onTogglePin}>
+              {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+              {pinned ? 'Unpin group' : 'Pin group'}
+            </ChatMenuItem>
+          ) : null}
+          {actions.settle ? (
+            <ChatMenuItem
+              onClick={(event) => actions.settle?.toggle(event.detail === 0)}
+            >
+              {actions.settle.reopen ? (
+                <RotateCcw aria-hidden />
+              ) : (
+                <Check aria-hidden />
+              )}
+              {actions.settle.reopen ? 'Reopen group' : 'Settle group'}
+            </ChatMenuItem>
+          ) : null}
           <SnoozeMenuEntry onSnooze={actions.onSnooze} noun="group" />
           <ArrangeMenuItems
             move={reorder}
