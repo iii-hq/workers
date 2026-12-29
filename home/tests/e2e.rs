@@ -128,7 +128,7 @@ async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
             json!({ "op": "params", "view": "today", "id": "live" }),
             json!({ "params": { "queue": "webhooks.out" } }),
             json!({ "params": { "queue": "inventory.sync" } }),
-            "the settings of queue's live since, so they stay",
+            "the settings of Live (Queue) since, so they stay",
         ),
         (
             json!({ "op": "set_view", "view": "night" }),
@@ -218,7 +218,8 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
 
     // Nobody shows Home yet.
     let nobody = call(&phone, "home::show", json!({ "view": "Today" })).await;
-    assert_eq!(nobody.unwrap(), json!({ "device": null }));
+    let nowhere = json!({ "device": null, "did": "No device shows Home now" });
+    assert_eq!(nobody.unwrap(), nowhere);
     let temp = json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": true }] });
     let refused = call_as_agent(&phone, "home::apply", temp.clone()).await;
     assert_eq!(code(refused), "HOME_BAD_OP");
@@ -231,6 +232,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         .unwrap();
     assert_eq!(look["view"], *view);
     assert_eq!(look["devices"][0]["name"], "Ana's Mac");
+    assert_eq!(look["did"], "Looked at Today, 2 widgets");
     let text = look["text"].as_str().unwrap();
     for said in [
         "Ana's Mac (computer, id mac) shows \"Today\"",
@@ -268,6 +270,8 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let told = changes.lock().unwrap()[1].clone();
     assert_eq!(told["by"], json!({ "kind": "agent", "session_id": "s-1" }));
     assert_eq!(told["note"], "The engine beside the terminals");
+    assert_eq!(told["did"], "Changed Today, 3 widgets");
+    assert_eq!(done["change"]["did"], told["did"]);
     assert_eq!(told["ops"], done["change"]["ops"]);
     assert_eq!(told["views"], done["views"]);
     assert_eq!(told["order"], json!([view]));
@@ -278,6 +282,18 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let point = json!({ "view": "Today", "widgets": ["engine"], "for_ms": 3000 });
     let pointed = call_as_agent(&phone, "home::show", point).await.unwrap();
     assert_eq!(pointed["device"]["id"], "mac");
+    assert_eq!(pointed["did"], "Pointed at Engine");
+    for (what, did) in [
+        (json!({ "view": "Today" }), "Opened Today"),
+        (
+            json!({ "widgets": ["chat", "engine", "tmux"] }),
+            "Pointed at Chat and 2 more",
+        ),
+        (json!({ "clear": true }), "Stopped pointing"),
+    ] {
+        let done = call_as_agent(&phone, "home::show", what).await.unwrap();
+        assert_eq!(done["did"], did);
+    }
     live.until("it is told", async || !shown.lock().unwrap().is_empty())
         .await;
     assert_eq!(
@@ -304,7 +320,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let mut undo = json!({ "device": mac() });
     let refused = call(&phone, "home::undo", undo.clone()).await;
     assert_eq!(code(refused), "HOME_NOTHING_TO_UNDO");
-    undo["change_id"] = arranged;
+    undo["change_id"] = arranged.clone();
     call(&phone, "home::undo", undo).await.unwrap();
     let now = get(&phone).await;
     let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
@@ -316,6 +332,8 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     .await;
     let told = changes.lock().unwrap()[4].clone();
     assert_eq!(told["undo"], true);
+    assert_eq!(told["undo_of"], arranged);
+    assert_eq!(told["did"], "Undid “Changed Today, 3 widgets”");
     assert_eq!(told["by"]["device"]["name"], "Ana's Mac");
 }
 
@@ -393,7 +411,7 @@ async fn a_device_is_known_by_its_name() {
     assert_eq!(code(away), "HOME_BAD_OP", "nothing is kept of it");
     call(&iii, "home::here", here(mac(), false)).await.unwrap();
     let away = call_as_agent(&iii, "home::show", show("mac")).await;
-    assert_eq!(away.unwrap(), json!({ "device": null }));
+    assert_eq!(away.unwrap()["device"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -580,6 +598,147 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
 
 fn phone(id: &str) -> Value {
     json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
+}
+
+/// Home's chat is the person's to choose, and the same on every device and
+/// after the worker is gone.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
+    let Some(mut live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let changes = observe(&phone, "home::chat::on-changed").await;
+    let first = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    assert_eq!(first["may"]["act"], "ask");
+    // With nothing on Home yet.
+    let ideas = json!([
+        { "text": "What is waiting for me?" },
+        { "text": "What has happened since yesterday?" },
+        { "text": "Make a view for what I'm working on" },
+    ]);
+    assert_eq!(first["ideas"], ideas);
+    assert_eq!(first["send"]["session_id"], first["session_id"]);
+
+    let all = json!({ "may": { "act": "self" } });
+    let worker = live.connect("billing").await;
+    let nothing = json!({});
+    for (only, payload) in [
+        ("home::chat::set", &all),
+        ("home::chat::fresh", &nothing),
+        ("home::chat::talk", &nothing),
+    ] {
+        let refused = call(&worker, only, payload.clone()).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY", "a worker, {only}");
+        let refused = call_as_agent(&phone, only, payload.clone()).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY", "an agent, {only}");
+        for telemetry in [true, false] {
+            let refused = live.cli(telemetry, only, payload).unwrap_err();
+            assert_eq!(refused["code"], "HOME_PERSON_ONLY", "a shell: {refused}");
+        }
+    }
+    let same = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    assert_eq!((&same["rev"], &same["may"]), (&first["rev"], &first["may"]));
+
+    let desktop = live.connect("iii-desktop-1a2b3c4d").await;
+    let who = json!({ "who": { "harness": "claude-code" }, "may": { "act": "never" } });
+    let set = call(&desktop, "home::chat::set", who).await.unwrap();
+    assert_ne!(set["session_id"], first["session_id"]);
+    assert_eq!(set["ideas"], ideas);
+    live.until("the phone is told", async || {
+        !changes.lock().unwrap().is_empty()
+    })
+    .await;
+    let told = json!({ "rev": set["rev"], "session_id": set["session_id"], "reason": "who" });
+    assert_eq!(*changes.lock().unwrap(), [told]);
+
+    live.kill_home();
+    live.start_home();
+    live.home_is_there(&phone).await;
+    let kept = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    for key in ["rev", "session_id", "who", "may", "talk", "began_at"] {
+        assert_eq!(kept[key], set[key], "{key}");
+    }
+}
+
+/// What a call needs is known before the person says yes to one: from the
+/// engine, which workers can do it, and from Home, what the phone shows.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_call_with_the_chat_knows_what_the_device_shows() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    call(&phone, "home::import", today(&["engine"]))
+        .await
+        .unwrap();
+    let shop = json!({ "ops": [{ "op": "add_view", "name": "Shop" }] });
+    call(&phone, "home::apply", shop).await.unwrap();
+    let missing = call(&phone, "home::chat::talk", json!({})).await;
+    assert_eq!(code(missing), "HOME_TALK_MISSING");
+
+    let others = live.connect("others").await;
+    let says = |function_id: &str, takes: &str, answer: Value| {
+        let schema = json!({ "type": "object", "properties": { takes: {} } });
+        let says = RegisterFunction::new(move |_: Value| Ok::<_, Error>(answer.clone()));
+        others.register_function(function_id, says.request_format(schema))
+    };
+    let list = json!({ "harnesses": [
+        { "id": "iii", "name": "iii", "state": "ready", "capabilities": { "limits": true } },
+    ] });
+    let settings = json!({ "default_model": { "model": "anthropic::claude-haiku-5-5" } });
+    says("harness::harnesses::list", "check", list);
+    says("harness::chat-settings::get", "none", settings);
+    says("harness::send", "message", json!({}));
+    let is_old = async |worker: &str| {
+        let answer = call(&phone, "home::chat::talk", json!({})).await;
+        let named = json!({ "worker": worker }).to_string();
+        matches!(answer, Err(Error::Remote { code, stacktrace, .. })
+            if code == "HOME_TALK_OLD" && stacktrace == Some(named))
+    };
+    let old = says("voice::talk::start", "language", json!({}));
+    live.until("voice is there, an old one", async || is_old("voice").await)
+        .await;
+    old.unregister();
+    says("voice::talk::start", "conversation", json!({}));
+    live.until("the harness is an old one", async || {
+        is_old("harness").await
+    })
+    .await;
+    says("harness::side-chat::said", "own", json!({}));
+    live.until("both are updated", async || {
+        call(&phone, "home::chat::talk", json!({})).await.is_ok()
+    })
+    .await;
+
+    let views = get(&phone).await.views;
+    for (id, view) in [("mac", &views[0].id), ("phone-1", &views[1].id)] {
+        let here = json!({ "device": json!({ "id": id, "name": id, "form": "phone" }), "view": view, "visible": true });
+        call(&phone, "home::here", here).await.unwrap();
+    }
+    let chat = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    for (device, opens) in [("phone-1", "Shop"), ("mac", "Today")] {
+        let talk = call(&phone, "home::chat::talk", json!({ "device": device }));
+        let talk = talk.await.unwrap();
+        assert_eq!(talk["session_id"], chat["session_id"]);
+        assert_eq!(talk["pause_after_secs"], 60);
+        let conversation = &talk["conversation"];
+        assert_eq!(conversation["send"], chat["send"]);
+        assert_eq!(conversation["harness_name"], "iii");
+        let brief = conversation["brief"].as_str().unwrap();
+        let described = brief.lines().find(|line| line.ends_with("described below"));
+        assert!(described.unwrap().contains(opens), "{device}: {brief}");
+        // So does what the empty chat proposes.
+        let get = call(&phone, "home::chat::get", json!({ "device": device }));
+        let ideas = get.await.unwrap()["ideas"].clone();
+        let first = match opens {
+            "Today" => "Is this engine healthy?",
+            _ => "What is waiting for me?",
+        };
+        assert_eq!(ideas[0]["text"], first, "{device}");
+    }
 }
 
 /// The name of the view that `device` opens when it brings `kinds`, and the
@@ -843,6 +1002,55 @@ async fn events_arrive_in_the_order_they_are_told_in() {
     live.until("the next is told", async || !revs(&shown).is_empty())
         .await;
     assert_eq!(revs(&shown), [2]);
+}
+
+/// An engine that starts again is back before what waits is late.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn what_is_of_the_moment_does_not_outlive_a_short_cut() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    let teller = live.connect("teller").await;
+    let (told, held) = (Seen::default(), Arc::new(tokio::sync::Notify::new()));
+    let (into, holds) = (told.clone(), held.clone());
+    let hears = RegisterFunction::new_async(move |event: Value| {
+        let (into, holds) = (into.clone(), holds.clone());
+        async move {
+            into.lock().unwrap().push(event.clone());
+            if event["rev"] == 0 {
+                holds.notified().await;
+            }
+            Ok::<_, Error>(json!({}))
+        }
+    });
+    const TOLD: &str = "teller::on-told";
+    teller.register_function(TOLD, hears);
+    let bus = EngineBus::new(teller.clone());
+    let tell = |rev: u64, waits: bool| {
+        bus.emit(Event {
+            function_id: TOLD,
+            event: json!({ "rev": rev }),
+            waits,
+        });
+    };
+    tell(0, true);
+    live.until("the first is on its way", async || revs(&told) == [0])
+        .await;
+    tell(1, true);
+    tell(2, false);
+    live.kill_engine();
+    live.start_engine().await;
+    live.until("the engine is away", async || {
+        teller.get_connection_state() != IIIConnectionState::Connected
+    })
+    .await;
+    held.notify_one();
+    live.until("what waits is told", async || revs(&told).contains(&1))
+        .await;
+    tell(3, false);
+    live.until("the next is told", async || revs(&told).contains(&3))
+        .await;
+    assert_eq!(revs(&told), [0, 1, 3]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
