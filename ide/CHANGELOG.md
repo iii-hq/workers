@@ -284,6 +284,8 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **The Search view finds text with a dot or a bracket in it.** `console.log(` was
+  escaped twice and looked for as `console\.log\(`, so it found nothing.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
