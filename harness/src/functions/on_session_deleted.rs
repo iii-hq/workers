@@ -96,6 +96,11 @@ pub async fn handle(
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
+    // A chat made again under this id since may have a record of its own.
+    let session = deps.session().await;
+    if !session.exists(&event.session_id).await? {
+        crate::started_in::forget(deps, &event.session_id).await?;
+    }
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // After the turn: while one can run, what judges its calls is there.
     crate::side_chat::consult::delete(deps, &event.session_id).await?;

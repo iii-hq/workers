@@ -23,6 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::calling_chat::Sender;
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -653,6 +654,7 @@ pub async fn send(
     target: ForeignTarget,
     stored: Option<StoredSession>,
     person: bool,
+    sender: Option<Sender>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -760,7 +762,7 @@ pub async fn send(
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.
-    let (session_id, known_metadata) = match req.session_id {
+    let (session_id, known_metadata, made) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -781,7 +783,7 @@ pub async fn send(
                         .filter(|h| !h.is_empty())
                         .unwrap_or(III),
                 )?;
-                (id, Some(now.metadata))
+                (id, Some(now.metadata), now.made)
             } else {
                 let ensured = session
                     .ensure(
@@ -799,11 +801,11 @@ pub async fn send(
                     &id,
                     ensured.stored_harness.as_deref().unwrap_or(III),
                 )?;
-                (id, Some(ensured.metadata))
+                (id, Some(ensured.metadata), ensured.made)
             }
         }
         None => {
-            let id = session
+            let created = session
                 .create(
                     &target.harness,
                     init.title.as_deref(),
@@ -812,8 +814,9 @@ pub async fn send(
                 )
                 .await?;
             (
-                id,
+                created.session_id,
                 init.metadata.as_ref().and_then(Value::as_object).cloned(),
+                created.made,
             )
         }
     };
@@ -821,6 +824,8 @@ pub async fn send(
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
     }
+    let by = crate::started_in::by_call(deps, sender.as_ref(), init.metadata.as_ref());
+    Box::pin(crate::started_in::record(deps, &session_id, made, by)).await?;
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before
     // its turn starts, so the turn's account and skip_permissions follow that
@@ -863,9 +868,17 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            steer_locked(deps, &target, record, &message, &entry_id, person)
-                .await?
-                .then_some(entry_id)
+            steer_locked(
+                deps,
+                &target,
+                record,
+                &message,
+                &entry_id,
+                person,
+                sender.as_ref(),
+            )
+            .await?
+            .then_some(entry_id)
         }
         None => None,
     };
@@ -884,6 +897,7 @@ pub async fn send(
                 message,
                 entry_id,
                 origin: None,
+                sender,
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
@@ -914,7 +928,10 @@ pub async fn send(
                 message,
                 entry_id.clone(),
                 opts,
-                None,
+                Marks {
+                    origin: None,
+                    sender: sender.as_ref(),
+                },
             )
             .await?;
             (accepted(session_id.clone(), turn_id), entry_id)
@@ -1049,6 +1066,16 @@ pub(crate) async fn inject(
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
+    // Nobody started it before, and a notification does not say who did.
+    let made = stored.as_ref().map(|stored| stored.made.clone());
+    let unknown = async { crate::started_in::StartedIn::unknown() };
+    Box::pin(crate::started_in::record(
+        deps,
+        session_id,
+        made.unwrap_or_default(),
+        unknown,
+    ))
+    .await?;
     let keyed = entry_id.is_some();
     let entry_id = entry_id
         .map(str::to_string)
@@ -1072,7 +1099,10 @@ pub(crate) async fn inject(
         message,
         entry_id.clone(),
         opts,
-        origin,
+        Marks {
+            origin,
+            sender: None,
+        },
     )
     .await?;
     if keyed {
@@ -1137,6 +1167,7 @@ pub(crate) async fn delegate(
             message: task,
             entry_id,
             origin: Some(origin),
+            sender: None,
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
             turn_opts: Some(opts),
@@ -1156,7 +1187,10 @@ pub(crate) async fn delegate(
         task,
         entry_id,
         opts,
-        Some(&origin),
+        Marks {
+            origin: Some(&origin),
+            sender: None,
+        },
     )
     .await
 }
@@ -1183,6 +1217,7 @@ async fn queue_notification(
         message,
         entry_id,
         origin: origin.cloned(),
+        sender: None,
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
@@ -1264,6 +1299,7 @@ async fn steer_locked(
     message: &AgentMessage,
     entry_id: &str,
     person: bool,
+    sender: Option<&Sender>,
 ) -> Result<bool, HarnessError> {
     if !record.steer || record.stopping || from_own_worker(target) {
         return Ok(false);
@@ -1306,7 +1342,11 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, None).await?;
+    let marks = Marks {
+        origin: None,
+        sender,
+    };
+    append_user(deps, &record.session_id, message, entry_id, marks).await?;
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
@@ -1324,9 +1364,9 @@ pub(crate) async fn start_turn_locked(
     message: AgentMessage,
     entry_id: String,
     opts: TurnOpts,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
-    append_user(deps, session_id, &message, &entry_id, origin).await?;
+    append_user(deps, session_id, &message, &entry_id, marks).await?;
     let (turn_id, failed) =
         launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
     if let Some(end) = failed {
@@ -1335,18 +1375,33 @@ pub(crate) async fn start_turn_locked(
     Ok(turn_id)
 }
 
+/// What a user message's entry says about it beside its words.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Marks<'a> {
+    pub origin: Option<&'a Value>,
+    /// The chat whose agent sent it, or the worker that did.
+    pub sender: Option<&'a Sender>,
+}
+
 async fn append_user(
     deps: &Deps,
     session_id: &str,
     message: &AgentMessage,
     entry_id: &str,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<(), HarnessError> {
     let _topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     deps.session()
         .await
-        .append(session_id, message, Some(entry_id), None, origin)
+        .append_from(
+            session_id,
+            message,
+            Some(entry_id),
+            None,
+            marks.origin,
+            marks.sender,
+        )
         .await?;
     Ok(())
 }
@@ -1905,7 +1960,10 @@ pub(crate) async fn finalize_locked(
             session_id,
             &row.message,
             &row.entry_id,
-            row.origin.as_ref(),
+            Marks {
+                origin: row.origin.as_ref(),
+                sender: row.sender.as_ref(),
+            },
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;

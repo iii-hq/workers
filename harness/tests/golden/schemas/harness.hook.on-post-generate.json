@@ -22,7 +22,7 @@
         ]
       },
       "input": {
-        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`, and `started_in` on on-pre-call). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
         "items": {
           "type": "string"
         },

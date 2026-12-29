@@ -690,6 +690,7 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         crate::side_chat::consult::delete(deps, &id).await?;
         crate::limits::forget(deps, &id).await?;
         crate::said::forget(deps, &id).await?;
+        crate::started_in::forget(deps, &id).await?;
         op.snapshot.deleted_session_ids.push(id);
         save(deps, op).await?;
     }
@@ -920,6 +921,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         entry_id: entry_id.clone(),
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
+        sender: None,
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,

@@ -97,7 +97,7 @@ hook_points! {
         name: "pre_call",
         answers: &[HookAnswer::Deny, HookAnswer::Hold, HookAnswer::Mutate],
         fail_closed: true,
-        description: "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }.",
+        description: "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them, and `started_in` { origin, chain, worker?, chain_cut?, name_only? }, which chat started this one; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }.",
         input_format: schema_value::<PreCallInput>,
     },
     PostCall => HookSpec {

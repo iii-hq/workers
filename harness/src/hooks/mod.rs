@@ -118,6 +118,8 @@ pub struct PreCallInput {
     #[serde(flatten)]
     pub turn: HookTurn,
     pub call: CallInput,
+    /// Which chat started this one.
+    pub started_in: crate::started_in::StartedIn,
     /// The session has limits of its own (a policy that asks the person):
     /// the harness judges the call by them after these hooks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -208,7 +210,7 @@ pub struct HookArgs {
     /// name maps over a list (`generate.tools[].name` sends each tool as
     /// `{ name }`). The target gets those plus the envelope (`point`,
     /// `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`,
-    /// `agent_id`).
+    /// `agent_id`, and `started_in` on on-pre-call).
     /// Omit to get the whole input. An on-pre-generate input carries the whole
     /// prompt, so a target that reads a few fields of it should list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,6 +383,8 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// Which chat started each one, for the pre-call input.
+    pub(crate) started_in: crate::started_in::Records,
 }
 
 impl HookRegistry {
@@ -421,6 +425,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            started_in: crate::started_in::Records::default(),
         }
     }
 

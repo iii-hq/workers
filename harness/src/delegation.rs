@@ -350,6 +350,7 @@ pub(crate) async fn spawn(
             "spawn parent is absent".into(),
         ));
     }
+    let made;
     let (child, reused) = match req.session_id.as_deref() {
         Some(id) => {
             crate::functions::delete_session_tree::ensure_live(deps, id).await?;
@@ -361,6 +362,7 @@ pub(crate) async fn spawn(
                          but cannot recreate one"
                     ))
                 })?;
+                made = stored.made;
                 Some((stored.metadata, stored.harness))
             } else {
                 let kind = subagent::parent_session_kind(&session, Some(link)).await?;
@@ -373,6 +375,7 @@ pub(crate) async fn spawn(
                         kind.as_deref(),
                     )
                     .await?;
+                made = ensured.made;
                 (!ensured.created).then_some((ensured.metadata, ensured.stored_harness))
             };
             // Re-tasking: only a child of this caller, in this harness, that
@@ -410,13 +413,21 @@ pub(crate) async fn spawn(
         }
         None => {
             let kind = subagent::parent_session_kind(&session, Some(link)).await?;
-            let id = session
+            let created = session
                 .create(&target.harness, title, metadata.as_ref(), kind.as_deref())
                 .await?;
-            (id, false)
+            made = created.made;
+            (created.session_id, false)
         }
     };
     drop(topology);
+    Box::pin(crate::started_in::record(
+        deps,
+        &child,
+        made,
+        crate::started_in::by_chat(deps, &link.session_id),
+    ))
+    .await?;
 
     // Added before the turn starts, so no end can miss it.
     let added = {

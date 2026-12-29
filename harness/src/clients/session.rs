@@ -21,6 +21,10 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
+    /// Who sent the message, when no person at this chat did. Never part of
+    /// `origin`: such a message still counts as one sent to the chat.
+    #[serde(default)]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
@@ -84,6 +88,61 @@ struct LoadedSessionMeta {
     created_at: i64,
 }
 
+impl LoadedSessionMeta {
+    /// When the session was made; `None` when the store does not say.
+    fn made_at(&self) -> Option<i64> {
+        (self.created_at > 0).then_some(self.created_at)
+    }
+
+    /// How the session came to be. A fork copied its metadata, so the parent
+    /// there is not its own.
+    fn made(&self, by: MadeBy) -> Made {
+        let parent = self.metadata.as_ref().and_then(|metadata| {
+            let parent = metadata.get("parent_session_id")?.as_str()?;
+            (!parent.is_empty()).then(|| parent.to_string())
+        });
+        Made {
+            at: self.made_at(),
+            by,
+            below: parent.filter(|_| self.forked_from.is_none()),
+        }
+    }
+}
+
+/// How a session came to be, for [`crate::started_in::record`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Made {
+    /// When, in ms; `None` when the store does not say.
+    pub at: Option<i64>,
+    pub by: MadeBy,
+    /// The chat its metadata puts it below.
+    pub below: Option<String>,
+}
+
+impl Made {
+    /// Of a session this call made, from the answer of `session::create` or
+    /// `session::fork`.
+    pub(crate) fn now(answer: &Value) -> Self {
+        Self {
+            at: answer["meta"]["created_at"].as_i64(),
+            by: MadeBy::Create,
+            below: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MadeBy {
+    /// This call, with `session::create` or `session::fork`: nobody else has
+    /// its id.
+    Create,
+    /// This call, with `session::ensure` and an id somebody chose.
+    Ensure,
+    /// Somebody before.
+    #[default]
+    Earlier,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct GetSessionResponse {
     meta: LoadedSessionMeta,
@@ -106,6 +165,13 @@ pub struct EnsureSessionOutcome {
     /// The recorded `harness` as stored, without that fallback: what a send
     /// is routed by.
     pub stored_harness: Option<String>,
+    pub made: Made,
+}
+
+/// A session `session::create` made.
+pub struct CreatedSession {
+    pub session_id: String,
+    pub made: Made,
 }
 
 /// An existing session's stored `harness` (raw: no `metadata.agent`
@@ -114,6 +180,7 @@ pub struct EnsureSessionOutcome {
 pub struct StoredSession {
     pub harness: Option<String>,
     pub metadata: serde_json::Map<String, Value>,
+    pub made: Made,
 }
 
 fn parse_ensure_response(
@@ -135,8 +202,14 @@ fn parse_ensure_response(
         parsed.meta.harness.as_deref(),
         parsed.meta.metadata.as_ref(),
     );
+    let by = if parsed.created {
+        MadeBy::Ensure
+    } else {
+        MadeBy::Earlier
+    };
     Ok(EnsureSessionOutcome {
         created: parsed.created,
+        made: parsed.meta.made(by),
         metadata: parsed.meta.metadata.unwrap_or_default(),
         harness,
         stored_harness: parsed.meta.harness,
@@ -487,6 +560,12 @@ impl SessionClient {
         }
     }
 
+    /// When a session was made, in ms: `Ok(None)` when it does not exist, or
+    /// the store does not say.
+    pub async fn created_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
+        Ok(self.meta(session_id).await?.and_then(|meta| meta.made_at()))
+    }
+
     /// Whether a durable session metadata record exists.
     pub async fn exists(&self, session_id: &str) -> Result<bool, HarnessError> {
         Ok(self.metadata_of(session_id).await?.is_some())
@@ -509,6 +588,7 @@ impl SessionClient {
     /// when the session does not exist.
     pub async fn stored(&self, session_id: &str) -> Result<Option<StoredSession>, HarnessError> {
         Ok(self.meta(session_id).await?.map(|meta| StoredSession {
+            made: meta.made(MadeBy::Earlier),
             harness: meta.harness,
             metadata: meta.metadata.unwrap_or_default(),
         }))
@@ -720,20 +800,24 @@ impl SessionClient {
         parse_ensure_response(session_id, resp)
     }
 
-    /// Create a fresh session, returning its id.
+    /// Create a fresh session.
     pub async fn create(
         &self,
         harness: &str,
         title: Option<&str>,
         metadata: Option<&Value>,
         kind: Option<&str>,
-    ) -> Result<String, HarnessError> {
+    ) -> Result<CreatedSession, HarnessError> {
         let payload = init_payload(json!({}), harness, title, metadata, kind);
         let resp = self.call("session::create", payload).await?;
-        resp.get("session_id")
+        let session_id = resp
+            .get("session_id")
             .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| HarnessError::Dependency("session::create: no session_id".into()))
+            .ok_or_else(|| HarnessError::Dependency("session::create: no session_id".into()))?;
+        Ok(CreatedSession {
+            session_id: session_id.to_string(),
+            made: Made::now(&resp),
+        })
     }
 
     /// Replace one session's metadata after the caller has merged against an
@@ -790,6 +874,21 @@ impl SessionClient {
         parent_id: Option<&str>,
         origin: Option<&Value>,
     ) -> Result<String, HarnessError> {
+        self.append_from(session_id, message, entry_id, parent_id, origin, None)
+            .await
+    }
+
+    /// [`Self::append`] of a message `sender` sent. An older session-manager
+    /// drops the field.
+    pub async fn append_from(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        parent_id: Option<&str>,
+        origin: Option<&Value>,
+        sender: Option<&crate::calling_chat::Sender>,
+    ) -> Result<String, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
             "message": message,
@@ -802,6 +901,9 @@ impl SessionClient {
         }
         if let Some(o) = origin {
             payload["origin"] = o.clone();
+        }
+        if let Some(sender) = sender {
+            payload["sender"] = json!(sender);
         }
         let resp = self.call("session::append", payload).await?;
         resp.get("entry_id")

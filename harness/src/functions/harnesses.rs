@@ -1888,6 +1888,7 @@ mod tests {
         StoredSession {
             harness: harness.map(str::to_string),
             metadata: metadata.as_object().cloned().unwrap_or_default(),
+            ..Default::default()
         }
     }
 
