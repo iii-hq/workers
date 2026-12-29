@@ -1643,17 +1643,23 @@ impl Session {
     /// way a frame goes out, for the screencast pump and the worker's own
     /// capture alike; numbered under the slot's lock so the slot and the
     /// push only ever move forward.
-    fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
-        let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
-        let latest = self.numbered(frame, density);
-        *slot = Some(latest.clone());
-        self.frames.send_replace(Some(latest.clone()));
-        drop(slot);
+    async fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+        let latest = {
+            let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
+            let latest = self.numbered(frame, density);
+            *slot = Some(latest.clone());
+            self.frames.send_replace(Some(latest.clone()));
+            latest
+        };
         let now = tokio::time::Instant::now();
         if !self.light_cast() {
             self.rest.sharp_picture(now);
             self.pulls.offer(&latest);
-        } else if self.rest.light_picture(latest.frame.data.as_ref(), now) {
+        } else if self
+            .rest
+            .light_picture(latest.frame.data.as_ref(), now)
+            .await
+        {
             self.pulls.offer(&latest);
         }
         latest
@@ -3639,7 +3645,7 @@ impl Sessions {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
                     Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
-                        let published = session.publish_frame(Arc::new(frame), density);
+                        let published = session.publish_frame(Arc::new(frame), density).await;
                         tracing::debug!(
                             session_id = %session.id,
                             frame_seq = published.seq,
@@ -3771,7 +3777,7 @@ impl Sessions {
             }
             // A picture nobody waits for would be old when somebody does.
             if !session.pulls.wanted() {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                session.pulls.asked.notified().await;
                 continue;
             }
             let capture = session.rest.capture();
@@ -5982,7 +5988,7 @@ async fn spawn_event_pumps(
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint, and a recording
                 // reads the same channel at its own pace.
-                s.publish_frame(event, density);
+                s.publish_frame(event, density).await;
             }
         }));
     }

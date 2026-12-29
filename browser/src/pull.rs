@@ -57,6 +57,8 @@ pub struct Pulls {
     inner: Mutex<Inner>,
     /// A viewer's moving pictures should go light (`Pulls::light`).
     pub slowed: Notify,
+    /// A call began to wait: `wanted` may say otherwise.
+    pub asked: Notify,
 }
 
 #[derive(Default)]
@@ -87,6 +89,13 @@ struct Waiting {
     answer: oneshot::Sender<Answer>,
 }
 
+impl Waiting {
+    /// Whether its caller is still there.
+    fn listens(&self) -> bool {
+        !self.answer.is_closed()
+    }
+}
+
 impl Pulls {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
@@ -103,6 +112,7 @@ impl Pulls {
         let now = Instant::now();
         inner.serve(viewer_id, now);
         inner.time_the_trip(viewer_id, now);
+        self.asked.notify_one();
     }
 
     /// A viewer's lease ended. Its calls are answered `Gone` (their senders
@@ -150,7 +160,7 @@ impl Pulls {
         self.lock()
             .viewers
             .values()
-            .any(|viewer| viewer.joined && !viewer.waiting.is_empty())
+            .any(|viewer| viewer.joined && viewer.waiting.iter().any(Waiting::listens))
     }
 
     /// The newest picture, for whoever has a call waiting.
@@ -195,6 +205,7 @@ impl Pulls {
             if slowed {
                 self.slowed.notify_one();
             }
+            self.asked.notify_one();
             (ticket, answer)
         };
         let mut until = asked + wait.min(LEASE_GRACE);
@@ -268,7 +279,7 @@ impl Inner {
         let (answer, receiver) = oneshot::channel();
         let viewer = self.viewers.entry(viewer_id.to_string()).or_default();
         viewer.seen = viewer.seen.max(since);
-        viewer.waiting.retain(|call| !call.answer.is_closed());
+        viewer.waiting.retain(Waiting::listens);
         viewer.waiting.push_back(Waiting { ticket, answer });
         let slowed = viewer.pace.back(now, since, viewer.waiting.len());
         if viewer.waiting.len() > MAX_WAITING
@@ -398,6 +409,16 @@ mod tests {
             assert_eq!(seq(call).await, at as u64 % 2 + 1);
         }
         pulls
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_is_gone_wants_no_picture() {
+        let pulls = joined(&["v"]).await;
+        let call = call(&pulls, "v", Some(2)).await;
+        assert!(pulls.wanted());
+        call.abort();
+        let _ = call.await;
+        assert!(!pulls.wanted());
     }
 
     #[tokio::test(start_paused = true)]

@@ -106,39 +106,49 @@ impl Rest {
     }
 
     /// A light picture (a JPEG in base64). True when it goes out as it is.
-    pub fn light_picture(&self, jpeg: &str, now: Instant) -> bool {
+    pub async fn light_picture(&self, jpeg: &str, now: Instant) -> bool {
+        let compare = {
+            let mut inner = self.lock();
+            // A capture makes the screencast send the same picture again.
+            if inner.last.as_deref() == Some(jpeg) {
+                return false;
+            }
+            let apart = now - inner.last_at >= APART;
+            inner.last_at = now;
+            let last = inner.last.replace(jpeg.to_string());
+            let pixels = inner.pixels.take();
+            // Without one before it: the first light picture of a page that
+            // rests. There is nothing to compare it with, and a capture shows
+            // whatever it shows.
+            (inner.sharp || apart)
+                .then(|| last.map_or(Err(now - inner.moved_at >= REST), |last| Ok((last, pixels))))
+        };
+        let (small, pixels) = match compare {
+            None => (false, None),
+            Some(Err(rests)) => (rests, None),
+            // Some milliseconds of work: not in the way of what else runs.
+            Some(Ok((last, pixels))) => {
+                let new = jpeg.to_string();
+                let compare = move || {
+                    let new = Gray::decode(&new);
+                    let old = pixels.or_else(|| Gray::decode(&last));
+                    let small =
+                        matches!((&old, &new), (Some(old), Some(new)) if old.small_change(new));
+                    (small, new)
+                };
+                tokio::task::spawn_blocking(compare)
+                    .await
+                    .unwrap_or((false, None))
+            }
+        };
         let mut inner = self.lock();
-        // A capture makes the screencast send the same picture again.
-        if inner.last.as_deref() == Some(jpeg) {
-            return false;
-        }
-        let apart = now - inner.last_at >= APART;
-        inner.last_at = now;
-        let small = (inner.sharp || apart)
-            && match (&inner.last, &inner.pixels) {
-                // The first light picture of a page that rests: nothing to
-                // compare it with, and a capture shows whatever it shows.
-                (None, _) => now - inner.moved_at >= REST,
-                (Some(last), pixels) => {
-                    let new = Gray::decode(jpeg);
-                    let small = match (pixels, &new) {
-                        (Some(old), Some(new)) => old.small_change(new),
-                        (None, Some(new)) => {
-                            Gray::decode(last).is_some_and(|old| old.small_change(new))
-                        }
-                        _ => false,
-                    };
-                    inner.pixels = new;
-                    small
-                }
-            };
-        inner.last = Some(jpeg.to_string());
         inner.changes += 1;
-        if !small {
+        if small {
+            inner.pixels = pixels;
+        } else {
             inner.sharp = false;
             inner.moves += 1;
             inner.moved_at = now;
-            inner.pixels = None;
         }
         // Over a sharp picture the next capture shows a small change; over a
         // light one it goes out, and the page still rests.
@@ -274,13 +284,13 @@ mod tests {
         shown
     }
 
-    #[test]
-    fn what_moves_goes_out_and_a_sharp_picture_follows_the_last_of_it() {
+    #[tokio::test]
+    async fn what_moves_goes_out_and_a_sharp_picture_follows_the_last_of_it() {
         let (rest, t) = (Rest::default(), Instant::now());
         assert_eq!(rest.next(t), Next::Nothing);
         for step in 0..5 {
             let at = after(t, 33 * u64::from(step));
-            assert!(rest.light_picture(&page(step * 40, 100), at));
+            assert!(rest.light_picture(&page(step * 40, 100), at).await);
         }
         let last = after(t, 33 * 4);
         assert_eq!(rest.next(last), Next::At(last + REST));
@@ -288,43 +298,43 @@ mod tests {
         assert!(captured(&rest, &rest.capture(), after(last, 330)));
         assert_eq!(rest.next(after(last, 340)), Next::Nothing);
         // The capture made Chromium send the page again.
-        assert!(!rest.light_picture(&page(160, 100), after(last, 350)));
+        assert!(!rest.light_picture(&page(160, 100), after(last, 350)).await);
         assert_eq!(rest.next(after(last, 360)), Next::Nothing);
     }
 
-    #[test]
-    fn a_capture_of_a_page_that_moved_on_is_dropped() {
+    #[tokio::test]
+    async fn a_capture_of_a_page_that_moved_on_is_dropped() {
         let (rest, t) = (Rest::default(), Instant::now());
-        assert!(rest.light_picture(&page(0, 100), t));
+        assert!(rest.light_picture(&page(0, 100), t).await);
         let capture = rest.capture();
-        assert!(rest.light_picture(&page(100, 100), after(t, 300)));
+        assert!(rest.light_picture(&page(100, 100), after(t, 300)).await);
         assert!(!captured(&rest, &capture, after(t, 350)));
         assert_eq!(rest.next(after(t, 350)), Next::At(after(t, 550)));
     }
 
-    #[test]
-    fn a_small_change_over_a_sharp_picture_waits_for_the_next_capture() {
+    #[tokio::test]
+    async fn a_small_change_over_a_sharp_picture_waits_for_the_next_capture() {
         let (rest, t) = (Rest::default(), Instant::now());
-        rest.light_picture(&page(0, 160), t);
+        rest.light_picture(&page(0, 160), t).await;
         assert!(captured(&rest, &rest.capture(), after(t, 300)));
         // A caret comes.
-        assert!(!rest.light_picture(&page(0, 162), after(t, 500)));
+        assert!(!rest.light_picture(&page(0, 162), after(t, 500)).await);
         assert_eq!(rest.next(after(t, 500)), Next::Now);
         assert!(captured(&rest, &rest.capture(), after(t, 560)));
         assert_eq!(rest.next(after(t, 560)), Next::Nothing);
         // The page turns: that goes out at once.
-        assert!(rest.light_picture(&page(100, 200), after(t, 900)));
+        assert!(rest.light_picture(&page(100, 200), after(t, 900)).await);
         assert_eq!(rest.next(after(t, 900)), Next::At(after(t, 1150)));
     }
 
     /// A caret that blinks faster than a capture takes must not keep the page
     /// from its sharp picture.
-    #[test]
-    fn a_small_change_over_a_light_picture_goes_out_and_the_page_still_rests() {
+    #[tokio::test]
+    async fn a_small_change_over_a_light_picture_goes_out_and_the_page_still_rests() {
         let (rest, t) = (Rest::default(), Instant::now());
-        rest.light_picture(&page(0, 160), t);
+        rest.light_picture(&page(0, 160), t).await;
         let capture = rest.capture();
-        assert!(rest.light_picture(&page(0, 162), after(t, 200)));
+        assert!(rest.light_picture(&page(0, 162), after(t, 200)).await);
         assert_eq!(rest.next(after(t, 200)), Next::At(after(t, 250)));
         assert!(captured(&rest, &capture, after(t, 260)));
         // It shows the page as it was before the caret: once more.
@@ -333,27 +343,27 @@ mod tests {
 
     /// The cast went from sharp to light while the page rested: the sharp
     /// picture stands.
-    #[test]
-    fn the_first_light_picture_of_a_page_at_rest_does_not_blur_it() {
+    #[tokio::test]
+    async fn the_first_light_picture_of_a_page_at_rest_does_not_blur_it() {
         let (rest, t) = (Rest::default(), Instant::now());
         rest.sharp_picture(t);
-        assert!(!rest.light_picture(&page(0, 100), after(t, 400)));
+        assert!(!rest.light_picture(&page(0, 100), after(t, 400)).await);
         assert_eq!(rest.next(after(t, 400)), Next::Now);
         // In the middle of a movement it goes out.
         rest.sharp_picture(after(t, 1000));
-        assert!(rest.light_picture(&page(50, 100), after(t, 1040)));
+        assert!(rest.light_picture(&page(50, 100), after(t, 1040)).await);
     }
 
     /// A new screencast: its viewers saw none of the last one's pictures, so
     /// the same one again is new to them, and the page rests already.
-    #[test]
-    fn after_a_new_start_the_same_picture_goes_out_again() {
+    #[tokio::test]
+    async fn after_a_new_start_the_same_picture_goes_out_again() {
         let (rest, t) = (Rest::default(), Instant::now());
-        rest.light_picture(&page(0, 100), t);
+        rest.light_picture(&page(0, 100), t).await;
         assert!(captured(&rest, &rest.capture(), after(t, 300)));
         rest.forget();
         assert_eq!(rest.next(after(t, 900)), Next::Nothing);
-        assert!(rest.light_picture(&page(0, 100), after(t, 1000)));
+        assert!(rest.light_picture(&page(0, 100), after(t, 1000)).await);
         assert_eq!(rest.next(after(t, 1000)), Next::Now);
     }
 }
