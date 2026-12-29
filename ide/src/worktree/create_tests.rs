@@ -534,7 +534,7 @@ async fn a_hook_that_breaks_the_settings_does_not_lose_the_worktree() {
     let r = repos();
     let config = r.repo.join(".git/config");
     after_checkout(&r, &format!("echo '[broken' >> '{}'", config.display()));
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert!(made.created);
     assert_eq!(made.commit, None);
     assert!(made.note.unwrap().contains("which commit it is on"));
@@ -548,7 +548,7 @@ async fn with_hooks_turned_off_there_is_a_worktree_and_no_hook_runs() {
     let r = repos();
     after_checkout(&r, "touch ran.txt");
     sh(&r.repo, &["config", "core.hooksPath", ""]);
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert_eq!(made.note, None);
     assert!(Path::new(&made.path).join("base.txt").exists());
     assert!(!Path::new(&made.path).join("ran.txt").exists());
