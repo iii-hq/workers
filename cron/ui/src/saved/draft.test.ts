@@ -148,9 +148,18 @@ describe('what is asked of the worker', () => {
       '0  0 9 1 Jan ? 2027',
       '0 0 9 30 December * 2026',
       '0 0 9 30 12 Wed 2026',
+      '0,0 0 9 30 12 * 2027',
+      '0 00 9-9 30 12,Dec * 2027',
     ])
       expect(written(once)).toMatchObject({ missed: 'run_once', overlap: 'queue' })
-    for (const many of ['0 0 9 30 12 *', '0 0 9 30 12 * *', '0 0 9,10 30 12 * 2026', '0 */5 9 30 12 * 2026'])
+    for (const many of [
+      '0 0 9 30 12 *',
+      '0 0 9 30 12 * *',
+      '0 0 9,10 30 12 * 2026',
+      '0 */5 9 30 12 * 2026',
+      '0 0 9 30 12 * 2026-2027',
+      '0 0 9 30 * * 2026',
+    ])
       expect(written(many)).not.toHaveProperty('missed')
   })
 
@@ -281,6 +290,7 @@ describe('what is asked of the worker', () => {
       expression: '0 0 9 30 12 * 2026',
       timezone: ZONE,
     })
+    expect(change({ mode: 'expression', expression: '0,0 0 9 30 12 * 2027' })).not.toHaveProperty('missed')
     expect(change({ mode: 'expression', expression: '0 0 9 30 12 *' })).toMatchObject({ missed: 'skip' })
     expect(change({ mode: 'fixed' })).toMatchObject({ missed: 'skip', overlap: 'skip' })
     const weekly = open({ description: { kind: 'weekly', days: ['Mon'], times: ['09:00'], timezone: ZONE } })
