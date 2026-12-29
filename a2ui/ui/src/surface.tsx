@@ -12,9 +12,16 @@ import { getPath, setPath } from './bindings'
 import { isDeprecatedBinding, retiredBindingDetail, useLiveBindings } from './live'
 import type { A2uiComponent, JsonValue, SurfaceRecord } from './types'
 
+type Edits = Map<string, JsonValue>
+
+export function useSurfaceDrafts() {
+  return useState(() => new Map<string, Edits>())
+}
+
 interface SurfaceProps {
   host: Host
   surface: SurfaceRecord
+  drafts?: ReturnType<typeof useSurfaceDrafts>
   compact?: boolean
   disabled?: boolean
 }
@@ -23,12 +30,22 @@ const MAX_RENDER_NODES = 320
 
 export function Surface(props: SurfaceProps) {
   const { session_id, surface_id, created_at_ms } = props.surface
-  return <SurfaceForm key={JSON.stringify([session_id, surface_id, created_at_ms])} {...props} />
+  const formId = JSON.stringify([session_id, surface_id, created_at_ms])
+  return <SurfaceForm key={formId} formId={formId} {...props} />
 }
 
-function SurfaceForm({ host, surface, compact = false, disabled = false }: SurfaceProps) {
+function SurfaceForm({ host, surface, drafts, formId, compact = false, disabled = false }: SurfaceProps & { formId: string }) {
   const [stored, setStored] = useState<JsonValue>(surface.data_model)
-  const [edits, setEdits] = useState(new Map<string, JsonValue>())
+  const local = useSurfaceDrafts()
+  const [forms, setForms] = drafts ?? local
+  const edits = forms.get(formId) ?? new Map<string, JsonValue>()
+  const setEdits = (update: (previous: Edits) => Edits) => setForms((previous) => {
+    const next = new Map(previous)
+    const fields = update(previous.get(formId) ?? new Map())
+    if (fields.size) next.set(formId, fields)
+    else next.delete(formId)
+    return next
+  })
   const edit = (path: string, value: JsonValue) => setEdits((previous) => new Map(previous).set(path, value))
   const [revision, setRevision] = useState(surface.revision)
   const [busy, setBusy] = useState<string | null>(null)

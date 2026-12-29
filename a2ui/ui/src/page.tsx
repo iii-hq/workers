@@ -32,7 +32,7 @@ import {
   mutateSurface,
 } from './data'
 import { type Library, readLibrary, updateLibrary } from './library'
-import { Surface } from './surface'
+import { Surface, useSurfaceDrafts } from './surface'
 import type {
   SurfaceExport,
   SurfaceRecord,
@@ -72,7 +72,10 @@ function ConversationPage({
   const [detail, setDetail] = useState<{ row: SurfaceSummary; surface: SurfaceRecord } | null>(null)
   const [exporting, setExporting] = useState(false)
   const [actionError, setError] = useState<string | null>(null)
-  const error = actionError ?? library.error
+  const drafts = useSurfaceDrafts()
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [detailAttempt, setDetailAttempt] = useState(0)
+  const error = library.error ?? detailError ?? actionError
   const row = surfaces.find((surface) => surface.surface_id === selectedId)
   const selected = row && detail?.surface.surface_id === row.surface_id ? detail.surface : null
   const writable = fresh && !!selected && detail?.row === row
@@ -101,22 +104,26 @@ function ConversationPage({
       ? current : surfaces[0]?.surface_id ?? null)
   }, [fresh, surfaces])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry reads the same row again
   useEffect(() => {
+    setDetailError(null)
+    if (!row) setDetail(null)
     if (!fresh || !conversationId || !row) return
     let alive = true
     void getSurface(host, conversationId, row.surface_id)
       .then((surface) => {
         if (!alive) return
         setDetail({ row, surface })
-        setError(null)
       })
       .catch((cause) => {
-        if (alive) setError(cause instanceof Error ? cause.message : String(cause))
+        if (!alive) return
+        setDetail(null)
+        setDetailError(cause instanceof Error ? cause.message : String(cause))
       })
     return () => {
       alive = false
     }
-  }, [host, conversationId, row, fresh])
+  }, [host, conversationId, row, fresh, detailAttempt])
 
   const downloadSelected = useCallback(async () => {
     if (!writable || !conversationId || !selected) return
@@ -440,8 +447,12 @@ function ConversationPage({
                 headline="A2UI page error"
                 detail={error}
               />
-              <Button variant="ghost" size="sm" onClick={() => library.error ? refresh() : setError(null)}>
-                {library.error ? 'Retry' : 'Dismiss'}
+              <Button variant="ghost" size="sm" onClick={() => {
+                if (library.error) refresh()
+                else if (detailError) setDetailAttempt((n) => n + 1)
+                else setError(null)
+              }}>
+                {library.error || detailError ? 'Retry' : 'Dismiss'}
               </Button>
             </div>
           ) : null}
@@ -615,7 +626,7 @@ function ConversationPage({
                 </div>
               </div>
               <div className="a2ui-stage" data-unmount-when-left={selected.bindings?.length ? '' : undefined}>
-                <Surface key={selected.surface_id} host={host} surface={selected} disabled={!writable} />
+                <Surface key={selected.surface_id} host={host} surface={selected} drafts={drafts} disabled={!writable} />
               </div>
             </>
           ) : (

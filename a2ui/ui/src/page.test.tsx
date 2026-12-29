@@ -105,3 +105,60 @@ it('keeps typed text and subscribes once on return, with actions disabled until 
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['template::list', 'surface::get'])('retries %s and restores edits for the same form only', async (failedRead) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  let failing = false
+  let created = surface.created_at_ms
+  let lists = 0
+  const host = { iii: {
+    browserId: 'test', on: () => () => {}, observe: () => () => {},
+    async call(id: string) {
+      if (failing && id === `a2ui::${failedRead}`) {
+        const code = failedRead === 'surface::get' ? 'TIMEOUT' : 'invocation_failed'
+        throw Object.assign(new Error('Read failed'), { code })
+      }
+      if (id === 'a2ui::surface::list') {
+        lists++
+        return { surfaces: [{ ...row }] }
+      }
+      if (id === 'a2ui::template::list') return { templates: [] }
+      if (id === 'a2ui::surface::get') return { ...surface, created_at_ms: created }
+      throw new Error(id)
+    },
+  } } as unknown as Host
+  const show = (mode: 'visible' | 'hidden') => act(() => root.render(
+    <Activity mode={mode}><A2uiPage host={host} tabId="tab" conversationId="chat" panelSide="left" /></Activity>,
+  ))
+  const input = () => container.querySelector<HTMLInputElement>('.a2ui-field input')
+  try {
+    await show('visible')
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), 'draft')
+      input()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await show('hidden')
+    failing = true
+    await show('visible')
+    expect(input()).toBeNull()
+    const retry = container.querySelector<HTMLButtonElement>('.a2ui-page-error button')!
+    expect(retry.textContent).toBe('Retry')
+    const beforeRetry = lists
+    failing = false
+    await act(() => retry.click())
+    if (failedRead === 'surface::get') expect(lists).toBe(beforeRetry)
+    expect(input()?.value).toBe('draft')
+    expect(container.querySelector<HTMLButtonElement>('.a2ui-surface-actions button')!.disabled).toBe(false)
+    await show('hidden')
+    created++
+    await show('visible')
+    expect(input()?.value).toBe('initial')
+  } finally {
+    await act(() => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
