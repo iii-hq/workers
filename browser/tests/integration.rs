@@ -4739,8 +4739,20 @@ async fn a_tab_whose_recording_broke_makes_room() {
         .expect("a recording");
     let error = open().await.expect_err("the only tab is being recorded");
     assert!(error.to_string().contains("tab limit"), "{error}");
-    // Long enough for something to be on disk.
-    sleep(Duration::from_secs(3)).await;
+    // The recording once it is `done`, or as it is after 30 s.
+    let recorded = |done: fn(&serde_json::Value) -> bool| async move {
+        let began = std::time::Instant::now();
+        loop {
+            let listed = call("browser::recording::list", json!({})).await;
+            let recording = listed.expect("a list")["recordings"][0].clone();
+            if done(&recording) || began.elapsed() > Duration::from_secs(30) {
+                return recording;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // Something to play is on disk.
+    recorded(|recording| recording["size_bytes"].as_u64() > Some(2_000)).await;
 
     // The ffmpeg this worker started, and no other.
     let worker = h.worker.id().to_string();
@@ -4752,16 +4764,8 @@ async fn a_tab_whose_recording_broke_makes_room() {
     let pid: i32 = pid.trim().parse().expect("one ffmpeg");
     // SAFETY: plain libc call on the pid of a child of the worker above.
     unsafe { libc::kill(pid, libc::SIGKILL) };
-    let mut state = json!("recording");
-    for _ in 0..100 {
-        if state != "recording" {
-            break;
-        }
-        sleep(Duration::from_millis(100)).await;
-        let listed = call("browser::recording::list", json!({})).await;
-        state = listed.expect("a list")["recordings"][0]["state"].clone();
-    }
-    assert_eq!(state, "recovered");
+    let recording = recorded(|recording| recording["state"] != "recording").await;
+    assert_eq!(recording["state"], "recovered", "{recording}");
 
     open().await.expect("room for another tab");
     let told = call("browser::recording::stop", json!({ "session_id": first })).await;
