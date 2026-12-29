@@ -127,6 +127,11 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **Stop reaches a sub-agent that is just starting.** A stop lists the chat's sub-agents once, so
+  one whose session was made a moment later ran on after its chat had stopped, until a second
+  stop. A `harness::spawn` whose turn is being stopped now gives the sub-agent no turn and answers
+  `parent_stopping`, as one into another harness already did, and the stop lists the sub-agents
+  again at its end and stops what the turns it ended had started meanwhile.
 
 ### Changed
 

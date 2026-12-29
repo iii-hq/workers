@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 #[path = "send_held_tests.rs"]
 mod held;
 
+#[path = "spawn_stop_tests.rs"]
+mod spawn_stop;
+
 #[derive(Default)]
 struct Data {
     state: BTreeMap<(String, String), Value>,
@@ -36,6 +39,8 @@ struct Data {
     fail_turn_get: bool,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
+    /// The turn that created a child, for one that `session::create` made.
+    created_by: BTreeMap<String, Value>,
     gone: bool,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
@@ -57,7 +62,15 @@ struct Data {
     profiles: Value,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// The next call of this function waits, and the others go on.
+    /// See [`Stack::hold`].
+    held_call: Option<(&'static str, HeldCall)>,
 }
+/// Says that the call came, and waits until it may be answered.
+type HeldCall = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
     /// `metadata`, with the parent of a session that is somebody's child.
@@ -199,7 +212,17 @@ impl Data {
             "session::ensure" => Ok(
                 json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
             ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::create" => {
+                if let Some(parent) = p["metadata"]["parent_session_id"].as_str() {
+                    let children = self.children.entry(parent.into()).or_default();
+                    if !children.iter().any(|child| child == "created-child") {
+                        children.push("created-child".into());
+                    }
+                    let by = p["metadata"]["parent_turn_id"].clone();
+                    self.created_by.insert("created-child".into(), by);
+                }
+                Ok(json!({"session_id":"created-child"}))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -209,7 +232,7 @@ impl Data {
                     .get(parent)
                     .into_iter()
                     .flatten()
-                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent}}))
+                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent,"parent_turn_id":self.created_by.get(c)}}))
                     .collect();
                 Ok(json!({ "sessions": sessions }))
             }
@@ -287,10 +310,29 @@ impl Stack {
             socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"type":"workerregistered","worker_id":"delivery-offline","features":["observe.v1","observe.v2","local-dispatch.v1"]}).to_string().into())).await.unwrap();
             let _ = ready.send(());
             let mut revision = 0_u64;
-            while let Some(Ok(frame)) = socket.next().await {
-                let Ok(text) = frame.to_text() else { continue };
-                let Ok(request) = serde_json::from_str::<Value>(text) else {
-                    continue;
+            let mut held: Option<(Value, tokio::sync::oneshot::Receiver<()>)> = None;
+            loop {
+                let request = tokio::select! {
+                    _ = async { (&mut held.as_mut().unwrap().1).await }, if held.is_some() => {
+                        held.take().unwrap().0
+                    }
+                    frame = socket.next() => {
+                        let Some(Ok(frame)) = frame else { break };
+                        let Ok(text) = frame.to_text() else { continue };
+                        let Ok(request) = serde_json::from_str::<Value>(text) else {
+                            continue;
+                        };
+                        let holds = |(id, _): &mut (&'static str, HeldCall)| {
+                            request["type"] == "invokefunction" && request["function_id"] == *id
+                        };
+                        let hold = shared.lock().unwrap().held_call.take_if(holds);
+                        if let Some((_, (came, goes_on))) = hold {
+                            let _ = came.send(());
+                            held = Some((request, goes_on));
+                            continue;
+                        }
+                        request
+                    }
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
@@ -348,6 +390,20 @@ impl Stack {
             crate::hooks::HookRegistry::register(&iii),
         );
         Self { deps, data, server }
+    }
+    /// Hold the next call of `function`: the first end says that it came, and
+    /// it is answered once the second one is used.
+    fn hold(
+        &self,
+        function: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (came, comes) = tokio::sync::oneshot::channel();
+        let (go_on, goes_on) = tokio::sync::oneshot::channel();
+        self.data.lock().unwrap().held_call = Some((function, (came, goes_on)));
+        (comes, go_on)
     }
     async fn reset(&self, session: &str, status: TurnStatus) {
         let mut record = crate::types::turn::tests::record();
@@ -4910,7 +4966,7 @@ mod after_a_stop {
             session_id: "s".into(),
             ..Default::default()
         };
-        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        let outcome = stop::stop_one_at(&stack.deps, req, asked_at, &mut Default::default()).await;
         outcome.unwrap().stopping
     }
 
