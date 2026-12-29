@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use serde_json::json;
 
 use super::check::CheckRequest;
-use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
+use super::{Ended, How, Limit, Trier, WaitState, check, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -28,7 +28,12 @@ pub async fn recover(deps: &Deps) {
 /// A turn is about to start on the chat. Says so on its record, if it has one.
 /// An error only for [`Trier::Harness`], whose turn must not start then: the
 /// chat stopped waiting at this very moment, or nobody can tell.
-pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result<(), HarnessError> {
+pub(crate) async fn starting(
+    deps: &Deps,
+    session_id: &str,
+    by: Trier,
+    pressed: bool,
+) -> Result<(), HarnessError> {
     if by == Trier::Person && !deps.limit_waits.has(session_id) {
         return Ok(());
     }
@@ -46,6 +51,7 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
             wait.shown.trying = Some(by);
             wait.shown.last_tried_at_ms = Some(now);
             wait.asked_meanwhile = false;
+            wait.pressed = pressed;
             wait
         }))
     })
@@ -82,6 +88,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             asked_by_send: asked,
             why: record.result_error.clone(),
             worked: false,
+            known_since: None,
             how,
         },
         record.created_at,
@@ -112,7 +119,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
 /// A side chat that consults another harness's conversation goes by what that
 /// conversation holds and allows at the moment, so a person starts it, never
 /// the harness. Unreadable, it counts as one.
-async fn consults(deps: &Deps, session_id: &str) -> bool {
+pub(crate) async fn consults(deps: &Deps, session_id: &str) -> bool {
     !matches!(
         crate::side_chat::consult::record(deps, session_id).await,
         Ok(None)
@@ -179,6 +186,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
             asked_by_send: record.carry_on,
             why: record.reason.clone(),
             worked: false,
+            known_since: None,
             how,
         },
         record.started_at,
@@ -327,6 +335,17 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
     let known = deps.limit_waits.has(&session_id);
     if !matches!(ended.how, How::Limit(_)) && !ended.asked_by_send && !known {
         return;
+    }
+    if ended.why.as_deref() == Some(crate::accounts::KNOWN_LIMIT_MESSAGE) {
+        let ran = CheckRequest {
+            harness: ended.harness.clone(),
+            provider: ended.provider.clone(),
+            model: ended.model.clone(),
+            account: ended.account.clone(),
+            ..Default::default()
+        };
+        let known = check::known(deps, &session_id, ran).await;
+        ended.known_since = known.map(|wait| wait.met_at_ms());
     }
     let now = AgentMessage::now_ms();
     let passing = matches!(

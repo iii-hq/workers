@@ -250,3 +250,66 @@ fn a_provider_that_is_away_holds_only_the_chat_that_waits_for_it() {
     let both = answer(&[away, limit], of_another(), NOW);
     assert_eq!((both.ready, both.met_at_ms), (true, Some(30)));
 }
+
+// Prevents: news held back by a limit that is over, or that its chat wouldn't meet, and
+// a chat's own try told to wait once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_limit_that_holds_is_known() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let change = async |over: Value| {
+        store::update(&stack.deps, "s1", |wait| {
+            let mut stored = serde_json::to_value(wait.unwrap()).unwrap();
+            let over = over.as_object().unwrap().clone();
+            stored.as_object_mut().unwrap().extend(over);
+            Ok(Some(serde_json::from_value(stored).unwrap()))
+        })
+        .await
+        .unwrap();
+    };
+    change(json!({ "provider": "p", "model": "m" })).await;
+    let ran = json!({ "harness": "agent", "provider": "p", "model": "m" });
+    let known = async |id: &str, over: Value| {
+        let mut req = ran.clone();
+        let over = over.as_object().unwrap().clone();
+        req.as_object_mut().unwrap().extend(over);
+        let req = serde_json::from_value(req).unwrap();
+        known_limit(&stack.deps, id, req).await
+    };
+    let resets = stored(&stack, "s1").await.unwrap().shown.resets_at_ms;
+    let limit = known("s2", json!({})).await.unwrap();
+    assert_eq!(limit.window.as_deref(), Some("five_hour"));
+    assert_eq!(limit.resets_at_ms.map(|at| at as i64), resets);
+    assert!(known("s1", json!({})).await.is_some(), "its own counts too");
+    for other in [
+        json!({ "model": "m2" }),
+        json!({ "provider": "p2" }),
+        json!({ "harness": "another" }),
+        json!({ "account": "work" }),
+    ] {
+        assert!(known("s2", other.clone()).await.is_none(), "{other}");
+    }
+
+    // What the chat itself does about it: news, a press, the end of its wait.
+    for (trying, pressed, held) in [
+        ("person", false, true),
+        ("person", true, false),
+        ("harness", false, false),
+    ] {
+        change(json!({ "trying": trying, "pressed": pressed })).await;
+        let own = known("s1", json!({})).await;
+        assert_eq!(own.is_some(), held, "{trying}, {pressed}");
+        assert!(known("s2", json!({})).await.is_some());
+    }
+
+    let now = AgentMessage::now_ms();
+    change(json!({ "room_at_ms": now + 1 })).await;
+    assert!(known("s2", json!({})).await.is_none(), "there is room");
+    change(json!({ "room_at_ms": null, "resets_at_ms": now - 1 })).await;
+    assert!(known("s2", json!({})).await.is_none(), "it is over");
+    change(json!({ "resets_at_ms": null })).await;
+    assert!(
+        known("s2", json!({})).await.is_none(),
+        "nobody named a time"
+    );
+}

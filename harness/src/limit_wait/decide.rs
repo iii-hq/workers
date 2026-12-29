@@ -197,6 +197,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         person_said_no: false,
         asked_meanwhile: false,
         picked: None,
+        pressed: false,
         met_at_ms: None,
         untimed_since_ms: None,
         room_at_ms: None,
@@ -224,7 +225,9 @@ fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
     let by_harness = wait.shown.trying == Some(Trier::Harness);
     describe(&mut wait, ended, limit, now);
     wait.shown.last_tried_at_ms = Some(now);
-    wait.refused = wait.refused.saturating_add(1);
+    wait.refused = wait
+        .refused
+        .saturating_add(ended.known_since.is_none().into());
     if by_harness {
         wait.shown.tries = wait.shown.tries.saturating_add(1);
     }
@@ -314,7 +317,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         .filter(ahead)
         .or(shown.resets_at_ms.filter(ahead));
     wait.picked = ended.account.clone();
-    wait.met_at_ms = Some(now);
+    wait.met_at_ms = ended.known_since.or(Some(now));
 }
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {

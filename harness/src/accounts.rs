@@ -60,6 +60,9 @@ pub const UNKNOWN_ACCOUNT_CODE: &str = "harness.unknown_account";
 /// turn started: retryable.
 pub const ACCOUNTS_UNAVAILABLE_CODE: &str = "harness.accounts_unavailable";
 pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
+/// Of a turn that would run into a limit the harness knows of, and doesn't start.
+pub const KNOWN_LIMIT_MESSAGE: &str =
+    "The usage limit is reached, so this message waits until it is back.";
 
 const ACCOUNTS_LIST_ID: &str = "tmux::accounts::list";
 const USAGE_READ_ID: &str = "tmux::usage::read";
@@ -1030,6 +1033,7 @@ pub(crate) async fn retry_locked(
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
             by,
+            pressed: by == crate::limit_wait::Trier::Person,
             ..Default::default()
         },
         &lineage,

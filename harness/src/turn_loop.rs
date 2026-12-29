@@ -849,7 +849,24 @@ async fn generate_step(
                 Some((ACCOUNT_CHANGED_MESSAGE, ACCOUNT_CHANGED_FAILURE))
             }
         };
-        if let Some((message, failure)) = refused {
+        let known_limit = match &refused {
+            None => Box::pin(known_limit(deps, &record)).await,
+            Some(_) => None,
+        };
+        let at_limit = known_limit.as_ref().map(|limit| {
+            let failure = FailureInfo {
+                code: crate::accounts::USAGE_LIMIT_CODE,
+                phase: "pre_turn",
+                retryable: false,
+                kind: Some(ErrorKind::RateLimited),
+                detail: None,
+                provider: None,
+                model: None,
+                limit: Some(limit),
+            };
+            (crate::accounts::KNOWN_LIMIT_MESSAGE, failure)
+        });
+        if let Some((message, failure)) = refused.or(at_limit) {
             return Box::pin(finalize_failed(
                 deps,
                 &session,
@@ -3812,6 +3829,11 @@ async fn drain_queued_best_effort(
     let unanswered = failure.is_some() || record.continues;
     record.options.carry_on &= rows.is_empty() || unanswered;
     note_delivered(record, &rows);
+    // Nobody sits in front of a turn that only news starts.
+    let news = |row: &crate::state::QueuedMessage| {
+        row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
+    };
+    record.options.carry_on |= !unanswered && !rows.is_empty() && rows.iter().all(news);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -4346,6 +4368,22 @@ struct FailurePresentation {
     next_actions: Vec<&'static str>,
 }
 
+/// The usage limit this turn would surely run into, when nobody sits in front of its
+/// message: it waits for that one without asking the provider.
+async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
+    let session_id = &record.session_id;
+    if !record.options.carry_on || crate::limit_wait::consults(deps, session_id).await {
+        return None;
+    }
+    let ran = crate::limit_wait::CheckRequest {
+        provider: record.options.provider.clone(),
+        model: Some(record.options.model.clone()),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        ..Default::default()
+    };
+    crate::limit_wait::known_limit(deps, session_id, ran).await
+}
+
 /// The failure for an assembly overflow: [`UNKNOWN_MODEL_FAILURE`] only when
 /// the router catalog confirms it does not list the turn's model. A lookup
 /// that fails keeps [`CONTEXT_OVERFLOW_FAILURE`].
@@ -4488,6 +4526,17 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
         ),
+        crate::accounts::USAGE_LIMIT_CODE
+            if public_message == crate::accounts::KNOWN_LIMIT_MESSAGE =>
+        {
+            (
+                crate::accounts::KNOWN_LIMIT_MESSAGE,
+                &[
+                    "The turn starts by itself then.",
+                    "Or retry it to ask the provider now.",
+                ],
+            )
+        }
         // Another provider's plan (Antigravity's, say) has no accounts to move to.
         crate::accounts::USAGE_LIMIT_CODE
             if failure

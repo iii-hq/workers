@@ -38,6 +38,7 @@ mod harness_crash_recovery;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
 mod multi_turn_traces;
+mod news_waits_for_a_known_limit;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
 mod oversized_function_result;
@@ -147,6 +148,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         todo_write_update_status::scenario(),
         usage_limit_carries_on::scenario(),
         provider_wait_carries_on::scenario(),
+        news_waits_for_a_known_limit::scenario(),
     ];
     fixtures.extend(provider_family_errors::scenarios());
     fixtures

@@ -2306,6 +2306,18 @@ sign-in looks again at once when llm-router says that its provider was registere
 or is there again. A new sign-in is a person's to do, so tell them at the first
 `signed_out`, not at the last.
 
+News that starts a turn of its own (an observer's notification, a sub-agent's end)
+counts as such a message too, and nobody needs to say so. News that joins the turn of a
+message goes by that message.
+
+Where a usage limit is known, such a message isn't sent into it. This chat or another one
+met it on the same model, harness and account, the provider named the time and nobody has
+had an answer there since: then the turn fails with `llm.usage_limit` and that time,
+without a call to the provider, and waits. That is no refusal and uses up no try. What a
+person writes, or asks for again (`harness::retry`), always goes to the provider at once,
+and what waits before it goes first. A harness that can't run a failed answer again
+(`retry`) gets every message.
+
 Each try is `harness::retry`: no second message. At a usage limit the chat goes on from
 what it has. A turn that wrote something and then lost its provider is not run again, so
 no work is done twice. Nor is one whose failure names no reason

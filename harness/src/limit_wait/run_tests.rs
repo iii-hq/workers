@@ -411,7 +411,7 @@ async fn a_try_in_iiis_own_loop_checks_the_account_it_got() {
 
     came(&stack, "s1", 0).await;
     let trier = crate::limit_wait::Trier::Harness;
-    starting(&stack.deps, "s1", trier).await.unwrap();
+    starting(&stack.deps, "s1", trier, false).await.unwrap();
     assert_eq!(checked(&turn).await, TryAccount::Another);
     turn.account = on("default", "fallback");
     assert_eq!(checked(&turn).await, TryAccount::Gone);
@@ -940,4 +940,106 @@ async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
     assert!(ready().await, "a schedule need not wait either");
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+/// `s1` stands at its limit, and `s2`, in the same harness, has nothing to do.
+async fn one_at_its_limit_and_one_idle() -> Stack {
+    let stack = agent().await;
+    set_carry_on(&stack.deps, false).await;
+    let sent = json!({ "session_id": "s1", "message": "hello", "provider": "p", "model": "m" });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    let resets = AgentMessage::now_ms() + HOUR;
+    end(&stack, "s1", &sent.unwrap().turn_id, at_limit(resets)).await;
+    let mut idle = stack.record("s1").await;
+    (idle.session_id, idle.turn_id) = ("s2".into(), "t_idle".into());
+    idle.status = TurnStatus::Completed;
+    (idle.failure, idle.error_notice) = (None, None);
+    (idle.reason, idle.result_error) = (None, None);
+    assert!(swap_record(&stack.deps, None, Some(&idle)).await.unwrap());
+    stack
+}
+
+async fn news(stack: &Stack, entry_id: &str) -> crate::functions::send::StartOutcome {
+    crate::functions::send::inject(
+        &stack.deps,
+        "s2",
+        AgentMessage::user_text("[notification] the build is done"),
+        Some(entry_id),
+        Some(&json!({ "notification": true, "binding": "sub_1" })),
+    )
+    .await
+    .unwrap()
+}
+
+// Prevents: a chat that nobody sits in front of sends each piece of news into a limit
+// that is known, and never comes back to it; or one that forgets the first piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_waits_for_a_limit_another_chat_met() {
+    let stack = one_at_its_limit_and_one_idle().await;
+    let resets = stored(&stack, "s1").await.unwrap().shown.resets_at_ms;
+    assert!(!news(&stack, "e_first").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
+    let held = stack.record("s2").await;
+    assert_eq!(held.status, TurnStatus::Failed);
+    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_first"));
+    let wait = stored(&stack, "s2").await.unwrap();
+    let met = stored(&stack, "s1").await.unwrap().met_at_ms();
+    assert_eq!(wait.met_at_ms(), met, "met there, not here");
+    let wait = wait.shown;
+    assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
+    assert_eq!((wait.due_at_ms, wait.resets_at_ms), (resets, resets));
+
+    assert!(news(&stack, "e_second").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let wait = stored(&stack, "s2").await.unwrap();
+    assert_eq!((wait.refused, wait.shown.due_at_ms), (0, resets));
+
+    came(&stack, "s2", 0).await;
+    round(&stack).await;
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[1]["session_id"], "s2");
+    assert_eq!(turns[1]["user_entry_id"], "e_first");
+    let turn = stack.record("s2").await.turn_id;
+    end(&stack, "s2", &turn, json!({})).await;
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[2]["user_entry_id"], "e_second");
+    assert!(stored(&stack, "s2").await.is_none());
+}
+
+// Prevents: a person told to wait for a limit that may be over, or never was theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_person_asks_for_starts_at_once_all_the_same() {
+    let stack = one_at_its_limit_and_one_idle().await;
+    let write = async || {
+        let sent = json!({ "session_id": "s2", "message": "and now?",
+            "provider": "p", "model": "m" });
+        let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+        sent.unwrap().turn_id
+    };
+    let turn = write().await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+    end(&stack, "s2", &turn, json!({})).await;
+
+    news(&stack, "e_first").await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+    let retry = RetryRequest {
+        session_id: "s2".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry(&stack.deps, retry).await.unwrap();
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 3, "a press");
+    assert_eq!(turns[2]["user_entry_id"], "e_first");
+    let turn = stack.record("s2").await.turn_id;
+    end(&stack, "s2", &turn, json!({})).await;
+
+    // The news goes first, and at once too.
+    news(&stack, "e_second").await;
+    assert_eq!(stack.calls(TURN).len(), 3);
+    write().await;
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 4, "a message");
+    assert_eq!(turns[3]["user_entry_id"], "e_second");
 }

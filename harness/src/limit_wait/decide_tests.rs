@@ -24,6 +24,7 @@ fn ended(how: How) -> Ended {
         asked_by_send: false,
         why: None,
         worked: false,
+        known_since: None,
         how,
     }
 }
@@ -547,4 +548,28 @@ fn room_starts_no_chat_that_does_not_wait() {
     assert!(off.has_room(), "but a new message may go there");
     // Met again: that is what counts now.
     assert!(!again(&off, None, NOW + 1).has_room());
+}
+
+// Prevents: a chat that gives up at its first real try, because news it held back
+// counted as refusals, or that misses the room another chat found meanwhile.
+#[test]
+fn a_turn_that_asked_nobody_is_no_refusal() {
+    let reset = NOW + HOUR;
+    let mut held = ended(at_limit(Some(reset)));
+    held.asked_by_send = true;
+    let met = NOW - 2 * HOUR;
+    held.known_since = Some(met);
+    let mut wait = next(None, &held, false, NOW - HOUR).unwrap();
+    for _ in 0..=MAX_REFUSED {
+        wait = next(Some(&tried_by(wait, Trier::Person)), &held, false, NOW).unwrap();
+    }
+    assert_eq!((wait.refused, wait.met_at_ms()), (0, met));
+    assert_eq!(stands(&wait), (WaitState::Waiting, Some(reset), None));
+
+    let mut tried = ended(at_limit(Some(reset + HOUR)));
+    tried.asked_by_send = true;
+    let wait = tried_by(wait, Trier::Harness);
+    let wait = next(Some(&wait), &tried, false, reset).unwrap();
+    assert_eq!((wait.refused, wait.met_at_ms()), (1, reset));
+    assert_eq!(wait.shown.state, WaitState::Waiting);
 }

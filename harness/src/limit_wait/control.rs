@@ -390,7 +390,7 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
 
 /// A turn of the chat `session_id`, begun at `began`, got an answer on what `ran` names.
 /// The chats that wait for the same limit look again now, if they met it before that.
-pub(super) async fn room_again(deps: &Deps, session_id: &str, mut ran: CheckRequest, began: i64) {
+pub(super) async fn room_again(deps: &Deps, session_id: &str, ran: CheckRequest, began: i64) {
     if !deps.limit_waits.any() {
         return;
     }
@@ -401,27 +401,15 @@ pub(super) async fn room_again(deps: &Deps, session_id: &str, mut ran: CheckRequ
             return;
         }
     };
-    check::part(&mut ran.provider, &mut ran.model);
     let now = AgentMessage::now_ms();
-    for wait in waits {
-        let mut shown = wait.shown.clone();
-        check::apart(&mut shown);
+    let told = |wait: &Wait| {
         let mut after = wait.clone();
         decide::room_again(&mut after, began, now);
-        if shown.session_id == session_id || shown.model != ran.model || after == wait {
-            continue;
-        }
-        // A send may name only the model: then it is the one llm-router picks for it.
-        if shown.harness.is_none() && (shown.provider.is_none() || ran.provider.is_none()) {
-            let model = ran.model.as_deref().unwrap_or_default();
-            let picked = deps.router().await.models_get(None, model).await;
-            let picked = picked.map(|picked| picked.provider);
-            shown.provider = shown.provider.or_else(|| picked.clone());
-            ran.provider = ran.provider.or(picked);
-        }
-        if !check::same(&shown, &ran) {
-            continue;
-        }
+        wait.shown.session_id != session_id && after != *wait
+    };
+    let waits = waits.into_iter().filter(told).collect();
+    for wait in check::on_the_same(deps, waits, ran).await {
+        let shown = &wait.shown;
         let looked = store::update(deps, &shown.session_id, |wait| {
             Ok(wait.cloned().map(|mut wait| {
                 decide::room_again(&mut wait, began, now);

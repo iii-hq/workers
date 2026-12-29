@@ -4,11 +4,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{LimitWait, Wait, WaitState, store};
+use super::{LimitWait, Trier, Wait, WaitState, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::III;
-use crate::types::message::AgentMessage;
+use crate::types::message::{AgentMessage, ErrorDetails};
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -165,7 +165,7 @@ fn elsewhere(shown: &LimitWait, req: &CheckRequest) -> bool {
 
 /// Whether the limit is certainly the one the message would meet. An account
 /// that only one side names is not certain.
-pub(super) fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
+fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
     req.provider.is_some()
         && req.model.is_some()
         && shown.provider == req.provider
@@ -175,8 +175,82 @@ pub(super) fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
 }
 
 /// What is compared, each in its own field.
-pub(super) fn apart(shown: &mut LimitWait) {
+fn apart(shown: &mut LimitWait) {
     part(&mut shown.provider, &mut shown.model);
+}
+
+/// Those of `waits` that are certainly about what `ran` names. A send may name only
+/// the model, in iii's own loop: then its provider is the one llm-router picks.
+pub(super) async fn on_the_same(deps: &Deps, waits: Vec<Wait>, mut ran: CheckRequest) -> Vec<Wait> {
+    part(&mut ran.provider, &mut ran.model);
+    let mut picked = None;
+    let mut found = Vec::new();
+    for wait in waits {
+        let mut shown = wait.shown.clone();
+        apart(&mut shown);
+        if shown.model != ran.model || shown.harness != ran.harness {
+            continue;
+        }
+        if shown.harness.is_none() && (shown.provider.is_none() || ran.provider.is_none()) {
+            if picked.is_none() {
+                let model = ran.model.as_deref().unwrap_or_default();
+                let model = deps.router().await.models_get(None, model).await;
+                picked = Some(model.map(|model| model.provider));
+            }
+            let picked = picked.clone().flatten();
+            shown.provider = shown.provider.or_else(|| picked.clone());
+            ran.provider = ran.provider.or(picked);
+        }
+        if same(&shown, &ran) {
+            found.push(wait);
+        }
+    }
+    found
+}
+
+/// The limit that a turn of the chat `session_id`, about to start on what `ran` names,
+/// would surely meet: this chat or another one met it, the provider named when it is
+/// back, and nobody has got an answer there since. The one that ends last. `None` too
+/// for the chat's own try, whose time has come, and for one somebody asked for.
+pub(crate) async fn known_limit(
+    deps: &Deps,
+    session_id: &str,
+    ran: CheckRequest,
+) -> Option<ErrorDetails> {
+    let met = known(deps, session_id, ran).await?.shown;
+    Some(ErrorDetails {
+        usage_limit: true,
+        window: met.window,
+        resets_at_ms: met.resets_at_ms.and_then(|at| u64::try_from(at).ok()),
+    })
+}
+
+/// The chat that met the limit of [`known_limit`].
+pub(super) async fn known(deps: &Deps, session_id: &str, ran: CheckRequest) -> Option<Wait> {
+    if !deps.limit_waits.any() {
+        return None;
+    }
+    // Unreadable, the provider says it.
+    let waits = store::all(deps).await.ok()?;
+    let own = waits
+        .iter()
+        .find(|wait| wait.shown.session_id == session_id);
+    let tries = |wait: &Wait| match wait.shown.trying {
+        Some(Trier::Harness) => true,
+        Some(Trier::Person) => wait.pressed,
+        None => false,
+    };
+    if own.is_some_and(tries) {
+        return None;
+    }
+    let now = AgentMessage::now_ms();
+    let holds = |wait: &Wait| {
+        let ahead = wait.shown.resets_at_ms.is_some_and(|at| at > now);
+        wait.shown.reason.is_limit() && ahead && !wait.has_room()
+    };
+    let waits = waits.into_iter().filter(holds).collect();
+    let met = on_the_same(deps, waits, ran).await;
+    met.into_iter().max_by_key(|wait| wait.shown.resets_at_ms)
 }
 
 fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {

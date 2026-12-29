@@ -3253,6 +3253,8 @@ fn rebase_seed_options(
     previous: Option<&TurnRecord>,
     d: &Delivery<'_>,
 ) -> Result<(), HarnessError> {
+    // Nobody sits in front of news that starts a turn of its own.
+    options.carry_on |= d.channel == DeliveryChannel::Notification;
     // Only while that record runs as the agent the send inherited: the
     // send's function ceiling was clamped to that agent at its start.
     if d.inherits_prompt
@@ -3326,6 +3328,8 @@ pub(crate) struct Opening {
     pub send: Option<IdemRecord>,
     /// Who starts it, for a chat that waits for its usage limit.
     pub by: crate::limit_wait::Trier,
+    /// Somebody asks for the last answer again; no message opens it.
+    pub pressed: bool,
 }
 
 impl Opening {
@@ -3336,6 +3340,7 @@ impl Opening {
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
             by: Default::default(),
+            pressed: false,
         }
     }
 }
@@ -3487,7 +3492,13 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
-    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
+    Box::pin(crate::limit_wait::starting(
+        deps,
+        session_id,
+        opening.by,
+        opening.pressed,
+    ))
+    .await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.

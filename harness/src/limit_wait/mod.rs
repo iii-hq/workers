@@ -32,6 +32,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use account::{GONE, TryAccount, may_start_on, try_account};
+pub(crate) use check::known_limit;
 pub use check::{CheckRequest, CheckResponse, NotReady, check};
 pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
@@ -45,7 +46,7 @@ pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
 pub(crate) use turns::{
-    foreign_turn_ended, forget, holds_report, is_sign_in, starting, turn_ended,
+    consults, foreign_turn_ended, forget, holds_report, is_sign_in, starting, turn_ended,
 };
 
 pub const LIST_ID: &str = "harness::usage-limits::list";
@@ -193,6 +194,10 @@ struct Wait {
     /// nothing starts by itself.
     #[serde(default)]
     picked: Option<String>,
+    /// Somebody asked for the try that runs, instead of writing something new: it
+    /// goes to the provider, whatever is known of the limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pressed: bool,
     /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
     #[serde(default)]
     met_at_ms: Option<i64>,
@@ -270,6 +275,9 @@ struct Ended {
     why: Option<String>,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).
     worked: bool,
+    /// The provider was not asked, because the limit was known ([`known_limit`]):
+    /// when it was met.
+    known_since: Option<i64>,
     how: How,
 }
 

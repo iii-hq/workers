@@ -22,6 +22,10 @@
 - **A chat at its usage limit looks again as soon as there is room.** When another
   chat on the same model and account gets an answer, the ones that wait for that limit
   try at once instead of at the time the provider named, every 30 minutes at most.
+- **News isn't sent into a usage limit that is known.** A notification that starts a turn
+  of its own, or a send with `options.carry_on`, waits for the time another chat on the
+  same model and account was told, without asking the provider, and starts then by
+  itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.

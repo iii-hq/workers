@@ -112,6 +112,9 @@ pub struct TurnOpts {
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
     pub already_runs: bool,
+    /// Somebody asks for a failed turn again, or their next message waits behind it.
+    #[serde(skip)]
+    pub pressed: bool,
 }
 
 /// The limits a conversation has with a message that brings `sent`, or none.
@@ -304,6 +307,7 @@ impl ExtTurnRecord {
             person: false,
             carry_on: false,
             already_runs: false,
+            pressed: false,
         }
     }
 
@@ -382,6 +386,33 @@ impl TurnEnd {
             undelivered: true,
         }
     }
+}
+
+/// The end of a turn that nobody sits in front of and that would surely run into a
+/// usage limit: its message waits for that one, and its harness is not asked.
+async fn at_known_limit(deps: &Deps, record: &ExtTurnRecord) -> Option<TurnEnd> {
+    let ran = crate::limit_wait::CheckRequest {
+        harness: Some(record.harness.clone()),
+        provider: record.provider.clone(),
+        model: record.model.clone(),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        ..Default::default()
+    };
+    let session_id = &record.session_id;
+    let limit = crate::limit_wait::known_limit(deps, session_id, ran).await?;
+    let failure = TurnFailure {
+        code: crate::accounts::USAGE_LIMIT_CODE.into(),
+        retryable: false,
+        details: Some(TurnFailureDetails {
+            usage_limit: true,
+            window: limit.window,
+            resets_at_ms: limit.resets_at_ms,
+            account: record.account.as_ref().map(|account| account.id.clone()),
+            ..Default::default()
+        }),
+    };
+    let message = crate::accounts::KNOWN_LIMIT_MESSAGE.to_string();
+    Some(TurnEnd::refused(message, failure, None))
 }
 
 /// The family a foreign turn resolves its account in: the one its harness
@@ -745,6 +776,7 @@ pub async fn send(
         person,
         carry_on: options.carry_on.unwrap_or_default(),
         already_runs: from_own_worker(&target),
+        pressed: false,
     };
     // Before a session is made, or anything is written in one.
     let mut last = match req.session_id.as_deref() {
@@ -859,7 +891,7 @@ pub async fn send(
     if let Some(record) = last.as_mut().filter(|record| holds_queue(record)) {
         keep_now(deps, record, &mut opts).await?;
     }
-    let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    let behind = wait_behind(deps, &target, &session_id, &mut last, opts.carry_on).await?;
     // The conversation gets its first limits with this message: the turn that
     // runs began without them, so the message waits for one that has them.
     let mut limits_begin = false;
@@ -1067,7 +1099,7 @@ pub(crate) async fn inject(
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
     }
     let mut previous = previous;
-    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
+    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous, true).await? {
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
@@ -1087,6 +1119,11 @@ pub(crate) async fn inject(
             ..Default::default()
         }
     });
+    // Nobody sits in front of news.
+    let opts = TurnOpts {
+        carry_on: true,
+        ..opts
+    };
     let turn_id = start_turn_locked(
         deps,
         &target,
@@ -1151,7 +1188,7 @@ pub(crate) async fn delegate(
             ));
         }
     }
-    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
+    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last, true).await? {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
             id: ids::new_queued_id(),
@@ -1465,7 +1502,16 @@ async fn launch(
         ))
         .await?;
     }
-    Box::pin(crate::limit_wait::starting(deps, session_id, by)).await?;
+    Box::pin(crate::limit_wait::starting(
+        deps,
+        session_id,
+        by,
+        opts.pressed,
+    ))
+    .await?;
+    if refused.is_none() && opts.carry_on && target.retry && !opts.already_runs {
+        refused = Box::pin(at_known_limit(deps, &record)).await;
+    }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
@@ -1978,7 +2024,9 @@ async fn start_queued(
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        // Nobody sits in front of news.
+        opts.carry_on |= row.channel == Some(DeliveryChannel::Notification);
         let (next, failed) = launch(
             deps,
             &target,
@@ -2166,12 +2214,13 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
 /// work starts now (no turn to wait for, the refused message is gone from
 /// the transcript, a start the worker did not take let the queue go on, or
 /// the harness's own worker sent it, see [`from_own_worker`]). `last` is the
-/// session's record, kept current for the caller.
+/// session's record, kept current for the caller; nobody sits in front of `news`.
 async fn wait_behind(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
     last: &mut Option<ExtTurnRecord>,
+    news: bool,
 ) -> Result<Option<String>, HarnessError> {
     let Some(record) = last.clone() else {
         return Ok(None);
@@ -2192,6 +2241,7 @@ async fn wait_behind(
         &record,
         Some(&message),
         Trier::Person,
+        !news,
     )
     .await?;
     *last = get_record(deps, session_id).await?;
@@ -2242,6 +2292,7 @@ async fn relaunch_locked(
     failed: &ExtTurnRecord,
     message: Option<&(AgentMessage, String)>,
     by: Trier,
+    pressed: bool,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
     // Somebody who starts it themselves is there, unless it still waits for its send.
@@ -2251,6 +2302,7 @@ async fn relaunch_locked(
     let opts = TurnOpts {
         person: failed.person,
         carry_on,
+        pressed,
         ..failed.opts()
     };
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;
