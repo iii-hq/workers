@@ -2,8 +2,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  onComposerFocusRequest,
+  sendDraftWhenReady,
+} from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import {
@@ -25,7 +30,11 @@ import {
 } from '@/lib/storage'
 import { isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment } from '@/types/chat'
-import { type ConversationsApi, useConversations } from './use-conversations'
+import {
+  type ConversationsApi,
+  newSessionProjectId,
+  useConversations,
+} from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -848,6 +857,154 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBeUndefined()
   })
 
+  it('has a project again after a chat that had none', async () => {
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('comes back without a project when it was set to none', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.chooseNoProject(id))
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Said first and written then, too.
+    await act(async () => api.setDraftText(newChat().id, 'more'))
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().draftText).toBe('more')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  // Prevents: "What should we build in shop?" over a chat that is then filed
+  // under "No project" and has none of the shop's settings.
+  it('goes by its folder again when one is picked after "no project"', async () => {
+    await boot()
+    const { id } = newChat()
+    const shop = [{ id: 'shop', folders: ['/w/shop'] }]
+    const goesTo = () => newSessionProjectId(newChat(), shop)
+    await act(async () => api.moveToProject(id, 'web'))
+    expect(goesTo()).toBe('web')
+    await act(async () => {
+      await api.moveToProject(id, NO_PROJECT)
+      api.chooseNoProject(id)
+    })
+    expect(goesTo()).toBe(NO_PROJECT)
+    await act(async () => api.setWorkingDir(id, '/w/shop'))
+    expect(goesTo()).toBe('shop')
+    expect(newChat().sessionMetadata).not.toHaveProperty('project_id')
+  })
+
+  it('comes back as an older version left it', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'half a thought')
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Another chat's pick changes nothing about it any more.
+    localStorage.removeItem('iii-chat-new-no-project')
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    // From here on it goes by its own place, not by the last pick.
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('leaves what another window saved since, text and place', async () => {
+    await boot()
+    await act(async () => api.setDraftText(newChat().id, 'mine'))
+    await boot()
+    localStorage.setItem('iii-chat-new-draft', 'from another window')
+    await act(async () => api.chooseNoProject(newChat().id))
+    await boot()
+    expect(newChat().draftText).toBe('from another window')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('has its session in the folder it was given while the send began', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/link'))
+    const { ensureSession: begun } = api
+    await act(async () => api.setWorkingDir(id, '/w/real'))
+    vi.mocked(ensureSession).mockRejectedValue(new Error('stop here'))
+    await act(async () => begun(id, 'hi').catch(() => {}))
+    const sent = JSON.stringify(vi.mocked(ensureSession).mock.calls[0]?.[0])
+    expect(sent).toContain('/w/real')
+    expect(sent).not.toContain('/w/link')
+  })
+
+  it('is made without a project when the draft says so', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: 'pasted', noProject: true })
+      // The last used folder is not filled in behind it.
+      api.prefillWorkingDir(id, '/w/api')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      noProject: true,
+      workingDir: null,
+    })
+  })
+
+  it('leaves the next new chat its project once that text is gone', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.setDraftText(id, ''))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('knows a folder that was filled in from one that was picked', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.prefillWorkingDir(id, '/w/api', 'prj_api'))
+    expect(newChat()).toMatchObject({
+      workingDir: '/w/api',
+      workingDirPrefilled: true,
+      workingDirAwaits: 'prj_api',
+    })
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat().workingDir).toBe('/w/api')
+    expect(newChat().workingDirPrefilled).toBeUndefined()
+    expect(newChat().workingDirAwaits).toBeUndefined()
+  })
+
+  it('keeps text, files and model when its project changes', async () => {
+    await boot()
+    const { id } = newChat()
+    const file = { id: 'a', name: 'a.txt' } as never
+    await act(async () => {
+      api.setDraftText(id, 'half a thought')
+      api.setDraftAttachments(id, [file])
+      api.setModel(id, 'maker::model')
+    })
+    await act(async () => api.setWorkingDir(id, '/w/web'))
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat()).toMatchObject({
+      id,
+      workingDir: '/w/api',
+      model: 'maker::model',
+    })
+    expect(newChat().noProject).toBeUndefined()
+    expect(api.getDraftText(id)).toBe('half a thought')
+    expect(api.getDraftAttachments(id)).toEqual([file])
+  })
+
   it('records the harness the person picked when it creates the session (D14)', async () => {
     setChatCapabilitiesForTests({ harnesses: true })
     try {
@@ -1051,4 +1208,18 @@ describe('something unsent in a chat that was started', () => {
     await discard()
     expect(await discard()).toBeNull()
   })
+})
+
+it.each([
+  ['puts the caret in it with a mouse', true, 1],
+  ['leaves the keyboard down with touch', false, 0],
+])('hands the unsent chat back, and %s', async (_what, matches, times) => {
+  vi.stubGlobal('matchMedia', () => ({ matches }))
+  await boot()
+  const focused = vi.fn()
+  const off = onComposerFocusRequest(focused)
+  const before = newChat().id
+  await act(async () => expect(api.createNew()).toBe(before))
+  expect(focused).toHaveBeenCalledTimes(times)
+  off()
 })

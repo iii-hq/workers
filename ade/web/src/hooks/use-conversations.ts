@@ -47,6 +47,7 @@ import {
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import { useUnsentChats } from '@/hooks/use-unsent-chats'
+import { hasDesktopPointer } from '@/hooks/use-media-query'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
@@ -145,7 +146,6 @@ import {
   loadLastModel,
   loadLastSpeed,
   loadLastThinkingLevel,
-  loadNewChatNoProject,
   saveActiveId,
   saveLastModel,
   saveLastSpeed,
@@ -344,6 +344,8 @@ export function deriveTitle(text: string): string {
 export interface NewDraft {
   text: string
   title?: string
+  /** It starts in no project, whatever the last one was. */
+  noProject?: boolean
   /** A page put it in a column of its own, with words of the page's: it is
       not the person's draft until they write in it. */
   placed?: boolean
@@ -367,6 +369,7 @@ export function emptyConversation(
           ...(draft.placed ? { placedDraft: true as const } : {}),
         }
       : {}),
+    ...(draft?.noProject ? { noProject: true } : {}),
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
@@ -376,10 +379,7 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
-    // Unless the last new chat was set to "No project": then this one
-    // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -2037,8 +2037,9 @@ export interface ConversationsApi {
    * while the chat is still a draft with no dir (an explicit pick or a
    * materialised session wins), and deliberately skips the recent-projects
    * list and the re-scope transcript notice — it is a default, not a choice.
+   * `awaits`: the project that is being cloned to `dir`.
    */
-  prefillWorkingDir: (id: string, dir: string) => void
+  prefillWorkingDir: (id: string, dir: string, awaits?: string) => void
   /**
    * Start a draft with no project: clears its folder and keeps the
    * last-used one from being pre-filled. Ignored once the chat has started.
@@ -4136,7 +4137,8 @@ export function useConversations(
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
         setActiveId(pending.id)
-        requestComposerFocus()
+        // Not on a phone: as when a chat opens, its keyboard waits for a tap.
+        if (hasDesktopPointer()) requestComposerFocus()
         return pending.id
       }
       const next = startChatRef.current(draft)
@@ -4295,9 +4297,9 @@ export function useConversations(
   )
 
   /** Sessions with a write queued for this tick: the title it carries, and
-   *  the non-console metadata keys it touched (a patch-meta write names them). */
+   *  the non-console metadata it set (a patch-meta write names those keys). */
   const metaWriteQueueRef = useRef(
-    new Map<string, { title?: string; keys: Set<string> }>(),
+    new Map<string, { title?: string; patch: Record<string, unknown> }>(),
   )
   /** Each session's last metadata write, so the next one waits for it. */
   const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
@@ -4309,21 +4311,24 @@ export function useConversations(
      goes, from the live mirror: set-meta replaces the stored metadata
      wholesale, so an automatic heading that was still in flight can never
      land after (and undo) a rename, and a write that waited carries the
-     latest title and `title_manual`, not the ones of its own tick. */
+     latest title and `title_manual`, not the ones of its own tick. What it set
+     besides comes along: the event of the write before it replaces the mirror's
+     metadata, and there it would be missing. */
   const writeMeta = useCallback(
-    (id: string, title?: string, keys: readonly string[] = []) => {
+    (id: string, title?: string, patch: Record<string, unknown> = {}) => {
       const queue = metaWriteQueueRef.current
       const queued = queue.get(id)
       if (queued) {
         if (title) queued.title = title
-        for (const key of keys) queued.keys.add(key)
+        Object.assign(queued.patch, patch)
         return
       }
-      queue.set(id, { title, keys: new Set(keys) })
+      queue.set(id, { title, patch: { ...patch } })
       queueMicrotask(() => {
         const entry = queue.get(id)
         queue.delete(id)
         const queuedTitle = entry?.title
+        const own = entry?.patch ?? {}
         if (!serverEnabled) return
         const chains = metaWriteChainRef.current
         const write = (chains.get(id) ?? Promise.resolve()).then(async () => {
@@ -4333,14 +4338,17 @@ export function useConversations(
           if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
-          const full = metadataForWrite(conv)
+          const full = metadataForWrite({
+            ...conv,
+            sessionMetadata: patchSessionMetadata(conv.sessionMetadata, own),
+          })
           const written = getChatCapabilities().patchMeta
             ? patchSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
                 ...(conv.sessionMetadata?.read_only === true
                   ? {}
-                  : consoleMetadataPatch(full, entry?.keys)),
+                  : consoleMetadataPatch(full, Object.keys(own))),
               })
             : setSessionMeta({
                 session_id: id,
@@ -4370,13 +4378,13 @@ export function useConversations(
       id: string,
       edit: (c: Conversation) => Conversation,
       title?: string,
-      keys?: readonly string[],
+      patch?: Record<string, unknown>,
     ) => {
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      writeMeta(id, title, keys)
+      writeMeta(id, title, patch)
     },
     [patchConversation, writeMeta],
   )
@@ -4621,7 +4629,7 @@ export function useConversations(
           updatedAt: Date.now(),
         }),
         undefined,
-        Object.keys(patch),
+        patch,
       ),
     [editMeta],
   )
@@ -4716,9 +4724,18 @@ export function useConversations(
       )
         return
       editMeta(id, (c) => {
-        const next = applyConversationMetadataPatch(c, { workingDir: dir })
-        // A folder picked for a "No project" draft ends its no-project state.
-        return dir && next.noProject ? { ...next, noProject: undefined } : next
+        const next = {
+          ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
+          workingDirAwaits: undefined,
+        }
+        if (!dir || !next.noProject) return next
+        // A folder picked for a "No project" draft ends its no-project state:
+        // the chat goes by its folder again.
+        const picked = { ...next, noProject: undefined }
+        if (next.projectId !== NO_PROJECT) return picked
+        const { project_id: _, ...sessionMetadata } = next.sessionMetadata ?? {}
+        return { ...picked, projectId: undefined, sessionMetadata }
       })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
@@ -4733,10 +4750,15 @@ export function useConversations(
   )
 
   const prefillWorkingDir = useCallback(
-    (id: string, dir: string) => {
+    (id: string, dir: string, awaits?: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? {
+              ...c,
+              workingDir: dir,
+              workingDirPrefilled: true,
+              workingDirAwaits: awaits,
+            }
           : c,
       )
     },
@@ -4988,7 +5010,8 @@ export function useConversations(
 
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
-      const conv = conversations.find((c) => c.id === id)
+      // As it is now: its folder may have changed since the send began.
+      const conv = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !conv) return
       const metaUpdate = preSendMetaUpdate(conv)
       if (metaUpdate) {

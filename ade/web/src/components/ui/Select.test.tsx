@@ -62,6 +62,25 @@ describe('Select', () => {
     expect(html).toContain('Choose adapter')
   })
 
+  // A narrow composer folds the label and the chevron by these marks.
+  it.each([false, true])(
+    'marks its label and chevron, mobile %s',
+    (matches) => {
+      vi.stubGlobal('window', {
+        matchMedia: () => ({
+          matches,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }),
+      })
+      const html = renderToStaticMarkup(
+        <Select value="one" options={options} onChange={() => {}} />,
+      )
+      expect(html).toContain('data-slot="select-label"')
+      expect(html).toContain('data-slot="select-chevron"')
+    },
+  )
+
   it('uses a dialog trigger on mobile', () => {
     vi.stubGlobal('window', {
       matchMedia: () => ({

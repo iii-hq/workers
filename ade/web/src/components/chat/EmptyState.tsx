@@ -1,8 +1,10 @@
-import { useRef } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
 import { Pressable } from '@/components/ui/Pressable'
 import type { HarnessAction } from '@/hooks/use-harness-status'
+import { hoverTitle } from '@/lib/keybindings/registry'
+import { useNewChatMode } from '@/lib/new-chat-mode'
 import { cn } from '@/lib/utils'
 import { DirectoryPicker, type DirectoryPickerProps } from './DirectoryPicker'
 import { basename } from './FolderBrowser'
@@ -67,6 +69,8 @@ export interface EmptyStateProps {
   worktreePicker?: DirectoryPickerProps['worktrees']
   /** The picker's "No project" row, for a chat that has not started. */
   workingDirNoProject?: DirectoryPickerProps['noProject']
+  /** Another number opens the picker (the palette's "Change folder"). */
+  workingDirOpenRequest?: number
   /** The folder a new chat starts in is still being looked up. */
   workingDirPending?: boolean
   /**
@@ -74,6 +78,8 @@ export interface EmptyStateProps {
    * one that failed to load): it says so, and asks nothing.
    */
   welcome?: boolean
+  /** Around the `ready` hero, to put another one there. */
+  wrapHero?: (hero: ReactNode) => ReactNode
 }
 
 type HeadlineProps = Pick<
@@ -85,6 +91,7 @@ type HeadlineProps = Pick<
   | 'defaultWorkingDir'
   | 'worktreePicker'
   | 'workingDirNoProject'
+  | 'workingDirOpenRequest'
 >
 
 const HARNESS_INSTALL_COMMAND = 'iii call compose::add worker=harness'
@@ -167,8 +174,10 @@ export function EmptyState({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
   workingDirPending,
   welcome = true,
+  wrapHero = (hero) => hero,
 }: EmptyStateProps) {
   const emptyPad =
     density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
@@ -196,15 +205,18 @@ export function EmptyState({
       >
         {variant === 'ready' ? (
           welcome ? (
-            <WelcomeHeadline
-              workingDir={workingDir}
-              workingDirPending={workingDirPending}
-              onWorkingDirChange={onWorkingDirChange}
-              workingDirError={workingDirError}
-              defaultWorkingDir={defaultWorkingDir}
-              worktreePicker={worktreePicker}
-              workingDirNoProject={workingDirNoProject}
-            />
+            wrapHero(
+              <WelcomeHeadline
+                workingDir={workingDir}
+                workingDirPending={workingDirPending}
+                onWorkingDirChange={onWorkingDirChange}
+                workingDirError={workingDirError}
+                defaultWorkingDir={defaultWorkingDir}
+                worktreePicker={worktreePicker}
+                workingDirNoProject={workingDirNoProject}
+                workingDirOpenRequest={workingDirOpenRequest}
+              />,
+            )
           ) : (
             <p className={cn(BODY_CLASS, 'mx-auto')}>No messages yet.</p>
           )
@@ -255,7 +267,9 @@ function WelcomeHeadline({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
 }: HeadlineProps) {
+  const newChatMode = useNewChatMode()
   const named = Boolean(workingDir)
   const heading = useRef<HTMLHeadingElement>(null)
   const picker = onWorkingDirChange ? (
@@ -266,6 +280,7 @@ function WelcomeHeadline({
       defaultDir={defaultWorkingDir}
       worktrees={worktreePicker}
       noProject={workingDirNoProject}
+      openRequest={workingDirOpenRequest}
       triggerAppearance="inline"
       emptyLabel={workingDirPending ? 'Project' : 'Choose a project'}
     />
@@ -315,6 +330,15 @@ function WelcomeHeadline({
           {named ? (
             <Pressable
               className="rounded-sm text-sm text-ink-faint underline-offset-2 transition-colors hover:text-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:px-2"
+              title={
+                // Where New chat opens the quick dialog, so does the key.
+                newChatMode === 'page'
+                  ? hoverTitle(
+                      'Start without a project',
+                      'chat.newWithoutProject',
+                    )
+                  : undefined
+              }
               onClick={() => {
                 workingDirNoProject.onSelect()
                 // This button goes; the picker now says "No project".

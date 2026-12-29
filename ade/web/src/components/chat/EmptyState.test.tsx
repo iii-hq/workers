@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { hoverTitle } from '@/lib/keybindings/registry'
+import { saveNewChatMode } from '@/lib/new-chat-mode'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 
 // The picker reads the folders when it mounts; nothing may still be on its
@@ -81,6 +83,14 @@ describe('EmptyState', () => {
     )
     const [picker, without] = host.querySelectorAll('button')
     expect(without.textContent).toBe('or start without a project')
+    expect(without.title).toBe(
+      hoverTitle('Start without a project', 'chat.newWithoutProject'),
+    )
+    expect(without.title).toMatch(/\(.+\)$/)
+    // There the key opens the quick dialog and leaves this chat alone.
+    await act(async () => saveNewChatMode('dialog'))
+    expect(without.title).toBe('')
+    await act(async () => saveNewChatMode('page'))
     await act(async () => without.click())
     expect(onSelect).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(picker)

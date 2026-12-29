@@ -47,6 +47,7 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { OrNoProjects } from '@/components/projects/NoProjectsHero'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -203,6 +204,8 @@ interface MessageListProps {
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
   workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  /** Another number opens the headline's picker. */
+  workingDirOpenRequest?: number
   workingDirPending?: boolean
   /** The chat has nothing in it yet and is the person's to start. */
   welcome?: boolean
@@ -574,6 +577,7 @@ export function MessageList({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
   workingDirPending,
   welcome,
   defaultOpenCalls,
@@ -1699,10 +1703,14 @@ export function MessageList({
             defaultWorkingDir,
             worktreePicker,
             workingDirNoProject,
+            workingDirOpenRequest,
             workingDirPending,
             welcome,
           },
           ownModelList,
+        )}
+        wrapHero={(hero) => (
+          <OrNoProjects chatId={sessionId}>{hero}</OrNoProjects>
         )}
       />
     )
@@ -2667,6 +2675,7 @@ export function resolveEmptyState(
     | 'defaultWorkingDir'
     | 'worktreePicker'
     | 'workingDirNoProject'
+    | 'workingDirOpenRequest'
     | 'workingDirPending'
     | 'welcome'
   >,
