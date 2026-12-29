@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::ends::{clear, pause, say};
-use super::record::{Goal, GoalStatus, GoalWhy, MAX_TURNS};
+use super::record::{Goal, GoalStatus, GoalWhy};
 use super::store::{Done, Step, mirror, read, update};
 use super::turns::{HOW_TO_END, start_resumed};
 use super::{Command, refused};
@@ -195,7 +195,7 @@ async fn set(
             .map(crate::ids::idem_user_entry_id),
         status: GoalStatus::Active,
         turn: 1,
-        max_turns: MAX_TURNS,
+        max_turns: turns_at_once(deps).await,
         started_at: AgentMessage::now_ms(),
         asked_at,
         set_at: asked_at,
@@ -367,12 +367,17 @@ async fn tell_change(deps: &Deps, done: Done) -> Result<Option<Goal>, HarnessErr
     Ok(done.after)
 }
 
+/// How many turns a goal runs before it asks the person (`goal_max_turns`).
+async fn turns_at_once(deps: &Deps) -> u32 {
+    deps.cfg().await.goal_max_turns.max(1)
+}
+
 /// The goal as a person lets it go on: its counters of trouble start over,
-/// and one that used its turns up gets as many again.
-fn resumed(goal: &Goal, asked_at: i64, process: &str) -> Goal {
+/// and one that used its turns up gets `more`.
+fn resumed(goal: &Goal, asked_at: i64, process: &str, more: u32) -> Goal {
     Goal {
         max_turns: match goal.turn >= goal.max_turns {
-            true => goal.turn + MAX_TURNS,
+            true => goal.turn.saturating_add(more),
             false => goal.max_turns,
         },
         asked_at,
@@ -394,6 +399,7 @@ async fn resume(
     // One that says it runs, and that nobody here looks after: another
     // harness may have died with it. Resume is how a person gets it going.
     let looked_after = deps.goals.working.contains(session_id);
+    let more = turns_at_once(deps).await;
     let done = update(deps, session_id, |now| match now {
         Some(now) if now.status == GoalStatus::Met => Step::Keep,
         Some(now) if now.status == GoalStatus::Active && looked_after => Step::Keep,
@@ -402,7 +408,7 @@ async fn resume(
         Some(now) => {
             // Later than every stop the goal has seen, as its message was.
             let asked_at = deps.cancels.later_than(asked_at, Some(now.asked_at));
-            Step::put(resumed(now, asked_at, &deps.goals.process))
+            Step::put(resumed(now, asked_at, &deps.goals.process, more))
         }
         None => Step::Keep,
     })
@@ -420,6 +426,7 @@ async fn resume(
 /// `asked_at`: a tick from before the new turn was started, so that a stop
 /// pressed meanwhile is later and ends the goal.
 pub(crate) async fn after_retry(deps: &Deps, session_id: &str, failed_turn: &str, asked_at: i64) {
+    let more = turns_at_once(deps).await;
     let done = update(deps, session_id, |now| match now {
         Some(now)
             if now.status == GoalStatus::Paused
@@ -431,7 +438,7 @@ pub(crate) async fn after_retry(deps: &Deps, session_id: &str, failed_turn: &str
                 || now.status == GoalStatus::Active =>
         {
             let asked_at = deps.cancels.later_than(asked_at, Some(now.asked_at));
-            Step::put(resumed(now, asked_at, &deps.goals.process))
+            Step::put(resumed(now, asked_at, &deps.goals.process, more))
         }
         _ => Step::Keep,
     })

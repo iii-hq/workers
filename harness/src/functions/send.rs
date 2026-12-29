@@ -893,11 +893,19 @@ fn is_clear(req: &SendRequest) -> bool {
     !spoken(req) && clear_command(&req.message).is_some()
 }
 
+/// Why nobody but a person gets a chat cleared: the command is never passed on as words
+/// either.
+fn only_a_person_clears(session_id: &str) -> HarnessError {
+    let message = "Only a person's own message clears a chat: /clear, sent in the chat itself.";
+    crate::fresh::refused(session_id, "not_a_person", message)
+}
+
 /// `/clear` is a command, not a prompt: the next turn starts a fresh session
 /// ([`crate::fresh`]). `target`: the agent worker that runs the chat. While
 /// the chat works or messages wait it takes its place in the queue
 /// ([`crate::stands_alone`]). A box made in its own frame, as in [`crate::held_queue`]:
-/// a send runs deep in a turn's stack.
+/// a send runs deep in a turn's stack. `written_at`: only a person's message has one
+/// ([`handle_call`]).
 fn clear<'a>(
     deps: &'a Deps,
     req: SendRequest,
@@ -911,6 +919,9 @@ fn clear<'a>(
                 "nothing to clear: /clear needs an existing session (`session_id`)".into(),
             )
         })?;
+        if written_at.is_none() {
+            return Err(only_a_person_clears(&session_id));
+        }
         if clear_command(&req.message) == Some(false) {
             let message = "/clear takes no files. Remove them, or write what to do with them.";
             return Err(crate::fresh::refused(&session_id, "has_files", message));
@@ -1945,6 +1956,9 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    if clear_command(&MessageInput::Message(Box::new(message.clone()))).is_some() {
+        return Err(only_a_person_clears(session_id));
+    }
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
@@ -2172,6 +2186,9 @@ pub async fn edit_queued(
         }
     }
     if clears.is_some() {
+        if is_automated(iii_sdk::current_invocation().as_ref()) {
+            return Err(only_a_person_clears(&req.session_id));
+        }
         crate::fresh::check_clearable(deps, &req.session_id).await?;
         let route = super::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
         if let (super::harnesses::Route::Foreign(target), _) = route {

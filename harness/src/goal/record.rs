@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::turn::TurnRecord;
 
-/// Turns a goal runs before it asks the person. Resume gives as many again.
-pub const MAX_TURNS: u32 = 25;
 /// Checks in a row that find the same missing: the agent makes no progress.
 const SAME_REASONS: u32 = 3;
 /// Checks in a row that nobody answered.

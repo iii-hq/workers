@@ -1,7 +1,7 @@
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, report_req, request, start};
 use crate::functions::ext_turn::{self, TurnReportRequest};
-use crate::functions::send::{SendResponse, handle};
+use crate::functions::send::{self, SendResponse, handle_call};
 use crate::functions::switch::tests::{observer, store_observer};
 use crate::types::turn::{SkillAck, TurnStatus};
 
@@ -37,9 +37,11 @@ fn a_line_counts_only_for_what_came_before_it() {
     assert!(!drawn_after(&[entry("c1", summary)], 40));
 }
 
+/// As a person's client sends it: every message under a key of its own.
 async fn clear(stack: &Stack) -> Result<SendResponse, HarnessError> {
-    let clear = json!({ "session_id": "s1", "message": "/Clear" });
-    handle(&stack.deps, request(clear)).await
+    let key = uuid::Uuid::new_v4().to_string();
+    let clear = json!({ "session_id": "s1", "message": "/Clear", "idempotency_key": key });
+    handle_call(&stack.deps, request(clear)).await
 }
 
 /// The `reason` a clear was refused with; no line stands in the chat.
@@ -171,7 +173,7 @@ async fn a_repeated_clear_is_answered_like_the_first() {
     ends(&stack, &turn, json!({})).await;
     let send = || {
         let keyed = json!({ "session_id": "s1", "message": "/clear", "idempotency_key": "k" });
-        handle(&stack.deps, request(keyed))
+        handle_call(&stack.deps, request(keyed))
     };
     assert_eq!(send().await.unwrap().cleared, Some(true));
     // Its idempotency record was lost.
@@ -234,8 +236,8 @@ async fn with_a_file_it_is_no_command_and_no_message() {
         { "type": "text", "text": "/clear" },
         { "type": "file", "attachment_id": "a1", "name": "trace.log",
           "mime": "text/plain", "size": 12 } ] });
-    let send = json!({ "session_id": "s1", "message": message });
-    let error = handle(&stack.deps, request(send)).await.unwrap_err();
+    let send = json!({ "session_id": "s1", "message": message, "idempotency_key": "k" });
+    let error = handle_call(&stack.deps, request(send)).await.unwrap_err();
     assert!(error.to_string().contains("has_files"), "{error}");
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
 }
@@ -307,4 +309,97 @@ async fn iiis_own_loop_forgets_what_the_agent_had_read() {
     assert_eq!(kept.options.model, last.options.model);
     assert_eq!((kept.functions_acknowledged, kept.skill_ack), (None, None));
     assert!(!kept.skills_started);
+}
+
+/// The harness makes this call for an agent in chat `of`.
+fn for_an_agent(of: &str) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: None,
+        activation: None,
+        observe_depth: 0,
+        metadata: Some(crate::clients::engine::session_stamp(of)),
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+// Prevents: a chat cleared by anything but the person's own message, and the word handed
+// to an agent that would take it as its own command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_persons_own_message_clears_a_chat() {
+    for (foreign, working) in [(false, false), (false, true), (true, false), (true, true)] {
+        let stack = match foreign {
+            true => agents_chat().await,
+            false => Stack::new().await,
+        };
+        if foreign {
+            let turn = start(&stack, "Hello").await;
+            if !working {
+                ends(&stack, &turn, json!({})).await;
+            }
+        } else {
+            let mut last = crate::types::turn::tests::record();
+            last.session_id = "s1".into();
+            if !working {
+                last.status = TurnStatus::Completed;
+            }
+            crate::state::put_turn(&stack.deps.iii, &last, TIMEOUT)
+                .await
+                .unwrap();
+        }
+        let before = stack.appended("s1").len();
+        let turns = stack.calls("acp-fake::harness::turn").len();
+        let keyed =
+            || request(json!({ "session_id": "s1", "message": "/clear", "idempotency_key": "k" }));
+        let bare = request(json!({ "session_id": "s1", "message": " /Clear\n" }));
+        let note = serde_json::from_value(json!({ "role": "user", "timestamp": 1,
+            "content": [{ "type": "text", "text": "/clear" }] }))
+        .unwrap();
+        let origin = json!({ "observer": "o1" });
+        let deps = &stack.deps;
+        let by_an_agent =
+            |of: &str| iii_sdk::scope(for_an_agent(of), Box::pin(handle_call(deps, keyed())));
+        let refused = [
+            // In another chat, and in its own.
+            by_an_agent("s2").await.map(drop),
+            by_an_agent("s1").await.map(drop),
+            Box::pin(send::handle_from_invoke(deps, keyed(), "s2", false))
+                .await
+                .map(drop),
+            // A script or a worker: no client of a person's.
+            Box::pin(handle_call(deps, bare)).await.map(drop),
+            // An observer, a rule or a notice.
+            Box::pin(send::inject(deps, "s1", note, Some("e_n"), Some(&origin)))
+                .await
+                .map(drop),
+        ];
+        for (at, sent) in refused.into_iter().enumerate() {
+            let error = sent.unwrap_err().to_string();
+            let case = format!("{at}, foreign {foreign}, working {working}: {error}");
+            assert!(error.contains("not_a_person"), "{case}");
+        }
+        let queued = crate::state::list_queued(&stack.deps.iii, "s1", TIMEOUT);
+        assert!(queued.await.unwrap().is_empty());
+        assert_eq!(stack.appended("s1").len(), before);
+        assert_eq!(stack.calls("acp-fake::harness::turn").len(), turns);
+        assert!(stack.calls("acp-fake::harness::release").is_empty());
+    }
+}
+
+// Prevents: a message that waits turned into the command by an agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_edit_makes_no_command_of_a_queued_message() {
+    let stack = agents_chat().await;
+    start(&stack, "Hello").await;
+    let next = json!({ "session_id": "s1", "message": "next", "idempotency_key": "n" });
+    let next = handle_call(&stack.deps, request(next)).await.unwrap();
+    assert_eq!(next.queued, Some(true));
+    let edit = json!({ "session_id": "s1", "entry_id": "e_idem_n", "message": "/clear" });
+    let edit = send::edit_queued(&stack.deps, serde_json::from_value(edit).unwrap());
+    let error = iii_sdk::scope(for_an_agent("s2"), edit).await.unwrap_err();
+    assert!(error.to_string().contains("not_a_person"), "{error}");
+    let queued = crate::state::list_queued(&stack.deps.iii, "s1", TIMEOUT);
+    assert_eq!(queued.await.unwrap()[0].alone, None);
 }

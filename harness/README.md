@@ -280,6 +280,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+goal_max_turns: 25                # turns a `/goal` runs before it asks you; a resume gives it as many again
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
@@ -2934,8 +2935,11 @@ message before it holds it too, and so does a Stop. Refused when its turn comes,
 it is held with all behind it, and a notice in the chat says why. The answer to
 a card is for the session that asked, so it goes before the command.
 
+Only a person's own message clears a chat.
+
 Refused with `clear_refused { reason, session_id }`, with nothing written:
 
+- `not_a_person`: the message is not a person's own.
 - `turn_running`, `queued_messages`, `compacting`: something began just then.
 - `has_files`: the command came with a file.
 - `open_card`: a question or a permission waits for the person.
@@ -2986,7 +2990,7 @@ says why, in the chat and in `why`:
 |---|---|
 | `person` | `/goal pause` |
 | `question` | The question it waited for was dismissed or withdrawn. |
-| `turn_limit` | 25 turns, or 25 more after a resume. The last turn is still checked. |
+| `turn_limit` | `goal_max_turns` (`harness-chat`) turns, 25 by default, or as many more after a resume. The last turn is still checked. |
 | `same_reason` | Three checks in a row found the same missing: at least three quarters of their words are the same, and so are all numbers and names out of the code. |
 | `check_failed` | Two checks of a turn in a row got no answer. |
 | `usage_limit`, `budget`, `turn_failed` | The turn failed, or was cancelled without a stop. |
