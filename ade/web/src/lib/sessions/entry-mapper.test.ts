@@ -847,8 +847,8 @@ describe('entrySegments', () => {
           id: `fc-${i}`,
           function_id: 'agent_call',
           arguments: {
-            function: 'notes::remove',
-            description: 'Remove note a',
+            function: 'notes::update',
+            description: 'Update note a',
             namespace: 'laptop',
             ...args,
           },
@@ -861,8 +861,8 @@ describe('entrySegments', () => {
       {},
     ])
     expect(rows[0]).toMatchObject({
-      functionId: 'notes::remove',
-      description: 'Remove note a',
+      functionId: 'notes::update',
+      description: 'Update note a',
     })
   })
 
@@ -2181,7 +2181,7 @@ describe('applyEntryUpsert', () => {
     ): FunctionCallMessage => ({
       id: 'local-1',
       role: 'function-call',
-      functionId: 'notes::remove',
+      functionId: 'notes::update',
       input: { path: 'a' },
       pendingApproval: true,
       functionCallId: 'fc-1',
@@ -2202,13 +2202,14 @@ describe('applyEntryUpsert', () => {
       for (const inputExcerpt of [true, undefined]) {
         const [row] = applyEntryUpsert(
           [waiting({ inputExcerpt })],
-          entry('notes::read', { path: 'a', lines: 5 }),
+          entry('notes::add', { path: 'a', lines: 5 }),
         )
         expect(row).toMatchObject({
           id: 'e-a:0',
-          functionId: 'notes::remove',
+          functionId: 'notes::update',
           input: { path: 'a' },
           inputExcerpt: true,
+          writtenInput: { path: 'a', lines: 5 },
           pendingApproval: true,
         })
       }
@@ -2217,7 +2218,7 @@ describe('applyEntryUpsert', () => {
     it('keeps an empty request over arguments that are not sent', () => {
       const [row] = applyEntryUpsert(
         [waiting({ input: {}, inputExcerpt: true })],
-        entry('notes::remove', { path: 'a', payload: {} }),
+        entry('notes::update', { path: 'a', payload: {} }),
       )
       expect(row).toMatchObject({ input: {}, inputExcerpt: true })
     })
@@ -2231,10 +2232,10 @@ describe('applyEntryUpsert', () => {
             inputExcerpt: true,
           }),
         ],
-        entry('agent_call', { function: 'notes::remove', payload: { path } }),
+        entry('agent_call', { function: 'notes::update', payload: { path } }),
       )
       expect(row).toMatchObject({
-        functionId: 'notes::remove',
+        functionId: 'notes::update',
         input: { path },
         unresolvedTarget: false,
       })
@@ -2246,7 +2247,7 @@ describe('applyEntryUpsert', () => {
     it('puts the whole values back into a request the harness changed', () => {
       const body = 'n'.repeat(300)
       const written = entry('agent_call', {
-        function: 'notes::remove',
+        function: 'notes::update',
         payload: { body, all: 'true' },
       })
       let messages: Message[] = [
@@ -2258,64 +2259,52 @@ describe('applyEntryUpsert', () => {
       for (let i = 0; i < 2; i++) {
         messages = applyEntryUpsert(messages, written)
         expect(messages[0]).toMatchObject({
-          functionId: 'notes::remove',
+          functionId: 'notes::update',
           input: { body, all: true },
           inputExcerpt: true,
         })
       }
     })
 
-    /* The harness can run a call made under the target's own name as it runs
-       the wrapper: it then sends the payload, and nothing written beside it. */
-    it('shows no value written beside the payload as the held one', () => {
-      const cut = `${'n'.repeat(256)}…`
-      const payload = { body: `${'n'.repeat(256)} sent` }
-      const beside = { body: `${'n'.repeat(256)} not sent` }
-      const target = 'notes::remove'
-      const cases: [functionId: string, args: unknown, input: unknown][] = [
-        ['notes::read', { function: target, payload }, payload],
-        [target, { lines: 1, payload }, payload],
-        [target, { description: 'Tidy', payload }, payload],
-        // Two texts start like the held one: it stays as the gate cut it.
-        [
-          'notes::read',
-          { function: target, ...beside, payload },
-          { body: cut },
-        ],
-        [target, { ...beside, payload }, { body: cut }],
-        // The wrapper itself leaves no doubt, also when the harness drops an
-        // argument that the function doesn't take.
-        [
-          'agent_call',
-          {
-            function: target,
-            ...beside,
-            payload: { ...payload, payload: beside },
-          },
-          payload,
-        ],
+    /* The transcript doesn't say which part of these arguments was sent. The
+       wrapper itself leaves no doubt. */
+    it("shows the gate's copy as it is when the arguments read two ways", () => {
+      const cut = { text: `${'n'.repeat(256)}…` }
+      const whole = { text: 'n'.repeat(300) }
+      const twoWays = [
+        { function: 'notes::update', payload: whole },
+        { n: 1, payload: whole },
+        { ...whole, payload: { n: 1 } },
+        { description: 'Update a note', payload: whole },
       ]
-      for (const [functionId, args, input] of cases) {
-        let messages: Message[] = [
-          waiting({ input: { body: cut }, inputExcerpt: true }),
-        ]
+      for (const args of twoWays) {
+        let messages: Message[] = [waiting({ input: cut, inputExcerpt: true })]
         for (let i = 0; i < 2; i++) {
-          messages = applyEntryUpsert(messages, entry(functionId, args))
-          expect(messages[0]).toMatchObject({
-            functionId: target,
-            inputExcerpt: true,
-          })
-          expect((messages[0] as FunctionCallMessage).input).toEqual(input)
+          messages = applyEntryUpsert(messages, entry('notes::update', args))
+          const row = messages[0] as FunctionCallMessage
+          expect(row.inputExcerpt).toBe(true)
+          expect(row.input).toEqual(cut)
+          expect(row.writtenInput).toEqual(args)
         }
       }
+      const [row] = applyEntryUpsert(
+        [waiting({ input: cut, inputExcerpt: true })],
+        entry('agent_call', {
+          function: 'notes::update',
+          n: 1,
+          payload: whole,
+        }),
+      )
+      expect(row).toMatchObject({ input: whole })
+      expect((row as FunctionCallMessage).writtenInput).toBeUndefined()
     })
 
     it('puts no text back from a call that is still being written', () => {
       const input = { body: `${'n'.repeat(256)}…` }
       const payload = { body: `${'n'.repeat(256)} a sta` }
       for (const [functionId, args] of [
-        ['agent_call', { function: 'notes::remove', payload }],
-        ['notes::remove', { lines: 1, payload }],
+        ['agent_call', { function: 'notes::update', payload }],
+        ['notes::update', { lines: 1, payload }],
       ] as const) {
         let [row] = entrySegments(
           entry(functionId, { ...args, _streaming: 'a sta' }),
@@ -2324,7 +2313,7 @@ describe('applyEntryUpsert', () => {
         for (let i = 0; i < 2; i++) {
           row = {
             ...row,
-            ...heldCall({ functionId: 'notes::remove', input }, row),
+            ...heldCall({ functionId: 'notes::update', input }, row),
           }
           expect(row.input).toEqual(input)
         }
@@ -2334,10 +2323,10 @@ describe('applyEntryUpsert', () => {
     it('takes the transcript for a call that is not waiting', () => {
       const [row] = applyEntryUpsert(
         [waiting({ pendingApproval: false, inputExcerpt: true })],
-        entry('notes::read', { path: 'b' }),
+        entry('notes::add', { path: 'b' }),
       )
       expect(row).toMatchObject({
-        functionId: 'notes::read',
+        functionId: 'notes::add',
         input: { path: 'b' },
       })
       expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()

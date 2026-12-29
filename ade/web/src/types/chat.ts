@@ -273,15 +273,17 @@ export interface FunctionCallMessage extends BaseMessage {
   /**
    * `input` is what the approval gate holds: the transcript has other
    * arguments, or this window has no transcript of the call. The gate cuts
-   * long values and masks secrets; those the transcript has are put back.
+   * long values and masks secrets; one that stands in the same place in the
+   * transcript is put back.
    */
   inputExcerpt?: boolean
   /**
-   * All that was written for a call made under the target's own name, when the
-   * harness can have read it as the wrapper's arguments: the transcript does
-   * not say which part of it was sent.
+   * What the agent wrote, where `input` may not be it: the approval gate holds
+   * another request, or the transcript doesn't say which part of the arguments
+   * was sent (a call under its target's own name that can be read as the
+   * wrapper's). A card must not show it as the request that runs.
    */
-  ambiguousArguments?: unknown
+  writtenInput?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -582,6 +584,7 @@ export interface MessagePatch {
   unresolvedTarget?: boolean
   input?: unknown
   inputExcerpt?: boolean
+  writtenInput?: unknown
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string

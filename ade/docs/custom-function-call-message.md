@@ -481,6 +481,7 @@ const hasCustomTerminal = customTerminal != null
 // The settled (done) body renders its own request/response panes.
 // `previewDrawn`: the preview put text on the page. `inputExcerpt`: `input` is
 // what the approval gate holds, since the transcript has other arguments or none.
+// Arguments the transcript has are then behind "Show what the agent wrote".
 const showRequestPaneAbove = pending
   ? !customPreview || !previewDrawn || !!message.inputExcerpt
   : running

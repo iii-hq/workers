@@ -84,9 +84,11 @@
   writes the function id under the title, also when it is collapsed, and marks the agent's description
   with "Agent says:". The function and the request are the approval gate's: where they differ from what
   the agent wrote, the card shows what the gate holds and says that long values may be cut and secrets
-  masked. "Show raw" has the whole request behind a preview, also the values a worker's own card hides,
-  long lines wrap, and a preview that draws nothing gives way to the request. A line above the buttons
-  says which function "approve always" allows, and in which chat.
+  masked. The end of a cut value comes from the transcript only when it stands in the same place there.
+  What the agent wrote is a click away, under that name. "Show raw" has the whole request behind a
+  preview, also the values a worker's own card hides, long lines wrap, and a preview that draws nothing
+  gives way to the request. A line above the buttons says which function "approve always" allows, and
+  in which chat.
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.

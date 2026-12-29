@@ -47,7 +47,7 @@ async function show(
   const message: FunctionCallMessage = {
     id: 'm1',
     role: 'function-call',
-    functionId: 'notes::remove',
+    functionId: 'notes::update',
     input: { path: 'a', all: true },
     pendingApproval: true,
     createdAt: 0,
@@ -100,16 +100,16 @@ const rawToggle = () =>
 
 describe('a waiting call', () => {
   it('names its function, open or collapsed', async () => {
-    await show({ description: 'Tidy up' })
-    expect(title()).toBe('Agent says: Tidy up')
-    expect(named()).toBe('ƒ notes::remove')
+    await show({ description: 'Update note a' })
+    expect(title()).toBe('Agent says: Update note a')
+    expect(named()).toBe('ƒ notes::update')
     expect(panes('request').join()).toContain('"all": true')
     expect(panes('response')).toEqual([])
     // The request is on screen: there is nothing more to open.
     expect(rawToggle()).toBeUndefined()
 
     await click('toggle')
-    expect(named()).toBe('ƒ notes::remove')
+    expect(named()).toBe('ƒ notes::update')
     expect(panes('request')).toEqual([])
     expect(rawToggle()).toBe('Show raw')
     await click('toggle-raw')
@@ -129,12 +129,12 @@ describe('a waiting call', () => {
       },
     })
     await show({})
-    expect(named()).toBe('ƒ notes::remove')
+    expect(named()).toBe('ƒ notes::update')
   })
 
   it("marks only the agent's words as such", async () => {
     await show({})
-    expect(title()).toBe('notes::remove')
+    expect(title()).toBe('notes::update')
     const observe = {
       functionId: 'harness::observe',
       description: 'Registering an observer for the build',
@@ -149,11 +149,11 @@ describe('a waiting call', () => {
 
   it('leaves a settled call as it was', async () => {
     await show({
-      description: 'Tidy up',
+      description: 'Update note a',
       pendingApproval: false,
       output: { ok: true },
     })
-    expect(title()).toBe('Tidy up')
+    expect(title()).toBe('Update note a')
     expect(named()).toBeUndefined()
     await click('toggle')
     expect(host.querySelectorAll('.chat-tool-row__fn')).toHaveLength(1)
@@ -180,7 +180,7 @@ describe('a preview that draws nothing gives way to the request', () => {
     }
     for (const Preview of [Empty, Crash]) {
       injected.length = 0
-      preview('notes::remove', () => <Preview />)
+      preview('notes::update', () => <Preview />)
       await show({})
       expect(panes('request').join()).toContain('"all": true')
     }
@@ -193,20 +193,20 @@ describe('a preview that draws nothing gives way to the request', () => {
         url: 'https://example.com',
         method: 'POST',
         headers: { 'x-team': 'blue' },
-        body: 'all the notes',
+        body: 'hello',
       },
     })
     expect(host.textContent).toContain('https://example.com')
     expect(panes('request')).toEqual([])
     await click('toggle-raw')
     expect(panes('request').join()).toContain('"x-team": "blue"')
-    expect(panes('request').join()).toContain('all the notes')
+    expect(panes('request').join()).toContain('hello')
   })
 })
 
 describe('a request with a content list', () => {
   it('is shown as it is sent, without a preview', async () => {
-    preview('notes::remove', () => <span>a preview</span>)
+    preview('notes::update', () => <span>a preview</span>)
     const text = { type: 'text', text: 'hi' }
     for (const extra of [
       { content: [], details: { path: 'b' } },
@@ -267,6 +267,18 @@ describe('a request with values its worker hides', () => {
     }
   })
 
+  it('says that they are in what the agent wrote', async () => {
+    injected.push({ scope: 'worker', path: 'worker/page.js', renderer: hides })
+    await show({ input, inputExcerpt: true, writtenInput: input })
+    expect(shown()).toContain('some values hidden by the worker')
+    expect(shown()).toContain('long values may be cut')
+    expect(host.innerHTML).not.toContain('all of it')
+    const toggle = host.querySelector('[data-message-action="toggle-written"]')
+    expect(toggle?.textContent).toBe(
+      'Show what the agent wrote with hidden values',
+    )
+  })
+
   it('stays hidden once it settled, and is not mentioned when nothing is', async () => {
     injected.push({
       scope: 'worker',
@@ -293,7 +305,7 @@ describe('the request of a waiting call', () => {
     await show({ inputExcerpt: true })
     expect(panes('request').join()).toContain(hint)
     // Beside a preview too, which does not say it.
-    preview('notes::remove', () => <span>a preview</span>)
+    preview('notes::update', () => <span>a preview</span>)
     await show({ inputExcerpt: true })
     expect(host.textContent).toContain('a preview')
     expect(panes('request').join()).toContain(hint)
@@ -304,14 +316,44 @@ describe('the request of a waiting call', () => {
     expect(panes('request').join()).toContain(hint)
   })
 
+  it('has what the agent wrote a click away, under that name', async () => {
+    const own = 'what the agent wrote'
+    const toggle = () =>
+      host.querySelector('[data-message-action="toggle-written"]')?.textContent
+    await show({ inputExcerpt: true })
+    expect(toggle()).toBeUndefined()
+
+    // A `content` list too: it is shown as it was written.
+    const writtenInput = { path: 'b', content: [], details: { n: 1 } }
+    const differs = { inputExcerpt: true, writtenInput }
+    await show(differs)
+    expect(panes('request').join()).toContain('"path": "a"')
+    expect(panes(own)).toEqual([])
+    expect(toggle()).toBe('Show what the agent wrote')
+    await click('toggle-written')
+    expect(panes('request')).toHaveLength(1)
+    expect(panes(own)).toHaveLength(1)
+    expect(panes(own).join()).toContain('"path": "b"')
+    expect(panes(own).join()).toContain(
+      'may differ from the request that will run',
+    )
+    await click('toggle-written')
+    expect(panes(own)).toEqual([])
+
+    // Once the call settled there is nothing left to decide.
+    await show({ ...differs, pendingApproval: false, output: {} })
+    await click('toggle')
+    expect(toggle()).toBeUndefined()
+  })
+
   it('wraps its long lines, and folds a long one', async () => {
-    await show({ input: { command: 'x'.repeat(3000), cwd: '/w' } })
+    await show({ input: { text: 'x'.repeat(3000), path: 'a' } })
     const pane = host.querySelector('[data-function-pane="request"]')
     expect(pane?.querySelector('pre')?.className).toContain(
       'whitespace-pre-wrap',
     )
     expect(pane?.textContent).toContain('Show all')
-    await show({ input: { command: 'x'.repeat(300), cwd: '/w' } })
+    await show({ input: { text: 'x'.repeat(300), path: 'a' } })
     expect(host.textContent).not.toContain('Show all')
   })
 })

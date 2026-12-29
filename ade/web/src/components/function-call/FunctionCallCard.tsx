@@ -636,6 +636,40 @@ function FunctionCallRowFooter({
 }
 
 /**
+ * What the agent wrote for a waiting call, where the approval gate holds
+ * another request. It is a click away, and not in the page before that: it can
+ * have values the gate masks and the worker hides (`hidden`).
+ */
+function WrittenInput({ value, hidden }: { value: unknown; hidden?: boolean }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <>
+      <div className="chat-tool-row__foot-bar">
+        <Pressable
+          aria-expanded={shown}
+          onClick={() => setShown((v) => !v)}
+          className="chat-tool-row__raw-toggle"
+          data-message-action="toggle-written"
+        >
+          {shown
+            ? 'Hide what the agent wrote'
+            : `Show what the agent wrote${hidden ? ' with hidden values' : ''}`}
+        </Pressable>
+      </div>
+      {shown ? (
+        <ValuePane
+          label="what the agent wrote"
+          value={value}
+          hint="may differ from the request that will run"
+          wrap
+          stacked
+        />
+      ) : null}
+    </>
+  )
+}
+
+/**
  * One-line `key: value` digest of the request args for a settled row with
  * no description — what separates three calls to the same function without
  * expanding them. Long strings truncate, nested values collapse to `[N]` /
@@ -688,20 +722,30 @@ export function FunctionCallCard({
   // derives both its body and its copy text from the value it is handed, so
   // redacting at the source covers the clipboard too. Card LOGIC keeps
   // reading `message.*` — redaction is a display concern, not a semantic one.
-  // The one exception is the "Show raw" of a waiting call (`raw` below): a
-  // person decides on the whole request, so a click shows what was hidden.
+  // The one exception is a waiting call ("Show raw", `raw` below, and "Show
+  // what the agent wrote"): a person decides on the whole request, so a click
+  // shows what was hidden.
   // Memoized because `redactRaw` deep-walks the payload and this runs for
   // every card of a claimed function id, collapsed ones included.
-  const { rawInput, rawOutput, hidden } = useMemo(() => {
+  const { rawInput, rawOutput, hidden, writtenHidden } = useMemo(() => {
     const redact = rawRedactor(renderers, message.functionId)
     if (!redact) return { rawInput: message.input, rawOutput: message.output }
-    const rawInput = redact(message.input)
+    const hides = (value: unknown) =>
+      pending && formatJson(redact(value)) !== formatJson(value)
     return {
-      rawInput,
+      rawInput: redact(message.input),
       rawOutput: redact(message.output),
-      hidden: pending && formatJson(rawInput) !== formatJson(message.input),
+      hidden: hides(message.input),
+      writtenHidden: hides(message.writtenInput),
     }
-  }, [renderers, message.functionId, message.input, message.output, pending])
+  }, [
+    renderers,
+    message.functionId,
+    message.input,
+    message.output,
+    message.writtenInput,
+    pending,
+  ])
   // The collapsed row's words from the claiming renderer, read from the same
   // redacted values as the args digest. A placeholder with no input yet keeps
   // the host's row; one that only lacks its result has its words already.
@@ -1086,9 +1130,14 @@ export function FunctionCallCard({
             <ValuePane
               label="request"
               value={rawInput}
-              hint={hidden ? 'some values hidden by the worker' : requestHint}
+              hint={[hidden && 'some values hidden by the worker', requestHint]
+                .filter(Boolean)
+                .join('; ')}
               wrap={pending}
             />
+          ) : null}
+          {pending && message.writtenInput !== undefined ? (
+            <WrittenInput value={message.writtenInput} hidden={writtenHidden} />
           ) : null}
           {running && !pending ? (
             streamingTail !== undefined ? (
@@ -1494,7 +1543,7 @@ function ValuePane({ label, value, stacked, hint, wrap }: ValuePaneProps) {
   const empty = isEmptyValue(value)
   // Only a result comes in the envelope: a request of that shape is shown as
   // it is sent.
-  const envelope = empty || label === 'request' ? null : resultEnvelope(value)
+  const envelope = empty || label !== 'response' ? null : resultEnvelope(value)
 
   if (empty) {
     return (

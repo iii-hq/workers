@@ -437,24 +437,17 @@ export function observerFiredOf(data: unknown): ObserverFiredData {
 const isCut = (text: string) => text.endsWith('…') && [...text].length === 257
 
 /**
- * The gate's excerpt with the values it cut or masked put back from `written`.
- * It is `written` itself when nothing else differs.
+ * The gate's excerpt with the values it cut or masked put back from the same
+ * place in `written`. It is `written` itself when nothing else differs.
  */
 function restored(excerpt: unknown, written: unknown): unknown {
   if (excerpt === '<redacted>') return written === undefined ? excerpt : written
-  if (typeof written === 'string') {
-    if (typeof excerpt === 'string') {
-      return isCut(excerpt) && written.startsWith(excerpt.slice(0, -1))
-        ? written
-        : excerpt
-    }
-    // The harness reads a value written as JSON text (`parse_embedded` in its
-    // `reconcile.rs`).
-    try {
-      return restored(excerpt, JSON.parse(written))
-    } catch {
-      return excerpt
-    }
+  if (typeof excerpt === 'string') {
+    return isCut(excerpt) &&
+      typeof written === 'string' &&
+      written.startsWith(excerpt.slice(0, -1))
+      ? written
+      : excerpt
   }
   if (Array.isArray(excerpt) && Array.isArray(written)) {
     const items = excerpt.map((value, i) => restored(value, written[i]))
@@ -466,85 +459,55 @@ function restored(excerpt: unknown, written: unknown): unknown {
   const [cut, whole] = [recordOf(excerpt), recordOf(written)]
   if (!cut || !whole) return excerpt
   const has = (key: string) => Object.hasOwn(whole, key)
-  // An argument the harness renamed is the one written name it doesn't send. A
-  // masked value doesn't show that it is that one.
-  const unsent = Object.keys(whole).filter((key) => !Object.hasOwn(cut, key))
-  const renamed = unsent.length === 1 ? whole[unsent[0]] : undefined
-  const entries = Object.entries(cut).map(([key, value]) => {
-    const from = value === '<redacted>' ? undefined : renamed
-    return [key, restored(value, has(key) ? whole[key] : from)] as const
-  })
-  return unsent.length === 0 &&
+  const entries = Object.entries(cut).map(
+    ([key, value]) =>
+      [key, has(key) ? restored(value, whole[key]) : value] as const,
+  )
+  return entries.length === Object.keys(whole).length &&
     entries.every(([key, value]) => has(key) && value === whole[key])
     ? written
     : Object.fromEntries(entries)
 }
 
-/** Every text in `value`, those in JSON text too. */
-function textsIn(value: unknown): string[] {
-  if (typeof value === 'string') {
-    try {
-      return [value, ...textsIn(JSON.parse(value))]
-    } catch {
-      return [value]
-    }
-  }
-  return value !== null && typeof value === 'object'
-    ? Object.values(value).flatMap(textsIn)
-    : []
-}
-
-/**
- * The gate's excerpt with each text it cut put back where only one in `texts`
- * starts like it. For arguments of which it is not known what was sent.
- */
-function completed(excerpt: unknown, texts: string[]): unknown {
-  if (typeof excerpt === 'string') {
-    if (!isCut(excerpt)) return excerpt
-    const start = excerpt.slice(0, -1)
-    const [whole, ...others] = new Set(texts.filter((t) => t.startsWith(start)))
-    return whole === undefined || others.length > 0 ? excerpt : whole
-  }
-  if (Array.isArray(excerpt)) return excerpt.map((v) => completed(v, texts))
-  const fields = recordOf(excerpt)
-  if (!fields) return excerpt
-  return Object.fromEntries(
-    Object.entries(fields).map(([key, v]) => [key, completed(v, texts)]),
-  )
-}
-
 /**
  * What the approval gate's record says over the row of a waiting call: which
  * function runs, and with what. The harness may send other arguments than the
- * model wrote; the request is then the gate's, with the long values it cuts
- * taken from the written one. Where they agree the written request stays.
+ * model wrote; the request is then the gate's, and `writtenInput` what the
+ * model wrote. Where they agree the written request stays.
+ *
+ * The gate cuts long values. The end of one comes from the transcript only
+ * when it stands in the same place there. Nothing is put back when the
+ * transcript doesn't say which part of the arguments was sent.
  */
 export function heldCall(
   held: { functionId: string; input: unknown },
-  row: Pick<FunctionCallMessage, 'input' | 'ambiguousArguments'> | undefined,
+  row:
+    | Pick<FunctionCallMessage, 'input' | 'inputExcerpt' | 'writtenInput'>
+    | undefined,
 ): Pick<
   FunctionCallMessage,
-  'functionId' | 'unresolvedTarget' | 'inputExcerpt'
+  'functionId' | 'unresolvedTarget' | 'inputExcerpt' | 'writtenInput'
 > & { input?: unknown } {
   // A call still being written has only a start of what is sent.
   const known = recordOf(row?.input)?._streaming === undefined ? row : undefined
-  const written = known?.input
-  const [sent, asked] = [recordOf(held.input), recordOf(written)]
+  // The gate's record can come again: `input` is then its own copy already.
+  const again = !!known?.inputExcerpt
+  const twoWays = !again && known?.writtenInput !== undefined
+  const input = known?.input
+  const [sent, asked] = [recordOf(held.input), recordOf(input)]
   // The harness stamps the folder scope on file calls (`filesystem_scope.rs`),
   // in place of one the model wrote.
   const stamped =
     sent && 'fs_scope' in sent && asked && !asked.fs_scope
       ? { ...asked, fs_scope: sent.fs_scope }
-      : written
-  const input =
-    known?.ambiguousArguments === undefined
-      ? restored(held.input, stamped)
-      : completed(held.input, textsIn(known.ambiguousArguments))
+      : input
+  const request = twoWays ? held.input : restored(held.input, stamped)
+  const target = { functionId: held.functionId, unresolvedTarget: false }
+  if (!twoWays && input !== undefined && request === stamped) return target
   return {
-    functionId: held.functionId,
-    unresolvedTarget: false,
-    ...(written !== undefined && input === stamped
-      ? {}
-      : { input, inputExcerpt: true }),
+    ...target,
+    input: request,
+    inputExcerpt: true,
+    writtenInput: known?.writtenInput ?? (again ? undefined : input),
   }
 }

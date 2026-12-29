@@ -396,18 +396,18 @@ describe('wrappedArguments', () => {
 describe('heldCall', () => {
   const long = 'é'.repeat(300)
   const cut = `${'é'.repeat(256)}…`
-  const held = (input: unknown) => ({ functionId: 'shell::exec', input })
-  const kept = { functionId: 'shell::exec', unresolvedTarget: false }
+  const held = (input: unknown) => ({ functionId: 'notes::update', input })
+  const kept = { functionId: 'notes::update', unresolvedTarget: false }
 
   it('keeps the written request when the gate only cut, masked or stamped it', () => {
     const written = {
-      command: long,
+      text: long,
       env: { TOKEN: 'abc', LANG: 'C' },
-      args: ['a', long, 1, null, true],
+      tags: ['a', long, 1, null, true],
     }
     const excerpt = {
-      args: ['a', cut, 1, null, true],
-      command: cut,
+      tags: ['a', cut, 1, null, true],
+      text: cut,
       env: { LANG: 'C', TOKEN: '<redacted>' },
     }
     expect(heldCall(held(excerpt), { input: written })).toEqual(kept)
@@ -418,28 +418,28 @@ describe('heldCall', () => {
       }),
     ).toEqual(kept)
     expect(heldCall(held({}), { input: {} })).toEqual(kept)
-    // The gate's own excerpt, delivered again.
-    expect(heldCall(held(excerpt), { input: excerpt })).toEqual(kept)
   })
 
-  it("takes the gate's request when it differs", () => {
+  it("takes the gate's request when it differs, and keeps the written one", () => {
     const differ: [excerpt: unknown, written: unknown][] = [
       [{ path: 'b' }, { path: 'a' }],
       [{ path: 'a', all: true }, { path: 'a' }],
       [{ path: 'a' }, { path: 'a', all: true }],
       [{ paths: 'a' }, { path: 'a' }],
-      [{ url: 'b' }, { url: 'a', payload: { url: 'b' } }],
       [{ n: 1 }, { n: '1' }],
       [{ paths: ['a'] }, { paths: ['a', 'b'] }],
       [{ paths: ['a'] }, { paths: { 0: 'a' } }],
       // Cut, but not from what was written.
-      [{ command: cut }, { command: `x${long}` }],
+      [{ text: cut }, { text: `x${long}` }],
       // As long as a cut value, but not cut.
-      [{ command: `${'é'.repeat(255)}…` }, { command: long }],
+      [{ text: `${'é'.repeat(255)}…` }, { text: long }],
       // The model wrote a folder scope; the harness sends its own.
-      [{ fs_scope: { root: '/w' } }, { fs_scope: { root: '/' } }],
-      // A masked value under another name can be any value.
+      [{ fs_scope: { root: '/w' } }, { fs_scope: { root: '/a' } }],
+      // Written in another place: under another name, or in a JSON text.
+      [{ text: cut }, { body: long }],
       [{ token: '<redacted>' }, { key: 'a' }],
+      [{ note: { text: cut } }, { note: JSON.stringify({ text: long }) }],
+      [{ note: { text: cut } }, { text: long }],
       // A name every object inherits is not an argument of this one.
       [{ toString: '<redacted>' }, { path: 'a' }],
       ['<max-depth>', { path: 'a' }],
@@ -449,39 +449,18 @@ describe('heldCall', () => {
         ...kept,
         input: excerpt,
         inputExcerpt: true,
+        writtenInput: written,
       })
     }
   })
 
-  it('puts what the gate cut or masked back into a request that differs', () => {
+  it('puts a value the gate cut or masked back from the same place', () => {
     const merged: [excerpt: unknown, written: unknown, input: unknown][] = [
       // One value differs, the others are the written ones.
       [
         { body: cut, tags: [cut, 'b'], token: '<redacted>', n: 2 },
         { body: long, tags: [long, 'b'], token: 'abc', n: 1 },
         { body: long, tags: [long, 'b'], token: 'abc', n: 2 },
-      ],
-      // The harness reads a value written as JSON text.
-      [
-        { files: [{ body: cut }], n: 5 },
-        { files: JSON.stringify([{ body: long }]), n: '5' },
-        { files: [{ body: long }], n: 5 },
-      ],
-      [
-        { body: cut, options: { tags: [] } },
-        { body: long, options: '{"tags":"[]"}' },
-        { body: long, options: { tags: [] } },
-      ],
-      // It gives an argument the name the function has for it.
-      [
-        { body: cut, n: 1 },
-        { text: long, n: 1 },
-        { body: long, n: 1 },
-      ],
-      [
-        { body: cut, title: 'a', n: 1 },
-        { text: long, name: 'a', n: 1 },
-        { body: cut, title: 'a', n: 1 },
       ],
       // The folder scope the harness adds stays with the rest it changed.
       [
@@ -497,62 +476,54 @@ describe('heldCall', () => {
       ],
     ]
     for (const [excerpt, written, input] of merged) {
-      expect(heldCall(held(excerpt), { input: written })).toEqual({
-        ...kept,
+      expect(heldCall(held(excerpt), { input: written })).toMatchObject({
         input,
         inputExcerpt: true,
       })
     }
   })
 
-  /* What the harness made of such arguments shows only in the gate's record,
-     so a text is whole on the card only when no other one starts like it. */
-  it('puts back the one text that fits when the arguments read two ways', () => {
-    const other = `${long} other`
-    const read: [excerpt: unknown, written: unknown, input: unknown][] = [
-      [{ body: cut }, { x: 1, payload: { body: long } }, { body: long }],
-      [
-        { files: [{ body: cut }], n: 5 },
-        { x: 1, payload: { files: JSON.stringify([{ body: long }]), n: '5' } },
-        { files: [{ body: long }], n: 5 },
-      ],
-      [
-        { body: cut },
-        { x: 1, payload: JSON.stringify({ body: long }) },
-        { body: long },
-      ],
-      // Written twice, but the same.
-      [{ body: cut }, { body: long, payload: { body: long } }, { body: long }],
-      [{ body: cut }, { body: other, payload: { body: long } }, { body: cut }],
-      [
-        { body: cut, payload: 1 },
-        { body: other, payload: { body: long, payload: 1 } },
-        { body: cut, payload: 1 },
-      ],
-      [
-        { body: cut, title: 'a' },
-        { body: other, payload: { text: long, name: 'a' } },
-        { body: cut, title: 'a' },
-      ],
-      [
-        { description: cut },
-        { function: 'shell::exec', description: other, note: long },
-        { description: cut },
-      ],
-      [
-        { token: '<redacted>' },
-        { token: 'a', payload: { token: 'b' } },
-        { token: '<redacted>' },
-      ],
-    ]
-    for (const [excerpt, written, input] of read) {
-      expect(
-        heldCall(held(excerpt), {
-          input: written,
-          ambiguousArguments: written,
-        }),
-      ).toEqual({ ...kept, input, inputExcerpt: true })
+  /* The transcript doesn't say which part of such arguments was sent. */
+  it("shows the gate's copy as it is when the arguments read two ways", () => {
+    const excerpt = { text: cut, token: '<redacted>' }
+    const sent = { text: long, token: 'a' }
+    for (const writtenInput of [
+      { n: 1, payload: sent },
+      { payload: sent },
+      { function: 'notes::update', ...sent },
+      { ...sent, payload: { n: 1 } },
+      { ...sent, payload: JSON.stringify(sent) },
+    ]) {
+      for (const input of [writtenInput, sent]) {
+        expect(heldCall(held(excerpt), { input, writtenInput })).toEqual({
+          ...kept,
+          input: excerpt,
+          inputExcerpt: true,
+          writtenInput,
+        })
+      }
     }
+  })
+
+  it('changes nothing when the same record comes again', () => {
+    const written = { text: long, n: '1' }
+    const excerpt = { text: cut, n: 1 }
+    for (const row of [
+      { input: undefined },
+      { input: written },
+      { input: written, writtenInput: { ...written, payload: {} } },
+    ]) {
+      const first = { ...row, ...heldCall(held(excerpt), row) }
+      const again = { ...first, ...heldCall(held(excerpt), first) }
+      expect(again).toEqual(first)
+    }
+  })
+
+  it("never calls the gate's own copy the written request", () => {
+    const row = { input: { n: 1 }, inputExcerpt: true }
+    expect(heldCall(held({ n: 2 }), row).writtenInput).toBeUndefined()
+    const known = { ...row, writtenInput: { n: '1' } }
+    expect(heldCall(held({ n: 2 }), known).writtenInput).toEqual({ n: '1' })
   })
 
   it("takes the gate's request when the written one is not known", () => {

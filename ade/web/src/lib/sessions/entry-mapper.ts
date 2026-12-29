@@ -540,7 +540,7 @@ function unwrapFunctionCall(
   input: unknown
   description?: string
   unresolvedTarget?: boolean
-  ambiguousArguments?: unknown
+  writtenInput?: unknown
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -606,16 +606,17 @@ function unwrapFunctionCall(
   // recorded it as the `agent_call` it ran as.
   const envelope = directCallEnvelope(block.function_id, block.arguments)
   // In `agent_call` exposure the harness reads these as the wrapper's
-  // (`plan_call`), in native exposure as the function's own.
+  // (`plan_call`), in native exposure as the function's own. The transcript
+  // doesn't say which, so the row keeps all of them.
   const args = block.arguments as Record<string, unknown> | null
-  const ambiguous =
+  const twoWays =
     args?._streaming === undefined &&
     (typeof args?.function === 'string' || args?.payload !== undefined)
   return {
     functionId: block.function_id,
     input: envelope ? envelope.payload : args,
     ...(envelope?.description ? { description: envelope.description } : {}),
-    ...(ambiguous ? { ambiguousArguments: args } : {}),
+    ...(twoWays ? { writtenInput: args } : {}),
   }
 }
 
@@ -1227,7 +1228,7 @@ function assistantSegments(
           input,
           description,
           unresolvedTarget,
-          ambiguousArguments,
+          writtenInput,
         } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
@@ -1236,7 +1237,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
-          ambiguousArguments,
+          writtenInput,
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,

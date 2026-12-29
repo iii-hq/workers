@@ -69,14 +69,14 @@ const MODEL = 'openai::gpt-6-astra'
 const row: FunctionCallMessage = {
   id: 'e_a:0',
   role: 'function-call',
-  functionId: 'notes::read',
+  functionId: 'notes::add',
   input: { path: 'a', lines: 5 },
   functionCallId: 'fc-1',
   createdAt: 1,
 }
 const held = {
   kind: 'fcall-start' as const,
-  functionId: 'notes::remove',
+  functionId: 'notes::update',
   input: { path: 'a' },
   pendingApproval: true,
   functionCallId: 'fc-1',
@@ -197,7 +197,7 @@ const paths = {
         yield event
       } as unknown as ChatBackend['stream'],
     })
-    await act(async () => insertIntoComposer('Tidy up', { submit: true }))
+    await act(async () => insertIntoComposer('Hello', { submit: true }))
     await settle()
   },
 }
@@ -212,10 +212,11 @@ describe.each(Object.entries(paths))(
         row.id,
         expect.objectContaining({
           pendingApproval: true,
-          functionId: 'notes::remove',
+          functionId: 'notes::update',
           unresolvedTarget: false,
           input: { path: 'a' },
           inputExcerpt: true,
+          writtenInput: row.input,
         }),
       )
     })
@@ -235,7 +236,9 @@ describe.each(Object.entries(paths))(
       expect(sent).not.toHaveProperty('inputExcerpt')
     })
 
-    it('shows no value written beside the payload as the held one', async () => {
+    /* The transcript doesn't say which part of these arguments was sent. */
+    it("shows the gate's copy as it is when the arguments read two ways", async () => {
+      const args = { lines: 5, payload: { path: 'n'.repeat(300) } }
       const [written] = entrySegments({
         entry_id: 'e_a',
         message: {
@@ -245,10 +248,7 @@ describe.each(Object.entries(paths))(
               type: 'function_call',
               id: 'fc-1',
               function_id: held.functionId,
-              arguments: {
-                path: `${'n'.repeat(256)} not sent`,
-                payload: { path: `${'n'.repeat(256)} sent` },
-              },
+              arguments: args,
             },
           ],
           stop_reason: 'function_call',
@@ -262,6 +262,7 @@ describe.each(Object.entries(paths))(
       const sent = patch.mock.calls.find(([, id]) => id === written.id)?.[2]
       expect(sent).toMatchObject({ pendingApproval: true, inputExcerpt: true })
       expect(sent.input).toEqual(input)
+      expect(sent.writtenInput).toEqual(args)
     })
 
     it('says that a row of its own has only the excerpt', async () => {
@@ -269,7 +270,7 @@ describe.each(Object.entries(paths))(
       expect(append).toHaveBeenCalledWith(
         's-1',
         expect.objectContaining({
-          functionId: 'notes::remove',
+          functionId: 'notes::update',
           input: { path: 'a' },
           inputExcerpt: true,
           pendingApproval: true,
