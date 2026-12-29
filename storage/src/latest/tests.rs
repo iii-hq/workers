@@ -652,6 +652,112 @@ async fn the_same_bytes_written_again_during_a_reading_are_news() {
     );
 }
 
+/// A copy in GCS keeps the type of what it copied, which only the listing
+/// tells.
+#[tokio::test(start_paused = true)]
+async fn the_listing_completes_the_type_of_what_was_written_during_it() {
+    let shelf = MemoryBackend::with([("in/copy".to_string(), 0), ("in/other".to_string(), 1)]);
+    shelf.set_type("in/copy", "image/png");
+    shelf.set_type("in/other", "image/png");
+    let (state, _) = plain(&[("a", &shelf)]).await;
+    let hold = Hold::default();
+    *shelf.hold_list.lock().unwrap() = Some(hold.clone());
+    let question = ask(&state, json!({}));
+    tokio::pin!(question);
+    tokio::select! {
+        _ = &mut question => unreachable!("it waits for the reading"),
+        () = hold.reached() => {}
+    }
+    let mut same = event(EventKind::Created, "in/copy", MemoryBackend::at(20));
+    same.etag = "0".repeat(32);
+    state.latest.heard(&same);
+    // Another version than the one the listing has.
+    let other = event(EventKind::Created, "in/other", MemoryBackend::at(10));
+    state.latest.heard(&other);
+    hold.release();
+    let answer = question.await;
+    assert_eq!(
+        keys(&answer),
+        ["in/copy", "in/other"],
+        "as they were written"
+    );
+    assert_eq!(answer["objects"][0]["content_type"], "image/png");
+    assert!(answer["objects"][1]["content_type"].is_null());
+}
+
+/// The answer to a write may come after the news of a later delete.
+#[tokio::test(start_paused = true)]
+async fn a_write_answered_late_does_not_bring_back_what_was_deleted_since() {
+    use EventKind::{Created, Deleted};
+    // (what is told while the write waits for its answer, what is shown)
+    type Told = fn(&AppState);
+    let cases: [(Told, bool); 4] = [
+        (
+            |state| state.latest.heard(&event(Deleted, "new.txt", Utc::now())),
+            false,
+        ),
+        // Before the write began.
+        (
+            |state| {
+                let before = Utc::now() - chrono::Duration::seconds(60);
+                state.latest.heard(&event(Deleted, "new.txt", before));
+            },
+            true,
+        ),
+        // The write came after that delete, and its own news says so.
+        (
+            |state| {
+                state.latest.heard(&event(Deleted, "new.txt", Utc::now()));
+                state.latest.heard(&event(Created, "new.txt", Utc::now()));
+            },
+            true,
+        ),
+        (|_| {}, true),
+    ];
+    for (n, (told, shown)) in cases.into_iter().enumerate() {
+        let shelf = MemoryBackend::with([]);
+        let (state, _) = plain(&[("a", &shelf)]).await;
+        ask(&state, json!({})).await;
+        let hold = Hold::default();
+        *shelf.hold_put.lock().unwrap() = Some(hold.clone());
+        let write = put(&state, "a", "new.txt");
+        tokio::pin!(write);
+        tokio::select! {
+            () = &mut write => unreachable!("it waits for the answer"),
+            () = hold.reached() => {}
+        }
+        told(&state);
+        hold.release();
+        write.await;
+        let answer = ask(&state, json!({})).await;
+        assert_eq!(keys(&answer).len(), usize::from(shown), "case {n}");
+        if shown {
+            assert_eq!(answer["objects"][0]["content_type"], "text/plain");
+        }
+    }
+}
+
+/// Of two calls of this worker at once nobody says which came last: a file
+/// too many until the next reading, rather than one missing.
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_this_worker_does_not_hold_back_a_write_under_way() {
+    let shelf = MemoryBackend::with([]);
+    let (state, _) = plain(&[("a", &shelf)]).await;
+    ask(&state, json!({})).await;
+    let hold = Hold::default();
+    *shelf.hold_put.lock().unwrap() = Some(hold.clone());
+    let write = put(&state, "a", "new.txt");
+    tokio::pin!(write);
+    tokio::select! {
+        () = &mut write => unreachable!("it waits for the answer"),
+        () = hold.reached() => {}
+    }
+    delete(&state, "a", "new.txt").await;
+    hold.release();
+    write.await;
+    assert_eq!(keys(&ask(&state, json!({})).await), ["new.txt"]);
+}
+
 /// Every function that writes, on a bucket whose writes only its client can
 /// tell. The bucket is read once, before all of them.
 #[tokio::test(start_paused = true)]

@@ -651,7 +651,9 @@ The next reading also puts right:
   it had versions, is deleted by its id: it goes, though a newer version is
   there. The notification may look like that of a bucket without versions;
 - two writes of one key at the same time, which enter in the order the provider
-  answered them: the `size` and `etag` may be those of the one that lost.
+  answered them: the `size` and `etag` may be those of the one that lost, and if
+  one of the two is a delete the file may show when it went, or not when it is
+  there.
 
 **Runs.** More than 24 pictures and videos in a row from one folder, or more
 than 4 of anything else, become the first 23 (or 3) and one more whose `rest`

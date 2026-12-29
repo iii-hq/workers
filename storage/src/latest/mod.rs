@@ -178,26 +178,45 @@ impl Drop for Reading {
     }
 }
 
+/// How a change came to be known.
+#[derive(Clone, Copy)]
+enum Told {
+    /// By the commit itself, one after the other.
+    Commit,
+    /// By the answer to a call of this worker, which began then.
+    Answer(DateTime<Utc>),
+    /// By an event, which says when it happened.
+    Event(DateTime<Utc>),
+}
+
 /// The last deletes, by the key's fingerprint.
 #[derive(Default)]
 struct Deletes {
-    at: HashMap<u64, DateTime<Utc>>,
+    last: HashMap<u64, Deleted>,
     order: VecDeque<u64>,
 }
 
+struct Deleted {
+    at: DateTime<Utc>,
+    /// The last one an event told of.
+    heard: Option<DateTime<Utc>>,
+}
+
 impl Deletes {
-    fn add(&mut self, key: u64, at: DateTime<Utc>) {
-        if let Some(last) = self.at.get_mut(&key) {
+    fn add(&mut self, key: u64, at: DateTime<Utc>, told: Told) {
+        let heard = matches!(told, Told::Event(_)).then_some(at);
+        if let Some(last) = self.last.get_mut(&key) {
             // They may be told in any order.
-            *last = at.max(*last);
+            last.at = at.max(last.at);
+            last.heard = heard.max(last.heard);
             return;
         }
-        self.at.insert(key, at);
+        self.last.insert(key, Deleted { at, heard });
         self.order.push_back(key);
         if self.order.len() > DELETES_KEPT
             && let Some(oldest) = self.order.pop_front()
         {
-            self.at.remove(&oldest);
+            self.last.remove(&oldest);
         }
     }
 }
@@ -365,9 +384,17 @@ impl Latest {
             }
             reading.visited += 1;
             // Written since, and in the index already: the listing may be
-            // older than that. An equal version says nothing: the same bytes
-            // written again keep it.
+            // older than that. An equal version says nothing of when: the
+            // same bytes written again keep it. It does say of what type.
             if reading.writes.contains(&self.hasher.hash_one(&*object.key)) {
+                if let Some(file) = reading.index.get(&object.key)
+                    && file.content_type.is_none()
+                    && file.etag == object.etag
+                {
+                    let mut file = file.clone();
+                    file.content_type = object.content_type;
+                    reading.index.put(file);
+                }
                 continue;
             }
             reading.index.put(File {
@@ -506,9 +533,10 @@ impl Latest {
     }
 
     /// A write of this worker through `bucket`'s client, which was built for
-    /// the bucket `identity` names.
-    pub fn wrote(&self, bucket: &str, identity: u64, change: Change) {
-        self.apply(change, None, |name, entry| {
+    /// the bucket `identity` names. Its call `began` then and was answered
+    /// just now.
+    pub fn wrote(&self, bucket: &str, identity: u64, change: Change, began: DateTime<Utc>) {
+        self.apply(change, Told::Answer(began), |name, entry| {
             name == bucket && entry.identity == Some(identity)
         });
     }
@@ -516,7 +544,7 @@ impl Latest {
     /// A commit in a local bucket's directory: every bucket name on it has
     /// the change.
     pub fn committed(&self, directory: &Path, event: &ObjectEventNormalized) {
-        self.apply(change_of(event), None, |_, entry| {
+        self.apply(change_of(event), Told::Commit, |_, entry| {
             entry.directory.as_deref() == Some(directory)
         });
     }
@@ -534,14 +562,13 @@ impl Latest {
         };
         self.apply(
             change_of(event),
-            Some(at.unwrap_or_else(Utc::now)),
+            Told::Event(at.unwrap_or_else(Utc::now)),
             |name, _| name == event.bucket,
         );
     }
 
-    /// Put `change` into every bucket `of` chooses. `at` is when an event
-    /// says it happened; without it, it happened now.
-    fn apply(&self, change: Change, at: Option<DateTime<Utc>>, of: impl Fn(&str, &Bucket) -> bool) {
+    /// Put `change` into every bucket `of` chooses.
+    fn apply(&self, change: Change, told: Told, of: impl Fn(&str, &Bucket) -> bool) {
         if is_hidden(change.key()) {
             return;
         }
@@ -553,7 +580,7 @@ impl Latest {
                 return;
             }
             for (name, entry) in &mut table.buckets {
-                if of(name, entry) && entry.apply(key, &change, at) {
+                if of(name, entry) && entry.apply(key, &change, told) {
                     touched.push(name.clone());
                 }
             }
@@ -592,28 +619,12 @@ impl Bucket {
     }
 
     /// Answers whether what is known changed (or may have, when nothing is).
-    fn apply(&mut self, key: u64, change: &Change, at: Option<DateTime<Utc>>) -> bool {
-        if let Some(at) = at {
-            let known = self.known.iter().map(|known| &known.index);
-            let reading = self.reading.iter().map(|reading| &reading.index);
-            let newer = known
-                .chain(reading)
-                .filter_map(|index| index.get(change.key()))
-                .any(|file| match change {
-                    Change::Put(put) => {
-                        file.last_modified > at
-                            || (file.last_modified == at && file.etag == put.etag)
-                    }
-                    Change::Gone { .. } => file.last_modified > at,
-                });
-            let deleted = matches!(change, Change::Put(_))
-                && self.deletes.at.get(&key).is_some_and(|gone| *gone >= at);
-            if newer || deleted {
-                return false;
-            }
+    fn apply(&mut self, key: u64, change: &Change, told: Told) -> bool {
+        if self.is_old(key, change, told) {
+            return false;
         }
         if let Change::Gone { at, .. } = change {
-            self.deletes.add(key, *at);
+            self.deletes.add(key, *at, told);
         }
         let mut changed = self.known.is_none();
         if let Some(known) = &mut self.known {
@@ -626,6 +637,35 @@ impl Bucket {
             }
         }
         changed
+    }
+
+    /// Whether something newer than `change` is known already.
+    fn is_old(&self, key: u64, change: &Change, told: Told) -> bool {
+        let known = self.known.iter().map(|known| &known.index);
+        let reading = self.reading.iter().map(|reading| &reading.index);
+        let mut files = known
+            .chain(reading)
+            .filter_map(|index| index.get(change.key()));
+        let deleted = self.deletes.last.get(&key);
+        match (told, change) {
+            (Told::Event(at), Change::Put(put)) => {
+                deleted.is_some_and(|deleted| deleted.at >= at)
+                    || files.any(|file| {
+                        file.last_modified > at
+                            || (file.last_modified == at && file.etag == put.etag)
+                    })
+            }
+            (Told::Event(at), Change::Gone { .. }) => files.any(|file| file.last_modified > at),
+            // A source told of a delete after the call began, and of no write
+            // after that: when there was one, it tells that too. A delete of
+            // this worker says nothing here, for no source may ever settle
+            // which of the two came last.
+            (Told::Answer(began), Change::Put(_)) => {
+                let heard = deleted.and_then(|deleted| deleted.heard);
+                heard.is_some_and(|heard| heard >= began) && files.next().is_none()
+            }
+            (Told::Answer(_), Change::Gone { .. }) | (Told::Commit, _) => false,
+        }
     }
 
     fn summary(&self, name: &str) -> Summary {

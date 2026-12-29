@@ -10,7 +10,7 @@ use super::{Change, Latest};
 use crate::backend::*;
 use crate::handlers::multipart;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +34,15 @@ struct Writes {
 }
 
 impl Writes {
-    fn put(&self, key: &str, etag: &str, size: u64, content_type: Option<&str>) {
+    /// The write of a call that `began` then and was just answered.
+    fn put(
+        &self,
+        began: DateTime<Utc>,
+        key: &str,
+        etag: &str,
+        size: u64,
+        content_type: Option<&str>,
+    ) {
         let file = File {
             key: key.into(),
             etag: etag.to_string(),
@@ -45,15 +53,16 @@ impl Writes {
             content_type: content_type.map(str::to_string),
         };
         self.latest
-            .wrote(&self.bucket, self.identity, Change::Put(file));
+            .wrote(&self.bucket, self.identity, Change::Put(file), began);
     }
 
     fn gone(&self, key: &str) {
+        let at = Utc::now();
         let change = Change::Gone {
             key: key.to_string(),
-            at: Utc::now(),
+            at,
         };
-        self.latest.wrote(&self.bucket, self.identity, change);
+        self.latest.wrote(&self.bucket, self.identity, change, at);
     }
 }
 
@@ -81,9 +90,10 @@ impl Watched {
 impl Backend for Watched {
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
         let (key, content_type) = (req.key.clone(), req.content_type.clone());
+        let began = Utc::now();
         let done = self.inner.put(req).await?;
         self.writes
-            .put(&key, &done.etag, done.size, Some(&content_type));
+            .put(began, &key, &done.etag, done.size, Some(&content_type));
         Ok(done)
     }
 
@@ -111,18 +121,26 @@ impl Backend for Watched {
         source: &dyn Backend,
         req: &CopyReq,
     ) -> Result<Option<CopyResp>, BackendError> {
+        let began = Utc::now();
         let done = self.inner.copy_from(source, req).await?;
         if let Some(copy) = &done {
-            self.writes
-                .put(&req.key, &copy.etag, copy.size, req.content_type.as_deref());
+            self.writes.put(
+                began,
+                &req.key,
+                &copy.etag,
+                copy.size,
+                req.content_type.as_deref(),
+            );
         }
         Ok(done)
     }
 
     async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        let began = Utc::now();
         let done = self.inner.move_object(req).await?;
         if let Some(moved) = &done {
-            self.writes.put(&req.key, &moved.etag, moved.size, None);
+            self.writes
+                .put(began, &req.key, &moved.etag, moved.size, None);
             if moved.source.deleted {
                 self.writes.gone(&req.source_key);
             }
@@ -147,6 +165,7 @@ impl Backend for Watched {
         &self,
         req: &multipart::CompleteReq,
     ) -> Result<multipart::CompleteResp, BackendError> {
+        let began = Utc::now();
         let done = self.inner.multipart_complete(req).await?;
         // The sizes in the call are the caller's word: no provider looks at
         // them. The object says its own.
@@ -156,14 +175,19 @@ impl Backend for Watched {
         });
         match tokio::time::timeout(LONGEST_HEAD, head).await {
             Ok(Ok(head)) => {
-                self.writes
-                    .put(&req.key, &head.etag, head.size, Some(&head.content_type));
+                self.writes.put(
+                    began,
+                    &req.key,
+                    &head.etag,
+                    head.size,
+                    Some(&head.content_type),
+                );
             }
             // No answer, or no right to ask: what the call said, until the
             // next reading.
             _ => {
                 let size = req.parts.iter().map(|part| part.size).sum();
-                self.writes.put(&req.key, &done.etag, size, None);
+                self.writes.put(began, &req.key, &done.etag, size, None);
             }
         }
         Ok(done)
@@ -284,9 +308,15 @@ impl RelayUpload for WatchedUpload {
     }
 
     async fn finish(&mut self) -> Result<PutResp, BackendError> {
+        let began = Utc::now();
         let done = self.inner.finish().await?;
-        self.writes
-            .put(&self.key, &done.etag, done.size, Some(&self.content_type));
+        self.writes.put(
+            began,
+            &self.key,
+            &done.etag,
+            done.size,
+            Some(&self.content_type),
+        );
         Ok(done)
     }
 
