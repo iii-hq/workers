@@ -1635,7 +1635,7 @@
             ]
           },
           "person": {
-            "description": "The turn's message is a person's own (`send::written_by_a_person`). The worker is told in a conversation with limits, where any other message may not be a command of its agent's (`!ls`, `/login`).",
+            "description": "The turn's message is a person's own (`send::written_by_a_person`). The worker is told with every turn: any other message is no command of its agent's (`!ls`, `/login`) in a conversation with limits.",
             "type": "boolean"
           },
           "provider": {

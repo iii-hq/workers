@@ -524,8 +524,8 @@ pub struct TurnRequest {
     /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
     #[serde(default)]
     pub limited: bool,
-    /// A person wrote `message`; said in a conversation with limits alone,
-    /// where any other one is no command of Claude Code's and answers no card.
+    /// Whether a person wrote `message`. In a conversation with limits any
+    /// other one is no command of Claude Code's and answers no card.
     #[serde(default)]
     pub person: bool,
     /// What was said aloud in the conversation before `message`, for Claude
