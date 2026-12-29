@@ -1347,9 +1347,13 @@ class NativeUiTests(FakeEngineCase):
 
     def test_another_workspace_is_left_alone(self):
         for shell in SHELLS:
-            # The second has the app and would take an old SDK; the third takes the new one and leaves the app out.
-            for n, has in enumerate(("packages:\n  - apps/*\n", "packages:\n  - native-ui\n",
-                                     "packages:\n  - web\nminimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n")):
+            # Without the app, or with it and an old SDK. The names alone, elsewhere in the file, say nothing.
+            sdk = "minimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n"
+            for n, has in enumerate(("packages:\n  - apps/*\n", f"packages:\n  - web\n{sdk}",
+                                     f"packages:\n  - native-ui-tools\n{sdk}",
+                                     f"packages:\n  - native-ui\n  - '!native-ui'\n{sdk}",
+                                     "packages:\n  - native-ui\n",
+                                     "packages:\n  - native-ui\n# it takes @iii-dev/native-ui\n")):
                 with self.subTest(shell=shell, has=has):
                     worker = self.work / f"m-{shell}-{n}"
                     worker.mkdir()
@@ -1361,7 +1365,7 @@ class NativeUiTests(FakeEngineCase):
 
     def test_a_workspace_that_has_the_app_and_the_sdk_is_used(self):
         for shell in SHELLS:
-            for n, packages in enumerate(("\n  - web\n  - native-ui", '\n- "./native-ui"', " ['web', 'native-ui']")):
+            for n, packages in enumerate(("\n  - web\n  - native-ui", '\n- "./native-ui"', " ['web', 'native-ui']", " ['*']")):
                 with self.subTest(shell=shell, packages=packages):
                     worker = self.work / f"h-{shell}-{n}"
                     worker.mkdir()

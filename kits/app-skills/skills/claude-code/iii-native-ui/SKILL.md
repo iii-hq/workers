@@ -149,9 +149,18 @@ if [ ! -e "$ws" ]; then
     'minimumReleaseAgeExclude:' "  - '@iii-dev/native-ui'" '' \
     '# esbuild installs its binary in a postinstall script.' 'allowBuilds:' '  esbuild: true' \
     'onlyBuiltDependencies:' '  - esbuild' > "$ws" || exit 1
-elif ! grep -Eq '^(packages:.*[^/]| *- *.?)(\./)?native-ui' "$ws" || ! grep -q '@iii-dev/native-ui' "$ws"; then
-  echo "stopped: $ws exists; add native-ui to its packages, '@iii-dev/native-ui' to its minimumReleaseAgeExclude"
-  echo "  and esbuild to its allowBuilds (true), then run this block again"; exit 1
+else
+  # pnpm says what the file means. The app may not be there yet: a copy of the file is asked about an empty one.
+  try=$(mktemp -d "${TMPDIR:-/tmp}/iii-native-ui.XXXXXX") || exit 1
+  trap 'rm -r -- "$try"' EXIT
+  mkdir "$try/native-ui" && echo '{"name": "the-app"}' > "$try/native-ui/package.json" && cp "$ws" "$try" || exit 1
+  app=$(cd "$try" && pnpm -r list --depth -1 --json 2>/dev/null | jq 'any(.name == "the-app")' 2>/dev/null)
+  sdk=$(cd "$try" && pnpm config get minimumReleaseAgeExclude --json 2>/dev/null |
+    jq 'any(. == "@iii-dev/native-ui" or . == "@iii-dev/*")' 2>/dev/null)
+  if [ "$app" != true ] || [ "$sdk" != true ]; then
+    echo "stopped: $ws exists; add native-ui to its packages, '@iii-dev/native-ui' to its minimumReleaseAgeExclude"
+    echo "  and esbuild to its allowBuilds (true), then run this block again"; exit 1
+  fi
 fi
 echo "workspace: $ws"
 ```
@@ -161,13 +170,15 @@ it, and ignore `node_modules/` and `native-ui/dist/` in git. A later `pnpm insta
 one: `pnpm --dir native-ui update @iii-dev/native-ui --latest`, then build and test.
 
 **`copy: ...`**: an older version of this skill copied the SDK into this worker, and a copy has only the components of
-its day. Go on with it when they are enough. Else tell the user, and with their yes (edits made in the copy are lost):
+its day. Go on with it when they are enough: the worker keeps its `pnpm-workspace.yaml` and `native-ui/package.json`
+(`"@iii-dev/native-ui": "workspace:*"`), and step 3 doesn't write that file again. Else tell the user, and with their yes (edits made in the copy are lost):
 set `"@iii-dev/native-ui": "latest"` in `native-ui/package.json` and give its `catalog:` versions the ones of step 3,
 remove `vendor/native-ui` and `pnpm-workspace.yaml` (keep what the user added to it), and run the block again.
 
 ## 3. Write the app
 
-Before writing, install the SDK (write `native-ui/package.json`, then `pnpm --dir <the worker folder> install`) and read
+Before writing, install the SDK (write `native-ui/package.json`, but not in a worker that keeps its `copy:` of step 2;
+then `pnpm --dir <the worker folder> install`) and read
 `native-ui/node_modules/@iii-dev/native-ui/README.md`, which is of the version the app gets: its **Components** (every
 component and its props), **Lists**, **The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`,
 `iii.storage`…) and **Pitfalls**. The files below are a complete app: a list of notes, a field and a button. Write them
