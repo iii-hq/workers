@@ -18,7 +18,7 @@ import {
   StatusDot,
 } from '@iii-dev/console-ui'
 import { Mic, Settings2 } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { modelsDownload } from '../lib/client'
 import { NONE, patchConfig, readConfig, setPath, stringAt } from '../lib/config'
 import { ModelDownload } from '../lib/ModelDownload'
@@ -77,16 +77,17 @@ export function Overview({
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
   const [routerTtsModel, setRouterTtsModel] = useState('')
+  const configRead = useRef(0)
   useEffect(() => {
     if (tts.backend !== 'router') return
-    let cancelled = false
+    const request = ++configRead.current
     readConfig(host.iii)
       .then((value) => {
-        if (!cancelled) setRouterTtsModel(stringAt(value, ['tts', 'router', 'model']))
+        if (request === configRead.current) setRouterTtsModel(stringAt(value, ['tts', 'router', 'model']))
       })
       .catch(() => undefined)
     return () => {
-      cancelled = true
+      configRead.current++
     }
   }, [host.iii, tts.backend])
 
@@ -311,17 +312,17 @@ export function Overview({
                   value={routerTtsModel}
                   disabled={!fresh || busy !== null || routerTts.models === null}
                   onChange={(next) => {
-                    const providerChanged = providerOf(next) !== providerOf(routerTtsModel)
+                    configRead.current++
                     setRouterTtsModel(next)
                     run(
                       'config',
                       patchConfig(host.iii, (current) => {
+                        const previous = stringAt(current, ['tts', 'router', 'model'])
+                        const providerChanged = providerOf(next) !== providerOf(previous)
                         const withModel = setPath(current, ['tts', 'router', 'model'], next)
                         return providerChanged ? setPath(withModel, ['tts', 'router', 'voice'], '') : withModel
                       }),
-                      next
-                        ? `Read aloud uses ${next}.${providerChanged ? " Voice reset to that provider's default." : ''}`
-                        : 'The router picks the voice model.',
+                      next ? `Read aloud uses ${next}.` : 'The router picks the voice model.',
                     )
                   }}
                   options={routerModelOptions(routerTts.models, routerTtsModel)}

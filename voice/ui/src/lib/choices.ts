@@ -159,21 +159,27 @@ export const problemMessage = (err: unknown) => problemOf(err).message
 export function useChoices(host: Host) {
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   const [failure, setFailure] = useState<string | null>(null)
+  // A save needs an answer to a read started after it.
+  const [revision, setRevision] = useState(0)
   // Choices can carry provider addresses and key references. Never remember them.
   const { data, error, refresh: read, fresh } = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::voice-ui::choice::${instance}`,
     sources: ['voice::on-choice'],
-    fetch: () => choicesList(host.iii).catch((err: unknown) => {
-      throw Object.assign(new Error(problemMessage(err)), { code: errorCode(err) })
-    }),
+    fetch: async () => {
+      try {
+        return { choices: await choicesList(host.iii), revision }
+      } catch (err) {
+        throw Object.assign(new Error(problemMessage(err)), { code: errorCode(err) })
+      }
+    },
     onEvent: (current, payload) => {
       const event = payload as ChoiceEvent | null
       if (event?.state === 'getting') {
-        const getting = event.for && current[event.for]?.getting
+        const getting = event.for && current.choices[event.for]?.getting
         if (!getting || getting.option !== event.option) return
         if (getting.received_bytes >= (event.received_bytes ?? 0)) return current
-        return withProgress(current, event)
+        return { ...current, choices: withProgress(current.choices, event) }
       }
       // The reason for a failed choice is only in the event.
       setFailure(event?.state === 'failed' ? (event.problem?.message ?? null) : null)
@@ -182,9 +188,15 @@ export function useChoices(host: Host) {
   })
   const refresh = useCallback(() => {
     setFailure(null)
+    setRevision((value) => value + 1)
     read()
   }, [read])
-  return { choices: data, error: failure ?? error, refresh, fresh: fresh && !error }
+  return {
+    choices: data?.choices ?? null,
+    error: failure ?? error,
+    refresh,
+    fresh: fresh && !error && data?.revision === revision,
+  }
 }
 
 export function withProgress(choices: Choices, event: ChoiceEvent): Choices {

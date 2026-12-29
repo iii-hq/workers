@@ -32,7 +32,7 @@ export function useVoiceData(host: Host, status: DictationStatus) {
   }, [readOverview, readCatalog])
 
   // The progress observer handles every chunk. Only completion needs the lists.
-  const progress = useModelProgress(host, refresh)
+  const progress = useModelProgress(host, refresh, catalog.data?.models)
   const previous = useRef(status)
   useEffect(() => {
     if (previous.current === status) return

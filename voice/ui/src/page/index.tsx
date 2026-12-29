@@ -235,6 +235,7 @@ export function VoicePage({
             items={SECTIONS.map((item) => ({ ...item, meta: sectionMeta(item.id) }))}
             current={section}
             onSelect={(next) => {
+              if (panelContext) appliedContextRef.current = panelContext.id
               setAutoDictate(0)
               setFocusTranscribe(0)
               setSection(next)

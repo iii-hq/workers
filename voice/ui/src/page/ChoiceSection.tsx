@@ -68,6 +68,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
 }) {
   const text = TITLES[side]
   const group = useId()
+  const fresh = useVoiceFresh()
   const [picked, setPicked] = useState<string | null>(null)
   if (!data) return <SectionCard title={text.title} description={text.description}><LoadingRows rows={3} /></SectionCard>
   const option = optionOf(data, picked) ?? optionOf(data, data.getting?.option) ?? optionOf(data, data.chosen)
@@ -75,7 +76,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
   return (
     <SectionCard title={text.title} description={text.description}>
       <PanelBody>
-        <fieldset className="voice-setup-models">
+        <fieldset className="voice-setup-models" disabled={!fresh}>
           <legend className="voice-sr-only">{text.title}</legend>
           {data.options.map((entry) => (
             <label className="voice-setup-model" key={entry.id}>
@@ -97,7 +98,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
       </PanelBody>
       {option ? (
         <OptionDetails key={option.id} host={host} side={side} data={data} option={option}
-          onChanged={onChanged} onConfigureRouter={onConfigureRouter} />
+          onPick={setPicked} onChanged={onChanged} onConfigureRouter={onConfigureRouter} />
       ) : null}
     </SectionCard>
   )
@@ -120,7 +121,8 @@ function facts(option: Choice): string {
   return said ? ` ${said[0].toUpperCase()}${said.slice(1)}.` : ''
 }
 
-function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter }: {
+function OptionDetails({ host, side, data, option, onPick, onChanged, onConfigureRouter }: {
+  onPick: (id: string | null) => void
   host: Host
   side: Side
   data: SideChoices
@@ -132,7 +134,16 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   const [edits, setEdits] = useState<Partial<Draft>>({})
   const draft: Draft = { ...draftOf(data, option), ...edits }
   const [working, setBusy] = useState<string | null>(null)
-  const busy = useVoiceFresh() ? working : 'updating'
+  const fresh = useVoiceFresh()
+  const busy = fresh ? working : 'updating'
+  const [submitted, setSubmitted] = useState(false)
+  const confirmed = !isChanged(data, option, draft)
+  useEffect(() => {
+    if (!submitted || !fresh || working || !confirmed) return
+    setSubmitted(false)
+    setEdits({})
+    onPick(null)
+  }, [submitted, fresh, working, confirmed, onPick])
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   const alive = useRef(true)
@@ -143,6 +154,8 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   }, [])
 
   const change = (next: Partial<Draft>) => {
+    onPick(option.id)
+    setSubmitted(false)
     // What a server answered says nothing of another, or of another key.
     if ('address' in next || 'keyRef' in next) setReport(null)
     setEdits((current) => ({ ...current, ...next }))
@@ -168,7 +181,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   const blocking = option.needs.filter((need) => need.kind !== 'download' && !(need.kind === 'address' && draft.address?.trim()))
   const getting = data.getting?.option === option.id ? data.getting : undefined
   const typedReady = !option.types_model || Boolean(draft.address?.trim() && draft.model?.trim())
-  const canSet = blocking.length === 0 && typedReady && (isChanged(data, option, draft) || !option.ready)
+  const canSet = blocking.length === 0 && typedReady && (!confirmed || !option.ready)
   const check = (spend?: true) => run('check', async () => {
     const answer = await choicesCheck(host.iii, {
       for: side, option: option.id, ...(spend ? { spend } : {}),
@@ -270,7 +283,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
               <ShadcnButton disabled={busy !== null}
                 onClick={() => void run('set', async () => {
                   await choicesSet(host.iii, setRequest(side, option, draft, live, size))
-                  if (alive.current) setEdits({})
+                  if (alive.current) setSubmitted(true)
                 })}>
                 {size > 0 ? <Download /> : <Check />}
                 {setLabel(side, data, option, size)}
