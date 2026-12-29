@@ -1,36 +1,37 @@
 import { useSyncExternalStore } from 'react'
 
-/** The sections folded by the person, or opened where they start folded. */
+/** The sections the person folded (true) or opened (false). */
+type Folds = Readonly<Record<string, boolean>>
 const KEY = 'iii-chat-list-folds'
 const listeners = new Set<() => void>()
-let read: { raw: string | null; turned: ReadonlySet<string> } | undefined
-/** What this visit turned, only where the browser keeps nothing. */
-let unsaved: ReadonlySet<string> | undefined
+let read: { raw: string | null; folds: Folds } | undefined
+/** What this visit folded, only where the browser keeps nothing. */
+let unsaved: Folds | undefined
 
-function turnedSections(): ReadonlySet<string> {
+function savedFolds(): Folds {
   if (unsaved) return unsaved
   let raw: string | null = null
   try {
     raw = localStorage.getItem(KEY)
   } catch {
-    // No storage: nothing was turned yet.
+    // No storage: nothing was folded yet.
   }
-  if (read?.raw === raw) return read.turned
-  let turned: unknown
+  if (read?.raw === raw) return read.folds
+  let saved: unknown
   try {
-    turned = JSON.parse(raw ?? '[]')
+    saved = JSON.parse(raw ?? '{}')
   } catch {
-    turned = []
+    saved = {}
   }
   read = {
     raw,
-    turned: new Set(
-      Array.isArray(turned)
-        ? turned.filter((entry): entry is string => typeof entry === 'string')
-        : [],
+    folds: Object.fromEntries(
+      Object.entries(saved ?? {}).filter(
+        (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
+      ),
     ),
   }
-  return read.turned
+  return read.folds
 }
 
 function subscribe(listener: () => void): () => void {
@@ -47,11 +48,10 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-function turn(name: string): void {
-  const next = new Set(turnedSections())
-  if (!next.delete(name)) next.add(name)
+function fold(name: string, folded: boolean): void {
+  const next = { ...savedFolds(), [name]: folded }
   try {
-    localStorage.setItem(KEY, JSON.stringify([...next]))
+    localStorage.setItem(KEY, JSON.stringify(next))
     unsaved = undefined
   } catch {
     unsaved = next
@@ -59,17 +59,19 @@ function turn(name: string): void {
   for (const listener of [...listeners]) listener()
 }
 
-/** Whether a section of a list is folded, in this browser, and the turn. */
+/** Whether a section of a list is folded, in this browser, and the turn. What
+ *  the person chose counts, whatever the list starts with. */
 export function useFold(
   list: string,
   section: string,
   startsFolded: boolean,
 ): [folded: boolean, toggle: () => void] {
   const name = JSON.stringify([list, section])
-  const turned = useSyncExternalStore(
+  const saved = useSyncExternalStore(
     subscribe,
-    () => turnedSections().has(name),
-    () => false,
+    () => savedFolds()[name],
+    () => undefined,
   )
-  return [turned !== startsFolded, () => turn(name)]
+  const folded = saved ?? startsFolded
+  return [folded, () => fold(name, !folded)]
 }

@@ -8,6 +8,7 @@ import {
 } from 'react'
 import {
   clearPartMarks,
+  keepMarkFresh,
   markPartStarting,
   partHung,
   type RegisteredChatList,
@@ -52,12 +53,10 @@ export function useLoadedList(
       return
     }
     let live = true
-    // A download may take its time: the mark stays fresh while this page
-    // lives, which one that hangs can't do.
     const mark = markPartStarting(chosen, part.revision)
-    const alive = setInterval(mark.renew, 1_000)
+    const settled = keepMarkFresh(mark)
     const settle = (next: LoadedList) => {
-      clearInterval(alive)
+      settled()
       mark.end()
       if (live) setState(next)
     }
@@ -80,7 +79,7 @@ export function useLoadedList(
       )
     return () => {
       live = false
-      clearInterval(alive)
+      settled()
       mark.end()
     }
   }, [chosen, part, attempt])

@@ -169,6 +169,14 @@ let marks = 0
 const markName = (key: string, place: string) =>
   `${STARTING_KEY}:${key}:${TAB}:${place}`
 
+export interface PartMark {
+  renew: () => void
+  /** Takes it away until it is renewed. */
+  rest: () => void
+  /** Takes it away for good. */
+  end: () => void
+}
+
 /**
  * A part that never comes back from drawing leaves no error to catch. So each
  * start leaves a mark that goes when it ends; an old mark of the same code
@@ -179,7 +187,7 @@ export function markPartStarting(
   key: string,
   revision: string,
   place = String(++marks),
-): { renew: () => void; end: () => void } {
+): PartMark {
   const name = markName(key, place)
   let ended = false
   const renew = () => {
@@ -190,13 +198,31 @@ export function markPartStarting(
       // No mark, no guard.
     }
   }
+  const rest = () => forget((mark) => mark === name)
   renew()
   return {
     renew,
+    rest,
     end() {
       ended = true
-      forget((mark) => mark === name)
+      rest()
     },
+  }
+}
+
+/**
+ * Keeps the mark fresh while something is waited for, which a page that hangs
+ * can't do. A tab out of sight is given too little time for that, so its mark
+ * rests until the tab is back.
+ */
+export function keepMarkFresh({ renew, rest }: PartMark): () => void {
+  const beat = () => (document.hidden ? rest() : renew())
+  beat()
+  const alive = setInterval(beat, 1_000)
+  document.addEventListener('visibilitychange', beat)
+  return () => {
+    clearInterval(alive)
+    document.removeEventListener('visibilitychange', beat)
   }
 }
 

@@ -898,6 +898,33 @@ describe('injectable UI script updates', () => {
     expect(offeredChatLists()).toEqual([])
   })
 
+  it('takes no chat list from a script that is gone', async () => {
+    let offerLate = () => {}
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          offerLate = () =>
+            host.chat.registerList({
+              id: 'mine',
+              title: 'Late',
+              load: async () => ({ default: () => null }),
+            })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'mywork/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    offerLate()
+    expect(offeredChatLists()).toHaveLength(1)
+    harness.stop()
+    offerLate()
+    expect(offeredChatLists()).toEqual([])
+  })
+
   it('retains the last good form when a replacement fails', async () => {
     const importModule = vi
       .fn<(url: string) => Promise<UiModule>>()

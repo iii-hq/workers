@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, use, useState } from 'react'
+import { act, StrictMode, use, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -8,6 +8,7 @@ import {
   chatListCommands,
   chooseChatList,
   chosenChatList,
+  keepMarkFresh,
   markPartStarting,
   offerChatList,
   partHung,
@@ -382,6 +383,27 @@ describe('the place of the chat list', () => {
       expect(host.textContent).toContain('Chat a')
     })
 
+    it('stays as the person left it when the list starts it another way', async () => {
+      let startsFolded = false
+      offer(({ Section }) => (
+        <Section id="all" title="All" chatIds={[]} startsFolded={startsFolded}>
+          Inside
+        </Section>
+      ))
+      chooseChatList('worker/mine')
+      await draw()
+      await act(async () => heading()?.click())
+      expect(host.textContent).not.toContain('Inside')
+      startsFolded = true
+      await draw([...chats])
+      await draw([chat('c')])
+      expect(host.textContent).not.toContain('Inside')
+      await act(async () => heading()?.click())
+      startsFolded = false
+      await draw([chat('d')])
+      expect(host.textContent).toContain('Inside')
+    })
+
     it('says while folded that a chat in it needs the person, or its sub-agent', async () => {
       const mark = () =>
         host.querySelector('h2 [role="img"]')?.getAttribute('aria-label')
@@ -421,14 +443,14 @@ describe('the place of the chat list', () => {
       chooseChatList('worker/mine')
       localStorage.setItem(
         'iii-chat-list-folds',
-        JSON.stringify([JSON.stringify(['worker/other', 'all'])]),
+        JSON.stringify({ [JSON.stringify(['worker/other', 'all'])]: true }),
       )
       await draw()
       expect(heading()?.getAttribute('aria-expanded')).toBe('true')
       await act(async () => {
         localStorage.setItem(
           'iii-chat-list-folds',
-          JSON.stringify([JSON.stringify(['worker/mine', 'all'])]),
+          JSON.stringify({ [JSON.stringify(['worker/mine', 'all'])]: true }),
         )
         window.dispatchEvent(
           new StorageEvent('storage', { key: 'iii-chat-list-folds' }),
@@ -531,6 +553,50 @@ describe('the place of the chat list', () => {
     await act(async () => arrive('Narrow'))
     expect(host.textContent).toContain('Narrow')
     expect(partHung('worker/mine', '1', later)).toBe(false)
+  })
+
+  it('keeps the mark of a draw when React runs its effects twice', async () => {
+    const never = new Promise<string>(() => undefined)
+    offer(() => <p>{use(never)}</p>)
+    chooseChatList('worker/mine')
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <TooltipProvider>
+            <ChatListPart
+              conversations={chats}
+              activeId="a"
+              onSelect={onSelect}
+              onRename={() => undefined}
+              onRemove={() => undefined}
+            />
+          </TooltipProvider>
+        </StrictMode>,
+      )
+    })
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(true)
+  })
+
+  it("leaves the mark of new code when the old code's draw goes", async () => {
+    const never = new Promise<string>(() => undefined)
+    let revision = '1'
+    offers.push(
+      registerChatList(
+        {
+          id: 'mine',
+          title: 'Mine',
+          load: async () => ({ default: () => <p>{use(never)}</p> }),
+        },
+        () => revision,
+      ),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    revision = '2'
+    await act(async () => refreshChatLists('worker'))
+    const later = Date.now() + 60_000
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    expect(partHung('worker/mine', '2', later)).toBe(true)
   })
 
   it('leaves no mark of a draw that was given up', async () => {
@@ -778,6 +844,25 @@ describe('a mark', () => {
     // Ended is ended: a late renewal brings nothing back.
     mark.renew()
     expect(partHung('worker/mine', '1', start + 90_000)).toBe(false)
+  })
+
+  it('rests in a tab out of sight, which has no time to renew it', () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const mark = markPartStarting('worker/mine', '1')
+    const stop = keepMarkFresh(mark)
+    const later = Date.now() + 60_000
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    vi.advanceTimersByTime(5_000)
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(partHung('worker/mine', '1', later)).toBe(true)
+    stop()
+    mark.end()
+    vi.useRealTimers()
   })
 })
 

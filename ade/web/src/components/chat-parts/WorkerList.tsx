@@ -8,7 +8,12 @@ import {
   useState,
 } from 'react'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
-import { markPartStarting, type RegisteredChatList } from '@/lib/chat-parts'
+import {
+  keepMarkFresh,
+  markPartStarting,
+  type PartMark,
+  type RegisteredChatList,
+} from '@/lib/chat-parts'
 import { projectGroupKeyOf } from '@/lib/conversation-groups'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -119,7 +124,10 @@ export function WorkerList({
     markPartStarting(part.key, part.revision, place),
   )
   // Gone before it was drawn: nothing hangs.
-  useEffect(() => mark.end, [mark])
+  useEffect(() => {
+    mark.renew()
+    return mark.rest
+  }, [mark])
   return (
     <ExtensionScopeProvider scope={part.scope}>
       <div
@@ -128,9 +136,7 @@ export function WorkerList({
       >
         <RowsContext.Provider value={rows}>
           <SectionsContext.Provider value={sections}>
-            <Suspense
-              fallback={<Waits onAlive={mark.renew} onStuck={onStuck} />}
-            >
+            <Suspense fallback={<Waits mark={mark} onStuck={onStuck} />}>
               <Body
                 chats={chats}
                 activeId={activeId}
@@ -140,7 +146,12 @@ export function WorkerList({
                 Row={Row}
                 Section={Section}
               />
-              <Drawn onDrawn={onDrawn} />
+              <Drawn
+                onDrawn={() => {
+                  mark.end()
+                  onDrawn()
+                }}
+              />
             </Suspense>
           </SectionsContext.Provider>
         </RowsContext.Provider>
@@ -156,18 +167,8 @@ function Drawn({ onDrawn }: { onDrawn: () => void }) {
   return null
 }
 
-function Waits({
-  onAlive,
-  onStuck,
-}: {
-  onAlive: () => void
-  onStuck: () => void
-}) {
+function Waits({ mark, onStuck }: { mark: PartMark; onStuck: () => void }) {
   useAfter(PATIENCE_MS, onStuck)
-  // The mark stays fresh while the page lives, which one that hangs can't do.
-  useEffect(() => {
-    const alive = setInterval(onAlive, 1_000)
-    return () => clearInterval(alive)
-  }, [onAlive])
+  useEffect(() => keepMarkFresh(mark), [mark])
   return <div className="min-h-0 flex-1" aria-busy="true" />
 }

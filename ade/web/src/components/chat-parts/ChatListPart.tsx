@@ -53,8 +53,8 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
   const [broken, setBroken] = useState<number>()
   /** Of which version: it drew nothing but its wait, and goes on out of sight. */
   const [stuck, setStuck] = useState<number>()
-  const place = useId()
-  const drawn = () => markPartDrawn(chosen, place)
+  // New code draws in a place of its own: the old one takes only its own mark.
+  const place = `${useId()}${state.is === 'ready' ? state.version : ''}`
   const name = part?.title ?? 'The chat list you chose'
   const why =
     state.is === 'hung'
@@ -106,7 +106,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
               <Broke
                 onBroke={() => {
                   // It came back from drawing: it didn't hang.
-                  drawn()
+                  markPartDrawn(chosen, place)
                   setBroken(state.version)
                 }}
               />
@@ -117,10 +117,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
               Body={state.Body}
               place={place}
               waiting={waiting.all}
-              onDrawn={() => {
-                drawn()
-                setStuck(undefined)
-              }}
+              onDrawn={() => setStuck(undefined)}
               onStuck={() => setStuck(state.version)}
               {...props}
             />

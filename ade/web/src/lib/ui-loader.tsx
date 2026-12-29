@@ -538,6 +538,8 @@ function makeHost(
         )
       },
       registerList(list) {
+        // As for `keepAwake`: a late call of a script that is gone.
+        if (entry.screenDisposed) return () => undefined
         const offered = readChatList(list, scope, path, readRevision)
         // With the whole script: a setup that fails later takes no list away.
         let off: (() => void) | undefined
