@@ -197,7 +197,7 @@ pub struct ManifestWorker {
     pub enabled: bool,
     /// Number of registered assets (served only while enabled).
     pub assets: usize,
-    /// Why this console doesn't load the worker's assets: it is not on the
+    /// Why this ADE doesn't load the worker's assets: it is not on the
     /// list the console was started with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
@@ -964,7 +964,7 @@ pub fn start(
                  { path } and answers { content, content_type? }, which the ADE worker serves. \
                  A later observer of the same path supersedes the earlier one \
                  (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer \
-                 (UI_ASSET_FETCH_FAILED), and so does a worker this console was not \
+                 (UI_ASSET_FETCH_FAILED), and so does a worker this ADE was not \
                  started to load (UI_ASSET_NOT_ALLOWED). An observer announced again after its worker \
                  reattached is fetched again.",
             )
@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(served(&registry), ["state/page.js"]);
         assert_eq!(
             registry.workers()[0].refused.as_deref(),
-            Some("runs 2.0.0, and this console allows 1.0.0")
+            Some("runs 2.0.0, and this ADE allows 1.0.0")
         );
         // Back in the allowed one, nothing is left of the refusal.
         let registry = run_allowed(&bus, "state@1.0.0", &[new, old]).await;

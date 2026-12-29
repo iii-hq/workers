@@ -59,10 +59,10 @@ impl AllowedWorkers {
             }
         }
         Err(if versions.is_empty() {
-            "not on this console's list of allowed workers".to_string()
+            "not on this ADE's list of allowed workers".to_string()
         } else {
             format!(
-                "runs {}, and this console allows {}",
+                "runs {}, and this ADE allows {}",
                 worker.version.as_deref().unwrap_or("without a version"),
                 versions.join(", ")
             )
