@@ -96,6 +96,18 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBeUndefined()
   })
 
+  it('stays open when a chat asked for just before is read after it', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      api.select('not-read-yet')
+      id = api.createNew()
+    })
+    expect(api.activeId).toBe(id)
+    await act(async () => api.setDraftText(id, 'typing'))
+    expect(api.activeId).toBe(id)
+  })
+
   it("keeps another new chat's text when one with the same text is removed", async () => {
     await boot()
     const first = newChat().id
