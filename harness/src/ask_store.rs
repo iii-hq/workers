@@ -688,11 +688,10 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
     loop {
         let stored = find(deps, &req.session_id, &req.question_id).await?;
         // A settlement is written under this lock. Held from the look for one
-        // to the reservation, so a dismissal is seen here or finds the entry;
-        // let go before the delivery, which takes it itself.
+        // to the reservation, so a dismissal is seen here or finds the entry.
         let guard = match &stored {
             Some(_) => None,
-            None => Some(deps.locks.guard(&req.session_id).await),
+            None => Some(crate::ask_settlement::lock(deps, &req.session_id).await),
         };
         let before = match &stored {
             Some(entry) => entry.clone(),
@@ -772,7 +771,7 @@ async fn keep_settlement(deps: &Deps, entry: Entry, outcome: crate::ask_settleme
 /// The entry of a question asked before entries were stored, from the result
 /// its turn recorded in the conversation. Nothing is written here: the
 /// reservation of its answer is the first write, so of two answers one wins,
-/// as for any other question. The caller holds the session lock. Refused when
+/// as for any other question. The caller holds the settlements' lock. Refused when
 /// a settlement names it, and while nothing can take the answer, which would
 /// otherwise be reserved with no way back: the harness the conversation moved
 /// to is gone, or iii has no turn of it whose model an answer goes on with.
@@ -1518,21 +1517,27 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
 /// question in the session is open any more, and re-project its status.
 /// `turn_id`, when given, limits it to that turn (a card with no ask entry,
 /// whose dismissal only a settlement records). Under the session lock: a
-/// turn starting meanwhile owns the status.
+/// turn starting meanwhile owns the status. One that is over already is no
+/// turn to wait for, however long a function of the present one runs.
 pub(crate) async fn release_awaiting(
     deps: &Deps,
     session_id: &str,
     turn_id: Option<&str>,
 ) -> Result<(), HarnessError> {
-    let _guard = deps.locks.guard(session_id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some(mut record) =
-        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?
-    else {
+    let turn = || crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout);
+    let other = |record: &crate::types::turn::TurnRecord| {
+        turn_id.is_some_and(|turn| turn != record.turn_id)
+    };
+    if turn_id.is_some() && turn().await?.is_none_or(|record| other(&record)) {
+        return Ok(());
+    }
+    let _guard = deps.locks.guard(session_id).await;
+    let Some(mut record) = turn().await? else {
         return Ok(());
     };
     if !record.status.is_terminal()
-        || turn_id.is_some_and(|turn| turn != record.turn_id)
+        || other(&record)
         || record.ask_step != Some(record.step)
         || open_count(deps, session_id).await? > 0
     {

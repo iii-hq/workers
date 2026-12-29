@@ -684,13 +684,13 @@ async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
         ..response("s", "q")
     };
     // The lock its writer holds.
-    let writing = deps.locks.guard("s").await;
+    let writing = crate::ask_settlement::lock(&deps, "s").await;
     let answering = tokio::spawn({
         let deps = deps.clone();
         async move { answer(&deps, req).await }
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while deps.locks.users("s") < 2 {
+        while deps.locks.users(&crate::ask_settlement::lock_key("s")) < 2 {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
@@ -705,6 +705,53 @@ async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
     let error = answering.await.unwrap().unwrap_err().to_string();
     assert!(error.contains("already answered"), "{error}");
     assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+// Prevents: an answer that waits for the function the agent runs. The card gives
+// up after 30 s and opens again, and the answer it gave up on goes out later in
+// place of the one the person picks then.
+#[tokio::test]
+async fn a_running_step_holds_up_neither_an_answer_nor_a_dismissal() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().transcripts.insert(
+        "s".into(),
+        vec![asked_before_entries("q"), asked_before_entries("stale")],
+    );
+    // A later turn runs a function; `finish_step` holds the lock meanwhile.
+    let mut record = crate::state::get_turn(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.turn_id = "later".into();
+    record.status = crate::types::turn::TurnStatus::Running;
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    let step = deps.locks.guard("s").await;
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    // As the console's notice clears a stale card.
+    let dismissal = json!({"session_id":"s","question_id":"stale","outcome":"dismissed",
+        "turn_id":"t"});
+    let dismissal = serde_json::from_value(dismissal).unwrap();
+    let both = async {
+        let answered = answer(&deps, req.clone()).await.unwrap();
+        crate::functions::ask_settle::settle(&deps, dismissal)
+            .await
+            .unwrap();
+        answered
+    };
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("neither waits for the step");
+    assert_eq!(answered.state, AskState::Answered);
+    let again = answer(&deps, req).await.unwrap_err().to_string();
+    assert!(again.contains("already answered"), "{again}");
+    assert_eq!(db.lock().unwrap().sends.len(), 1);
+    drop(step);
     server.abort();
 }
 
