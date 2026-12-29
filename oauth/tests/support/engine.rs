@@ -59,6 +59,22 @@ impl Engine {
         Some(engine)
     }
 
+    /// What the real `iii call` answers with telemetry off, when it has no name of its own.
+    pub async fn nameless_cli(&self, function: &str) -> String {
+        let binary = std::env::var_os("III_ENGINE_BIN").unwrap();
+        let mut command = tokio::process::Command::new(binary);
+        command
+            .args(["call", "--engine", &self.url, function, "--json", "{}"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self._root.path())
+            .env("III_TELEMETRY_ENABLED", "false")
+            .stdin(Stdio::null());
+        let ran = command.output().await.expect("the CLI runs");
+        let said = [ran.stdout, ran.stderr].concat();
+        String::from_utf8_lossy(&said).into_owned()
+    }
+
     pub async fn client(&self, name: &str, namespace: Option<&str>) -> Arc<IIIClient> {
         let iii = register_worker(
             &self.url,

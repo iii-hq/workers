@@ -225,7 +225,9 @@ iii.observe(
 - **The list of readers goes by the name a worker gives itself.** It keeps
   honest workers apart and stops no dishonest one. In the same way `oauth` tells
   your pages and your terminal from a worker by name only, and it can't tell
-  whether you or an agent with a shell typed `iii call`.
+  whether you or an agent with a shell typed `iii call`. That holds for removing a
+  sign-in too, and a removal can't be undone: somebody has to sign in again. Each
+  sign-in that is started and each removal is logged, with who asked.
 - **`oauth` holds many keys in one place.** Whoever can read its secrets, or run
   code as this worker, has all of them. Whoever can write its settings can name
   the address a provider's `client_secret` is sent to.

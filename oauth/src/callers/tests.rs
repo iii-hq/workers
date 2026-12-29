@@ -189,6 +189,19 @@ async fn the_page_and_the_terminal_may_sign_in_and_workers_may_not() {
 }
 
 #[tokio::test]
+async fn a_program_without_a_name_that_offers_functions_is_a_worker() {
+    let of = |name: &str| json!([{ "id": "w1", "name": name, "namespace": "default" }]);
+    let terminal = callers(of("laptop:4711"), vec![]);
+    let who = terminal.person(&call("w1", "laptop:4711")).await.unwrap();
+    assert_eq!(who, "laptop:4711");
+    let worker = callers(of("laptop:4711"), vec!["anything::at-all"]);
+    let error = worker.person(&call("w1", "laptop:4711")).await.unwrap_err();
+    assert_eq!(error.code, codes::PERSON_ONLY);
+    // Another connection of the same program says the same of it.
+    assert!(worker.person(&call("w2", "laptop:4711")).await.is_err());
+}
+
+#[tokio::test]
 async fn a_relay_with_a_screens_name_is_no_screen() {
     let page = "browser:0a1b2c3d";
     let workers = json!([{ "id": "w1", "name": page, "namespace": "default" }]);
