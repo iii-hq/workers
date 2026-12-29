@@ -63,8 +63,9 @@ pub const SCOPE: &str = "harness_background";
 
 /// What ended in the last minute is still listed by default.
 const ENDED_LISTED_MS: u64 = 60_000;
-/// A lost job stays listed as long as a shell keeps one that ended.
-const LOST_KEPT_MS: u64 = 3_600_000;
+/// What its shell no longer has stays listed this long after it ended: as long
+/// as a shell keeps one, unless its operator says otherwise.
+const KEPT_MS: u64 = 3_600_000;
 /// A shell that does not answer for this long took its jobs with it.
 const LOST_GRACE: Duration = Duration::from_secs(30);
 /// How often jobs that run are compared with their shells when no engine
@@ -333,6 +334,15 @@ struct Known {
     rev_offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lost_at_ms: Option<u64>,
+    /// It ended and its shell has no record of it any more: pruned, or gone
+    /// with a restart. Its output with it.
+    #[serde(skip)]
+    forgotten: bool,
+    /// A list brought what it wrote before the shell's notice of it, which
+    /// still tells the others: lists asked in a row must not tell it more
+    /// often than the shell does.
+    #[serde(skip)]
+    untold: bool,
     /// Its shell stopped answering then.
     #[serde(skip)]
     missing_since: Option<Instant>,
@@ -351,6 +361,16 @@ impl Known {
 
     fn rev(&self) -> u64 {
         self.job.rev + self.rev_offset
+    }
+
+    /// Whether its shell can still say what it wrote.
+    fn has_output(&self) -> bool {
+        self.lost_at_ms.is_none() && !self.forgotten
+    }
+
+    fn is_over(&self, now_ms: u64) -> bool {
+        let ended = self.ended_at_ms().unwrap_or(self.job.started_at_ms);
+        !self.has_output() && now_ms.saturating_sub(ended) >= KEPT_MS
     }
 
     fn ended_at_ms(&self) -> Option<u64> {
@@ -411,6 +431,8 @@ impl Conversation {
                     job,
                     rev_offset: 0,
                     lost_at_ms: None,
+                    forgotten: false,
+                    untold: false,
                     missing_since: None,
                     seen: Some(at),
                 },
@@ -419,12 +441,14 @@ impl Conversation {
         };
         known.seen = Some(at);
         known.missing_since = None;
+        known.forgotten = false;
+        let untold = std::mem::take(&mut known.untold);
         if known.lost_at_ms.take().is_some() {
             // Its shell was only away. The apps have seen the last `rev`.
             known.rev_offset = (known.rev() + 1).saturating_sub(job.rev);
         } else if job.rev <= known.job.rev {
             // Notices may arrive out of order.
-            return None;
+            return untold.then_some(Change::Output);
         } else if job.state == known.job.state {
             known.job = job;
             return Some(Change::Output);
@@ -434,7 +458,8 @@ impl Conversation {
     }
 
     /// What the shells asked at `asked` answered for `sessions`: `None` for one
-    /// that did not. Gives the items that changed.
+    /// that did not. Gives the items that changed, but for what they wrote: the
+    /// shell's own notice tells that.
     fn compare(
         &mut self,
         sessions: &BTreeSet<String>,
@@ -443,7 +468,6 @@ impl Conversation {
         now_ms: u64,
     ) -> Vec<(String, Change)> {
         let mut changes = Vec::new();
-        let mut gone = Vec::new();
         for (namespace, jobs) in answers {
             let listed: Option<BTreeSet<String>> = jobs
                 .as_ref()
@@ -453,8 +477,14 @@ impl Conversation {
             jobs.sort_by_key(|job| job.started_at_ms);
             for job in jobs {
                 let id = job.id.clone();
-                if let Some(change) = self.apply(&namespace, job, asked) {
-                    changes.push((id, change));
+                match self.apply(&namespace, job, asked) {
+                    Some(Change::Output) => {
+                        if let Some(known) = self.jobs.get_mut(&id) {
+                            known.untold = true;
+                        }
+                    }
+                    Some(change) => changes.push((id, change)),
+                    None => {}
                 }
             }
             for (id, known) in &mut self.jobs {
@@ -470,8 +500,8 @@ impl Conversation {
                         known.lose(now_ms);
                         changes.push((id.clone(), Change::State));
                     }
-                    // Ended, and its record's time is over.
-                    Some(_) => gone.push(id.clone()),
+                    // The person still sees how it ended.
+                    Some(_) => known.forgotten = true,
                     None if known.job.state.is_live() => {
                         let since = *known.missing_since.get_or_insert(asked);
                         if asked.duration_since(since) >= LOST_GRACE {
@@ -483,12 +513,7 @@ impl Conversation {
                 }
             }
         }
-        self.jobs.retain(|id, known| {
-            !gone.contains(id)
-                && known
-                    .lost_at_ms
-                    .is_none_or(|at| now_ms.saturating_sub(at) < LOST_KEPT_MS)
-        });
+        self.jobs.retain(|_, known| !known.is_over(now_ms));
         changes
     }
 
@@ -672,8 +697,7 @@ async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>) {
         for (id, change) in &changes {
             deps.background.tell(c, id, *change, now_ms);
         }
-        // What it wrote matters to nobody after a restart.
-        c.jobs.len() < before || changes.iter().any(|(_, change)| *change != Change::Output)
+        c.jobs.len() < before || !changes.is_empty()
     });
     announce(deps).await;
     if changed {
@@ -901,7 +925,7 @@ fn shell_error(error: Error) -> HarnessError {
 pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessError> {
     let (root, only) = asked_for(deps, &req.session_id).await?;
     let mut known = known(deps, &root, only.as_deref(), &req.id).await?;
-    if known.lost_at_ms.is_none() {
+    if known.has_output() {
         let payload = json!({
             "session_ids": [known.job.session_id],
             "id": req.id,
@@ -928,7 +952,7 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
                 });
             }
             Err(error) => match again(deps, &root, &known).await {
-                Some(now) if now.lost_at_ms.is_some() => known = now,
+                Some(now) if !now.has_output() => known = now,
                 Some(_) => return Err(shell_error(error)),
                 None => return Err(no_item(&req.id)),
             },
@@ -936,12 +960,13 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
     }
     // Its output went with its shell.
     let end = known.job.bytes;
+    let state = known.state();
     Ok(ReadAnswer {
         id: req.id,
         kind: Kind::Shell,
-        state: State::Lost,
-        exit_code: None,
-        stopped_by: None,
+        state,
+        exit_code: (state == State::Exited).then_some(known.job.exit_code),
+        stopped_by: (state == State::Stopped).then_some(known.job.stopped_by),
         rev: known.rev(),
         output_gen: 0,
         from: end,

@@ -101,11 +101,8 @@ fn a_notice_out_of_order_changes_nothing() {
 fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
     let mut c = conversation();
     let asked = Instant::now();
-    let both = [
-        job("live", ROOT, "stopping", 4),
-        job("over", ROOT, "exited", 9),
-    ];
-    c.compare(&sessions(&[ROOT]), answer("default", &both), asked, 5_000);
+    let live = [job("live", ROOT, "stopping", 4)];
+    c.compare(&sessions(&[ROOT]), answer("default", &live), asked, 5_000);
     let changes = c.compare(
         &sessions(&[ROOT]),
         answer("default", &[]),
@@ -113,8 +110,7 @@ fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
         6_000,
     );
     assert_eq!(changes, [("live".into(), Change::State)]);
-    // The one that had ended left with its record; the other's `rev` grew, or
-    // the apps would not take it.
+    // Its `rev` grew, or the apps would not take it.
     assert_eq!(states(&c), [("live".into(), State::Lost, 5)]);
     let item = &c.items(None)[0];
     assert_eq!(item.ended_at_ms, Some(6_000));
@@ -133,7 +129,54 @@ fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
         (changes.len(), c.jobs.len())
     };
     assert_eq!(later(7_000), (0, 1));
-    assert_eq!(later(6_000 + LOST_KEPT_MS), (0, 0));
+    assert_eq!(later(6_000 + KEPT_MS), (0, 0));
+}
+
+/// A shell that stops ends its jobs, says so, and comes back without them.
+#[test]
+fn what_ended_stays_listed_when_its_shell_no_longer_has_it() {
+    let mut c = conversation();
+    let asked = Instant::now();
+    let mut over = job("over", ROOT, "stopped", 9);
+    over["ended_at_ms"] = json!(5_000);
+    c.compare(&sessions(&[ROOT]), answer("default", &[over]), asked, 5_000);
+    let mut ask = |ms| {
+        let at = asked + Duration::from_secs(1);
+        let changes = c.compare(&sessions(&[ROOT]), answer("default", &[]), at, ms);
+        assert!(changes.is_empty());
+        (states(&c), c.jobs.values().any(Known::has_output))
+    };
+    assert_eq!(
+        ask(6_000),
+        (vec![("over".into(), State::Stopped, 9)], false)
+    );
+    // As long as a shell keeps one, whose record is over then too.
+    assert_eq!(ask(5_000 + KEPT_MS - 1).0.len(), 1);
+    assert_eq!(ask(5_000 + KEPT_MS).0.len(), 0);
+}
+
+#[test]
+fn what_a_list_brings_first_is_told_once_by_the_shell_s_notice() {
+    let mut c = conversation();
+    let at = Instant::now();
+    let ids = sessions(&[ROOT]);
+    let list = |c: &mut Conversation, rev| {
+        c.compare(
+            &ids,
+            answer("default", &[job("a", ROOT, "running", rev)]),
+            at,
+            5_000,
+        )
+    };
+    assert_eq!(list(&mut c, 1), [("a".into(), Change::Added)]);
+    // Asked again and again, a list tells nothing of what it wrote.
+    for rev in 2..6 {
+        assert!(list(&mut c, rev).is_empty());
+    }
+    let mut notice = |rev| c.apply("default", parsed(job("a", ROOT, "running", rev)), at);
+    assert_eq!(notice(4), Some(Change::Output));
+    assert_eq!(notice(5), None);
+    assert_eq!(states(&c), [("a".into(), State::Running, 5)]);
 }
 
 #[test]
@@ -498,6 +541,38 @@ async fn a_shell_that_restarted_leaves_a_lost_job_with_nothing_to_read() {
         (&json!("added"), &json!("state"))
     );
     assert_eq!(sent[1]["state"], "lost");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_that_restarted_leaves_how_a_job_ended_without_its_output() {
+    let mut over = job("a", ROOT, "exited", 4);
+    over["exit_code"] = json!(2);
+    over["ended_at_ms"] = json!(now_ms());
+    let fake = fake(Some(vec![over])).await;
+    listed(&fake, ROOT).await;
+    fake.data.lock().unwrap().shell = Some(Vec::new());
+    let request = ListRequest {
+        session_id: ROOT.into(),
+        all: false,
+    };
+    let answer = wire(list(&fake.deps, request).await.unwrap());
+    assert_eq!(answer["items"][0]["state"], "exited");
+    let request = ReadRequest {
+        session_id: ROOT.into(),
+        id: "a".into(),
+        after: None,
+        limit: None,
+    };
+    let output = wire(read(&fake.deps, request).await.unwrap());
+    assert_h26("read", &output);
+    assert_eq!(
+        (&output["state"], &output["exit_code"]),
+        (&json!("exited"), &json!(2))
+    );
+    assert_eq!(
+        (&output["text"], &output["truncated"]),
+        (&json!(""), &json!(true))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2954,7 +2954,7 @@ H26) are the commands that the agents of a conversation of iii left running with
 | `iii::background::list { session_id, all? }` | `{ items, now_ms }`, oldest first: what runs and what ended in the last minute, or with `all` everything still kept (`job_retention_secs` of the shell worker). A conversation's session lists its sub-agents' too (`subagent_session_id`); a sub-agent's session lists only its own. |
 | `iii::background::read { session_id, id, after?, limit? }` | The output from the byte offset `after`, stdout and stderr as they came: `{ id, kind, state, exit_code?, stopped_by?, rev, output_gen, from, next, text, more, truncated }`. |
 | `iii::background::stop { session_id, id }` | `{ id, state: "stopping", via }` at once; `on-changed` says when it ended. |
-| `iii::background::on-changed` | Observed only: an item with `session_id` (the conversation), `change` (`added`, `output`, `state`) and `now_ms`. Filter on `input.session_id`, or `input.transcript_session_id`. |
+| `iii::background::on-changed` | Observed only: an item with `session_id` (the conversation), `change` (`added`, `output`, `state`) and `now_ms`. Filter on `input.session_id`, or `input.transcript_session_id`. The engine may deliver two close ones out of order: keep the item with the higher `rev`, whatever its `change`. |
 
 The shell workers run the jobs and keep their output: the harness asks each one
 that lists `shell::exec_bg` through its `shell::background::*`, and observes
@@ -2967,7 +2967,8 @@ An item's `state` is `running`, `stopping`, `exited`, `stopped` or `lost`. Jobs
 live in their shell worker's memory. The harness keeps the ones it knows in state
 (`harness_background`, private): one its shell answers without is `lost` at once,
 and one whose shell does not answer for 30 s is too, with a notice, or an app
-would show it running for ever. An older shell worker, or none, is an empty list.
+would show it running for ever. What its shell no longer has stays listed for an
+hour after it ended, without its output. An older shell worker, or none, is an empty list.
 
 ### Needs-you index
 
