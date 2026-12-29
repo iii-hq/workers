@@ -19,7 +19,8 @@ pub const CREATE_FN_ID: &str = "shell::worktree::create";
 /// Writing the files of a very large repository, and its `post-checkout` hook.
 const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
 
-/// It was stopped half-way, and its folder could not be taken back.
+/// Its folder is still there: it could not be taken back, or git could not be
+/// asked about it. A cancel never makes "nothing is left" of this one.
 const LEFT: &str = "S226";
 
 // Like every request type here, NOT `deny_unknown_fields`: the engine injects
@@ -396,13 +397,27 @@ async fn add(
                 format!("{detail}, but {path} could not be removed; remove it by hand"),
             ));
         }
-    } else if !branch_taken
-        && !folder_taken
-        && holder(repo, branch).await?.as_deref() == Some(folder)
-    {
-        // Git takes a worktree back itself when its checkout fails. One it
-        // still lists is whole: only the hook after the checkout failed.
-        return Ok(Some("The repository's post-checkout hook failed.".into()));
+    } else if !branch_taken && !folder_taken {
+        match holder(repo, branch).await {
+            // Git takes a worktree back itself when its checkout fails. One it
+            // still lists is whole: only the hook after the checkout failed.
+            Ok(Some(there)) if there == folder => {
+                return Ok(Some("The repository's post-checkout hook failed.".into()));
+            }
+            Ok(_) => {}
+            // The hook can have broken the repository's settings as well: then
+            // git says nothing any more, and nothing can be taken back.
+            Err(e) if folder.symlink_metadata().is_ok() => {
+                let why = e.message;
+                return Err(FsError::new(
+                    LEFT,
+                    format!(
+                        "git worktree add failed. {path} is there, but could not be checked: {why}"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
     }
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
