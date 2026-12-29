@@ -89,11 +89,12 @@ jobs:
       - name: Build the document worker
         run: cargo build --locked --manifest-path document/Cargo.toml --bin document
 
-      - name: Office files with the real document worker
+      - name: Office files with the real document worker and Compose
         env:
+          III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
           III_DOCUMENT_BIN: ${{ github.workspace }}/document/target/debug/document
           III_E2E_REQUIRE: '1'
-        run: III_BIN="$(command -v iii)" pnpm --dir ide/ui exec vitest run e2e/documents.test.ts
+        run: III_BIN="$(command -v iii)" pnpm --dir ide/ui exec vitest run e2e
 
       # Reuse the binary built by the default suite — saves ~40s of cargo build.
       - name: Run jailed harness (2 cases, S-C1 regression)

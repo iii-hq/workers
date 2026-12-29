@@ -2,52 +2,19 @@
 /* The pane's reading against the real `document` worker on a real engine. It
    needs both programs (III_BIN, III_DOCUMENT_BIN) and is left out without
    them; CI has them and says so with III_E2E_REQUIRE. */
-import { type ChildProcess, execFile, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { Host } from '@iii-dev/console-ui'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { type Engine, startEngine } from './engine'
 import { problemOf, readDocument, readPictures } from '../src/page/document/read'
 
 const { III_BIN, III_DOCUMENT_BIN, III_E2E_REQUIRE } = process.env
 const FIXTURES = path.resolve(import.meta.dirname, '../../../document/tests/fixtures')
 const file = (name: string) => new Blob([readFileSync(path.join(FIXTURES, name))])
 
-const run = promisify(execFile)
-const started: ChildProcess[] = []
-let folder = ''
-let url = ''
-
-/** The call as the page makes it, by the command line. */
-const call = async (id: string, payload: Record<string, unknown>) => {
-  try {
-    const { stdout } = await run(III_BIN ?? '', ['call', '--no-follow', '--engine', url, id, '--json', JSON.stringify(payload)], { cwd: folder, maxBuffer: 1 << 26 })
-    return JSON.parse(stdout)
-  } catch (error) {
-    throw new Error(String((error as { stderr?: string }).stderr || error))
-  }
-}
-const host = { iii: { call } } as unknown as Host
-
-function start(program: string, args: string[]) {
-  const child = spawn(program, args, {
-    cwd: folder,
-    stdio: 'ignore',
-    env: { ...process.env, HOME: folder, III_URL: url, III_ENGINE_WS_URL: url },
-  })
-  started.push(child)
-}
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const server = createServer().listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      server.close(() => resolve(typeof address === 'object' && address !== null ? address.port : 0))
-    })
-  })
+let engine: Engine
+const host = { iii: { call: (id: string, payload: Record<string, unknown>) => engine.call(id, payload) } } as unknown as Host
 
 it.runIf(III_E2E_REQUIRE)('has the programs it needs', () => {
   expect([III_BIN, III_DOCUMENT_BIN].filter(Boolean)).toHaveLength(2)
@@ -55,21 +22,13 @@ it.runIf(III_E2E_REQUIRE)('has the programs it needs', () => {
 
 describe.runIf(III_BIN && III_DOCUMENT_BIN)('with the real document worker', () => {
   beforeAll(async () => {
-    folder = mkdtempSync(path.join(tmpdir(), 'ide-documents-'))
-    const port = await freePort()
-    url = `ws://127.0.0.1:${port}`
-    const config = path.join(folder, 'config.yaml')
-    writeFileSync(config, `workers:\n  - name: iii-worker-manager\n    config: { host: 127.0.0.1, port: ${port} }\n`)
-    start(III_BIN ?? '', ['--no-update-check', '-c', config])
-    start(III_DOCUMENT_BIN ?? '', ['--url', url])
+    engine = await startEngine(III_BIN ?? '')
+    engine.start(III_DOCUMENT_BIN ?? '', ['--url', engine.url])
     // Two programs that start: there is no engine yet to hear events from.
-    await vi.waitFor(() => call('document::detect', { bytes_base64: 'YSxiCg==', file_name: 'a.csv' }), { timeout: 60_000, interval: 500 })
+    await vi.waitFor(() => engine.call('document::detect', { bytes_base64: 'YSxiCg==', file_name: 'a.csv' }), { timeout: 60_000, interval: 500 })
   }, 70_000)
 
-  afterAll(() => {
-    for (const child of started.reverse()) child.kill()
-    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-  })
+  afterAll(() => engine?.stop())
 
   it.each([
     ['sample.docx', ['Quarterly Notes', '| Metric | Value |', '| --- | --- |', '| Requests | 21480 |']],
