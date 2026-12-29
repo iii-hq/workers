@@ -164,7 +164,8 @@ export function insertDraftText(
         return true
       }
       if (code) {
-        tr.deleteSelection()
+        // Not `deleteSelection`, which takes a list along that is selected whole.
+        tr.delete(tr.selection.from, tr.selection.to)
         const { $from, from } = tr.selection
         const { parent, parentOffset } = $from
         if ($from.depth < 4 && parentOffset === 0 && parent.content.size > 0) {

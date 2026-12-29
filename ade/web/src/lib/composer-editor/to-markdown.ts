@@ -1,8 +1,11 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Selection } from '@tiptap/pm/state'
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type ResolvedPos,
+} from '@tiptap/pm/model'
 import {
   appendInlineRuns,
   codeBlockSource,
@@ -151,34 +154,40 @@ export function serializeSelection(
   from: number,
   to: number,
 ): string {
-  return serializeEditorDoc(selectionAsDoc(doc, from, to)).value
+  const part = selectionAsDoc(doc, from, to)
+  const { value } = serializeEditorDoc(part)
+  return value.slice(0, copiedLength(doc, to, part))
 }
 
 /**
- * A selection that ends at the start of a list item, quote, heading or code
- * block has nothing of it, so it ends with the block above.
+ * How much of `part`, the selection up to `to` as a document, is copied. Where
+ * nothing of the last block is selected, the line break before it is, but not
+ * its marker.
  */
-function beforeUnselectedMarker(
+export function copiedLength(
   doc: ProseMirrorNode,
-  from: number,
   to: number,
+  part: ProseMirrorNode,
 ): number {
-  const $to = doc.resolve(to)
+  const { runs, value } = serializeEditorDoc(part)
+  if (!endsBeforeMarkedText(doc.resolve(to))) return value.length
+  const lineBreak = runs.filter((run) => run.kind === 'break').at(-1)
+  return lineBreak ? lineBreak.mdStart + lineBreak.mdLen : value.length
+}
+
+function endsBeforeMarkedText($to: ResolvedPos): boolean {
   const { parent } = $to
   if (!parent.isTextblock || !parent.content.size || $to.parentOffset > 0)
-    return to
-  if ($to.depth === 1 && parent.type.name === 'paragraph') return to
-  const above = Selection.findFrom(doc.resolve($to.before()), -1, true)
-  return above && above.to > from ? above.to : to
+    return false
+  return $to.depth > 1 || parent.type.name !== 'paragraph'
 }
 
 /** Restores list and quote markers omitted by slices that contain only shared-block content. */
 export function selectionAsDoc(
   doc: ProseMirrorNode,
   from: number,
-  end: number,
+  to: number,
 ): ProseMirrorNode {
-  const to = beforeUnselectedMarker(doc, from, end)
   const slice = doc.slice(from, to)
   const $from = doc.resolve(from)
   let depth = $from.sharedDepth(to)

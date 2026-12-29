@@ -460,12 +460,12 @@ describe('serializeSelection', () => {
 
   // Prevents: a copied line with a stray `- ` or an empty code block behind it.
   it.each([
-    ['- one\n- more\n- two', '- one\n- more'],
-    ['> one\n> more\n> two', '> one\n> more'],
-    // One item's words alone never had its marker.
-    ['- one\n- two', 'one'],
-    ['one\n## two', 'one'],
-    ['one\n```\ntwo\n```', 'one'],
+    ['- one\n- two', '- one\n'],
+    ['- one\n- more\n- two', '- one\n- more\n'],
+    ['- one\n---\n- two', '- one\n---\n'],
+    ['> one\n> two', '> one\n'],
+    ['one\n## two', 'one\n'],
+    ['one\n```\ntwo\n```', 'one\n'],
     ['one\ntwo', 'one\n'],
   ])(
     'leaves the next block out when nothing of it is selected: %j',
