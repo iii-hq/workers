@@ -89,11 +89,15 @@ security-framework = { version = "3", optional = true }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 
 [dev-dependencies]
+# An authority and certificates of the tests' own, and `https` in front of a
+# test's server; both as in provider-claude-code. `rcgen` is new here.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # The made-up computers of the tests.
 tempfile = "3"
 # A server, a console and an engine of the tests' own, for the way to iii. The
 # version of `tokio-tungstenite` is the SDK's.
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 which = "8"
@@ -112,6 +116,10 @@ required-features = ["program"]
 
 [[test]]
 name = "front"
+required-features = ["program"]
+
+[[test]]
+name = "https"
 required-features = ["program"]
 
 [[test]]

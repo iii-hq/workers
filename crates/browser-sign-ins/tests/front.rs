@@ -468,6 +468,7 @@ fn what_went_wrong_on_the_way_is_said_and_the_address_stays_new() {
     let nothing = "Nothing was copied.";
     for (error, ended, said) in [
         (PutError::Unreachable, Ended::Failed, nothing),
+        (PutError::NoSafeConnection, Ended::Failed, nothing),
         (PutError::NotRegistered, Ended::Failed, nothing),
         (PutError::NotSent, Ended::Failed, nothing),
         // From here on it was sent, and may have been read.

@@ -56,7 +56,7 @@ package: not what this computer is called, no traces, and no `III_TOKEN` from th
 environment.
 
 - **It has no way to sign in.** Where the address asks for a sign-in of its own
-  before it lets anybody to iii, the program says that it can't be reached. A
+  before it lets anybody to iii, the program gets no connection, and says so. A
   network that knows the computer itself, such as a tailnet, is fine.
 - While it is connected there is a note of it in `~/.iii/run`, with the address,
   as for every iii worker on this computer.

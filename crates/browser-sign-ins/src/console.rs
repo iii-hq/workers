@@ -162,7 +162,12 @@ impl Line {
         }
         let find = self.itself.find(&self.iii, &self.name);
         let Ok(Ok(place)) = tokio::time::timeout(TO_BE_NAMED, find).await else {
-            return Err(Without::Registration);
+            // It may have been lost only a moment ago.
+            return Err(if self.is_lost() {
+                Without::Connection
+            } else {
+                Without::Registration
+            });
         };
         let namespace = place.namespace.clone();
         if self.place.as_ref() != Some(&place) {
@@ -170,6 +175,12 @@ impl Line {
         }
         self.place = Some(place);
         Ok(namespace)
+    }
+
+    /// Without one, and not because the engine refused this program.
+    fn is_lost(&self) -> bool {
+        self.iii.get_connection_state() != IIIConnectionState::Connected
+            && self.iii.fatal_error().is_none()
     }
 
     async fn knows(&mut self, receiver: Receiver, id: [u8; 16]) -> Said {
@@ -257,6 +268,15 @@ async fn connected(iii: &IIIClient) -> Result<(), Error> {
     Ok(())
 }
 
+/// The SDK doesn't tell why there is none.
+fn no_connection(address: &Address) -> PutError {
+    if address.as_str().starts_with("https://") {
+        PutError::NoSafeConnection
+    } else {
+        PutError::Unreachable
+    }
+}
+
 /// `yes`, or the refusal by its name.
 fn read(answer: &Value) -> Option<Result<(), Refusal>> {
     let said = answer.get("answer")?.as_str()?;
@@ -301,7 +321,7 @@ impl Destination for Console {
         let said = line.knows(receiver, id).await;
         match after(&mut open, said).await {
             Ok(answer) => answer.map_err(PutError::Refused),
-            Err(Without::Connection) => Err(PutError::Unreachable),
+            Err(Without::Connection) => Err(no_connection(address)),
             Err(Without::Function) => Err(PutError::Refused(Refusal::OtherCode)),
             Err(Without::Registration | Without::RegistrationSince) => Err(PutError::NotRegistered),
             Err(Without::Consent) => Err(PutError::NotAllowed),
@@ -321,7 +341,7 @@ impl Destination for Console {
         let said = line.put(receiver, id, package).await;
         match after(&mut open, said).await {
             Ok(answer) => answer.map_err(PutError::Refused),
-            Err(Without::Connection) => Err(PutError::Unreachable),
+            Err(Without::Connection) => Err(no_connection(address)),
             Err(Without::Function) => Err(PutError::Refused(Refusal::OtherCode)),
             Err(Without::Registration) => Err(PutError::NotRegistered),
             Err(Without::Yes) => Err(PutError::NotSent),

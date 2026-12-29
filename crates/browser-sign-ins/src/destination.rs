@@ -7,6 +7,9 @@ use crate::{Address, Receiver, Refusal};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutError {
     Unreachable,
+    /// Nobody answers over `https`, or not with a certificate this computer
+    /// trusts for that address, or not with iii.
+    NoSafeConnection,
     /// The engine is there, and refused to take the program in, or didn't say
     /// where its connection is.
     NotRegistered,
@@ -25,6 +28,12 @@ impl fmt::Display for PutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unreachable => "That address can't be reached.",
+            Self::NoSafeConnection => {
+                "This program got no safe connection to iii at that address. Open the address in \
+                 the browser on this computer. If the browser warns you, don't go on: somebody \
+                 else may be answering there. If you have to sign in before you see iii, this \
+                 program can't get through that."
+            }
             Self::NotRegistered => {
                 "That iii is there, but this program couldn't register with it. Start it again: it \
                  takes a new name each time."
@@ -51,7 +60,7 @@ impl PutError {
     pub(crate) fn is_before_sending(self) -> bool {
         matches!(
             self,
-            Self::Unreachable | Self::NotRegistered | Self::NotSent
+            Self::Unreachable | Self::NoSafeConnection | Self::NotRegistered | Self::NotSent
         )
     }
 }
