@@ -25,12 +25,14 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart, tone } from './chart'
-import { type Everywhere, type Source, sourceOf, told, Where } from './everywhere'
+import { Where } from './everywhere'
 import { ExportDialog } from './export'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
+import { PlanLimits } from './limits-section'
 import { ModelDialog } from './model'
 import { agentName, modelName } from './names'
 import { ShareBar } from './share-bar'
+import { type Everywhere, type Source, sourceOf, told } from './source'
 import {
   agentOf,
   amount,
@@ -188,6 +190,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
       <PageBody side={panelSide}>
         <PageMain className="usage-ui-main">
           <div className="usage-ui-content">
+            <PlanLimits host={host} />
             {sources && sources.length > 0 ? (
               <div className="usage-ui-choices">
                 <Where choice={choice} sources={sources} onChange={choose} />

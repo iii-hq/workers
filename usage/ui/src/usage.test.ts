@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { type Source, sourceOf, told } from './everywhere'
 import { agentName, modelName } from './names'
+import { type Source, sourceOf, told } from './source'
 import {
   amount,
   atLeast,
