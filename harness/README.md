@@ -3128,8 +3128,15 @@ refused it before it ran, say): its reason is in `result_error` and `failure`.
 It is final only when `status` there is `completed`, `failed` or `cancelled`
 and `observing` is false: a turn that waits on an observer of its own, or one a
 queued message's turn follows at once, is not the last. Otherwise observe it
-again, then read it once more. When a read right after observing is final,
-that observer stays active with nothing to wait for (it counts toward the 64 and
+again, then read it once more. With `answer: true` the status also says
+whether a reply is the whole answer: `answer { asked, text }` is there only when
+the session's last turn, in any harness, took in one message, ended by itself and
+said one thing. A message or notification that joined the turn, a reply cut at
+the output limit or by a content filter, or a spent `max_turns` leaves it out. So
+does a provider's `native_stop_reason` that isn't known as an ending of the
+model's own (`stop`, `end_turn`, `stop_sequence`, `completed`). A description or a
+`harness::todo` list that iii's own agent writes beside its reply does not. When
+a read right after observing is final, that observer stays active with nothing to wait for (it counts toward the 64 and
 sends an expiry notice later): remove it with
 `harness::unobserve { session_id, id }`, `id` the `observer_id` that
 `harness::observe` returned. A session another harness runs has no `result` in

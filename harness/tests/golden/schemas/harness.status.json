@@ -3,6 +3,11 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "answer": {
+        "default": false,
+        "description": "Include `answer`, read from the session's messages.",
+        "type": "boolean"
+      },
       "session_id": {
         "type": "string"
       },
@@ -1218,6 +1223,18 @@
             "default": null,
             "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only."
           },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "With `answer: true`, on a completed turn of any harness: its one answer to the one message it took in. Absent when anything else joined the turn, when it said more than one thing or was cut off, or when nobody can say."
+          },
           "armed_wakes": {
             "default": null,
             "description": "Deprecated alias of `observers`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observers`' value under it.",
@@ -1530,6 +1547,24 @@
           "completed"
         ],
         "type": "string"
+      },
+      "TurnAnswer": {
+        "description": "The one answer of a turn to the one message it took in.",
+        "properties": {
+          "asked": {
+            "description": "The words of the message it answers.",
+            "type": "string"
+          },
+          "text": {
+            "description": "All the agent said to it after its work.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked",
+          "text"
+        ],
+        "type": "object"
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",

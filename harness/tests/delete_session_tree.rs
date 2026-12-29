@@ -3149,6 +3149,7 @@ async fn status_reports_a_session_without_its_prompt_body() {
         harness::functions::status::StatusRequest {
             session_id: "parent".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await

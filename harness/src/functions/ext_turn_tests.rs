@@ -256,6 +256,10 @@ impl Data {
                 }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::messages-tail" => Ok(json!({
+                "messages": self.messages.get(session).cloned().unwrap_or_default(),
+                "has_more": false,
+            })),
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -1690,6 +1694,7 @@ async fn status_answers_from_the_record() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -1712,6 +1717,7 @@ async fn status_answers_from_the_record() {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await
@@ -1719,6 +1725,61 @@ async fn status_answers_from_the_record() {
     .unwrap();
     assert!(lean.queued.is_none() && lean.context.is_none());
     assert_eq!(lean.status, TurnStatus::Running);
+}
+
+// Prevents: an answer that only iii's own turns have, or half a reply of
+// another harness taken for one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_says_what_a_foreign_turn_answered() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    // A row as acp-client writes it, with the turn it belongs to.
+    let write = |turn: &str, message: Value| {
+        let mut data = stack.data.lock().unwrap();
+        let rows = data.messages.entry("s1".into()).or_default();
+        rows.push(json!({
+            "entry_id": format!("a{}", rows.len()),
+            "message": message,
+            "origin": { "turn_id": turn },
+        }));
+    };
+    let says = |stop: &str, blocks: Value| json!({ "role": "assistant", "content": blocks, "stop_reason": stop });
+    let text = |text: &str| json!([{ "type": "text", "text": text }]);
+    let ends = async |turn: &str| {
+        let done = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+        report(&stack.deps, report_req(done)).await.unwrap();
+    };
+    let answered = async || {
+        let req = StatusRequest {
+            session_id: "s1".into(),
+            answer: true,
+            ..Default::default()
+        };
+        let status = crate::functions::status::handle(&stack.deps, req).await;
+        status.unwrap().unwrap().answer
+    };
+
+    let turn = start(&stack, "Look at the builds").await;
+    let call =
+        json!({ "type": "function_call", "id": "c1", "function_id": "bash", "arguments": {} });
+    write(&turn, says("function_call", json!([call])));
+    write(
+        &turn,
+        json!({ "role": "function_result", "function_call_id": "c1", "content": [] }),
+    );
+    write(&turn, says("end", text("All green.")));
+    assert_eq!(answered().await, None, "it still runs");
+    ends(&turn).await;
+    let answer = answered().await.expect("the answer of a finished turn");
+    assert_eq!(
+        (answer.asked.as_str(), answer.text.as_str()),
+        ("Look at the builds", "All green.")
+    );
+
+    let turn = start(&stack, "And the disk?").await;
+    write(&turn, says("length", text("The disk is")));
+    ends(&turn).await;
+    assert_eq!(answered().await, None, "a reply cut at the limit");
 }
 
 // Prevents: the context meter blanking at every foreign turn start, and
@@ -1744,6 +1805,7 @@ async fn a_new_turn_shows_the_last_context_until_its_first_report() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -1917,6 +1979,7 @@ async fn status_between_turns_keeps_the_last_record() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await
@@ -1937,6 +2000,7 @@ async fn status_between_turns_keeps_the_last_record() {
             &StatusRequest {
                 session_id: "s-iii".into(),
                 verbose: false,
+                ..Default::default()
             },
         )
         .await
@@ -3226,6 +3290,7 @@ async fn verbose_status(stack: &Stack) -> Value {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -4537,6 +4602,7 @@ async fn only_the_verbose_status_shows_skip_permissions() {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await

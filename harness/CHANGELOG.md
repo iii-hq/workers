@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::status { answer: true }` says what a turn answered**, for every
+  harness: `answer { asked, text }`, its one reply to the one message it took
+  in. It is left out when anything else joined the turn, or when the reply was
+  cut at the output limit or by a content filter, so a worker does not act on half
+  a reply. Nothing is read from the session without the flag.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

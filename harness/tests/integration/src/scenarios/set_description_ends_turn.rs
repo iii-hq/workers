@@ -7,7 +7,8 @@
 //! description beside reply text, ends the turn on that text with no further
 //! model call: a second `router::chat` is an `unexpected_call` that fails the
 //! turn.
-//! `session::on-meta-updated` carries the new description.
+//! `session::on-meta-updated` carries the new description, and `harness::status`
+//! answers the reply as the turn's `answer`.
 
 use serde_json::json;
 
@@ -18,10 +19,11 @@ use crate::fixtures::ScenarioFixture;
 const SET_DESCRIPTION: &str = "harness::set-description";
 const CALL_ID: &str = "call-describe";
 const DESCRIPTION: &str = "Fixing the login form";
+const MESSAGE: &str = "The login form rejects valid emails; fix it.";
+const REPLY: &str = "The email check now accepts plus addresses.";
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-045";
-    const MESSAGE: &str = "The login form rejects valid emails; fix it.";
 
     let model = Model::scripted("fixture-model");
     Scenario::new(
@@ -47,13 +49,22 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_subset([]),
             )
             .respond(Response::text_and_function_call_raw(
-                "The email check now accepts plus addresses.",
+                REPLY,
                 CALL_ID,
                 SET_DESCRIPTION,
                 json!({ "description": DESCRIPTION, "title": "Login form fix", "work_remains": false }),
                 8,
                 6,
             )),
+    )
+    // The read of the status is a call of the runner's, not of a turn.
+    .expect_traces(1)
+    // The description beside it does not make it less than the whole answer.
+    .probe_after_matching(
+        1,
+        "harness::status",
+        json!({ "session_id": "{{session_id}}", "answer": true }),
+        json!({ "status": "completed", "answer": { "asked": MESSAGE, "text": REPLY } }),
     )
     .verify(|run| {
         anyhow::ensure!(

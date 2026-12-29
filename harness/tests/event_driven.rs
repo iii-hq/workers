@@ -548,6 +548,7 @@ async fn status(stack: &Stack) -> harness::functions::status::StatusReport {
     let req = harness::functions::status::StatusRequest {
         session_id: "s_owner".into(),
         verbose: false,
+        ..Default::default()
     };
     harness::functions::status::handle(&stack.deps, req)
         .await
