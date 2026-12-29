@@ -41,7 +41,11 @@ impl SessionService {
                 "{session_id} is archived; an archived conversation can't be snoozed"
             )));
         }
-        let snooze = serde_json::json!(Snooze { at: now, until });
+        let snooze = serde_json::json!(Snooze {
+            at: now,
+            until,
+            woke_at: None,
+        });
         meta.metadata
             .get_or_insert_with(Default::default)
             .insert(SNOOZED_KEY.to_string(), snooze);
@@ -74,6 +78,42 @@ impl SessionService {
         self.store.put_meta(&meta).await?;
         let event = meta_updated(&meta, now);
         Ok(((meta, true), vec![event]))
+    }
+
+    /// The snoozes nobody was told of yet: the conversations whose time has
+    /// come, and when the next one wakes.
+    pub(crate) async fn snoozes(&self) -> Result<(Vec<String>, Option<i64>), SessionError> {
+        let now = self.clock.now_ms();
+        let (mut over, mut next) = (Vec::new(), None);
+        for meta in self.store.list_metas().await? {
+            match snooze_of(&meta).and_then(|snooze| snooze.wakes_at()) {
+                Some(until) if until <= now => over.push(meta.session_id),
+                Some(until) => next = Some(next.map_or(until, |next: i64| next.min(until))),
+                None => {}
+            }
+        }
+        Ok((over, next))
+    }
+
+    /// Note that a snooze is over, for the event that tells of it. Nothing
+    /// when it was ended, renewed or told of since it was read.
+    pub(crate) async fn woke(&self, session_id: &str) -> ServiceResult<()> {
+        let _guard = self.lock_session(session_id).await;
+        let now = self.clock.now_ms();
+        let Some(mut meta) = self.store.get_meta(session_id).await? else {
+            return Ok(((), vec![]));
+        };
+        let over = snooze_of(&meta).filter(|s| s.wakes_at().is_some_and(|until| until <= now));
+        let (Some(snooze), Some(metadata)) = (over, meta.metadata.as_mut()) else {
+            return Ok(((), vec![]));
+        };
+        let told = serde_json::json!(Snooze {
+            woke_at: Some(now),
+            ..snooze
+        });
+        metadata.insert(SNOOZED_KEY.to_string(), told);
+        self.store.put_meta(&meta).await?;
+        Ok(((), vec![meta_updated(&meta, now)]))
     }
 
     /// `session::groups::list`: every group with its members.

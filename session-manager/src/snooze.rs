@@ -3,10 +3,11 @@
 //!
 //! A conversation is asleep while its root session has
 //! `metadata.snoozed = { at, until? }` (epoch ms) and `until` lies ahead;
-//! without `until` it sleeps until something ends it. Nothing fires when the
-//! time comes: whoever reads compares it with now, so a time that passed
-//! while the worker was down is not missed. Sub-agents and side chats are
-//! never marked: they count as asleep with their root, as in the archive
+//! without `until` it sleeps until something ends it. Whoever reads compares
+//! it with now, so a time that passed while the worker was down is not
+//! missed; [`crate::wakes`] also tells of it, and notes that as `woke_at`.
+//! Sub-agents and side chats are never marked: they count as asleep with
+//! their root, as in the archive
 //! ([`crate::archive::Forest`]).
 
 use serde::{Deserialize, Serialize};
@@ -25,11 +26,19 @@ pub struct Snooze {
     /// When it wakes (epoch ms); absent: not by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// When it was told that `until` had come (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke_at: Option<i64>,
 }
 
 impl Snooze {
     pub fn holds(&self, now: i64) -> bool {
         self.until.is_none_or(|until| until > now)
+    }
+
+    /// The time that is still to be told of.
+    pub fn wakes_at(&self) -> Option<i64> {
+        self.until.filter(|_| self.woke_at.is_none())
     }
 }
 
