@@ -402,7 +402,10 @@ function LinkTarget({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
-  const storage = href ? parseStorageLink(href) : null
+  // `urlTransform` drops an address it doesn't support. An empty one would open
+  // this page again, and a file named in the label can still open.
+  if (!href) return children
+  const storage = parseStorageLink(href)
   if (storage) {
     return (
       <StorageLinkButton link={storage} look="link" className={className}>
@@ -410,8 +413,8 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = href ? parseMarkdownFileLink(href) : null
-  const problem = href ? markdownFileLinkError(href) : null
+  const ref = parseMarkdownFileLink(href)
+  const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
       <FileReferenceButton

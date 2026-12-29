@@ -155,11 +155,12 @@ describe('iii://storage references in a reply', () => {
     )
     expect(container.querySelectorAll('button')).toHaveLength(0)
     const anchors = [...container.querySelectorAll('a')]
+    // Without an address it can open, a link is only its label.
     expect(anchors.map((a) => a.getAttribute('href'))).toEqual([
       'https://example.com/a',
-      '',
-      '',
     ])
+    expect(container.textContent).toContain('ticket')
+    expect(container.textContent).toContain('bad')
     expect(
       [...container.querySelectorAll('code')].map((c) => c.textContent),
     ).toEqual(['iii://storage/b/a file.txt', 'see iii://storage/b/k.txt'])

@@ -117,7 +117,19 @@ describe('chat file navigation', () => {
     )
     await click()
     expectFile('/repo/README.md', 12, 40)
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('')
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.textContent).toBe('file unsafe')
+  })
+
+  it('opens a file named in a link whose address is not supported', async () => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'[`src/a.ts`](vscode://file/repo/src/a.ts)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelector('a')).toBeNull()
+    await click()
+    expectFile('/repo/src/a.ts')
   })
 
   it('keeps the directory of each chat and follows directory changes', async () => {
