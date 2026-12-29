@@ -1,0 +1,74 @@
+# The stack of run-tests.sh, which fills in the three ports.
+namespace: default
+startup_timeout: 180s
+stop_timeout: 10s
+engine:
+  url: ws://127.0.0.1:__ENGINE_PORT__
+containers:
+  state: { worker: "package://state", version: "0.24.6" }
+  queue: { worker: "package://queue", version: "0.22.11" }
+  cron: { worker: "package://cron", version: "0.23.5" }
+  iii-directory:
+    worker: package://iii-directory
+    version: "1.5.4"
+    config_override:
+      skills_folder: skills
+      agents_folder: agents
+      claude_skills_folder: ""
+      registry_search: false
+      auto_download: false
+  fp: { worker: "package://fp", version: "0.4.19" }
+  ide: { worker: "package://ide", version: "0.13.22" }
+  document: { worker: "package://document", version: "0.2.5" }
+  judge: { worker: "package://judge", version: "0.3.12" }
+  session-manager: { worker: "package://session-manager", version: "1.7.5" }
+  llm-router:
+    worker: package://llm-router
+    version: "1.8.0"
+    start_after: [state]
+    config_override:
+      providers:
+        openai:
+          api_key: not-a-key
+          api_url: http://127.0.0.1:__MODEL_PORT__/v1/chat/completions
+  context-manager:
+    worker: package://context-manager
+    version: "1.4.2"
+    start_after: [llm-router]
+  provider-openai:
+    worker: package://provider-openai
+    version: "1.4.1"
+    start_after: [llm-router, state]
+  harness:
+    worker: package://harness
+    version: "1.28.1"
+    start_after:
+      - context-manager
+      - cron
+      - document
+      - fp
+      - ide
+      - iii-directory
+      - judge
+      - llm-router
+      - provider-openai
+      - queue
+      - session-manager
+      - state
+  # Holds the call the test waits for.
+  approval-gate:
+    worker: package://approval-gate
+    version: "1.2.8"
+    start_after: [harness, session-manager]
+  http:
+    worker: package://http
+    version: "0.23.10"
+    config_override: { host: 127.0.0.1, port: __HTTP_PORT__ }
+  secrets: { worker: "package://secrets", version: "0.2.8" }
+  mcp-server:
+    worker: path://./mcp-server
+    working_dir: .
+    scripts: { run: mcp-server/mcp-server }
+    start_after: [http, harness, iii-directory, secrets]
+    # Loopback, a made-up model and an engine of its own: no rbac-proxy here.
+    environment: { III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC: "true" }

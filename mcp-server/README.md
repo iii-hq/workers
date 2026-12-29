@@ -507,6 +507,7 @@ cargo test --lib                       # unit tests, no engine needed
 III_ENGINE_WS_URL=ws://127.0.0.1:49134 \
 III_ENGINE_HTTP_URL=http://127.0.0.1:3111/mcp \
   cargo test --test bdd                # end to end against a running engine
+tests/e2e/run-tests.sh                 # the chat tools, on an engine it starts itself
 ```
 
 The BDD harness connects straight to the engine, so it runs in the mode
