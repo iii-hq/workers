@@ -57,8 +57,7 @@ type Row = Pick<
   | 'depth'
   | 'sessionMetadata'
   | 'quietThrough'
-  | 'updatedAt'
->
+> & { updatedAt?: number }
 
 /** Unseen ids kept for chats not in the list (still loading, or deleted). */
 const MAX_UNSEEN = 200
@@ -93,6 +92,7 @@ export function nextFinishedUnseen(
       if (
         c.quietThrough !== undefined &&
         at !== null &&
+        c.updatedAt !== undefined &&
         at > c.updatedAt &&
         at <= c.quietThrough
       )
@@ -112,7 +112,7 @@ export function nextFinishedUnseen(
     ) {
       // A new chat can finish before its first metadata read.
       const date = scheduled(c) || !c.sessionMetadata
-      next.set(c.id, date ? c.updatedAt : null)
+      next.set(c.id, date ? (c.updatedAt ?? null) : null)
     }
   }
   const capped =
@@ -138,13 +138,14 @@ export function useFinishedUnseen(
   )
 
   useEffect(() => {
+    // Taken now: with another update waiting, React runs the one below later.
     const before = previous.current
+    previous.current = new Map(conversations.map((c) => [c.id, c.status]))
     setUnseen((current) => {
       const next = nextFinishedUnseen(current, before, conversations, visible)
       if (next !== current) save(next)
       return next
     })
-    previous.current = new Map(conversations.map((c) => [c.id, c.status]))
   }, [conversations, visible])
 
   useEffect(() => {
