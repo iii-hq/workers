@@ -627,6 +627,9 @@ impl SessionService {
         {
             return Ok((doc, false));
         }
+        // The other chats read at the same time must not evict this one's index
+        // from the store's cache: every chunk would then read the whole file.
+        let _pin = PinnedSession::new(self.store.as_ref(), &meta.session_id);
         let mut builder = SearchDocBuilder::default();
         let mut ids: Vec<(String, u64)> = Vec::new();
         // Most of a transcript is what tools returned, which no search reads.
