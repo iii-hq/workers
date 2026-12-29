@@ -39,6 +39,8 @@ export interface Question {
    */
   still?: () => Extra | null
   about?: string
+  /** The name of the check it is about. */
+  check?: string
   onDone?: () => void
   /** The ids of the comments on lines that go along, once it is sent. */
   comments?: () => string[]

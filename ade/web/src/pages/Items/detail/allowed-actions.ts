@@ -42,6 +42,10 @@ const WORDS: Record<string, Words> = {
   },
   move: { label: 'Move to…', done: 'It was moved.' },
   rerun: { label: 'Run failed checks again', done: 'The checks run again.' },
+  rerun_check: {
+    label: 'Run this check again',
+    done: 'The check runs again.',
+  },
   unapprove: {
     label: 'Take back my approval',
     done: 'Your approval is taken back.',
