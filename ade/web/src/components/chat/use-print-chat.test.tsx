@@ -167,13 +167,39 @@ it('leaves a page beside the chat, or over it, to the browser', async () => {
   expect(printed()).toEqual([])
 })
 
-it('is not held up by a popover', async () => {
+it.each([
+  ['a popover', { 'data-slot': 'popover-content' }],
+  ["a worker's popover", { popover: 'auto' as const }],
+  ['the card of the tour', { 'aria-modal': false }],
+])('is not held up by %s', async (_, floats) => {
   await show(
     <>
       <Chat id="a" />
-      <div role="dialog" data-slot="popover-content" />
+      <div role="dialog" {...floats} />
     </>,
   )
+  expect(printed()).toEqual(['a'])
+})
+
+it('prints the side chat whose header was used last', async () => {
+  await show(
+    <div data-workspace-pane-id="1">
+      <Chat id="a" />
+      <aside>
+        <header>
+          <div data-side-chat-header="">
+            <button type="button">Back</button>
+          </div>
+        </header>
+        <div data-side-chat-view="side">
+          <Chat id="side" />
+        </div>
+      </aside>
+    </div>,
+  )
+  use('[data-side-chat-header] button')
+  expect(printed()).toEqual(['side'])
+  use('[data-chat-session-id="a"] textarea')
   expect(printed()).toEqual(['a'])
 })
 

@@ -15,10 +15,13 @@ interface Place {
 
 const placeOf = (target: EventTarget | null): Place => {
   const element = target instanceof Element ? target : null
+  // A side chat's header stands in the panel's own, above the chat.
+  const beside = element?.closest('[data-side-chat-header]')?.closest('aside')
   return {
-    // A side chat's header is outside the chat itself.
     chat:
-      element?.closest('[data-chat-session-id], [data-side-chat-view]') ?? null,
+      beside?.querySelector('[data-side-chat-view]') ??
+      element?.closest('[data-chat-session-id], [data-side-chat-view]') ??
+      null,
     pane: element?.closest('[data-workspace-pane-id]') ?? null,
   }
 }
@@ -43,10 +46,11 @@ const seenIn = (place: ParentNode, selector: string) =>
  * the chat, or when a dialog is open over it: the browser prints as it does.
  */
 function listToPrint(): Element | null {
-  // On a phone a side chat is in a dialog itself. A popover covers nothing.
+  // On a phone a side chat is in a dialog itself. What only floats beside the
+  // chat covers nothing: a popover, the card of the tour.
   const dialog = seenIn(
     document,
-    ':is([role="dialog"], [role="alertdialog"]):not([data-slot="popover-content"], [data-quick-edit])',
+    ':is([role="dialog"], [role="alertdialog"]):not([data-slot="popover-content"], [data-quick-edit], [popover], [aria-modal="false"])',
   ).at(-1)
   if (dialog) return seenIn(dialog, '[data-message-list]')[0] ?? null
   const { chat, pane } = lastUsed ?? placeOf(document.activeElement)
