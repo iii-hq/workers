@@ -1923,6 +1923,10 @@ mod tests {
                 json!({ "id": "default-harness", "value": {} }),
             ),
             ("harness::projects::create", json!({ "name": "x" })),
+            (
+                "queue::replace",
+                json!({ "queue": "q", "message_id": "m1", "changes": [] }),
+            ),
             ("state::set", scope.clone()),
             (
                 "fp::pipe",

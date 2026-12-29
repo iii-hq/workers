@@ -189,9 +189,10 @@ fn is_permission_entry(id: &str) -> bool {
 }
 
 /// Why no agent makes this call, whatever its policy says and whoever would
-/// allow it: it changes what only a person changes, in the console. In every
-/// namespace: another one's harness answers to the same person. A payload that
-/// can't be read for that ([`judged::by_place`]) is refused too.
+/// allow it: it changes what only a person changes, in the console, or a call
+/// it doesn't name (`queue::replace`). In every namespace: another one's
+/// harness answers to the same person. A payload that can't be read for that
+/// ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     if judged::by_place(function_id, payload) {
         return Some(format!(
@@ -202,6 +203,14 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     let is = |family: &str, functions: &[&str]| {
         function_of(family, function_id).is_some_and(|function| functions.contains(&function))
     };
+    // What will run is stored in the queue, so nobody can judge it from here.
+    if is("queue::", &["replace"]) {
+        return Some(format!(
+            "{function_id} was not called: an agent doesn't change a failed message in place. \
+             Queue a corrected one with engine::queue::enqueue and discard the old one with \
+             queue::discard, or ask the person to correct it."
+        ));
+    }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()

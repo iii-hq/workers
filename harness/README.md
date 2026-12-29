@@ -1457,7 +1457,9 @@ of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
 a person changes those, in the console. A call an observer delivers, a
 post-turn validator's too, and one named inside another (a pipe, a batch, a
 schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
-held to the same.
+held to the same. `queue::replace` is denied in the same way: it changes a call
+that is stored in the queue, so an agent queues a corrected message and discards
+the old one, or asks the person.
 
 A call named inside another is refused as well when no agent makes it itself
 (`approval::*`), and when it writes files (`coder::*`, `shell::fs::*`,

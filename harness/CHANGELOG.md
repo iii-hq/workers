@@ -190,6 +190,12 @@
 - **An observer's call sends no list as its whole payload.** Such a call is refused and the fired
   record says why; an event that is a list goes into a field, which `event_into` names. An empty
   payload goes out as `{}`.
+- **An agent changes a failed queue message by queueing a new one.** Its call to `queue::replace` is
+  refused in every chat and every mode, with no card, also when an observer delivers it or another
+  call names it. This replaces the earlier choice, where the shipped rules asked the person and a yes
+  let the agent do it. The refusal says what to do: queue a corrected message with
+  `engine::queue::enqueue`, which is a new job with a new id, and discard the old one, or ask the
+  person. The queue's own screens, scripts and other workers call `queue::replace` as before.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the
