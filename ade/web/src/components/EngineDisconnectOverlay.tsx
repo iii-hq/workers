@@ -204,7 +204,7 @@ export function EngineDisconnectOverlay({
             if (cancelled || !lost || recovered || state !== 'connected') {
               return
             }
-            // Not covered yet when the page has only just woken.
+            // Not covered yet when the computer slept until just now.
             setPhase('lost')
             window.clearTimeout(probeTimer)
             probeTimer = window.setTimeout(probe, ENGINE_PROBE_RETRY_MS)
@@ -249,7 +249,7 @@ export function EngineDisconnectOverlay({
       if (lost) {
         recovered = false
         window.clearTimeout(reloadTimer)
-        // Also a page that has just woken, and was not covered so far.
+        // Also after a sleep that ended just now, when nothing was covered so far.
         setPhase('lost')
         return
       }
