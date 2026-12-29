@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { briefCall } from '@/lib/sessions/brief-call.fixtures'
 import type { Message } from '@/types/chat'
 import {
   estimateConversationTokens,
@@ -75,6 +76,15 @@ describe('estimateMessageTokens', () => {
       createdAt: 0,
     }
     expect(estimateMessageTokens(marker)).toBe(0)
+  })
+
+  it('keeps the estimate when a long query result opens', () => {
+    const { closed, opened, whole } = briefCall('database::query', {
+      rows: [{ value: '结果'.repeat(1500) }],
+    })
+    expect(closed.brief).toBeDefined()
+    expect(estimateMessageTokens(closed)).toBe(estimateMessageTokens(opened))
+    expect(estimateMessageTokens(closed)).toBe(estimateMessageTokens(whole))
   })
 
   it('counts function-call input AND output JSON', () => {
