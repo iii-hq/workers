@@ -647,8 +647,9 @@
   functions change. When the first was slow and ended last, it put the older
   list back: a harness or function that had just come was missing for every chat
   until the next change. The reads take turns now, the harness's first one too,
-  and one that the engine doesn't answer keeps the list there is. At its start
-  the harness listens for changes before it reads, for functions and skills.
+  and changes that come during one are read together after it. A call the engine
+  doesn't answer keeps what there is, and what was missing is read again. At its
+  start the harness listens for changes before it reads, for functions and skills.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the

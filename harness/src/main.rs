@@ -151,8 +151,9 @@ async fn main() -> Result<()> {
     // harness::turn, because target registration is what releases any held
     // delivery waiting for this worker to come back. Changes are observed
     // first, the skills' too: one that comes while a seed reads is read after it.
-    discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
-    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
+    let changes =
+        discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms, &changes).await;
     harness::skills::observe_skill_changes(&iii, skills_cell.clone(), cfg.dispatch_timeout_ms);
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
 

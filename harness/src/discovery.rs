@@ -32,8 +32,9 @@
 //! - `engine::on-functions-changed` runs the internal handler on every
 //!   registration, overwrites included, and on every removal, folding a
 //!   burst into one event ~100 ms later. The payload carries no schemas, so
-//!   the handler re-reads the registry and picks its hydration from what
-//!   moved (`change_hydration`).
+//!   the registry is read again, with a hydration picked from what moved
+//!   (`change_hydration`). Every event that comes during a read is answered by
+//!   the one read after it.
 //! - Every worker announce (`engine::on-workers-changed` →
 //!   [`crate::engine_events`]) runs [`refresh`], which re-reads every schema
 //!   rather than carrying the cached ones forward, so a restarted worker's
@@ -41,8 +42,8 @@
 //!   folded into the same burst as an id add or remove.
 //!
 //! Still invisible until the next announce or overwrite of that id: an
-//! overwrite folded into the same burst as an id add or remove (the event
-//! reads as an id change).
+//! overwrite folded into the same burst, or the same read, as an id add or
+//! remove (it reads as an id change).
 //!
 //! [`build_tools`](crate::turn_loop) reads the snapshot under
 //! [`Deps::functions`](crate::deps::Deps::functions).
@@ -56,7 +57,7 @@ use std::time::Duration;
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 use crate::clients::{EngineClient, FunctionDescriptor};
 
@@ -311,7 +312,8 @@ const INFO_BATCH_MAX: usize = 32;
 /// forward and fetching only new/unresolved ids — one `engine::functions::info`
 /// `function_ids` batch per namespace and 32 ids, with a per-id fallback for
 /// engines that predate batch support. A per-id failure keeps the descriptor
-/// with `parameters: None`, and so does one that `limit` leaves no time for.
+/// with `parameters: None`. A call that takes longer than `limit` is the last
+/// one: the others stay as they were, and the second value is `false`.
 // ponytail: engine include_schemas-on-list would replace this with the one list call reload already makes
 async fn hydrate(
     engine: &EngineClient,
@@ -319,11 +321,11 @@ async fn hydrate(
     functions: Vec<FunctionDescriptor>,
     mode: Hydration,
     limit: Duration,
-) -> Vec<FunctionDescriptor> {
+) -> (Vec<FunctionDescriptor>, bool) {
     let prev = prev_params(cell).await;
     let (mut carried, needs_fetch) = plan_hydration(functions, &prev, mode);
     if needs_fetch.is_empty() {
-        return carried;
+        return (carried, true);
     }
     // A fetched schema-less descriptor is an answer too (its schema went
     // away); only a failed read keeps what the descriptor already carries.
@@ -337,7 +339,8 @@ async fn hydrate(
         for (ns, ids) in &by_namespace {
             for chunk in ids.chunks(INFO_BATCH_MAX) {
                 if batch_supported {
-                    match engine.functions_info_batch(ns, chunk).await {
+                    let batch = engine.functions_info_batch(ns, chunk);
+                    match tokio::time::timeout(limit, batch).await? {
                         Some(descriptors) => {
                             // Keyed by the namespace asked, whatever the row says.
                             for d in descriptors {
@@ -351,21 +354,24 @@ async fn hydrate(
                     }
                 }
                 for id in chunk {
-                    if let Some(d) = engine.functions_info(ns, id).await {
+                    let one = engine.functions_info(ns, id);
+                    if let Some(d) = tokio::time::timeout(limit, one).await? {
                         fetched.insert((ns.clone(), id.clone()), d.parameters);
                     }
                     // failure: keep the carried value below (never dropped).
                 }
             }
         }
+        Ok::<_, tokio::time::error::Elapsed>(())
     };
-    if tokio::time::timeout(limit, read).await.is_err() {
+    let whole = read.await.is_ok();
+    if !whole {
         tracing::warn!(
             "not every function's schema was read in time; the others stay as they were"
         );
     }
     apply_fetched(&mut carried, &fetched);
-    carried
+    (carried, whole)
 }
 
 /// Overlay what `engine::functions::info` answered onto the carried
@@ -387,12 +393,32 @@ fn apply_fetched(
 /// swapped in first, and then overwritten with the older list.
 static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// How long one list and all schemas may take each. A call the engine never
-/// answers, because it restarted meanwhile, would hold up every read after it.
+/// How long one call to the engine may take. One that it never answers, because
+/// it restarted meanwhile, would hold up every read after it.
 const READ_LIMIT_MS: u64 = 15_000;
 
-/// Fetch the authoritative registry, hydrate schemas, and swap the snapshot;
-/// returns the count. A list that can't be read leaves the snapshot, and
+/// How long after an incomplete read the next one begins.
+#[cfg(not(test))]
+pub(crate) const READ_AGAIN_AFTER: Duration = Duration::from_secs(2);
+#[cfg(test)]
+pub(crate) const READ_AGAIN_AFTER: Duration = Duration::from_millis(50);
+
+/// How often the start asks for the list before it goes on without one.
+const SEED_READS: usize = 3;
+
+/// What a read of the registry got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    /// The functions the snapshot has now.
+    pub count: usize,
+    /// The list was read. Else the snapshot is the one from before.
+    pub listed: bool,
+    /// The list was read, and no schema was left out for time.
+    pub whole: bool,
+}
+
+/// Fetch the authoritative registry, hydrate schemas, and swap the snapshot. A
+/// list that can't be read leaves the snapshot, and
 /// schemas that can't be read in time stay as they were. `mode: None` is an
 /// `engine::on-functions-changed` event: the hydration is picked by
 /// [`change_hydration`] from what the read moved.
@@ -401,7 +427,7 @@ async fn reload(
     cell: &FunctionsCell,
     timeout_ms: u64,
     mode: Option<Hydration>,
-) -> usize {
+) -> Read {
     let _reading = READING.lock().await;
     let limit_ms = timeout_ms.min(READ_LIMIT_MS);
     let engine = EngineClient::new(iii.clone(), limit_ms);
@@ -413,7 +439,11 @@ async fn reload(
     // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
     crate::policy::learn_sandbox_adapter(adapter);
     let Some(functions) = functions else {
-        return cell.read().await.functions.len();
+        return Read {
+            count: cell.read().await.functions.len(),
+            listed: false,
+            whole: false,
+        };
     };
     // Nothing is known yet: the list alone serves until its schemas are read
     // (`build_tools` tolerates `None` schemas).
@@ -427,28 +457,68 @@ async fn reload(
             change_hydration(&cached, &functions, internal_ids.as_ref())
         }
     };
+    // The calls themselves may take a little longer: the limit has to end them,
+    // or one that got no answer looks like one of an engine without batches.
+    let engine = EngineClient::new(iii.clone(), limit_ms.saturating_add(1_000));
     let limit = Duration::from_millis(limit_ms);
-    let functions = hydrate(&engine, cell, functions, mode, limit).await;
+    let (functions, whole) = hydrate(&engine, cell, functions, mode, limit).await;
     let count = functions.len();
     apply_with_internal(cell, functions, internal_ids).await;
-    count
+    Read {
+        count,
+        listed: true,
+        whole,
+    }
 }
 
 /// Re-read the registry AND every schema — run on each worker announce,
 /// where a restarted worker may have changed contracts under unchanged ids
 /// (an engine that hashes only the id set never reports that).
 /// The generation moves only if something actually changed.
-pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) -> usize {
+pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) -> Read {
     reload(iii, cell, timeout_ms, Some(Hydration::All)).await
 }
 
 /// Seed the snapshot from the registry. The change event comes only on change, so
 /// without this the cache would stay empty until the first change. Changes are
 /// observed before it ([`observe_function_changes`]): one that comes while it
-/// reads waits for its turn, and is read after it.
-pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
-    let count = reload(iii, cell, timeout_ms, Some(Hydration::Missing)).await;
-    tracing::info!(count, "seeded function-registry cache");
+/// reads is read after it. A list that can't be read is asked for again, a few
+/// times, since the first turns begin after this. What is missing then rings
+/// `changes`.
+pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64, changes: &Notify) {
+    let mut read = reload(iii, cell, timeout_ms, Some(Hydration::Missing)).await;
+    for _ in 1..SEED_READS {
+        if read.listed {
+            break;
+        }
+        tokio::time::sleep(READ_AGAIN_AFTER).await;
+        read = reload(iii, cell, timeout_ms, Some(Hydration::Missing)).await;
+    }
+    if !read.whole {
+        tracing::warn!("the function registry was not read whole at the start; reading it again");
+        changes.notify_one();
+    }
+    tracing::info!(count = read.count, "seeded function-registry cache");
+}
+
+/// Reads the registry again for every change rung in `changes`. All that ring
+/// during a read are answered by one read after it, and one that is not whole
+/// rings again.
+async fn run_changes(
+    iii: Arc<IIIClient>,
+    cell: FunctionsCell,
+    timeout_ms: u64,
+    changes: Arc<Notify>,
+) {
+    loop {
+        changes.notified().await;
+        let read = reload(&iii, &cell, timeout_ms, None).await;
+        tracing::debug!(count = read.count, "function-registry cache refreshed");
+        if !read.whole {
+            tokio::time::sleep(READ_AGAIN_AFTER).await;
+            changes.notify_one();
+        }
+    }
 }
 
 /// Internal `harness::on-functions-change` payload. The handler re-fetches the
@@ -469,21 +539,22 @@ pub struct OnFunctionsChangeResponse {
 /// Register the internal change handler and observe
 /// `engine::on-functions-changed` with it, before [`seed`]: a change while the
 /// seed reads would be heard by nobody. Worker announces refresh the snapshot
-/// as well. The handler is
+/// as well. The handler only rings; one task reads. It is
 /// tagged `internal` so it stays off the public catalog (and out of the very
-/// cache it maintains).
-pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeout_ms: u64) {
-    let engine = iii.clone();
+/// cache it maintains). Returns the bell.
+pub fn observe_function_changes(
+    iii: &Arc<IIIClient>,
+    cell: FunctionsCell,
+    timeout_ms: u64,
+) -> Arc<Notify> {
+    let changes = Arc::new(Notify::new());
+    tokio::spawn(run_changes(iii.clone(), cell, timeout_ms, changes.clone()));
+    let rings = changes.clone();
     iii.register_function(
         FUNCTIONS_FN_ID,
         RegisterFunction::new_async(move |_event: OnFunctionsChangeEvent| {
-            let engine = engine.clone();
-            let cell = cell.clone();
-            async move {
-                let count = reload(&engine, &cell, timeout_ms, None).await;
-                tracing::debug!(count, "function-registry cache refreshed");
-                Ok::<OnFunctionsChangeResponse, Error>(OnFunctionsChangeResponse { ok: true })
-            }
+            rings.notify_one();
+            async { Ok::<OnFunctionsChangeResponse, Error>(OnFunctionsChangeResponse { ok: true }) }
         })
         .description(
             "Internal: refresh the cached function-registry snapshot when functions are \
@@ -505,6 +576,7 @@ pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeo
         function_id = FUNCTIONS_FN_ID,
         "observing function-registry changes"
     );
+    changes
 }
 
 #[cfg(test)]
@@ -618,7 +690,7 @@ mod tests {
         let cell = new_cell();
         let slow = async {
             if at_start {
-                seed(&iii, &cell, PLENTY_MS).await;
+                seed(&iii, &cell, PLENTY_MS, &Notify::new()).await;
             } else {
                 refresh(&iii, &cell, PLENTY_MS).await;
             }
@@ -657,11 +729,106 @@ mod tests {
         })
         .await;
         let cell = new_cell();
-        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
-        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
+        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await.count, 1);
+        assert_eq!(refresh(&iii, &cell, PLENTY_MS).await.count, 1);
         assert_eq!(ids(&cell).await, ["shell::run"]);
-        assert_eq!(refresh(&iii, &cell, 5_000).await, 2);
+        let read = refresh(&iii, &cell, 5_000).await;
+        assert_eq!((read.count, read.listed, read.whole), (2, true, false));
         assert_eq!(ids(&cell).await, ["shell::run", "new::harness::describe"]);
+    }
+
+    // Prevents: every schema read again for each change that waited for a read,
+    // though one read after it has them all.
+    #[tokio::test]
+    async fn changes_during_a_read_become_one_read_after_it() {
+        let calls: Arc<std::sync::Mutex<Vec<&str>>> = Arc::default();
+        let (noted, reading) = (calls.clone(), Arc::new(Notify::new()));
+        let began = reading.clone();
+        let iii = engine(move |function| match function {
+            LIST => {
+                noted.lock().unwrap().push(LIST);
+                (0, list_of(&["shell::run"]))
+            }
+            INFO => {
+                noted.lock().unwrap().push(INFO);
+                began.notify_one();
+                (300, list_of(&["shell::run"]))
+            }
+            _ => (0, None),
+        })
+        .await;
+        let changes = Arc::new(Notify::new());
+        let task = run_changes(iii, new_cell(), PLENTY_MS, changes.clone());
+        let task = tokio::spawn(task);
+        changes.notify_one();
+        reading.notified().await;
+        for _ in 0..5 {
+            changes.notify_one();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        reading.notified().await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        task.abort();
+        // Two lists for each read: the public ones, and the internal too.
+        let calls = calls.lock().unwrap();
+        let of = |name: &str| calls.iter().filter(|call| **call == name).count();
+        assert_eq!((of(LIST), of(INFO)), (4, 2), "{calls:?}");
+    }
+
+    // Prevents: schemas at the end of a long list never read, because an engine
+    // that is only slow gets one limit for all of them.
+    #[tokio::test]
+    async fn each_call_has_a_limit_of_its_own() {
+        let many: Vec<String> = (0..3 * INFO_BATCH_MAX)
+            .map(|n| format!("w::f{n}"))
+            .collect();
+        let iii = engine(move |function| match function {
+            LIST => (
+                0,
+                list_of(&many.iter().map(String::as_str).collect::<Vec<_>>()),
+            ),
+            INFO => (1_000, list_of(&[])),
+            _ => (0, None),
+        })
+        .await;
+        // Three calls of a second each.
+        let read = refresh(&iii, &new_cell(), 2_500).await;
+        assert_eq!((read.count, read.whole), (3 * INFO_BATCH_MAX, true));
+    }
+
+    // Prevents: turns that begin without any function, because the engine did not
+    // give the list at once; and schemas that were cut off left out for good.
+    #[tokio::test]
+    async fn what_a_read_did_not_get_is_read_again() {
+        let (mut lists, mut infos) = (0, 0);
+        let iii = engine(move |function| match function {
+            LIST => {
+                lists += 1;
+                (0, (lists > 2).then(|| list_of(&["shell::run"])).flatten())
+            }
+            INFO => {
+                infos += 1;
+                let row = json!({ "function_id": "shell::run",
+                    "request_schema": { "type": "object" } });
+                let after_ms = if infos == 1 { 10 * PLENTY_MS } else { 0 };
+                (after_ms, Some(json!({ "functions": [row] })))
+            }
+            _ => (0, None),
+        })
+        .await;
+        let (cell, changes) = (new_cell(), Arc::new(Notify::new()));
+        seed(&iii, &cell, 1_000, &changes).await;
+        assert_eq!(ids(&cell).await, ["shell::run"]);
+        let has_schema = async || cell.read().await.functions[0].parameters.is_some();
+        assert!(!has_schema().await, "its schema never came");
+
+        let task = tokio::spawn(run_changes(iii, cell.clone(), 1_000, changes));
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !has_schema().await {
+            assert!(std::time::Instant::now() < until, "it was not read again");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        task.abort();
     }
 
     #[tokio::test]
