@@ -678,7 +678,12 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
         Some(ask) if !ask.typing_other => draw_ask(frame, bottom, ask),
         _ => draw_composer(frame, bottom, app, focused),
     }
-    if focused && let Some(suggest) = &app.suggest {
+    // An approval card takes every key and sits where the list opens: the list
+    // would cover what the person is asked to allow.
+    if focused
+        && approval_height == 0
+        && let Some(suggest) = &app.suggest
+    {
         draw_suggest(frame, bottom, suggest);
     }
 }
