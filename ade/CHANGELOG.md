@@ -22,11 +22,11 @@
 
 ### Added
 
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
 - **You say which workers' pages the ADE loads.** Started with `--allowed-ui-workers state,kanban@1.4.0`
   (or `III_CONSOLE_ALLOWED_UI_WORKERS`), it loads only what these workers add, and its own pages. The
   list holds until the next start, and the settings show it. Without it nothing changes.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
