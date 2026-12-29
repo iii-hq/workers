@@ -82,7 +82,7 @@ export interface HarnessDeclaration {
 /** Container states in which compose is bringing the harness up by itself. */
 const STARTING_STATES: ReadonlySet<string> = new Set(['starting', 'restarting'])
 /** Container states in which compose considers the harness up. */
-const RUNNING_STATES: ReadonlySet<string> = new Set([
+export const RUNNING_STATES: ReadonlySet<string> = new Set([
   'starting',
   'restarting',
   'ready',
@@ -91,20 +91,32 @@ const RUNNING_STATES: ReadonlySet<string> = new Set([
 interface ComposeProjectList {
   projects?: {
     file?: string
+    namespace?: string
     containers?: { container?: string; state?: string }[]
   }[]
 }
 
 /**
- * The harness's compose declaration in a `compose::list` answer, or null
- * when no loaded project declares it (or the daemon did not answer).
+ * The harness's (or another worker's) compose declaration in a
+ * `compose::list` answer, or null when no loaded project declares it (or the
+ * daemon did not answer). With `own`, only that project counts, by its file
+ * or else its namespace (unset: `default`): one daemon can run several.
  */
-export function harnessDeclaration(list: unknown): HarnessDeclaration | null {
+export function harnessDeclaration(
+  list: unknown,
+  worker = HARNESS_WORKER_NAME,
+  own?: { composeFile?: string; namespace?: string },
+): HarnessDeclaration | null {
   const projects = (list as ComposeProjectList | null | undefined)?.projects
   if (!Array.isArray(projects)) return null
   for (const project of projects) {
+    if (own?.composeFile) {
+      if (project?.file !== own.composeFile) continue
+    } else if (own && project?.namespace) {
+      if (project.namespace !== (own.namespace ?? 'default')) continue
+    }
     const container = project?.containers?.find(
-      (entry) => entry?.container === HARNESS_WORKER_NAME,
+      (entry) => entry?.container === worker,
     )
     if (container) {
       return {
@@ -156,15 +168,16 @@ async function addHarnessToCompose(
   await addWorkersWithProgress([HARNESS_WORKER_NAME], report)
 }
 
-/** Start the declared harness container; `compose::up` answers once it is up or failed. */
+/** Start the declared harness (or another) container; `compose::up` answers once it is up or failed. */
 export async function startHarnessInCompose(
   client: Pick<IiiClient, 'call'>,
   file: string | undefined,
+  container = HARNESS_WORKER_NAME,
 ): Promise<void> {
   const outcome = await client.call<{
     status?: 'ok' | 'failed'
     error?: { code: string; message: string } | null
-  }>('compose::up', withFile(file, { container: HARNESS_WORKER_NAME }), {
+  }>('compose::up', withFile(file, { container }), {
     timeoutMs: COMPOSE_UP_TIMEOUT_MS,
   })
   if (outcome?.status === 'failed') {

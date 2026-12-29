@@ -245,9 +245,8 @@ interface EditablePillProps {
  * and listens for `CLICK_COMMAND` / `KEY_BACKSPACE_COMMAND` /
  * `KEY_DELETE_COMMAND` so the user can select the pill, then cut/copy/paste
  * or delete it. When the composer can open files, a plain click opens the
- * mentioned file (on its lines) and shift-click selects the pill; without
- * that, a plain click selects and shift-click toggles, as before. Folder
- * mentions only ever select.
+ * mentioned file (on its lines) or folder and shift-click selects the pill;
+ * without that, a plain click selects and shift-click toggles, as before.
  */
 function EditableFileMentionPill({ path, range, nodeKey }: EditablePillProps) {
   const [editor] = useLexicalComposerContext()
@@ -255,7 +254,7 @@ function EditableFileMentionPill({ path, range, nodeKey }: EditablePillProps) {
     useLexicalNodeSelection(nodeKey)
   const pillRef = useRef<HTMLSpanElement | null>(null)
   const { openFile } = useContext(ComposerMentionContext)
-  const openable = Boolean(openFile) && !path.endsWith('/')
+  const openable = Boolean(openFile)
 
   useEffect(() => {
     const removeIfSelected = (event: KeyboardEvent): boolean => {

@@ -28,6 +28,7 @@ import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
@@ -51,11 +52,12 @@ import {
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { FilesOpenContext, useOpenMessageFile } from '@/lib/file-navigation'
-import { SeveralFilesError } from '@/lib/find-chat-file'
+import type { SeveralFilesError } from '@/lib/find-chat-file'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
+  parseMarkdownFolderLink,
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
@@ -72,6 +74,7 @@ import {
   type StorageLink,
   storageLinkLabel,
 } from '@/lib/storage-link'
+import { useFileOpening } from '@/lib/use-file-opening'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -312,16 +315,20 @@ function FileReferenceButton({
   children: ReactNode
   title: string
 }) {
-  const openFile = useOpenMessageFile()
+  const several = useRef<SeveralFilesError>(null)
+  const {
+    open: openFile,
+    feedback,
+    errorId,
+  } = useFileOpening((cause) => {
+    several.current = cause
+  })
   const button = useRef<HTMLButtonElement>(null)
-  const [error, setError] = useState<string | null>(null)
   const [choice, setChoice] = useState<{
     of: SeveralFilesError
     open: boolean
   }>()
-  const id = useId()
   const open = async (path?: string) => {
-    setError(null)
     // Somebody who began to write meanwhile, also when they are back by then, no
     // longer waits for a menu. The focus also moves by itself: a menu that closes
     // gives it back to its own link.
@@ -333,24 +340,19 @@ function FileReferenceButton({
       if (target !== focused && isWriting(target)) left = true
     }
     document.addEventListener('focusin', onFocus)
+    several.current = null
     try {
-      if (problem) throw new Error(problem)
-      if (reference) await openFile?.(path ? { ...reference, path } : reference)
-    } catch (cause) {
-      if (cause instanceof SeveralFilesError) {
-        const now = document.activeElement
-        if (!left && (now === focused || !isWriting(now)))
-          setChoice({ of: cause, open: true })
-        return
-      }
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not open this file. Try again.',
+      await openFile?.(
+        reference && path ? { ...reference, path } : reference,
+        problem,
       )
     } finally {
       document.removeEventListener('focusin', onFocus)
     }
+    if (!several.current) return
+    const now = document.activeElement
+    if (!left && (now === focused || !isWriting(now)))
+      setChoice({ of: several.current, open: true })
   }
   return (
     <>
@@ -365,7 +367,7 @@ function FileReferenceButton({
           className,
         )}
         title={title}
-        aria-describedby={error ? id : undefined}
+        aria-describedby={errorId}
         onClick={() => void open()}
       >
         <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
@@ -379,15 +381,7 @@ function FileReferenceButton({
           onChoose={(path) => void open(path)}
         />
       ) : null}
-      {error ? (
-        <span
-          id={id}
-          role="alert"
-          className="ml-2 break-words text-xs text-alert"
-        >
-          {error}
-        </span>
-      ) : null}
+      {feedback}
     </>
   )
 }
@@ -489,6 +483,7 @@ function MarkdownLink({
 }
 
 function openFileTitle({ path, range }: FileMentionRef): string {
+  if (path.endsWith('/')) return `open ${path} in the IDE`
   const lines = !range
     ? ''
     : range.to === range.from
@@ -517,7 +512,7 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = parseMarkdownFileLink(href)
+  const ref = parseMarkdownFileLink(href) ?? parseMarkdownFolderLink(href)
   const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
@@ -618,7 +613,7 @@ function InlineCode({
       </a>
     )
   }
-  if (kind.kind === 'file') {
+  if (kind.kind === 'folder' || kind.kind === 'file') {
     const code = (
       <code
         // Laid out here, not in `.chat-prose`: worker pages (skill reader,
@@ -631,11 +626,19 @@ function InlineCode({
         )}
         {...rest}
       >
-        <InlineFileMark icon={kind.icon} />
+        {kind.kind === 'folder' ? (
+          <FolderGlyph />
+        ) : (
+          <InlineFileMark icon={kind.icon} />
+        )}
         {children}
       </code>
     )
-    const ref = text ? parseMarkdownFileLink(text) : null
+    const ref = !text
+      ? null
+      : kind.kind === 'folder'
+        ? parseMarkdownFolderLink(text)
+        : parseMarkdownFileLink(text)
     if (openFile && ref && !insideLink) {
       return (
         <FileReferenceButton
@@ -679,16 +682,16 @@ function ProsePathLink({ text }: { text: string }) {
   )
 }
 
-/** Make transcript file mentions actionable without turning folder pills into file opens. */
+/** Make transcript file and folder mentions actionable. */
 function MarkdownFileMention({ path, range }: FileMentionRef) {
   const openFile = useOpenMessageFile()
   const pill = <FileMentionPill path={path} range={range} />
-  if (!openFile || path.endsWith('/')) return pill
+  if (!openFile) return pill
   return (
     <FileReferenceButton
       reference={{ path, range }}
       look="mention"
-      title={`open ${path} in the IDE (current file on disk)`}
+      title={openFileTitle({ path, range })}
     >
       {pill}
     </FileReferenceButton>
@@ -1138,6 +1141,7 @@ const urlTransform: UrlTransform = (url, key) =>
   key === 'href' &&
   (parseStorageLink(url) ||
     parseMarkdownFileLink(url) ||
+    parseMarkdownFolderLink(url) ||
     markdownFileLinkError(url))
     ? url
     : defaultUrlTransform(url)

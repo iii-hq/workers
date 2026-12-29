@@ -31,9 +31,11 @@ export const composeStatusSchema = z.object({
 })
 export type ComposeStatus = z.infer<typeof composeStatusSchema>
 
-export async function fetchEngineWorkersList(): Promise<WorkersListResponse> {
+export async function fetchEngineWorkersList(
+  options: { timeoutMs?: number } = {},
+): Promise<WorkersListResponse> {
   const client = await getIiiClient()
-  const raw = await client.call<unknown>(WORKERS_RPC.engineList, {})
+  const raw = await client.call<unknown>(WORKERS_RPC.engineList, {}, options)
   const parsed = workersListResponseSchema.safeParse(raw)
   return parsed.success ? parsed.data : { workers: [] }
 }

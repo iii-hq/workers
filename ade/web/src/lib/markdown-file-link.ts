@@ -79,9 +79,57 @@ export function parseMarkdownFileLink(href: string): FileMentionRef | null {
   }
 }
 
+/** Where a machine keeps files: an absolute path elsewhere can be a web route. */
+const LOCAL_ROOT_RE =
+  /^\/(?:Users|home|root|tmp|private|var|opt|etc|usr|srv|mnt|workspaces?|Volumes)\/[^/]/
+
+/** What ends in a slash too: dates, addresses, `[a-z]+/`, `s/a/b/`. */
+const NO_FOLDER_RE = [
+  /^[\d./-]+$/,
+  /^localhost\//i,
+  // The first part of an address: `docs.rs/tokio/`, `example.com/a/`.
+  /^[\w-]+(?:\.[\w-]+)+\//,
+  /[+*^$|]|\[\w-\w/,
+  /^(?:s|y|tr)\/.*\/.*\/$/,
+]
+
+/**
+ * A local folder: `src/webhooks/`, `file:///srv/app/`, or an absolute path
+ * where files are kept (`/home/ana/orchard`, with or without a last slash).
+ * The path comes back with its last slash. Without an extension it can be a
+ * file too (`/home/ana/orchard/Gemfile`): the IDE finds out and opens it as one.
+ */
+export function parseMarkdownFolderLink(href: string): FileMentionRef | null {
+  if (href.trim() !== href || /[?#\\]/.test(href)) return null
+  const local = href.replace(/^file:\/\/(?:localhost)?(?=\/)/i, '')
+  // Another scheme, another host, or the shell's home, which nothing here knows.
+  if (local.includes(':') || local.includes('//') || local.startsWith('~'))
+    return null
+  // An absolute path is a folder only where files are kept: `/workers/` and
+  // `/api/users/` are routes, `/abc/` can be a regular expression.
+  if (local.startsWith('/') && !LOCAL_ROOT_RE.test(local) && local === href)
+    return null
+  if (!local.endsWith('/') && (!local.startsWith('/') || fileShaped(local)))
+    return null
+  if (!local.startsWith('/') && NO_FOLDER_RE.some((re) => re.test(local)))
+    return null
+  let path: string
+  try {
+    path = decodeURIComponent(local)
+  } catch {
+    return null
+  }
+  // `/`, `./` and `../../` name no folder.
+  if (path.includes('//') || !/[^./]/.test(path)) return null
+  const control = Array.from(path).some(
+    (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+  )
+  return control ? null : { path: path.endsWith('/') ? path : `${path}/` }
+}
+
 /** File-looking invalid links must not silently become web navigation. */
 export function markdownFileLinkError(href: string): string | null {
-  if (parseMarkdownFileLink(href)) return null
+  if (parseMarkdownFileLink(href) || parseMarkdownFolderLink(href)) return null
   if (/^(?:file:|[a-z]:[\\/])/i.test(href)) {
     return 'Unsupported file URL or Windows path. Use a local Unix path; remote file hosts are not supported.'
   }

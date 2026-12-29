@@ -35,6 +35,11 @@ describe('parseShellPanelContext', () => {
     expect(parseShellPanelContext({ type: 'file', path: 'a.ts', endLine: 3 })).toEqual({ type: 'file', path: 'a.ts' })
   })
 
+  it('shows a folder', () => {
+    expect(parseShellPanelContext({ type: 'folder', path: '/repo/src' })).toEqual({ type: 'folder', path: '/repo/src' })
+    expect(parseShellPanelContext({ type: 'folder', path: '' })).toBeNull()
+  })
+
   it('rejects malformed or worker-foreign context', () => {
     expect(parseShellPanelContext(null)).toBeNull()
     expect(parseShellPanelContext({ type: 'file', path: '' })).toBeNull()

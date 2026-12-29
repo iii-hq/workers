@@ -9,6 +9,8 @@ export type ShellPanelContext =
     }
   /** Open a file; `line`..`endLine` (1-based) selects the referenced lines. */
   | { type: 'file'; path: string; line?: number; endLine?: number; column?: number }
+  /** Show a folder in the file tree. A path that is a file after all opens as one. */
+  | { type: 'folder'; path: string }
   /** Open a terminal on the directory an agent worked in, ready for its CLI. */
   | { type: 'agent-terminal'; cwd: string; command: string }
   /** Browse `cwd` with the source-control view showing its changes. */
@@ -56,6 +58,7 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
   if (typeof record.path !== 'string' || record.path === '') {
     return null
   }
+  if (record.type === 'folder') return { type: 'folder', path: record.path }
   if (record.type === 'file') {
     const line = asLine(record.line)
     const column = line === undefined ? undefined : asLine(record.column)
