@@ -323,13 +323,16 @@ impl Firing<'_> {
             // The chat keeps what it has: this names the message.
             request["session"] = json!({ "metadata": { "started_by": started_by } });
         } else {
+            // Only the chat that every run goes on in is the schedule's own. One
+            // made for a single run names the schedule under another key.
+            let mark = match agent.each_run {
+                EachRun::SameChat => "cron_schedule",
+                EachRun::NewChat => "cron_schedule_run",
+            };
             request["session"] = json!({
                 "title": self.definition.name,
                 "kind": "automation",
-                "metadata": {
-                    "cron_schedule": self.definition.id,
-                    "started_by": started_by,
-                },
+                "metadata": { mark: self.definition.id, "started_by": started_by },
             });
             if let Some(harness) = agent.other_harness() {
                 // Its agent works under that harness's own permissions, as in
@@ -1481,7 +1484,10 @@ mod tests {
             assert_eq!(run(&harness, &schedule).await, Outcome::Ok);
             let sent = harness.sent();
             assert_eq!(sent["session_id"], "cron-s1-r1");
-            assert_eq!(sent["session"]["metadata"]["cron_schedule"], "s1");
+            let metadata = &sent["session"]["metadata"];
+            assert_eq!(metadata["cron_schedule_run"], "s1");
+            assert!(metadata.get("cron_schedule").is_none(), "one run's only");
+            assert_eq!(metadata["started_by"]["id"], "s1");
             assert!(sent["options"].get("require_existing_session").is_none());
             let next = chat_of(&schedule, Some("r2"));
             assert_eq!(next.as_deref(), Some("cron-s1-r2"));
