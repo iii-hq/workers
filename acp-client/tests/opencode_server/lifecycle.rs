@@ -155,7 +155,10 @@ async fn steering_is_offered_before_a_turn_and_after_another_probe() {
         );
         s.turn("s", "first", json!({})).await.unwrap();
         assert_eq!(s.completed("s", "first").await["status"], "completed");
+        // The probe goes over ACP. It must not say so of the chats.
+        assert_eq!(s.manager.cache("fake").await.unwrap().direct, expected);
         s.manager.probe("fake").await.unwrap();
+        assert_eq!(s.manager.cache("fake").await.unwrap().direct, expected);
         assert_eq!(
             s.manager.describe("fake").await.unwrap()["capabilities"]["steer"],
             expected

@@ -626,6 +626,14 @@ impl Manager {
                 && old.fingerprint == cache.fingerprint
             {
                 cache.keep_model_lists(old);
+                // Only a turn starts OpenCode's server: a probe goes over ACP
+                // and can't tell which way the chats run.
+                let own_server = crate::builtin::app_server(self.options.builtins, &entry)
+                    .filter(|direct| direct.enabled(&inner.settings))
+                    .is_some_and(|d| matches!(d, crate::route::Direct::OpenCode(_)));
+                if own_server {
+                    cache.direct = old.direct;
+                }
             }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
