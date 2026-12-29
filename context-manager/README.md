@@ -234,8 +234,8 @@ a failed inline compaction ends with `; compaction failed: ` and this object as
 JSON; the message before it is unchanged.
 
 **What a summary took.** `calls`, on `context::compact`'s `ok` and `overflow` and on
-the assemble's `compaction`, lists every call to the model, as the router
-answered it:
+the assemble's `compaction`, lists the calls to the model, as the router
+answered them:
 
 ```jsonc
 "calls": [{ "provider": "anthropic", "model": "claude-opus-5-5",
@@ -245,8 +245,9 @@ answered it:
 A long history takes several, and a call can be paid for though the summary
 failed. What the attempts the router retried reported is one more entry. `usage`
 is absent when nobody knows what the call used: the provider reported nothing, broke
-off, or didn't answer in time. A call the router or the provider turned down cost
-nothing and isn't listed. A `context/overflow` error doesn't carry `calls`.
+off, or didn't answer in time. A call that was turned down before anything came
+back cost nothing and isn't listed. An attempt that broke off without a usage, and that the
+router then retried with success, isn't either: the router doesn't say so. A `context/overflow` error doesn't carry `calls`.
 
 ### Read-only model-switch preview
 

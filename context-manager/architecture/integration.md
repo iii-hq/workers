@@ -162,7 +162,7 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     trigger: "budget" | "usable";  // the budget (within usable), or the model's limit
     status: "compacted" | "failed" | "busy" | "skipped";
     failure?: Failure;             // when failed
-    calls?: ModelCall[];           // every call to the model it took
+    calls?: ModelCall[];           // the calls to the model it took
   };
   model_resolved: "inline" | "router" | "remembered" | "fallback";
   applied: {
@@ -286,7 +286,7 @@ this directly — `assemble` applies compaction inline.
 -> // discriminated on `status`:
   | { status: "ok"; summary: string; tail_start_index: number | null;
       tokens_before: number; tokens_after: number; used_prior_summary: boolean;
-      calls?: ModelCall[] }  // every call to the model it took
+      calls?: ModelCall[] }  // the calls to the model it took
   | { status: "busy" }       // a compaction lease is held; retry later
   | { status: "empty" }      // nothing to compact: no head older than the kept tail
   | { status: "overflow"; failure?: Failure; calls?: ModelCall[] };  // summariser unavailable (no llm-router), failed,

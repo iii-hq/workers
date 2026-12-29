@@ -819,7 +819,7 @@
         "description": "Compaction ran; the caller should persist `summary` and map `tail_start_index` onto its own storage ids.",
         "properties": {
           "calls": {
-            "description": "The calls to the model it took, as each provider reported them. Absent when none went out, and from an older context-manager.",
+            "description": "The calls to the model it took, as each provider reported them. Absent from an older context-manager.",
             "items": {
               "$ref": "#/definitions/ModelCall"
             },

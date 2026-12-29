@@ -86,7 +86,7 @@ pub enum CompactResponse {
         tokens_after: u64,
         used_prior_summary: bool,
         /// The calls to the model it took, as each provider reported them.
-        /// Absent when none went out, and from an older context-manager.
+        /// Absent from an older context-manager.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         calls: Vec<ModelCall>,
     },

@@ -266,17 +266,6 @@ impl Summarizer for RouterSummarizer {
             })
             .await;
 
-        match &call_result {
-            Ok(response) => req.log.ended(call, calls_of(&req, response)),
-            Err(error) if is_unroutable(error) => req.log.ended(call, Vec::new()),
-            Err(Error::Remote { code, .. }) if is_refusal(code) => {
-                req.log.ended(call, Vec::new());
-            }
-            // Timed out or cut off: it stays as it began, the router may still
-            // be at it.
-            Err(_) => {}
-        }
-
         // The terminal event precedes the call response; give the
         // socket a short drain window, then stop reading either way.
         let abort = read_task.abort_handle();
@@ -289,6 +278,23 @@ impl Summarizer for RouterSummarizer {
                 }
             };
 
+        let mut frames: Vec<String> = text_frames
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
+
+        let taken = was_taken(&frames);
+        match &call_result {
+            Ok(response) => req.log.ended(call, calls_of(&req, response, taken)),
+            Err(error) if is_unroutable(error) => req.log.ended(call, Vec::new()),
+            Err(Error::Remote { code, .. }) if !taken && is_refusal(code) => {
+                req.log.ended(call, Vec::new());
+            }
+            // Timed out or cut off: it stays as it began, the router may still
+            // be at it.
+            Err(_) => {}
+        }
         let response = match call_result {
             Ok(v) => v,
             Err(e) => return Err(call_error(&e)),
@@ -296,12 +302,6 @@ impl Summarizer for RouterSummarizer {
         if response.get("ok").and_then(Value::as_bool) == Some(false) {
             return Err(router_error(response.get("error")));
         }
-
-        let mut frames: Vec<String> = text_frames
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
 
         let summary = extract_summary(&frames)?;
         if summary.is_empty() {
@@ -342,8 +342,9 @@ fn chat_payload(req: &SummarizeRequest, writer_ref: Value) -> Value {
 
 /// What `router::chat`'s answer says was spent: the final attempt, and the
 /// ones the router retried before it, which it sums. Without a usage (some
-/// providers send an empty one) only a refusal cost nothing.
-fn calls_of(req: &SummarizeRequest, response: &Value) -> Vec<ModelCall> {
+/// providers send an empty one) only a refusal cost nothing, and only when no
+/// provider had `taken` the request before.
+fn calls_of(req: &SummarizeRequest, response: &Value, taken: bool) -> Vec<ModelCall> {
     let reported = |field: &str| {
         serde_json::from_value::<Usage>(response[field].clone())
             .ok()
@@ -360,7 +361,7 @@ fn calls_of(req: &SummarizeRequest, response: &Value) -> Vec<ModelCall> {
     let retried = reported("retried_usage").map(|usage| call(Some(usage)));
     let last = reported("usage");
     let code = response["error"]["code"].as_str().unwrap_or_default();
-    let refused = response["ok"] == false && is_refusal(code);
+    let refused = !taken && response["ok"] == false && is_refusal(code);
     retried
         .into_iter()
         .chain((last.is_some() || !refused).then(|| call(last)))
@@ -376,9 +377,24 @@ const MAY_HAVE_SPENT: [&str; 4] = [
     "router/provider_transient",
 ];
 
-/// The router or the provider turned the call down: it cost nothing.
+/// The router or the provider turned the call down. `provider/invalid_request`
+/// is a provider's own, before it sends anything; the router passes it on.
 fn is_refusal(code: &str) -> bool {
-    code.starts_with("router/") && !MAY_HAVE_SPENT.contains(&code)
+    code == "provider/invalid_request"
+        || code.starts_with("router/") && !MAY_HAVE_SPENT.contains(&code)
+}
+
+/// Something came before the end of the stream: output, or a ping, which the
+/// router sends before it tries again too. The harness's budget reads it the
+/// same way.
+fn was_taken(frames: &[String]) -> bool {
+    frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<Value>(frame).ok())
+        .any(|event| {
+            let kind = event["type"].as_str();
+            kind.is_some_and(|kind| !matches!(kind, "stop" | "done" | "error"))
+        })
 }
 
 /// A failed `router::chat` call (the bus refused or timed out) as a
@@ -663,7 +679,7 @@ mod tests {
 
     #[test]
     fn what_a_failed_or_silent_call_was_spent_on() {
-        let calls = |response: Value| calls_of(&summarize_request(None), &response);
+        let calls = |response: Value| calls_of(&summarize_request(None), &response, false);
         let one = |provider: &str, usage| {
             vec![ModelCall {
                 provider: Some(provider.into()),
@@ -686,8 +702,28 @@ mod tests {
         for code in MAY_HAVE_SPENT {
             assert_eq!(failed(code), one("claude-code", None), "{code}");
         }
-        assert_eq!(failed("router/provider_rate_limited"), vec![]);
-        assert_eq!(failed("router/context_overflow"), vec![]);
+        let refusals = [
+            "router/provider_rate_limited",
+            "router/provider_rejected",
+            "router/context_overflow",
+            "provider/invalid_request",
+        ];
+        for code in refusals {
+            assert_eq!(failed(code), vec![], "{code}");
+            // After an attempt that broke off, or after output: not known.
+            let refused = json!({ "ok": false, "error": { "code": code } });
+            let after = calls_of(&summarize_request(None), &refused, true);
+            assert_eq!(after, one("claude-code", None), "{code}");
+        }
+        let taken = |frames: &[&str]| {
+            let frames: Vec<String> = frames
+                .iter()
+                .map(|kind| json!({ "type": kind }).to_string())
+                .collect();
+            was_taken(&frames)
+        };
+        assert!(!taken(&["stop", "error"]));
+        assert!(taken(&["ping", "error"]));
     }
 
     #[test]
