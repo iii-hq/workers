@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type AppServers, appsRow, choiceOf, waitsForAYes, whyNot } from '../src/apps-setting'
+import { type AppServers, aboutRow, appsRow, choiceOf, waitsForAYes, whyNot } from '../src/apps-setting'
 
 const known: AppServers = {
   all: 'show',
@@ -40,6 +40,13 @@ describe('whose apps show', () => {
       false,
       false,
     ])
+  })
+
+  it('says when nobody knows which server it is', () => {
+    const [unknown, changed] = known.servers
+    expect(aboutRow(known, unknown)).toMatch(/^Nobody can say/)
+    expect(aboutRow(known, changed)).toMatch(/^Another server/)
+    expect(aboutRow(known, { ...unknown, identity: 'one' })).toMatch(/^Some tools/)
   })
 
   it('says in words why a choice was not saved', () => {

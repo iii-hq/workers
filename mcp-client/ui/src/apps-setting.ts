@@ -36,12 +36,24 @@ export const appsRow = (known: AppServers, server: string): AppServerRow | undef
 export const waitsForAYes = (known: AppServers, row: AppServerRow): boolean =>
   row.changed && (row.choice ?? known.all) === 'show'
 
+const NOBODY_KNOWS = "Nobody can say which server this is right now, so its apps can't show."
+
+/** What the row says of its server. */
+export function aboutRow(known: AppServers, row: AppServerRow): string {
+  if (row.changed)
+    return `Another server than the one you know stands behind ${row.server}. ${
+      waitsForAYes(known, row) ? "Its apps don't show until you say so." : "Its apps don't show."
+    }`
+  if (!row.identity) return NOBODY_KNOWS
+  return 'Some tools bring an app along. The chat shows a picture of it under the call.'
+}
+
 /** Why a choice wasn't saved, in the person's words. */
 export function whyNot(error: unknown): string {
   const code = errorCode(error)
   if (code === 'changed_again')
     return 'Another server stands behind this name by now. Choose again if you want its apps to show.'
-  if (code === 'unread') return "Nobody can say which server this is right now, so its apps can't show."
+  if (code === 'unread') return NOBODY_KNOWS
   return errorMessage(error)
 }
 

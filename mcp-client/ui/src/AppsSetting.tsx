@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   type AppChoice,
   type AppServers,
+  aboutRow,
   appsRow,
   CHOICES,
   choiceOf,
@@ -59,11 +60,7 @@ export function AppsSetting({ iii, server }: { iii: ExtensionIii; server: string
         <SettingsList className="mcp-ui-settings">
           <SettingsField
             label={server}
-            description={
-              row.changed
-                ? `Another server than the one you know stands behind ${server}. ${waits ? "Its apps don't show until you say so." : "Its apps don't show."}`
-                : 'Some tools bring an app along. The chat shows a picture of it under the call.'
-            }
+            description={aboutRow(known, row)}
             error={error}
             layout="stacked"
             renderControl={() => (
