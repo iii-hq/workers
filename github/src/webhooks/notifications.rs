@@ -20,8 +20,8 @@ pub enum NotificationProfile {
     /// comments/reviews from others and terminal lifecycle, coalesced into one
     /// digest per watch. Also a check that waits for an approval, a merge
     /// conflict and a needed rebase. CI success, progress and pushes are never
-    /// delivered, except all checks passed, or never reported, when
-    /// `notify_all_passed` asks for it.
+    /// delivered, except all checks passed, or all required ones, or never
+    /// reported, when `notify_all_passed` asks for it.
     AgentActionable,
 }
 
@@ -54,8 +54,9 @@ pub struct NotificationPolicy {
     /// agent_actionable: items per digest; extra items are counted, not sent.
     pub max_items: usize,
     /// agent_actionable: also say once per commit that every check has passed, and
-    /// without webhooks that none has reported for 15 minutes, or a required one
-    /// has not. Refused with another profile, which has no such event.
+    /// without webhooks that the required ones have while another has not, that none
+    /// has reported for 15 minutes, or a required one has not. Refused with another
+    /// profile, which has no such event.
     pub notify_all_passed: bool,
     /// agent_actionable: also tell what a bot changed in a comment it wrote
     /// before. Review bots known to put their result there are always told.
@@ -183,7 +184,7 @@ pub struct DigestItem {
     /// github::pr::event-detail has the original normalized event.
     pub event_id: String,
     pub category: Category,
-    /// ci.failed, ci:all_passed, ci:not_reported (detail.body says which),
+    /// ci.failed, ci:all_passed, ci:required_passed (detail.body says which others have not), ci:not_reported (detail.body says which),
     /// pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).
     pub kind: String,
     pub head_sha: Option<String>,

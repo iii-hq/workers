@@ -193,6 +193,7 @@ somebody has to act on. Its `items` are:
 | `pull_request:conflicting` | It cannot be merged because of conflicts |
 | `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
 | `ci:all_passed` | Every check of the commit has passed, once per commit. Only for who [asks for it](#a-policy-of-your-own) |
+| `ci:required_passed` | Each check that the branch requires has passed, and another one waits, runs or has failed: `detail.body` says which, with its state. Once per commit and base branch, and `ci:all_passed` still comes when the others pass too. Only without webhooks, and only for who asks for `ci:all_passed` |
 | `ci:not_reported` | 15 minutes after the worker first saw the commit no check at all has reported, or all that did have passed and a required one is missing. `detail.body` says which, once per commit. Only without webhooks, and only for who asks for `ci:all_passed` |
 | `pull_request:closed` | Closed without a merge, while the watch waits for one |
 | `merged`, `closed`, `expired`, `unreadable`, `no_progress` | The last event (`final_event: true`): see [when it ends](#when-it-ends) |
@@ -305,6 +306,21 @@ covered. What is still missing after 15 minutes comes as `ci:not_reported`, with
 at most 20 names; not while there are conflicts, since GitHub starts no checks
 then. When they report later, `ci:all_passed` still comes. With webhooks the
 checks that reported decide alone.
+
+The worker also asks which ones are required once some checks have passed and
+others have not, for `ci:required_passed`. It names at most 20 of the others. When
+all pass at once only `ci:all_passed` comes, and nothing comes while a required one
+is missing, when nothing is required or when GitHub does not say what is. After a
+required one failed and passed, it is told again if another check still has not
+passed. It is not told after `ci:all_passed` because an optional check failed later.
+
+It goes by names, and so does what is missing. A name that two apps or two
+workflows report has passed when both have. When a rule wants the check of one app
+and only another app has reported one of that name, that one counts. A workflow
+that a ruleset requires is not known as required: it is among the others when it
+has not passed. A job that only an older run has, which a newer one replaced, has
+not passed while the newer one goes on; one that was cancelled there and never came
+again is missing.
 
 `all` and `review_assistant` get no event of their own for a conflict, a needed
 rebase or how the checks of a commit came out as a whole; the snapshot has the

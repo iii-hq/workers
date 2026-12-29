@@ -118,18 +118,22 @@ pub(super) fn asked_for(d: &Data, id: &str, w: &Watch, default: &NotificationPol
         })
 }
 
-/// Whether only the required checks decide if `look` lets this watch say that
-/// all have passed.
+/// Whether only the names of the required checks decide if `look` lets this watch
+/// say that all have passed, or that the required ones have.
 fn decides(d: &Data, id: &str, look: &Look, default: &NotificationPolicy) -> bool {
     let Some(w) = d.watches.get(id).filter(|w| asked_for(d, id, w, default)) else {
         return false;
     };
     let mut then = w.clone();
-    take_in(&mut then, look, true).is_ok() && standing::passed_untold(&then, &look.expected)
+    let base = string(&look.pr["base"]["ref"]);
+    let lacks = |w: &Watch| look.may_lack_checks() && standing::passed_untold(w, &look.expected);
+    take_in(&mut then, look, true).is_ok()
+        && (lacks(&then) || standing::some_passed_untold(&then, &base))
 }
 
-/// Asks for the required checks of the pull requests where they matter now:
-/// what reported has passed, and GitHub does not say that it can be merged.
+/// Asks for the required checks of the pull requests where they matter now: what
+/// reported has passed, and GitHub does not say that it can be merged, or some have
+/// passed and others not.
 /// `data`: the watches as they will be when `looks` come in. `asked`: as for
 /// `absorb`.
 pub(super) async fn ask(
@@ -144,7 +148,7 @@ pub(super) async fn ask(
         let Ok(Found::PullRequest(look)) = look else {
             continue;
         };
-        if !look.may_lack_checks() || look.unread_checks {
+        if look.unread_checks {
             continue;
         }
         let ids = watches_of(data, thing, asked);

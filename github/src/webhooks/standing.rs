@@ -1,7 +1,8 @@
 //! What a pull request as a whole came to: a conflict, a needed rebase, all
 //! checks passed. No delivery says so. It is read from the stored state after
 //! each change, by webhooks and by looking alike, and told once per commit. That
-//! checks never reported is told by looking alone.
+//! checks never reported, or that only the required ones passed, is told by
+//! looking alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,11 +16,12 @@ use super::types::{Category, CiEntity, PrEvent, Snapshot, Watch};
 pub const CONFLICTING: &str = "pull_request:conflicting";
 pub const NEEDS_REBASE: &str = "pull_request:needs_rebase";
 pub const ALL_PASSED: &str = "ci:all_passed";
+pub const REQUIRED_PASSED: &str = "ci:required_passed";
 pub const NOT_REPORTED: &str = "ci:not_reported";
 
 /// How long the checks of a commit have to report: some start late.
 const TIME_TO_REPORT: Duration = Duration::minutes(15);
-/// Missing checks named in one event, and how much of each name.
+/// Checks named in one event, and how much of each name.
 const NAMED: usize = 20;
 const NAME_CHARS: usize = 200;
 
@@ -30,10 +32,22 @@ pub struct Standing {
     conflicting: Option<String>,
     needs_rebase: Option<String>,
     all_passed: Option<String>,
+    required_passed: Option<RequiredPassed>,
     not_reported: Option<String>,
     /// The newest commit, and when a look first saw it.
     pub(super) since: Option<(String, DateTime<Utc>)>,
     times: u64,
+}
+
+/// That the required checks have passed is told: by itself, or because all had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RequiredPassed {
+    sha: String,
+    /// The branch it is to go into: another one can require others.
+    base: String,
+    /// Which were required, in small letters: when one of them fails it can be told
+    /// again, and GitHub is not asked for them until then. `None`: not known yet.
+    names: Option<BTreeSet<String>>,
 }
 
 impl Standing {
@@ -46,7 +60,10 @@ impl Standing {
 }
 
 pub fn is_standing(kind: &str) -> bool {
-    matches!(kind, CONFLICTING | NEEDS_REBASE | ALL_PASSED | NOT_REPORTED)
+    matches!(
+        kind,
+        CONFLICTING | NEEDS_REBASE | ALL_PASSED | REQUIRED_PASSED | NOT_REPORTED
+    )
 }
 
 /// What came to be since the last call. On a watch's first state the caller
@@ -123,20 +140,96 @@ pub(super) fn passed_untold(w: &Watch, expected: &[String]) -> bool {
     w.live() && w.standing.all_passed != w.snapshot.head_sha && passed
 }
 
+/// Whether some check has passed and another has not, and only the names of those
+/// that `base` requires say what that comes to.
+pub(super) fn some_passed_untold(w: &Watch, base: &str) -> bool {
+    let head = w.snapshot.head_sha.as_ref();
+    let told =
+        w.standing.required_passed.as_ref().is_some_and(|told| {
+            told.names.is_some() && Some(&told.sha) == head && told.base == base
+        });
+    let all = newest(&w.snapshot);
+    let passed = |c: &Newest| c.kind != "workflow_run" && came_to(c.ci) == Checks::Passed;
+    w.live()
+        && !told
+        && w.standing.all_passed.as_ref() != head
+        && all.iter().any(passed)
+        && !not_passed(&all).is_empty()
+}
+
+/// That each of the `required` checks has passed while another one has not. After
+/// `news`, which tells it when all have. `required`: by `base`; empty when nothing
+/// is, when nobody knows and when nobody asks.
+pub(super) fn required_passed(w: &mut Watch, base: &str, required: &[String]) -> Option<PrEvent> {
+    let head = w.snapshot.head_sha.clone()?;
+    let all = newest(&w.snapshot);
+    let names: BTreeSet<String> = required.iter().map(|n| n.to_lowercase()).collect();
+    let told = &mut w.standing.required_passed;
+    let of_another = |told: &RequiredPassed| told.sha != head || told.base != base;
+    if told.as_ref().is_some_and(of_another) {
+        *told = None;
+    }
+    if w.standing.all_passed.as_ref() == Some(&head) {
+        told.get_or_insert_with(|| RequiredPassed {
+            sha: head.clone(),
+            base: base.to_owned(),
+            names: None,
+        });
+    }
+    if let Some(known) = told {
+        if known.names.is_none() && !names.is_empty() {
+            known.names = Some(names);
+        }
+        let names = known.names.as_ref();
+        if names.is_some_and(|names| of_required(&all, names) == Checks::Failed) {
+            *told = None;
+        }
+        return None;
+    }
+    let others = not_passed(&all);
+    if !w.live() || of_required(&all, &names) != Checks::Passed || others.is_empty() {
+        return None;
+    }
+    let others = listed(&others, |c| format!("{}: {}", cut(c.name), outcome(c.ci)));
+    w.standing.required_passed = Some(RequiredPassed {
+        sha: head,
+        base: base.to_owned(),
+        names: Some(names),
+    });
+    w.standing.times += 1;
+    let mut event = make_event(w, Category::Ci, REQUIRED_PASSED, "standing", 0, false);
+    event.detail.body = Some(format!(
+        "Every check that the branch requires has passed for this commit. These others have not:\n{others}"
+    ));
+    Some(event)
+}
+
+fn cut(name: &str) -> String {
+    name.chars().take(NAME_CHARS).collect()
+}
+
+/// The first of `all`, a line each, and how many more there are.
+fn listed<T>(all: &[T], line: impl Fn(&T) -> String) -> String {
+    let mut lines: Vec<String> = all.iter().take(NAMED).map(line).collect();
+    if all.len() > NAMED {
+        lines.push(format!("and {} more", all.len() - NAMED));
+    }
+    lines.join("\n")
+}
+
 /// Which of the `required` and `expected` checks the newest commit has neither
-/// as a check nor as a status that has reported. GitHub does not mind the case.
+/// as a check nor as a status that has reported. One that was cancelled in a run
+/// that a newer one replaced is missing too: no other check speaks for it. GitHub
+/// does not mind the case.
 pub(super) fn missing(
     snapshot: &Snapshot,
     required: &[String],
     expected: &[String],
 ) -> Vec<String> {
-    let mut known: BTreeSet<String> = of_newest(&reported(snapshot, expected))
-        .filter_map(|(key, ci)| match key.split_once(':')? {
-            ("check_run", _) => ci.name.as_deref(),
-            ("status", context) => Some(context),
-            _ => None,
-        })
-        .map(str::to_lowercase)
+    let mut known: BTreeSet<String> = newest(&reported(snapshot, expected))
+        .iter()
+        .filter(|c| c.kind != "workflow_run")
+        .map(|c| c.name.to_lowercase())
         .collect();
     let all = required.iter().chain(expected);
     all.filter(|name| known.insert(name.to_lowercase()))
@@ -172,17 +265,9 @@ pub(super) fn not_reported(
     } else if missing.is_empty() || !passed {
         return None;
     } else {
-        let names = missing.iter().take(NAMED);
-        let names: Vec<String> = names
-            .map(|n| n.chars().take(NAME_CHARS).collect())
-            .collect();
-        let more = match missing.len() - names.len() {
-            0 => String::new(),
-            more => format!("\nand {more} more"),
-        };
         format!(
-            "The branch requires these checks, and they have not reported for this commit after 15 minutes:\n{}{more}",
-            names.join("\n")
+            "The branch requires these checks, and they have not reported for this commit after 15 minutes:\n{}",
+            listed(missing, |name| cut(name))
         )
     };
     w.standing.not_reported = Some(head);
@@ -199,12 +284,53 @@ fn of_newest(snapshot: &Snapshot) -> impl Iterator<Item = (&String, &CiEntity)> 
     all.filter(move |(_, ci)| head == Some(ci.sha.as_str()))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// How a check stands, or several: the last of these that one of them has.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Checks {
+    Passed,
     /// Some run, wait or are not there yet.
     Open,
-    Passed,
     Failed,
+}
+fn came_to(ci: &CiEntity) -> Checks {
+    match outcome(ci) {
+        "success" | "skipped" | "neutral" => Checks::Passed,
+        "failure" | "error" | "timed_out" | "startup_failure" | "cancelled" => Checks::Failed,
+        _ => Checks::Open,
+    }
+}
+fn together<'a>(all: impl Iterator<Item = &'a Newest<'a>>) -> Checks {
+    let each = all.map(|c| match came_to(c.ci) {
+        Checks::Passed if c.comes_again => Checks::Open,
+        state => state,
+    });
+    each.max().unwrap_or(Checks::Open)
+}
+fn checks(snapshot: &Snapshot) -> Checks {
+    together(newest(snapshot).iter())
+}
+/// How the checks with these names stand, whichever app or workflow each is of. A
+/// name that none of them has is open.
+fn of_required(all: &[Newest], names: &BTreeSet<String>) -> Checks {
+    let each = names.iter().map(|name| {
+        let checks = all.iter().filter(|c| c.kind != "workflow_run");
+        together(checks.filter(|c| c.name.to_lowercase() == *name))
+    });
+    each.max().unwrap_or(Checks::Open)
+}
+
+/// Those of `all` that have not passed. A run in progress is none of them: its
+/// jobs are, and after the last one it takes a moment to end. Nor is a run with a
+/// job among them.
+fn not_passed<'a>(all: &[Newest<'a>]) -> Vec<Newest<'a>> {
+    let mut others = all.to_vec();
+    others.retain(|c| came_to(c.ci) != Checks::Passed);
+    let jobs = others.iter().filter(|c| c.kind != "workflow_run");
+    let jobs: BTreeSet<u64> = jobs.map(|c| c.run).collect();
+    others.retain(|c| {
+        c.kind != "workflow_run" || (outcome(c.ci) != "in_progress" && !jobs.contains(&c.run))
+    });
+    others
 }
 
 /// The number of the workflow run a check belongs to; 0 for one of another app.
@@ -231,6 +357,19 @@ pub(super) fn whose(snapshot: &Snapshot, key: &str, ci: &CiEntity) -> Option<u64
     }
 }
 
+/// A check, a status or a run of a workflow.
+#[derive(Clone, Copy)]
+struct Newest<'a> {
+    kind: &'a str,
+    name: &'a str,
+    /// As in [`run_of`].
+    run: u64,
+    ci: &'a CiEntity,
+    /// Only a run that a newer one replaced has it, and the newer one goes on: it
+    /// can still bring it.
+    comes_again: bool,
+}
+
 /// Every check of the newest commit, each in its newest run.
 ///
 /// One commit can have several runs of a workflow, as when a draft becomes ready
@@ -238,7 +377,7 @@ pub(super) fn whose(snapshot: &Snapshot, key: &str, ci: &CiEntity) -> Option<u64
 /// and what was cancelled in a run that a newer one replaced does not count:
 /// it is seldom repeated under the same name. What was skipped replaces nothing:
 /// a new label can start a run whose jobs all pass it by.
-fn checks(snapshot: &Snapshot) -> Checks {
+fn newest(snapshot: &Snapshot) -> Vec<Newest<'_>> {
     let of_head = || {
         of_newest(snapshot).map(|(key, ci)| {
             let (kind, entity) = key.split_once(':').unwrap_or((key, key));
@@ -258,21 +397,31 @@ fn checks(snapshot: &Snapshot) -> Checks {
     };
     let mut workflows = BTreeMap::new();
     let mut last = BTreeMap::new();
-    for (kind, _, run, ci) in of_head() {
-        if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger)
-            && outcome(ci) != "skipped"
-        {
+    let mut jobs = BTreeSet::new();
+    for (kind, entity, run, ci) in of_head() {
+        if kind == "check_run" {
+            jobs.insert((run, ci.name.as_deref().unwrap_or(entity)));
+        }
+        if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger) {
             let workflow = (name.as_str(), trigger.as_str(), source_of(kind, ci));
             workflows.insert(run, workflow);
-            let last = last.entry(workflow).or_insert(run);
-            *last = run.max(*last);
+            if outcome(ci) != "skipped" {
+                let last = last.entry(workflow).or_insert((run, ci));
+                if run > last.0 {
+                    *last = (run, ci);
+                }
+            }
         }
     }
+    // The run that replaced this one.
+    let newer = |run: u64| {
+        let last = last.get(workflows.get(&run)?);
+        last.filter(|(last, _)| *last > run)
+    };
     let mut newest = BTreeMap::new();
     for (kind, entity, run, ci) in of_head() {
         let workflow = workflows.get(&run).filter(|_| outcome(ci) != "skipped");
-        let replaced = workflow.is_some_and(|workflow| last[workflow] > run);
-        if replaced && outcome(ci) == "cancelled" {
+        if newer(run).is_some() && outcome(ci) == "cancelled" {
             continue;
         }
         // Two workflows can have a job of one name, and two apps a check; a job
@@ -296,21 +445,17 @@ fn checks(snapshot: &Snapshot) -> Checks {
             (*old_run, *old) = (run, ci);
         }
     }
-    let mut all = if newest.is_empty() {
-        Checks::Open
-    } else {
-        Checks::Passed
-    };
-    for (_, ci) in newest.values() {
-        match outcome(ci) {
-            "success" | "skipped" | "neutral" => {}
-            "failure" | "error" | "timed_out" | "startup_failure" | "cancelled" => {
-                return Checks::Failed;
-            }
-            _ => all = Checks::Open,
-        }
-    }
-    all
+    let all = newest.into_iter();
+    all.map(|((kind, name, ..), (run, ci))| Newest {
+        kind,
+        name,
+        run,
+        ci,
+        comes_again: newer(run).is_some_and(|(newer, of_run)| {
+            came_to(of_run) == Checks::Open && !jobs.contains(&(*newer, name))
+        }),
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -653,5 +798,63 @@ mod tests {
         assert_eq!(with(Some(5), Some(6)), Checks::Failed);
         assert_eq!(with(Some(5), Some(5)), Checks::Passed);
         assert_eq!(with(None, Some(5)), Checks::Passed);
+    }
+
+    // Prevents: a turn for a run that is about to end, one job named twice, or a wall
+    // of names.
+    #[test]
+    fn the_others_are_named_with_their_state() {
+        let others = |runs: &[(u64, &str, &str, Option<&str>)],
+                      jobs: &[(u64, &str, Option<&str>)]| {
+            let mut w = watched(runs, jobs);
+            let event = required_passed(&mut w, "main", &["Test".to_owned()])?;
+            let text = event.detail.body.unwrap();
+            Some(text.lines().skip(1).map(str::to_owned).collect::<Vec<_>>())
+        };
+        let ci = |conclusion| (9, "CI", "pull_request", conclusion);
+        let test = (9, "test", PASSED);
+        // Its last job is over, and the run is not yet.
+        assert_eq!(others(&[ci(None)], &[test]), None);
+        let named = others(&[ci(None)], &[test, (9, "docs", None)]);
+        assert_eq!(named.unwrap(), ["docs: in_progress"]);
+        let named = others(&[ci(FAILED)], &[test, (9, "docs", FAILED)]);
+        assert_eq!(named.unwrap(), ["docs: failure"]);
+        // A run that waits for approval has no job yet.
+        let held = (10, "Deploy", "pull_request", Some("action_required"));
+        let named = others(&[ci(PASSED), held], &[test]);
+        assert_eq!(named.unwrap(), ["Deploy: action_required"]);
+        let names: Vec<String> = (0..22)
+            .map(|n| format!("{n:02}{}", "ü".repeat(300)))
+            .collect();
+        let mut jobs = vec![test];
+        jobs.extend(names.iter().map(|name| (9, name.as_str(), None)));
+        let named = others(&[ci(None)], &jobs).unwrap();
+        assert_eq!((named.len(), named[20].as_str()), (21, "and 2 more"));
+        let whole = |line: &String| line.ends_with("ü: in_progress") && line.chars().count() == 213;
+        assert!(named[..20].iter().all(whole));
+    }
+
+    // Prevents: "the required ones have passed" between two jobs of a run, because the
+    // one that has not begun was passed by, cancelled or green in the run before.
+    #[test]
+    fn a_required_check_that_only_a_replaced_run_has_is_open() {
+        let required = ["lint".to_owned(), "test".to_owned()];
+        for first in [CANCELLED, Some("skipped"), PASSED] {
+            let runs = [
+                (9, "CI", "pull_request", first),
+                (10, "CI", "pull_request", None),
+            ];
+            let told = |jobs: &[(u64, &str, Option<&str>)]| {
+                required_passed(&mut watched(&runs, jobs), "main", &required).is_some()
+            };
+            let mut jobs = vec![
+                (9, "test", first),
+                (10, "lint", PASSED),
+                (10, "build", None),
+            ];
+            assert!(!told(&jobs), "{first:?}");
+            jobs.push((10, "test", PASSED));
+            assert!(told(&jobs), "{first:?}");
+        }
     }
 }

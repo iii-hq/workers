@@ -88,7 +88,7 @@
           "minimum": 0.0
         },
         "notify_all_passed": {
-          "description": "agent_actionable: also say once per commit that every check has passed, and without webhooks that none has reported for 15 minutes, or a required one has not. Refused with another profile, which has no such event.",
+          "description": "agent_actionable: also say once per commit that every check has passed, and without webhooks that the required ones have while another has not, that none has reported for 15 minutes, or a required one has not. Refused with another profile, which has no such event.",
           "default": false,
           "type": "boolean"
         },
@@ -158,7 +158,7 @@
           ]
         },
         {
-          "description": "Only what needs an agent action: CI failures on the current head, new comments/reviews from others and terminal lifecycle, coalesced into one digest per watch. Also a check that waits for an approval, a merge conflict and a needed rebase. CI success, progress and pushes are never delivered, except all checks passed, or never reported, when `notify_all_passed` asks for it.",
+          "description": "Only what needs an agent action: CI failures on the current head, new comments/reviews from others and terminal lifecycle, coalesced into one digest per watch. Also a check that waits for an approval, a merge conflict and a needed rebase. CI success, progress and pushes are never delivered, except all checks passed, or all required ones, or never reported, when `notify_all_passed` asks for it.",
           "type": "string",
           "enum": [
             "agent_actionable"

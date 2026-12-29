@@ -522,7 +522,7 @@ async fn two_jobs_of_one_name_are_told_apart() {
 }
 
 /// A check of an app, by the number of that app.
-fn of_app(app: u64, mut check: Value) -> Value {
+pub(super) fn of_app(app: u64, mut check: Value) -> Value {
     check["checkSuite"] = json!({ "app": { "databaseId": app } });
     check
 }

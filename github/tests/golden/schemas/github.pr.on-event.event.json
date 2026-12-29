@@ -277,7 +277,7 @@
           ]
         },
         "kind": {
-          "description": "ci.failed, ci:all_passed, ci:not_reported (detail.body says which), pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
+          "description": "ci.failed, ci:all_passed, ci:required_passed (detail.body says which others have not), ci:not_reported (detail.body says which), pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
           "type": "string"
         }
       }

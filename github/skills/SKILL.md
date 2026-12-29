@@ -219,8 +219,9 @@ needs an agent action, as one `kind: "digest"` payload per watch:
 Observe again, with the same `watch_id`, at the end of each turn.
 
 Never delivered: CI success (unless your `notifications` ask for it with
-`notify_all_passed`, which without webhooks also tells `ci:not_reported`: checks that
-never came, named in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
+`notify_all_passed`, which without webhooks also tells `ci:required_passed`: only
+optional checks have not passed, and `ci:not_reported`: checks that never came; both
+name them in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
 labels, assignments. The agent checks current CI with `github::pr::checks` when it
 acts. Every item carries `event_id`; fetch the full event with
 `github::pr::event-detail`.

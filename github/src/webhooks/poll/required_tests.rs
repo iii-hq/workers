@@ -1,7 +1,7 @@
-//! Checks that the branch requires and that never reported.
-use super::tests::{Fake, ask_for_all_passed, check, items, set_checks, waiting};
+//! Checks that the branch requires: they never reported, or only they passed.
+use super::tests::{Fake, ask_for_all_passed, check, items, of_app, set_checks, waiting};
 use super::*;
-use crate::webhooks::standing::{ALL_PASSED, CONFLICTING, NOT_REPORTED};
+use crate::webhooks::standing::{ALL_PASSED, CONFLICTING, NOT_REPORTED, REQUIRED_PASSED};
 use std::time::Duration;
 
 fn passed(id: u64, name: &str) -> Value {
@@ -27,14 +27,15 @@ fn required(fake: &Fake) {
 }
 /// All three have reported.
 fn complete(fake: &Fake) {
+    complete_beside(fake, vec![]);
+}
+/// They have, and there are `others`.
+fn complete_beside(fake: &Fake, others: Vec<Value>) {
     let status = json!({ "__typename": "StatusContext", "context": "ci/build", "state": "SUCCESS",
         "targetUrl": null, "createdAt": "2026-01-01T00:09:00Z", "updatedAt": "2026-01-01T00:09:00Z" });
-    fake.pr(|pr| {
-        set_checks(
-            pr,
-            json!([passed(7, "tests"), passed(8, "lint"), status.clone()]),
-        )
-    });
+    let mut checks = vec![passed(7, "tests"), passed(8, "lint"), status];
+    checks.extend(others);
+    fake.pr(|pr| set_checks(pr, json!(checks)));
 }
 /// `ci/build` as GitHub lists it before it has reported.
 fn expected() -> Value {
@@ -298,4 +299,224 @@ async fn what_explains_the_silence_is_not_told_as_missing_checks() {
     look(&fake).await;
     later(&fake, 60);
     assert_eq!(look(&fake).await, NONE);
+}
+
+// Prevents: silence for as long as an optional check waits, runs or has failed.
+#[tokio::test]
+async fn the_required_ones_have_passed_although_another_has_not() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    required(&fake);
+    // GitHub lets it in, and says that something else has not passed.
+    fake.pr(|pr| pr["mergeStateStatus"] = json!("UNSTABLE"));
+    // One of them is missing.
+    let docs = check(9, "docs", None);
+    fake.pr(|pr| set_checks(pr, json!([passed(7, "tests"), passed(8, "lint"), docs])));
+    assert_eq!(look(&fake).await, NONE);
+    complete_beside(&fake, vec![docs]);
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED]);
+    let text = items(&fake)[0].detail.clone().unwrap().body.unwrap();
+    assert!(text.ends_with(":\ndocs: in_progress"), "{text}");
+    // Once, also when the other one then fails.
+    fake.restart().await;
+    complete_beside(&fake, vec![check(9, "docs", Some("FAILURE"))]);
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED, "ci.failed"]);
+    assert_eq!(asked(&fake), 1);
+    complete(&fake);
+    let told = [REQUIRED_PASSED, "ci.failed", ALL_PASSED];
+    assert_eq!(look(&fake).await, told);
+}
+
+// Prevents: silence about the repair of a required check that failed later.
+#[tokio::test]
+async fn after_a_required_one_failed_both_are_told_again() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    required(&fake);
+    let docs = || vec![check(9, "docs", None)];
+    complete_beside(&fake, docs());
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED]);
+    complete(&fake);
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED, ALL_PASSED]);
+    fake.restart().await;
+    // It runs again beside the one that passed, which is no news yet.
+    complete_beside(&fake, docs());
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED, ALL_PASSED]);
+    let failed = check(10, "lint", Some("FAILURE"));
+    fake.pr(|pr| set_checks(pr, json!([passed(7, "tests"), failed])));
+    let mut told = vec![REQUIRED_PASSED, ALL_PASSED, "ci.failed"];
+    assert_eq!(look(&fake).await, told);
+    complete_beside(&fake, docs());
+    told.push(REQUIRED_PASSED);
+    assert_eq!(look(&fake).await, told);
+    complete(&fake);
+    told.push(ALL_PASSED);
+    assert_eq!(look(&fake).await, told);
+}
+
+// Prevents: "the required ones have passed" where nobody knows them or there are
+// none, and a request for a pull request where it cannot be so yet.
+#[tokio::test]
+async fn without_a_required_name_that_passed_nothing_is_told() {
+    let trouble = json!("error connecting to api.github.com");
+    let nothing = json!({ "refUpdateRule": null, "rules": { "nodes": [] } });
+    for rules in [None, Some(trouble), Some(nothing)] {
+        let fake = Fake::started().await;
+        ask_for_all_passed(&fake);
+        if let Some(rules) = &rules {
+            fake.edit(|state| state["rules"] = json!({ "owner/repo#1": rules }));
+        }
+        complete_beside(&fake, vec![check(9, "docs", None)]);
+        assert_eq!(look(&fake).await, NONE, "{rules:?}");
+        assert_eq!(asked(&fake), 1);
+    }
+    let fake = Fake::started().await;
+    required(&fake);
+    complete_beside(&fake, vec![check(9, "docs", None)]);
+    assert_eq!(look(&fake).await, NONE);
+    assert_eq!(asked(&fake), 0, "nobody wants to hear it");
+    ask_for_all_passed(&fake);
+    // It ran again, under a new id.
+    let running = json!([check(17, "tests", None), check(9, "docs", None)]);
+    fake.pr(|pr| set_checks(pr, running));
+    assert_eq!(look(&fake).await, NONE);
+    assert_eq!(asked(&fake), 0, "nothing has passed");
+}
+
+// Prevents: a required check that counts as passed because another app has one of
+// its name that has.
+#[tokio::test]
+async fn a_required_name_of_two_apps_has_passed_when_both_have() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    let rule = json!({ "refUpdateRule": { "requiredStatusCheckContexts": ["lint"] },
+        "rules": { "nodes": [] } });
+    fake.edit(|state| state["rules"] = json!({ "owner/repo#1": rule }));
+    let first = of_app(5, passed(7, "lint"));
+    let docs = check(9, "docs", None);
+    let second = of_app(6, check(8, "lint", None));
+    fake.pr(|pr| set_checks(pr, json!([first, second, docs])));
+    assert_eq!(look(&fake).await, NONE);
+    let second = of_app(6, passed(8, "lint"));
+    fake.pr(|pr| set_checks(pr, json!([first, second, docs])));
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED]);
+}
+
+/// `lint` and `test` are required, both jobs of the workflow `CI`.
+fn requires_two_jobs(fake: &Fake) {
+    let rule = json!({ "refUpdateRule": { "requiredStatusCheckContexts": ["lint", "test"] },
+        "rules": { "nodes": [] } });
+    fake.edit(|state| state["rules"] = json!({ "owner/repo#1": rule }));
+}
+/// Runs of `CI` for the same trigger, with how each ended, and the jobs of each.
+fn set_runs(fake: &Fake, runs: &[(u64, Option<&str>)], jobs: Vec<(u64, Value)>) {
+    let url = |run: u64| format!("https://github.com/owner/repo/actions/runs/{run}");
+    let jobs = jobs.into_iter().map(|(run, mut job)| {
+        job["detailsUrl"] = json!(format!("{}/job/{}", url(run), job["databaseId"]));
+        job
+    });
+    let jobs: Vec<Value> = jobs.collect();
+    let suites = runs.iter().map(|(run, conclusion)| {
+        json!({ "status": conclusion.map_or("IN_PROGRESS", |_| "COMPLETED"), "conclusion": conclusion,
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:06:00Z",
+            "workflowRun": { "databaseId": run, "runAttempt": 1, "url": url(*run),
+                "event": "pull_request", "workflow": { "databaseId": 1, "name": "CI" } } })
+    });
+    let suites: Vec<Value> = suites.collect();
+    fake.pr(|pr| {
+        set_checks(pr, json!(jobs));
+        pr["commits"]["nodes"][0]["commit"]["checkSuites"] = json!({ "nodes": suites });
+    });
+}
+
+// Prevents: "the required ones have passed" while one of them waits for another job
+// of its run, because the run before that one had it.
+#[tokio::test]
+async fn a_required_job_of_a_replaced_run_has_not_passed() {
+    for first in ["CANCELLED", "SKIPPED"] {
+        let fake = Fake::started().await;
+        ask_for_all_passed(&fake);
+        requires_two_jobs(&fake);
+        let runs = [(9, Some(first)), (10, None)];
+        let jobs = |test: Option<Value>| {
+            let mut jobs = vec![
+                (9, check(1, "test", Some(first))),
+                (10, passed(2, "lint")),
+                (10, check(3, "build", None)),
+            ];
+            jobs.extend(test.map(|test| (10, test)));
+            jobs
+        };
+        set_runs(&fake, &runs, jobs(None));
+        assert_eq!(look(&fake).await, NONE, "{first}");
+        set_runs(&fake, &runs, jobs(Some(check(4, "test", None))));
+        assert_eq!(look(&fake).await, NONE, "{first}");
+        set_runs(&fake, &runs, jobs(Some(passed(4, "test"))));
+        assert_eq!(look(&fake).await, [REQUIRED_PASSED], "{first}");
+    }
+}
+
+// Prevents: "all passed" while GitHub blocks the merge for a required job that was
+// cancelled and that the newer run does not have.
+#[tokio::test]
+async fn a_required_job_that_was_cancelled_and_never_came_again_is_missing() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    requires_two_jobs(&fake);
+    blocked(&fake);
+    let jobs = vec![
+        (9, check(1, "test", Some("CANCELLED"))),
+        (10, passed(2, "lint")),
+    ];
+    let runs = [(9, Some("CANCELLED")), (10, Some("SUCCESS"))];
+    set_runs(&fake, &runs, jobs);
+    assert_eq!(look(&fake).await, NONE);
+    later(&fake, 15);
+    assert_eq!(look(&fake).await, [NOT_REPORTED]);
+    let text = items(&fake)[0].detail.clone().unwrap().body.unwrap();
+    assert!(text.ends_with(":\ntest"), "{text}");
+}
+
+// Prevents: "the required ones have passed" as news after "all passed", because an
+// optional check then failed, and a request at every look to find that out.
+#[tokio::test]
+async fn after_all_passed_only_a_required_failure_starts_over() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    required(&fake);
+    complete(&fake);
+    assert_eq!(look(&fake).await, [ALL_PASSED]);
+    fake.restart().await;
+    complete_beside(&fake, vec![check(9, "docs", Some("FAILURE"))]);
+    let mut told = vec![ALL_PASSED, "ci.failed"];
+    assert_eq!(look(&fake).await, told);
+    fake.restart().await;
+    assert_eq!(look(&fake).await, told);
+    assert_eq!(asked(&fake), 1);
+    let failed = check(10, "lint", Some("FAILURE"));
+    fake.pr(|pr| set_checks(pr, json!([passed(7, "tests"), failed])));
+    told.push("ci.failed");
+    assert_eq!(look(&fake).await, told);
+    complete_beside(&fake, vec![check(19, "docs", None)]);
+    told.push(REQUIRED_PASSED);
+    assert_eq!(look(&fake).await, told);
+}
+
+// Prevents: what one branch requires taken for what another one does.
+#[tokio::test]
+async fn another_base_branch_is_told_for_itself() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    required(&fake);
+    complete_beside(&fake, vec![check(9, "docs", None)]);
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED]);
+    let rule = json!({ "refUpdateRule": { "requiredStatusCheckContexts": ["docs"] },
+        "rules": { "nodes": [] } });
+    fake.edit(|state| state["rules"] = json!({ "owner/repo#1": rule }));
+    fake.pr(|pr| pr["baseRefName"] = json!("release"));
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED]);
+    assert_eq!(asked(&fake), 2);
+    let checks = json!([passed(9, "docs"), check(20, "lint", None)]);
+    fake.pr(|pr| set_checks(pr, checks));
+    assert_eq!(look(&fake).await, [REQUIRED_PASSED, REQUIRED_PASSED]);
 }
