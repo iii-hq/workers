@@ -134,6 +134,7 @@
   the order of a review: source, then tests, then lock files and what else is generated.
 - **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
   out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
+- Newest or oldest comment first: what you choose on one pull request or issue holds for all.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

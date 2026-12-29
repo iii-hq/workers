@@ -4,26 +4,20 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import type { Talk } from '../types'
 import { ConversationCard } from './ConversationCard'
+import { useCommentOrder } from './comment-order'
 import type { EarlierTalk } from './earlier-talk'
 import { Section } from './Section'
 import { conversations, newestFirst } from './talk-order'
 
-export type Order = 'oldest' | 'newest'
-
-export function OrderButton({
-  order,
-  onChange,
-}: {
-  order: Order
-  onChange: (order: Order) => void
-}) {
+export function OrderButton() {
+  const [order, setOrder] = useCommentOrder()
   const other = order === 'newest' ? 'oldest' : 'newest'
   return (
     <Button
       size="xs"
       variant="quiet"
       aria-label={`Show the ${other} first`}
-      onClick={() => onChange(other)}
+      onClick={() => setOrder(other)}
     >
       <ArrowDownUp aria-hidden />
       {order === 'newest' ? 'Newest first' : 'Oldest first'}
@@ -58,7 +52,7 @@ const PAGE = 10
 
 /** What people said, the newest ten at first. */
 export function Conversation({ talk }: { talk: EarlierTalk }) {
-  const [order, setOrder] = useState<Order>('oldest')
+  const [order] = useCommentOrder()
   const [count, setCount] = useState(PAGE)
   const all: Talk[] = conversations(talk.talk)
   const hidden = Math.max(0, all.length - count)
@@ -80,7 +74,7 @@ export function Conversation({ talk }: { talk: EarlierTalk }) {
   return (
     <Section
       title={`Conversation (${all.length}${talk.earlier ? '+' : ''})`}
-      actions={<OrderButton order={order} onChange={setOrder} />}
+      actions={<OrderButton />}
     >
       <div className="space-y-3">
         {order === 'oldest' ? before : null}

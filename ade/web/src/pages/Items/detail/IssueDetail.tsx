@@ -1,12 +1,12 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useState } from 'react'
 import { cn } from '@/lib/utils'
 import { MetaLine } from '../list/presentation'
 import { Ago } from './Ago'
 import { CommentForm } from './CommentForm'
-import { EarlierButton, type Order, OrderButton } from './Conversation'
+import { EarlierButton, OrderButton } from './Conversation'
 import { ConversationCard } from './ConversationCard'
 import { Crumbs } from './Crumbs'
+import { useCommentOrder } from './comment-order'
 import { Description } from './Description'
 import { useEarlierTalk } from './earlier-talk'
 import { Facts, Ties } from './Facts'
@@ -30,7 +30,7 @@ export function IssueDetail({
 }: Omit<DetailProps, 'visible'>) {
   const { worker, answer } = useItemActions()
   const { item, can } = answer
-  const [order, setOrder] = useState<Order>('oldest')
+  const [order] = useCommentOrder()
   const talk = useEarlierTalk(worker, answer)
   const entries = order === 'newest' ? newestFirst(talk.talk) : talk.talk
   const readOnly = can.length === 0
@@ -57,7 +57,7 @@ export function IssueDetail({
         <Ties />
         <Section
           title={item.comments ? `Activity (${item.comments})` : 'Activity'}
-          actions={<OrderButton order={order} onChange={setOrder} />}
+          actions={<OrderButton />}
         >
           <div className="space-y-3">
             {order === 'oldest' ? <EarlierButton talk={talk} /> : null}

@@ -730,6 +730,26 @@ it('keeps the way it is merged for the next one', async () => {
   expect(localStorage.getItem('iii::merge-method')).toBe('rebase')
 })
 
+it('keeps the order of the comments, also for the next item', async () => {
+  const talk = [said('one'), said('two')]
+  const isTurned = () =>
+    text().indexOf('Words of two') < text().indexOf('Words of one')
+  await open(answerWith({ talk }))
+  expect(isTurned()).toBe(false)
+  await press('Show the newest first')
+  expect(isTurned()).toBe(true)
+
+  await settle(async () => root.render(null))
+  await open(
+    answerWith(
+      { talk },
+      { id: 'issue:code.example/harbor/ferry#13', kind: 'issue' },
+    ),
+  )
+  expect(isTurned()).toBe(true)
+  button('Show the oldest first')
+})
+
 it('shows a check in a state it doesn’t know, and doesn’t call it passed', async () => {
   const odd = { id: '3', name: 'tide', state: 'cancelled' as 'failed' }
   await open(answerWith({ checks: [odd] }))
