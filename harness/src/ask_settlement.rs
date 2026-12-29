@@ -13,7 +13,7 @@
 //!
 //! One row per session, holding the newest [`MAX_SETTLEMENTS`] settlements:
 //! one `state::get` answers every card in the chat, and the row cannot grow
-//! without bound. The write is a read-modify-write under the session lock.
+//! without bound. The write is a read-modify-write under [`lock`].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -72,8 +72,19 @@ pub async fn list(deps: &Deps, session_id: &str) -> Result<Vec<AskSettlement>, H
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-/// Record a settlement and return the session's list after it. Under the
-/// session lock: two cards settling at once must not lose one another. The
+/// The lock of a session's settlements, never the session's own: a step holds
+/// that one while its functions run, for minutes, and a card gives up on its
+/// answer long before.
+pub(crate) async fn lock(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
+    deps.locks.guard(&lock_key(session_id)).await
+}
+
+pub(crate) fn lock_key(session_id: &str) -> String {
+    format!("ask_settlement:{session_id}")
+}
+
+/// Record a settlement and return the session's list after it. Under
+/// [`lock`]: two cards settling at once must not lose one another. The
 /// first answer to a card without an entry is reserved under it too, so a
 /// dismissal that comes after that is refused instead of acknowledged.
 pub async fn settle(
@@ -81,7 +92,7 @@ pub async fn settle(
     session_id: &str,
     next: AskSettlement,
 ) -> Result<Vec<AskSettlement>, HarnessError> {
-    let _guard = deps.locks.guard(session_id).await;
+    let _guard = lock(deps, session_id).await;
     if next.outcome == AskOutcome::Dismissed {
         crate::ask_store::check_not_answered(deps, session_id, &next.question_id).await?;
     }

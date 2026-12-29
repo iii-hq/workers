@@ -545,6 +545,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
             | crate::ask_secret::ID
+            | crate::ask_store::parent::REPLY_ID
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID

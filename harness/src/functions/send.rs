@@ -362,7 +362,7 @@ impl StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None, None).await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -389,7 +389,15 @@ pub(crate) async fn send_and_settle(
     let answer = person_text(person, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = boxed(|| {
-        handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, written_at)
+        handle_with_delivery_lock(
+            deps,
+            req,
+            false,
+            DeliveryChannel::Direct,
+            false,
+            written_at,
+            None,
+        )
     })
     .await?;
     let settle = answer.map(|text| {
@@ -490,6 +498,28 @@ pub(crate) async fn handle_ask(
     req: SendRequest,
     written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
+    let direct = DeliveryChannel::Direct;
+    deliver_ask(deps, req, direct, written_at, None).await
+}
+
+/// [`handle_ask`] for an answer another agent gave: `origin` says so on the
+/// row, so nothing takes it for the person's words.
+pub(crate) async fn handle_agent_answer(
+    deps: &Deps,
+    req: SendRequest,
+    origin: &Value,
+) -> Result<SendResponse, HarnessError> {
+    let agent = DeliveryChannel::InvokedAgent;
+    deliver_ask(deps, req, agent, None, Some(origin)).await
+}
+
+async fn deliver_ask(
+    deps: &Deps,
+    req: SendRequest,
+    channel: DeliveryChannel,
+    written_at: Option<i64>,
+    origin: Option<&Value>,
+) -> Result<SendResponse, HarnessError> {
     if !req
         .idempotency_key
         .as_deref()
@@ -500,8 +530,7 @@ pub(crate) async fn handle_ask(
         ));
     }
     // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
-    boxed(|| handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, written_at))
-        .await
+    boxed(|| handle_with_delivery_lock(deps, req, false, channel, true, written_at, origin)).await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -524,6 +553,7 @@ pub(crate) async fn handle_from_invoke(
         DeliveryChannel::InvokedAgent,
         false,
         None,
+        None,
     )
     .await
 }
@@ -535,6 +565,7 @@ async fn handle_with_delivery_lock(
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
+    origin: Option<&Value>,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -595,6 +626,7 @@ async fn handle_with_delivery_lock(
             caller_holds_target_session_lock,
             channel,
             written_at,
+            origin,
         )
     })
     .await?;
@@ -845,7 +877,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    boxed(|| start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None)).await
+    boxed(|| start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None, None)).await
 }
 
 async fn start_with_delivery_lock(
@@ -854,6 +886,7 @@ async fn start_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     written_at: Option<i64>,
+    origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -1365,7 +1398,7 @@ async fn start_with_delivery_lock(
                     .and_then(|o| o.continuation_entry_id.as_deref()),
                 message: &message,
                 entry_id: entry_id.as_deref(),
-                origin: None,
+                origin,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
@@ -2070,7 +2103,7 @@ impl TurnLineage {
 
 /// How a message reached a session: `direct` from a person (or a client
 /// acting as one), `notification` from an observer or the system,
-/// `invoked-agent` as a sub-agent's opening task.
+/// `invoked-agent` as a sub-agent's opening task or its parent agent's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DeliveryChannel {
@@ -3468,6 +3501,7 @@ pub(crate) async fn seed_new(
         length_cuts: 0,
         native_json_refused: false,
         ask_step: None,
+        ask_of_agent: false,
         ask_seen_step: None,
         kept_reply: None,
         created_at: now,
@@ -4592,6 +4626,7 @@ mod tests {
             length_cuts: 0,
             native_json_refused: false,
             ask_step: None,
+            ask_of_agent: false,
             ask_seen_step: None,
             kept_reply: None,
             created_at: 1,

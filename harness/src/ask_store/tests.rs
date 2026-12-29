@@ -1,4 +1,5 @@
 use super::*;
+use crate::ask::AskClass;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -734,13 +735,13 @@ async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
         ..response("s", "q")
     };
     // The lock its writer holds.
-    let writing = deps.locks.guard("s").await;
+    let writing = crate::ask_settlement::lock(&deps, "s").await;
     let answering = tokio::spawn({
         let deps = deps.clone();
         async move { answer(&deps, req).await }
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while deps.locks.users("s") < 2 {
+        while deps.locks.users(&crate::ask_settlement::lock_key("s")) < 2 {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
@@ -755,6 +756,53 @@ async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
     let error = answering.await.unwrap().unwrap_err().to_string();
     assert!(error.contains("already answered"), "{error}");
     assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+// Prevents: an answer that waits for the function the agent runs. The card gives
+// up after 30 s and opens again, and the answer it gave up on goes out later in
+// place of the one the person picks then.
+#[tokio::test]
+async fn a_running_step_holds_up_neither_an_answer_nor_a_dismissal() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().transcripts.insert(
+        "s".into(),
+        vec![asked_before_entries("q"), asked_before_entries("stale")],
+    );
+    // A later turn runs a function; `finish_step` holds the lock meanwhile.
+    let mut record = crate::state::get_turn(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.turn_id = "later".into();
+    record.status = crate::types::turn::TurnStatus::Running;
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    let step = deps.locks.guard("s").await;
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    // As the console's notice clears a stale card.
+    let dismissal = json!({"session_id":"s","question_id":"stale","outcome":"dismissed",
+        "turn_id":"t"});
+    let dismissal = serde_json::from_value(dismissal).unwrap();
+    let both = async {
+        let answered = answer(&deps, req.clone()).await.unwrap();
+        crate::functions::ask_settle::settle(&deps, dismissal)
+            .await
+            .unwrap();
+        answered
+    };
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("neither waits for the step");
+    assert_eq!(answered.state, AskState::Answered);
+    let again = answer(&deps, req).await.unwrap_err().to_string();
+    assert!(again.contains("already answered"), "{again}");
+    assert_eq!(db.lock().unwrap().sends.len(), 1);
+    drop(step);
     server.abort();
 }
 
@@ -1777,13 +1825,16 @@ async fn only_an_answer_closes_the_card_of_an_agent_that_kept_working() {
         assert!(settled.is_empty(), "{remark}");
         assert_eq!(state_of(&db, "s", "q"), "open");
     }
-    assert!(waits_for_answer(&deps, "s").await.unwrap());
+    assert_eq!(
+        waits_for_answer(&deps, "s").await.unwrap(),
+        Some(Awaited::Person)
+    );
     let settled = settle_by_message(&deps, "s", after, "Builds: my own words")
         .await
         .unwrap();
     assert_eq!(settled.len(), 1);
     assert_eq!(state_of(&db, "s", "q"), "answered");
-    assert!(!waits_for_answer(&deps, "s").await.unwrap());
+    assert_eq!(waits_for_answer(&deps, "s").await.unwrap(), None);
     server.abort();
 }
 
@@ -2331,6 +2382,96 @@ async fn malformed_rows_do_not_break_listing_counts_recovery_or_deletion() {
     purge(&deps, "s").await.unwrap();
     assert!(all(&deps).await.unwrap().is_empty());
     assert!(db.lock().unwrap().rows.contains_key("broken"));
+    server.abort();
+}
+
+/// The row of `question` as a later harness could have written it.
+fn has_more_than_is_read(db: &Arc<Mutex<Store>>, question: &str) {
+    let mut db = db.lock().unwrap();
+    let row = db.rows.get_mut(&format!("s/{question}")).unwrap();
+    row["of_later"] = json!(true);
+    row["questions"][0]["options"][0]["of_later"] = json!("more");
+}
+
+/// What `work` answers. It fails here where it would try again without end.
+async fn ends<T>(work: impl Future<Output = T>) -> T {
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, work).await.expect("it ends")
+}
+
+// Prevents: after going back to an earlier harness, a card that nobody can close.
+#[tokio::test]
+async fn a_card_of_a_later_harness_can_be_closed() {
+    let (deps, db, server) = fixture().await;
+    for question in ["answered", "dismissed", "withdrawn"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+        has_more_than_is_read(&db, question);
+    }
+    let dismissal = json!({"session_id":"s","question_id":"dismissed","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(dismissal).unwrap())
+        .await
+        .unwrap();
+    let withdrawal = json!({"session_id":"s","question_id":"withdrawn"});
+    withdraw(&deps, serde_json::from_value(withdrawal).unwrap())
+        .await
+        .unwrap();
+    ends(answer(&deps, response("s", "answered")))
+        .await
+        .unwrap();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        assert_eq!(state_of(&db, "s", question), question);
+    }
+    server.abort();
+}
+
+// Prevents: a harness that never gets ready, because it goes on delivering an
+// answer a later one had begun to.
+#[tokio::test]
+async fn an_answer_a_later_harness_was_delivering_arrives() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, response("s", "q")).await.is_err());
+    assert_eq!(state_of(&db, "s", "q"), "answering");
+    has_more_than_is_read(&db, "q");
+    ends(recover(&deps)).await.unwrap();
+    assert_eq!(state_of(&db, "s", "q"), "answered");
+    server.abort();
+}
+
+// Prevents: a chat whose deletion never ends.
+#[tokio::test]
+async fn a_card_of_a_later_harness_goes_with_its_chat() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    has_more_than_is_read(&db, "q");
+    ends(purge(&deps, "s")).await.unwrap();
+    assert!(db.lock().unwrap().rows.is_empty());
+    server.abort();
+}
+
+// Prevents: a card that changed meanwhile being taken for the one that was read.
+#[tokio::test]
+async fn a_card_of_a_later_harness_that_changed_is_not_overwritten() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let read = get(&deps, "s", "q").await.unwrap();
+    has_more_than_is_read(&db, "q");
+    db.lock().unwrap().rows.get_mut("s/q").unwrap()["state"] = json!("expired");
+    let next = Entry {
+        state: AskState::Withdrawn,
+        ..read.clone()
+    };
+    assert!(!cas(&deps, Some(&read), &next).await.unwrap());
+    assert_eq!(state_of(&db, "s", "q"), "expired");
     server.abort();
 }
 

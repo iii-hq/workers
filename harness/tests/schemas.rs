@@ -103,6 +103,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::spawn",
             "harness::ask",
             "harness::ask::secret",
+            "harness::ask::reply-to-child",
             "harness::ask::answer",
             "harness::ask::dismiss",
             "harness::ask::withdraw",

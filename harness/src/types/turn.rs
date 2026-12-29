@@ -818,6 +818,10 @@ pub struct TurnRecord {
     /// last step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_step: Option<u64>,
+    /// With `ask_step` on a finished turn: its open questions wait for the
+    /// agent that started this sub-agent, not for the person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_of_agent: bool,
     /// The step in which a `harness::ask` was last decided, accepted OR
     /// refused. Read back to refuse any further ask in that step (one per
     /// step), also when the step is redelivered after a crash.
@@ -1082,6 +1086,7 @@ pub(crate) mod tests {
             length_cuts: 0,
             native_json_refused: false,
             ask_step: None,
+            ask_of_agent: false,
             ask_seen_step: None,
             kept_reply: None,
             created_at: 1,

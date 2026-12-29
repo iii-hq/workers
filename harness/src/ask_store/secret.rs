@@ -230,7 +230,14 @@ async fn open_new(
         takes_files: false,
     };
     let card = CardObjects::default();
-    let entry = new_entry(deps, session_id, turn_id, question_id, &ask, &card, None).await?;
+    let asker = Asking {
+        session_id,
+        turn_id,
+        question_id,
+        parent_session_id: None,
+        waits_on: None,
+    };
+    let entry = new_entry(deps, asker, &ask, &card, None).await?;
     // Set above, so it is always there.
     let expires_at = entry.expires_at.unwrap_or(entry.asked_at);
     let entry = Entry {

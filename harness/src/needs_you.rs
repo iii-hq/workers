@@ -311,7 +311,9 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         .relay
         .as_ref()
         .is_some_and(|relay| relay.state == RelayState::Failed);
-    let waiting = entry.is_open() || entry.state == AskState::Answering;
+    // A sub-agent's question its parent is asked first is not the person's yet.
+    let waiting =
+        entry.waits_on.is_none() && (entry.is_open() || entry.state == AskState::Answering);
     let base = |kind, summary: String, risk, since_ms| Draft {
         id: ask_item_id(&entry.session_id, &entry.question_id),
         kind,
