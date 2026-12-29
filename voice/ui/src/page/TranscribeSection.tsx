@@ -1,6 +1,6 @@
 /**
- * The Transcribe section: drop or choose a WAV file (read as base64, capped
- * at 10 MiB) or name a path on the worker's machine, run
+ * The Transcribe section: drop or choose a recording (sent as WAV, capped at
+ * 10 MiB: see `../lib/to-wav`) or name a path on the worker's machine, run
  * `voice::transcribe`, and read the result with per-segment timestamps and
  * copy / send-to-chat actions.
  */
@@ -25,11 +25,13 @@ import type { ChangeEvent, DragEvent } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../lib/client'
 import { formatSeconds } from '../lib/format'
+import { ACCEPTED, toWav } from '../lib/to-wav'
 import type { TranscribeResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import { formatDuration, PanelBody, SectionCard } from './shared'
 
 const MAX_BYTES = 10 * 1024 * 1024
+const PATH_INSTEAD = "Put a WAV of it on the worker's machine and enter its path."
 
 type Result =
   | { phase: 'idle' }
@@ -37,7 +39,7 @@ type Result =
   | { phase: 'ready'; data: TranscribeResponse; source: string }
   | { phase: 'error'; message: string }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readAsBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -72,7 +74,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
     const generation = readGenerationRef.current
     if (candidate.size > MAX_BYTES) {
       setFileError(
-        `${candidate.name} is ${formatBytes(candidate.size)}; the inline limit is 10 MiB. Pass a path instead.`,
+        `${candidate.name} is ${formatBytes(candidate.size)}; up to 10 MiB go from the browser. ${PATH_INSTEAD}`,
       )
       setFile(null)
       setReading(false)
@@ -81,7 +83,8 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
     setFileError(null)
     setFile(null)
     setReading(true)
-    readFileAsBase64(candidate)
+    toWav(candidate, MAX_BYTES)
+      .then((wav) => readAsBase64(new Blob([wav])))
       .then((base64) => {
         if (generation !== readGenerationRef.current) return
         setFile({ name: candidate.name, size: candidate.size, base64 })
@@ -108,7 +111,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
   const run = () => {
     if (reading) return
     if (!file && !path.trim()) {
-      setFileError('Choose a WAV file or enter a path.')
+      setFileError('Choose a recording or enter a path.')
       return
     }
     setFileError(null)
@@ -125,15 +128,15 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
 
   return (
     <>
-      <SectionCard title="Audio" description="A WAV recording, from this browser or a path on the worker's machine.">
+      <SectionCard title="Audio" description="A recording from this device, or the path of a WAV file on the worker's machine.">
         <PanelBody>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".wav,audio/wav"
+            accept={ACCEPTED}
             onChange={onInput}
             className="voice-file-input"
-            aria-label="choose a WAV file"
+            aria-label="choose a recording"
             tabIndex={-1}
           />
           <div className="voice-drop-row">
@@ -148,7 +151,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
               }}
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
-              aria-label="choose or drop a WAV file"
+              aria-label="choose or drop a recording"
             >
               {file ? (
                 <span className="voice-dropzone-file">
@@ -160,8 +163,8 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
                 <span className="voice-dropzone-file">
                   <Upload size={16} className="voice-dropzone-icon" />
                   <span className="voice-dropzone-copy">
-                    <span className="voice-row-label">Drop a WAV file or click to choose</span>
-                    <span className="voice-row-hint">Any sample rate or channel count, up to 10 MiB inline</span>
+                    <span className="voice-row-label">Drop a recording or click to choose</span>
+                    <span className="voice-row-hint">WAV up to 10 MiB; M4A, MP3 or OGG up to five minutes</span>
                   </span>
                 </span>
               )}
