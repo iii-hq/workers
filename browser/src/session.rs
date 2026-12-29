@@ -56,9 +56,11 @@ mod browsers;
 mod own_browsers;
 mod own_downloads;
 mod own_files;
+mod painting;
 mod profiles;
 mod saved_tabs;
 pub use own_browsers::OwnBrowsers;
+pub use painting::ActiveSession;
 pub use profiles::AsleepBecause;
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -1187,6 +1189,7 @@ pub struct Session {
     /// The throwaway browser context an incognito page runs in.
     context_id: Option<cdp_browser::BrowserContextId>,
     backing: Backing,
+    painting: painting::Painting,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
     /// device toolbar), so the streamed frame fills the pane with no
@@ -1304,6 +1307,7 @@ pub struct Session {
 impl Session {
     pub fn touch(&self) {
         self.tab.touch();
+        self.painting.changed.notify_one();
     }
 
     pub fn last_used_ms(&self) -> i64 {
@@ -2476,6 +2480,7 @@ impl Sessions {
                 return Err(error);
             }
         };
+        let _opening = session.working();
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
@@ -2507,11 +2512,15 @@ impl Sessions {
     }
 
     /// The live session for a tab, opening its page again if it sleeps.
-    /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
+        Ok(self.begin_call(id).await?.clone())
+    }
+
+    /// Select a tab and keep it drawing through the caller's last action.
+    pub async fn begin_call(self: &Arc<Self>, id: &str) -> Result<ActiveSession, String> {
         if let Some(session) = self.get(id) {
             session.touch();
-            return Ok(session);
+            return session.start_work().await;
         }
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
@@ -2523,7 +2532,7 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
-        let session = self.wake(&tab, None).await?;
+        let session = self.wake(&tab, None).await?.start_work().await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
             let navigation = session.navigate(&url).await;
@@ -2647,6 +2656,7 @@ impl Sessions {
             incognito: tab.incognito,
             context_id,
             backing: Backing::Shared(shared.clone()),
+            painting: painting::Painting::default(),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
@@ -3163,6 +3173,7 @@ impl Sessions {
             incognito: false,
             context_id: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
+            painting: painting::Painting::default(),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
@@ -3588,6 +3599,7 @@ impl Sessions {
     /// acquisitions just bump the count. On a CDP start failure the count is
     /// rolled back so it stays honest.
     pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
+        let _starting = session.start_work().await?;
         let cast = session.cast.lock().await;
         let prev = session
             .screencast_consumers
@@ -4017,6 +4029,7 @@ impl Sessions {
         if let Some(refusal) = self.stream_refusal(session) {
             return Err(format!("webrtc live view unavailable: {refusal}"));
         }
+        let _starting = session.start_work().await?;
         let shared = session.shared_browser().ok_or("no shared browser")?;
         let host = self.live_host(&shared).await?;
         let cfg = self.config.load_full();
@@ -5494,6 +5507,9 @@ async fn spawn_event_pumps(
     }
 
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
+    if session.kind == SessionKind::Launched && session.engine() == BrowserEngine::Chromium {
+        tasks.push(tokio::spawn(session.clone().rest_when_idle()));
+    }
 
     // A title the page sets once it parsed, or later: the title watcher
     // reports `document.title` through a binding the moment it changes, and

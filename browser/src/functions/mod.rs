@@ -64,7 +64,7 @@ use tokio::time::timeout;
 use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, HandoffRequestedEvent, HandoffResolvedEvent, SessionStartedEvent};
 use crate::person::Asking;
-use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
+use crate::session::{ActiveSession, OpenRequest, Session, Sessions, Tab, now_ms};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
@@ -604,9 +604,9 @@ async fn guard_closed(sessions: &Sessions, by: &Asking, id: &str) -> Result<(), 
 }
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
-async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
     guard_closed(sessions, &Asking::now(), id).await?;
-    sessions.activate(id).await.map_err(handler_err)
+    sessions.begin_call(id).await.map_err(handler_err)
 }
 
 /// The tab record, live or asleep.
