@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveSidebarRowLayout } from '@/lib/sidebar-row-layout'
 import { SidebarThreadRow } from './SidebarThreadRow'
 import { sidebarRowContent } from './sidebarRowContent'
-import { resolveSidebarRowShape } from './sidebarRowLines'
+import { cardLayout, resolveSidebarRowShape } from './sidebarRowLines'
 import { base, iso, MIN, NOW, runtime, sample } from './thread-row-samples'
 import type { SidebarThreadSummary } from './threadStatus'
 import type { SidebarThreadRowProps } from './types'
@@ -89,50 +89,56 @@ describe('what stands on a card', () => {
   })
 })
 
-describe('a card without a project, on one line', () => {
-  const loose = { variant: 'folder-multiline', project: null } as const
+describe('a status and a title', () => {
+  const loose = {
+    project: null,
+    providerEntryByInstanceId: new Map(),
+    modelLabel: 'Opus 5.6',
+  }
   const failed = sample({ runtime: runtime('failed') })
+  const own = (props: Parameters<typeof draw>[0] = {}) => {
+    const all = { ...base, ...loose, ...props }
+    return cardLayout(all.layout, sidebarRowContent(all))
+  }
 
-  it('cuts its title beside a status, never the status', () => {
-    draw({ ...loose, thread: failed })
-    expect(line('title')).toBe('Port the parserFailed')
-    const status = host.querySelector('[data-status]')
-    // The title and the marks are clipped together, the status beside them.
-    const clipped = host.querySelector('[data-row-title]')?.parentElement
-    expect(clipped?.className).toContain('overflow-x-clip')
-    expect(clipped?.contains(status)).toBe(false)
-    const title = host.querySelector('[data-row-title]')?.className
-    expect(title).toContain('min-w-0')
-    expect(title).not.toContain('min-w-12')
+  it('never share a line of a card, whatever it has to name', () => {
+    for (const props of [{}, loose, { underProject: true }]) {
+      draw({ ...props, layout: own(props), thread: failed })
+      expect(line('top')).toContain('Failed')
+      expect(line('middle')).toBe('Port the parser')
+    }
   })
 
-  it('has every mark of a card on that line', () => {
-    draw({
-      ...loose,
-      unsentDraft: 'and then',
-      isPinned: true,
-      tag: <i>job</i>,
-      caret: <b>v</b>,
-    })
-    expect(line('title')).toBe('Port the parserjob5mv')
-    expect(host.querySelectorAll('[data-row-line]')).toHaveLength(1)
-    expect(
-      host.querySelectorAll(
-        '[aria-label="Unsent draft"], [aria-label="Pinned"]',
-      ),
-    ).toHaveLength(2)
-    expect(marks('title')).toEqual(['openai'])
+  it('has the model’s name where there is neither project nor harness', () => {
+    draw({ ...loose, layout: own(), isPinned: true })
+    expect(line('top')).toBe('Opus 5.65m')
+    // The pin follows it, as it does a project's mark.
+    const top = host.querySelector('[data-row-line="top"]')?.innerHTML ?? ''
+    expect(top.indexOf('data-model-name')).toBeLessThan(top.indexOf('Pinned'))
   })
 
-  it('hides the time where the layout does, but no status', () => {
-    const layout = hide('time')
-    draw({ ...loose, layout })
-    expect(line('title')).toBe('Port the parser')
-    draw({ ...loose, layout, thread: failed })
-    expect(line('title')).toBe('Port the parserFailed')
-    // Under a project's header it always shows.
-    draw({ ...loose, layout, underProject: true })
-    expect(line('title')).toBe('Port the parser5m')
+  it('has a name there for a chat without a model too', () => {
+    const none = { modelLabel: null }
+    draw({ ...loose, ...none, layout: own(none) })
+    expect(line('top')).toBe('iii5m')
+  })
+
+  it('has a sign of its own for a used-up limit', () => {
+    const icon = (error: 'usage_limit' | null) => {
+      const failure = { ...runtime('failed'), lastErrorClass: error }
+      draw({ variant: 'folder', thread: sample({ runtime: failure }) })
+      return host.querySelector('[data-status] svg')?.innerHTML
+    }
+    expect(icon('usage_limit')).not.toBe(icon(null))
+  })
+
+  it('leaves the title of a one-line row the room, with the sign alone', () => {
+    draw({ variant: 'folder', thread: failed })
+    const status = host.querySelector('[data-status="failed"]')
+    expect(status?.querySelector('.sr-only')?.textContent).toBe('Failed')
+    expect(status?.childNodes).toHaveLength(2)
+    draw({ thread: failed })
+    expect(host.querySelector('[data-status] .sr-only')).toBeNull()
   })
 })
 
@@ -188,14 +194,17 @@ describe('without a pointer that hovers', () => {
 
 describe('the other variants', () => {
   it('does not name the project under its header', () => {
-    draw({ variant: 'folder-multiline', pullRequestBadge: <b>12</b> })
+    const pullRequestBadge = <b>12</b>
+    const all = { ...base, underProject: true, pullRequestBadge }
+    const layout = cardLayout(all.layout, sidebarRowContent(all))
+    draw({ underProject: true, pullRequestBadge, layout })
     expect(host.textContent).not.toContain('acme-web')
-    expect(line('title')).toContain('Port the parser')
-    expect(line('title')).toContain('5m')
+    expect(line('top')).toBe('codex5m')
+    expect(line('middle')).toBe('Port the parser')
     expect(line('bottom')).toBe('12')
   })
 
-  it('has one line, whatever the layout says, with the status in words', () => {
+  it('has one line, whatever the layout says', () => {
     draw({
       variant: 'folder',
       pullRequestBadge: <b>12</b>,

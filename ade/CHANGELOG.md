@@ -44,18 +44,21 @@
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
   session); from an older one only the present harness shows. A bottom line opens when there is
   something for it, such as sub-agents at work.
-  A chat without a project names its harness there instead. Where the list names none, because iii
-  runs every chat, it starts with its title, the status beside it.
+  A chat without a project, or under its project's header, names its harness there instead, and its
+  model where iii runs every chat. So the status always stands over the title, which has a line of its
+  own.
   Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
   a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
-  list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
+  list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
+  the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
 - **Archiving the open chat opens the next one,** as snoozing it does, so going through finished
-  chats is one click each. It waits until the chat is in the archive. Undo brings the chat back to
-  the list; one archived on another device leaves this one as before.
+  chats is one click each. It goes on at once; when the engine refuses, the chat opens again, unless
+  you have gone elsewhere by then. Undo brings the chat back to the list; one archived on another
+  device leaves this one as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

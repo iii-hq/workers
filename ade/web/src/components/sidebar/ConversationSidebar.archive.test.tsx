@@ -112,7 +112,7 @@ describe('a chat on its way into the archive', () => {
       chat('c', { updatedAt: 3 }),
     ])
 
-  it('is told with the list as it stood, and whether it got there', async () => {
+  it('is told with the list as it stood, and whether it was refused', async () => {
     three()
     await click(await menuEntry('b'))
     expect(onArchiving).toHaveBeenCalledExactlyOnceWith(
@@ -120,8 +120,7 @@ describe('a chat on its way into the archive', () => {
       expect.any(Promise),
       order,
     )
-    const isThere = await onArchiving.mock.calls[0][1]
-    expect(isThere()).toBe(true)
+    expect(await onArchiving.mock.calls[0][1]).toBe(false)
   })
 
   it('is told only once the person said yes to one that waits', async () => {
