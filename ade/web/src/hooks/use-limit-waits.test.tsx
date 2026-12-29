@@ -11,6 +11,7 @@ import type { LimitWait } from '@/lib/limit-waits'
 import type { Conversation } from '@/types/chat'
 import { useConversationsWithLimitWaits } from './use-conversations-with-limit-waits'
 import {
+  carriesOnByItself,
   resetLimitWaitsForTests,
   useLimitWait,
   useLimitWaits,
@@ -135,6 +136,10 @@ describe('useLimitWait', () => {
     expect(shown.get('b')?.reason).toBe('signed_out')
     // A new sign-in is the person's to do: that chat goes on as failed.
     expect([...list.keys()]).toEqual(['a'])
+    expect([carriesOnByItself('a'), carriesOnByItself('b')]).toEqual([
+      true,
+      false,
+    ])
     // The next try is under way: no failure until the harness says so.
     await act(async () =>
       event({
@@ -209,8 +214,8 @@ describe('useLimitWaits', () => {
     await act(async () => root.render(<List />))
     const listed = maps.at(-1)
     expect(Object.fromEntries(listed ?? [])).toEqual({
-      a: { untilMs: 1 },
-      b: { untilMs: 2 },
+      a: { untilMs: 1, reason: 'limit' },
+      b: { untilMs: 2, reason: 'limit' },
     })
     const draws = maps.length
     // Another connection, a chat that waits for nothing, a record's detail.
@@ -263,20 +268,17 @@ describe('useConversationsWithLimitWaits', () => {
   it.each([
     ['off', [{ ...raw('off', 1), state: 'off', due_at_ms: null }]],
     ['no-record', []],
-  ])(
-    'a reload shows a limited chat as such once the list is read: %s',
-    async (id, waits) => {
-      let arrive = (_: unknown) => {}
-      answer = () =>
-        new Promise((resolve) => {
-          arrive = resolve
-        })
-      await draw(chat(id, 'error'))
-      expect(drawnAs.at(-1)).toBe('waiting')
-      await act(async () => arrive({ waits }))
-      expect(drawnAs.at(-1)).toBe('error')
-    },
-  )
+  ])('a reload shows a limited chat as such once the list is read: %s', async (id, waits) => {
+    let arrive = (_: unknown) => {}
+    answer = () =>
+      new Promise((resolve) => {
+        arrive = resolve
+      })
+    await draw(chat(id, 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    await act(async () => arrive({ waits }))
+    expect(drawnAs.at(-1)).toBe('error')
+  })
 
   it('a try shows no failure, neither as it starts nor as it meets the limit again', async () => {
     const wait = raw('again', 1)

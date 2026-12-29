@@ -12,7 +12,10 @@ import { browserListState } from './browser-list-state'
 export const SEEN_FAILURES_KEY = 'iii-chat-seen-failures'
 
 type SeenFailures = Readonly<Record<string, number>>
-type Row = Pick<Conversation, 'id' | 'status' | 'updatedAt' | 'statusSince'>
+type Row = Pick<
+  Conversation,
+  'id' | 'status' | 'updatedAt' | 'statusSince' | 'carriesOn'
+>
 
 /** Kept for chats that are not in the list, which may still be loading. */
 const MAX_SEEN = 200
@@ -56,7 +59,8 @@ export function nextSeenFailures(
   const next = new Map(Object.entries(seen))
   for (const chat of conversations) {
     const { id, updatedAt } = chat
-    if (chat.status !== 'error') {
+    // One that goes on by itself has not failed yet: should it, that is new.
+    if (chat.status !== 'error' || chat.carriesOn) {
       next.delete(id)
       continue
     }

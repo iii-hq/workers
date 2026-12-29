@@ -11,6 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { carriesOnByItself } from '@/hooks/use-limit-waits'
 import {
   listNeedsYou,
   subscribeWakesSnoozed,
@@ -232,14 +233,16 @@ export function useChatPlacement({
       status_failure,
     }: StatusChangedEvent) =>
       snoozeHolds(now(session_id), Date.now()) &&
-      !endWakes(
-        {
-          status,
-          statusReason: status_reason,
-          statusFailure: statusFailureOf(status_failure),
-        },
-        carryOn === true,
-      ),
+      // A try that failed is not the end of it: it would ring every hour.
+      ((status === 'error' && carriesOnByItself(session_id)) ||
+        !endWakes(
+          {
+            status,
+            statusReason: status_reason,
+            statusFailure: statusFailureOf(status_failure),
+          },
+          carryOn === true,
+        )),
     [now, carryOn],
   )
   return { snoozing, grouping, placed, sleepsThrough }
