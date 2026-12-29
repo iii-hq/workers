@@ -1,5 +1,10 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
-import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
+import {
+  ArrowUpRight,
+  ChevronRight,
+  ImageIcon,
+  ImageOff,
+} from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
@@ -27,6 +32,7 @@ import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
+import { Kbd } from '@/components/ui/Kbd'
 import {
   MermaidDiagram,
   MermaidStreamingContext,
@@ -53,6 +59,7 @@ import {
   markdownFileLinkError,
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
+import { rehypeTags } from '@/lib/markdown-tags'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -846,6 +853,25 @@ const components: Components = {
   em: ({ className, ...rest }) => (
     <em className={cn('italic text-ink', className)} {...rest} />
   ),
+  b: ({ children }) => <b className="font-semibold text-ink">{children}</b>,
+  mark: ({ children }) => (
+    <mark className="rounded-xs bg-warn/20 px-0.5 text-ink">{children}</mark>
+  ),
+  kbd: ({ children }) => <Kbd className="select-text">{children}</Kbd>,
+  details: ({ open, children }) => (
+    <details open={open} className="iii-details my-3 text-sm text-ink">
+      {children}
+    </details>
+  ),
+  summary: ({ children }) => (
+    <summary className="flex w-fit items-center gap-1.5 rounded-xs font-medium">
+      <ChevronRight
+        aria-hidden
+        className="iii-chev size-4 shrink-0 text-ink-faint"
+      />
+      <span>{children}</span>
+    </summary>
+  ),
   code: ({ className, children, ...rest }) => {
     /* react-markdown v9+: inline vs block is distinguished by parent (pre) -
  inline if no surrounding pre is present. We rely on the `pre` renderer
@@ -1042,7 +1068,7 @@ function remarkListValues() {
 }
 
 const remarkPlugins = [remarkGfm, remarkListValues]
-const rehypePlugins = [rehypeFnMention]
+const rehypePlugins = [rehypeTags, rehypeFnMention]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
