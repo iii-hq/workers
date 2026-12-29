@@ -50,6 +50,10 @@ pub struct Owner {
     /// The agent's call that started it.
     pub function_call_id: Option<String>,
     pub description: Option<String>,
+    /// The harness says so, not the payload alone. Otherwise the job only ends
+    /// with the session (`shell::kill-session-jobs`), as a harness too old to
+    /// say it expects: the person's Chat never shows it.
+    pub vouched: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -267,6 +271,7 @@ impl Background {
                 description,
                 function_call_id: owner.function_call_id.filter(|id| !id.is_empty()),
                 session_id: owner.session_id,
+                vouched: owner.vouched,
             },
             command: clip(&command_line(argv), LABEL_BYTES),
             live: StdMutex::new(Live {
@@ -681,12 +686,13 @@ fn unfinished(data: &[u8]) -> usize {
 // ---------------------------------------------------------------------------
 // The functions
 
-/// The owned jobs of `session_ids`, with their handles.
+/// The jobs the Chat of `session_ids` shows, with their handles.
 async fn owned(session_ids: &[String]) -> Vec<(Arc<Mutex<JobHandle>>, Arc<Background>)> {
     let mut out = Vec::new();
     for handle in jobs::handles().await {
         let background = handle.lock().await.background.clone();
         if let Some(background) = background
+            && background.owner.vouched
             && session_ids.iter().any(|id| id == background.session_id())
         {
             out.push((handle, background));
@@ -833,7 +839,9 @@ pub fn follow(handle: Arc<Mutex<JobHandle>>, background: Arc<Background>) {
                     now_ms: jobs::now_ms(),
                 }
             };
-            send(notice).await;
+            if background.owner.vouched {
+                send(notice).await;
+            }
         }
     });
 }

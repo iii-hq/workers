@@ -216,6 +216,7 @@ fn labels_are_cut_and_an_empty_one_is_left_out() {
         session_id: "s1".into(),
         function_call_id: Some(String::new()),
         description: Some(description.into()),
+        vouched: true,
     };
     let make = |d: &str, argv: String| Background::new(owner(d), "job-1", true, 7, &[argv]);
     let b = make(" Dev\nserver ", "€".repeat(1_000));
@@ -329,6 +330,7 @@ fn owner() -> Owner {
         session_id: format!("s-{}", uuid::Uuid::new_v4()),
         function_call_id: Some("call-1".into()),
         description: Some("Dev server".into()),
+        vouched: true,
     }
 }
 
@@ -863,6 +865,65 @@ async fn a_job_is_only_for_the_sessions_that_own_it() {
     assert_eq!(job.item().await["state"], "running");
     job.stop().await.unwrap();
     job.ended().await;
+}
+
+/// A harness older than the stamp says whose a job is in the payload alone, as an
+/// agent may through a script. The job ends with that session, as it always did;
+/// the person's Chat hears nothing of it.
+#[tokio::test]
+async fn a_job_nobody_vouches_for_only_ends_with_its_session() {
+    let _alone = alone().await;
+    let session = owner().session_id;
+    let argv = json!(["-c", "echo secret; sleep 30"]);
+    let payload = json!({ "command": "sh", "args": argv, "session_id": session,
+        "function_call_id": "call-1", "vouched": true });
+    let stamped = |session: &str| json!({ "__harness_session": session });
+    for metadata in [None, Some(stamped("someone-else")), Some(json!({}))] {
+        let request = serde_json::from_value(payload.clone()).unwrap();
+        let mut request = crate::functions::exec_bg::vouched(request, metadata.as_ref());
+        let owner = crate::functions::exec_bg::owner_of(&mut request).unwrap();
+        let argv = ["sh", "-c", "echo secret; sleep 30"];
+        let argv = argv.map(str::to_string).to_vec();
+        let started = spawn_host_job(Some(owner), None, cfg(0), argv, ExecOverrides::default());
+        let job_id = started.await.unwrap().job_id;
+        let session_ids = vec![session.clone()];
+        let id = job_id.clone();
+        let listed = list(ListRequest {
+            session_ids: session_ids.clone(),
+        });
+        assert!(listed.await.jobs.is_empty());
+        let asked = ReadRequest {
+            session_ids: session_ids.clone(),
+            id: id.clone(),
+            after: None,
+            limit: None,
+        };
+        assert_eq!(read(asked).await.unwrap_err().code, "S211");
+        let asked = StopRequest {
+            session_ids: session_ids.clone(),
+            id,
+        };
+        assert_eq!(stop(asked).await.unwrap_err().code, "S211");
+        // Another session's stop leaves it alone.
+        let request = crate::functions::types::KillSessionJobsRequest {
+            session_ids: vec!["someone-else".into()],
+        };
+        let answer = crate::functions::kill::handle_session(request).await;
+        assert!(answer.killed.is_empty());
+        let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+        let answer = crate::functions::kill::handle_session(request).await;
+        assert_eq!(answer.killed, std::slice::from_ref(&job_id));
+        let handle = jobs::get(&job_id).await.unwrap();
+        let background = handle.lock().await.background.clone().unwrap();
+        // Told, or a worker that closes would wait for it.
+        while !background.live().told {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(sent(&job_id).is_empty());
+    }
+    let request = serde_json::from_value(payload).unwrap();
+    let vouched = crate::functions::exec_bg::vouched(request, Some(&stamped(&session)));
+    assert!(vouched.vouched);
 }
 
 #[tokio::test]

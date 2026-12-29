@@ -166,11 +166,15 @@ pub struct ExecBgRequest {
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
     /// Internal owning harness session, stamped (overwritten) by the harness
-    /// call chokepoint and believed only when the call's metadata says the same
-    /// (`exec_bg::vouched`); omitted from published schema.
+    /// call chokepoint; omitted from published schema. The job ends with that
+    /// session, and shows in its Chat only when `vouched`.
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,
+    /// The call's metadata names the same session (`exec_bg::vouched`). Never
+    /// read from the payload.
+    #[serde(skip)]
+    pub vouched: bool,
     /// Internal id of the agent's call, stamped with `session_id`; omitted
     /// from published schema.
     #[serde(default)]

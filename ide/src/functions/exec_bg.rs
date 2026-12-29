@@ -81,7 +81,7 @@ fn resolve_job_id(job_id: Option<String>) -> Result<String, String> {
 pub async fn handle(
     cfg: Arc<ShellConfig>,
     iii: iii_sdk::IIIClient,
-    req: ExecBgRequest,
+    mut req: ExecBgRequest,
 ) -> Result<ExecBgResponse, String> {
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
     // bad `target.kind`) come from the per-field deserializers in
@@ -112,13 +112,9 @@ pub async fn handle(
         &cfg,
     )
     .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let owner = owner_of(&mut req);
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
-    let owner = req.session_id.map(|session_id| Owner {
-        session_id,
-        function_call_id: req.function_call_id,
-        description: req.description,
-    });
 
     match req.target {
         Target::Host => spawn_host_job(owner, req.job_id, cfg, argv, overrides).await,
@@ -146,20 +142,28 @@ pub async fn handle(
     }
 }
 
+/// The session the call names, and what the person's Chat may show of the job.
+pub(crate) fn owner_of(req: &mut ExecBgRequest) -> Option<Owner> {
+    Some(Owner {
+        session_id: req.session_id.take()?,
+        function_call_id: req.function_call_id.take(),
+        description: req.description.take(),
+        vouched: req.vouched,
+    })
+}
+
 /// Where a call the harness makes for a session names it
 /// (`harness/src/clients/engine.rs`).
 const SESSION_STAMP: &str = "__harness_session";
 
-/// `req` with the owner only when the harness says it: the job shows in that
-/// session's Chat, and is stopped with it. The payload alone may be an agent's,
-/// through a pipe, a script or a schedule. The call's `metadata` is a worker's
-/// to write: this stops an agent's tools, not a connection of its own.
+/// `req`, saying whether the harness vouches for its session: only then does the
+/// job show in that session's Chat. The payload alone may be an agent's, through
+/// a script or a schedule, or an older harness's, which has no stamp: it still
+/// ends the job with that session, and nothing else. The call's `metadata` is a
+/// worker's to write: this stops an agent's tools, not a connection of its own.
 pub fn vouched(mut req: ExecBgRequest, metadata: Option<&serde_json::Value>) -> ExecBgRequest {
     let said = metadata.and_then(|metadata| metadata.get(SESSION_STAMP)?.as_str());
-    if said.is_none() || said != req.session_id.as_deref() {
-        req.session_id = None;
-        req.function_call_id = None;
-    }
+    req.vouched = said.is_some() && said == req.session_id.as_deref();
     req
 }
 

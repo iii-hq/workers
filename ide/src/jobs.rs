@@ -89,11 +89,11 @@ pub struct JobHandle {
     /// directly (that risked SIGKILLing a reused pid after `wait()` reaped the
     /// child); see [`kill_signal_for`] and the drain task.
     pub host_pid: Option<u32>,
-    /// Set for a job a harness session owns, which the harness stamps on
-    /// `shell::exec_bg`: the session, and what the person's Chat shows of the
-    /// job. `harness::stop` reaps a stopped tree's jobs by that session
-    /// (`shell::kill-session-jobs`); `None` (console, other workers) never
-    /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
+    /// Set for a job whose call names a harness session: the session, and what
+    /// the person's Chat shows of the job when the harness vouches for it.
+    /// `harness::stop` reaps a stopped tree's jobs by that session
+    /// (`shell::kill-session-jobs`), vouched for or not; `None` (console, other
+    /// workers) never matches. Internal only: not on `JobRecord`, so `shell::list` stays
     /// caller-neutral.
     pub background: Option<Arc<Background>>,
 }
