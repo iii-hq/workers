@@ -461,6 +461,7 @@ impl Turn {
                 self.failure = Some(crate::report::Failure {
                     code: crate::account::UNAVAILABLE_CODE.to_string(),
                     retryable: true,
+                    details: None,
                 });
             }
             Failure::Other(unplaced.words)
@@ -1718,7 +1719,7 @@ impl Turn {
                 self.stop_live(slot).await;
                 // The agent's own error says more than its silence after it.
                 if let Some(Err(error)) = failed.take() {
-                    return Err(error.into());
+                    return Err(self.prompt_failed(error));
                 }
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
@@ -1774,10 +1775,21 @@ impl Turn {
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
-        let answer = answer?;
+        let answer = answer.map_err(|error| self.prompt_failed(error))?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
+    }
+
+    /// The failure of a prompt the agent answered with `error`; a usage
+    /// limit that resets also goes to the harness with its code and that time.
+    fn prompt_failed(&mut self, error: RpcError) -> Failure {
+        let zone = self.entry.env.get("TZ").map(String::as_str);
+        let Some((words, failure)) = crate::quota::exceeded(&error, zone) else {
+            return error.into();
+        };
+        self.failure = failure;
+        Failure::Other(words)
     }
 
     /// A stop before the prompt went out: the agent never gets it. The

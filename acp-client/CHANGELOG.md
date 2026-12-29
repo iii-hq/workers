@@ -160,6 +160,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
+- **A used-up usage limit.** A turn the agent ended because its account's
+  limit is used up fails with `llm.usage_limit` and the time the limit resets.
+  Read are ACP's "Quota exceeded" error (`-32003`), Codex's
+  `usageLimitExceeded` with the time in its sentence, and Qwen Code's field
+  for used-up subscription credits. Without a reset, as for a missing plan or
+  an empty balance, the turn fails with the agent's sentence alone.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A
