@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ENGINE_RELOAD_STUCK_MS } from '@/lib/engine-switch'
 import {
   loadSavedEngines,
   pinRawStores,
@@ -124,18 +125,40 @@ describe('Trust this engine', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('reloads a tab that is on the engine, both ways', async () => {
+  it.each([
+    { was: false, title: 'Trust Engine B?', confirm: 'Trust engine' },
+    { was: true, title: 'Stop trusting Engine B?', confirm: 'Stop trusting' },
+  ])('reloads a tab that is on the engine: $confirm', async (row) => {
     bootId = engine.id
     setActiveEngine(engine.id)
+    setEngineTrust(engine.id, row.was)
     await open()
     await press('Trust this engine: Engine B')
+    expect(dialog()?.textContent).toContain(row.title)
     expect(dialog()?.textContent).toContain('This tab reloads')
-    await press('Trust engine')
+    await press(row.confirm)
+    expect(trusted()).toEqual(row.was ? [] : [engine.id])
     expect(reload).toHaveBeenCalledTimes(1)
+  })
 
-    await press('Trust this engine: Engine B')
-    expect(dialog()?.textContent).toContain('Stop trusting Engine B?')
-    await press('Stop trusting')
+  it('says so when the tab stays open, and offers to reload again', async () => {
+    bootId = engine.id
+    setEngineTrust(engine.id, true)
+    await open()
+    vi.useFakeTimers()
+    try {
+      await press('Trust this engine: Engine B')
+      await press('Stop trusting')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ENGINE_RELOAD_STUCK_MS)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+      'its pages keep running here',
+    )
+    await press('Retry stop trusting')
     expect(trusted()).toEqual([])
     expect(reload).toHaveBeenCalledTimes(2)
   })

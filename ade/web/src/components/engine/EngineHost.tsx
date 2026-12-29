@@ -12,6 +12,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  ENGINE_RELOAD_STUCK_MS,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
@@ -200,7 +201,13 @@ function TrustEngineDialog({
             'Not saved: this engine was removed in another tab, or the browser refused to store the choice.',
           )
         }
-        if (current) window.location.reload()
+        if (!current) return
+        window.location.reload()
+        // Still here a while later: the reload was refused or is stuck.
+        await new Promise((done) => setTimeout(done, ENGINE_RELOAD_STUCK_MS))
+        throw new Error(
+          `Saved, but this tab didn’t reload. Until it does, ${trusted ? 'its pages keep running here' : 'its pages stay off here'}.`,
+        )
       }}
     />
   )

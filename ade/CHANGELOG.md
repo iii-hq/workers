@@ -26,9 +26,9 @@
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
-  already saved. Until it is on, the IDE, Kanban and the settings forms workers bring stay out of
-  that engine's tabs, and the console says so. Chats, traces, workers and the ADE's own settings
-  work as before.
+  already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
+  bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
+  ADE's own settings work as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
