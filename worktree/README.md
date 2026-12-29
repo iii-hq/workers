@@ -274,7 +274,10 @@ the worktree and `worktree::on-land-blocked` is called with
 resolves in place (its filesystem scope already roots at the worktree),
 finishes with `git rebase --continue`, and reruns `worktree::land`. A rerun
 while the rebase is still unresolved returns `W402`; pass
-`force_restart: true` to abort the rebase, reset, and start the land over.
+`force_restart: true` to abort the rebase, reset, and start the land over. The
+reset leaves submodules as they are, also with `submodule.recurse` set, so one
+with changes in it, or at another commit, blocks the land with `W220` until it
+is put back in place.
 
 ## HTTP endpoints
 
