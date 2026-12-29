@@ -41,6 +41,7 @@ export function useLoadedList(
   const [state, setState] = useState<LoadedList>({ is: 'waiting' })
   const [attempt, setAttempt] = useState(0)
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the person trying it again.
   useEffect(() => {
     if (!part) {
       setState((now) => (now.is === 'late' ? now : { is: 'waiting' }))
@@ -82,8 +83,6 @@ export function useLoadedList(
       clearInterval(alive)
       mark.end()
     }
-    // `attempt`: the person tries it again.
-    // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
   }, [chosen, part, attempt])
 
   const waits = state.is === 'waiting'

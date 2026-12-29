@@ -9,8 +9,8 @@ import {
 } from 'react'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
-  markPartsDrawn,
   markPartStarting,
+  markPartsDrawn,
   type RegisteredChatList,
 } from '@/lib/chat-parts'
 import { projectGroupKeyOf } from '@/lib/conversation-groups'

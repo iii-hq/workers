@@ -9,9 +9,9 @@ import {
   chooseChatList,
   chosenChatList,
   markPartStarting,
+  offerChatList,
   partHung,
   plainWords,
-  offerChatList,
   readChatList,
   refreshChatLists,
   swapChatList,
@@ -99,8 +99,11 @@ async function draw(conversations = chats) {
 }
 const offer = (Body: React.ComponentType<ChatListProps>) =>
   offers.push(
-    registerChatList(
-      { id: 'mine', title: 'Mine', load: async () => ({ default: Body }) }),
+    registerChatList({
+      id: 'mine',
+      title: 'Mine',
+      load: async () => ({ default: Body }),
+    }),
   )
 const builtIn = () => host.querySelector('.conversation-list-scroll') !== null
 
@@ -125,9 +128,7 @@ afterEach(() => {
 describe('the place of the chat list', () => {
   it("keeps the console's own list when a worker only offers one", async () => {
     const load = vi.fn()
-    offers.push(
-      registerChatList({ id: 'mine', title: 'Mine', load }),
-    )
+    offers.push(registerChatList({ id: 'mine', title: 'Mine', load }))
     await draw()
     expect(builtIn()).toBe(true)
     expect(load).not.toHaveBeenCalled()
@@ -268,8 +269,11 @@ describe('the place of the chat list', () => {
     offer(() => <p>Good version</p>)
     chooseChatList('worker/mine')
     await draw()
-    const failed = registerChatList(
-      { id: 'mine', title: 'Mine', load: () => new Promise(() => undefined) })
+    const failed = registerChatList({
+      id: 'mine',
+      title: 'Mine',
+      load: () => new Promise(() => undefined),
+    })
     await act(async () => failed())
     expect(host.textContent).toContain('Good version')
   })
@@ -279,8 +283,11 @@ describe('the place of the chat list', () => {
     const load = vi.fn(() => Promise.reject(new Error('404')))
     offers.push(
       registerChatList({ id: 'mine', title: 'Mine', load }),
-      registerChatList(
-        { id: 'slow', title: 'Slow', load: () => new Promise(() => undefined) }),
+      registerChatList({
+        id: 'slow',
+        title: 'Slow',
+        load: () => new Promise(() => undefined),
+      }),
     )
     chooseChatList('worker/mine')
     await draw()

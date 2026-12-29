@@ -97,9 +97,7 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
         agentSwitch={state.agentSwitch}
         finishedUnseen={state.unseen}
         pinned={state.pinned}
-        onTogglePin={
-          state.archived ? undefined : () => rows.togglePin(chatId)
-        }
+        onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
         archived={state.archivedItself}
         onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
       />

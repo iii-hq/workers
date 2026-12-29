@@ -17,11 +17,7 @@ import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
-import {
-  offerChatList,
-  readChatList,
-  refreshChatLists,
-} from '@/lib/chat-parts'
+import { offerChatList, readChatList, refreshChatLists } from '@/lib/chat-parts'
 import {
   attachToComposer,
   composerForSession,

@@ -117,9 +117,7 @@ export function refreshChatLists(scope: string): void {
   if (!registrations.some((list) => list.scope === scope)) return
   setRegistrations(
     registrations.map((list) =>
-      list.scope === scope
-        ? { ...list, revision: list.readRevision() }
-        : list,
+      list.scope === scope ? { ...list, revision: list.readRevision() } : list,
     ),
   )
 }
