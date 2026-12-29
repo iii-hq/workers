@@ -912,6 +912,52 @@ async fn a_notification_shows_without_its_text() {
     );
 }
 
+#[tokio::test]
+async fn only_a_known_senders_words_are_shown() {
+    let of = |origin: Value| async move {
+        let page = json!({ "messages": [{ "entry_id": "e1", "origin": origin, "message": {
+            "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": "WORDS" }] } }] });
+        let bus = with_chat(json!({})).on("session::messages-tail", move |_| Ok(page.clone()));
+        let (answer, _) = once(bus, "iii_chat_read", json!({ "chat_id": "s_1" })).await;
+        let row = answer.unwrap()["messages"][0].clone();
+        (row["role"].clone(), row["text"].clone())
+    };
+    let shown = |role: &str, text: Value| (json!(role), text);
+    // A person typed it, a sub-agent's task, and said aloud.
+    for origin in [
+        Value::Null,
+        json!({ "spawn": true }),
+        json!({ "spoken": { "settles": false } }),
+    ] {
+        assert_eq!(
+            of(origin.clone()).await,
+            shown("user", json!("WORDS")),
+            "{origin}"
+        );
+    }
+    // The harness's own, whatever they say.
+    for mark in ["skill_update", "validation", "resume"] {
+        let mut origin = json!({ "turn_id": "t_1" });
+        origin[mark] = json!(true);
+        assert_eq!(
+            of(origin).await,
+            shown("notification", Value::Null),
+            "{mark}"
+        );
+    }
+    for origin in [
+        json!({ "turn_id": "t_1" }),
+        json!({ "new": true }),
+        json!({}),
+    ] {
+        assert_eq!(
+            of(origin.clone()).await,
+            shown("iii", Value::Null),
+            "{origin}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_wait_whose_client_left_is_forgotten() {
     let engine = Live::new(json!({ "status": "running" })).engine(json!({}));

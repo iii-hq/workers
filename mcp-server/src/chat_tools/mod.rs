@@ -89,7 +89,7 @@ pub fn tools(max_wait_ms: u64) -> Vec<Value> {
         tool(
             "iii_chat_read",
             "Read an iii chat",
-            "Read a chat's newest messages, oldest first. A function call shows as its name and whether it worked, without its result. The role notification is iii telling the agent that something happened, not a person. still_writing: the message is not finished. If older is set, pass it as before for the page before. If a message has next_text_offset, its text goes on: pass its entry_id and that text_offset.",
+            "Read a chat's newest messages, oldest first. A function call shows as its name and whether it worked, without its result. The roles notification and iii are messages iii wrote to the agent itself, not a person; their text is left out. still_writing: the message is not finished. If older is set, pass it as before for the page before. If a message has next_text_offset, its text goes on: pass its entry_id and that text_offset.",
             json!({
                 "chat_id": chat_id,
                 "limit": { "type": "integer", "minimum": 1, "maximum": read::MAX_LIMIT, "description": "Steps of the conversation; a run of function calls counts once. Default 20." },
