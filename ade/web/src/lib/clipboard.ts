@@ -35,6 +35,27 @@ export async function copyHtmlToClipboard(
   return copyWithEvent(flavors)
 }
 
+/** Pictures go only through `navigator.clipboard`, which plain http lacks. */
+export const canCopyPictures = () =>
+  typeof ClipboardItem !== 'undefined' && !!navigator.clipboard?.write
+
+/** Copy the PNG `draw` makes. */
+export async function copyPictureToClipboard(
+  draw: () => Promise<Blob>,
+): Promise<boolean> {
+  try {
+    const png = draw()
+    // The clipboard can refuse before it reads the picture; that is the error then.
+    void png.catch(() => undefined)
+    // The promise, not the picture: Safari takes nothing that begins after a wait.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    return true
+  } catch (cause) {
+    console.error('a picture could not be copied', cause)
+    return false
+  }
+}
+
 /**
  * The way without `navigator.clipboard`: the browser's own copy, answered with
  * our flavors. It copies only while something is selected, so a hidden word

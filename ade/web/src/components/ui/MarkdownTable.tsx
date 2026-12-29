@@ -4,6 +4,7 @@ import {
   FileCode,
   FileSpreadsheet,
   FileText,
+  ImageIcon,
   MessageSquareText,
 } from '@iii-workers/icons'
 import {
@@ -26,7 +27,12 @@ import {
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { MermaidStreamingContext } from '@/components/ui/MermaidDiagram'
 import { Table, TableViewport } from '@/components/ui/Table'
-import { copyHtmlToClipboard, copyTextToClipboard } from '@/lib/clipboard'
+import {
+  canCopyPictures,
+  copyHtmlToClipboard,
+  copyPictureToClipboard,
+  copyTextToClipboard,
+} from '@/lib/clipboard'
 import {
   tableToChatText,
   tableToCsv,
@@ -80,7 +86,39 @@ export function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
   )
 }
 
-const FORMATS = [
+interface Format {
+  label: string
+  Icon: typeof Copy
+  copy: (table: HTMLTableElement) => Promise<boolean>
+  /** It makes a file, and the browser shows that; nothing was copied. */
+  saves?: boolean
+}
+
+const draw = (table: HTMLTableElement) =>
+  import('@/lib/table-png').then(({ renderTablePng }) => renderTablePng(table))
+
+const PICTURE: Format = {
+  label: 'Copy as picture',
+  Icon: ImageIcon,
+  copy: (table) => copyPictureToClipboard(() => draw(table)),
+}
+
+const PICTURE_FILE: Format = {
+  label: 'Save as picture',
+  Icon: ImageIcon,
+  saves: true,
+  copy: async (table) => {
+    const url = URL.createObjectURL(await draw(table))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'table.png'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    return true
+  },
+}
+
+const FORMATS: Format[] = [
   {
     label: 'Copy as Markdown',
     Icon: FileText,
@@ -118,11 +156,12 @@ function CopyTableButton({
 }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<Format | null>(null)
   const copiedTimer = useRef<number>(undefined)
   const label = copied ? 'Copied' : 'Copy table'
 
-  const run = async (copy: (table: HTMLTableElement) => Promise<boolean>) => {
+  const run = async (format: Format) => {
+    const { copy, saves } = format
     window.clearTimeout(copiedTimer.current)
     const attempt = async () =>
       table.current !== null && (await copy(table.current))
@@ -132,12 +171,12 @@ function CopyTableButton({
       console.error('a table could not be read', cause)
       return false
     })
-    setCopied(ok)
+    setCopied(ok && !saves)
     if (ok) {
       copiedTimer.current = window.setTimeout(() => setCopied(false), 1200)
     } else {
       // The click closed the menu; what went wrong is said in it.
-      setFailed(true)
+      setFailed(format)
       setOpen(true)
     }
   }
@@ -156,7 +195,7 @@ function CopyTableButton({
         open={open}
         onOpenChange={(next) => {
           setOpen(next)
-          if (next) setFailed(false)
+          if (next) setFailed(null)
         }}
       >
         <Tooltip>
@@ -175,16 +214,19 @@ function CopyTableButton({
         <ChatMenuContent align="end" className="min-w-52">
           {failed ? (
             <p role="alert" className="max-w-52 px-2 py-1.5 text-xs text-alert">
-              Could not copy the table. Try again, or select it and copy the
-              selection.
+              {failed.saves
+                ? 'Could not save the picture. Try again.'
+                : 'Could not copy the table. Try again, or select it and copy the selection.'}
             </p>
           ) : null}
-          {FORMATS.map(({ label, Icon, copy }) => (
-            <ChatMenuItem key={label} onClick={() => void run(copy)}>
-              <Icon aria-hidden />
-              {label}
-            </ChatMenuItem>
-          ))}
+          {[...FORMATS, canCopyPictures() ? PICTURE : PICTURE_FILE].map(
+            (format) => (
+              <ChatMenuItem key={format.label} onClick={() => void run(format)}>
+                <format.Icon aria-hidden />
+                {format.label}
+              </ChatMenuItem>
+            ),
+          )}
         </ChatMenuContent>
       </DropdownMenu>
     </div>
