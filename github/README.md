@@ -166,6 +166,12 @@ only by webhook. Without webhooks:
   the login's hourly points run low the worker looks less often, and after a
   refusal it waits 2, 4, 8 and then 15 minutes. `health.last_error` says why the
   last look failed.
+- 50 watched pull requests take about 390 of the login's points in an hour, and
+  660 while checks run in all of them. The looks and those at what pages have
+  open share [1,000 points an hour](#what-the-looks-may-use). When they are used
+  up, all of them wait, `health.last_error` says until when, and the next look
+  brings what happened meanwhile. A watch whose `expires_at` passes until then
+  ends after that look.
 - A pull request is looked at only while an observer listens to its watch. The
   next look after a pause brings what happened meanwhile.
 - One look reads the 50 comments that changed last, the latest 20 reviews with
@@ -613,6 +619,7 @@ active.
 gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
 allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
+max_look_points_per_hour: 1000 # the most of a login's hour that the worker's own looks may use
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -622,6 +629,27 @@ media:                       # the disk cache of github::pr::artifact-media
 ```
 
 Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
+
+### What the looks may use
+
+GitHub gives a login 5,000 GraphQL points an hour for everything it does. The
+worker looks at GitHub by itself: at what is [watched](#watch-a-pull-request)
+without webhooks, and at what a page has open or lists
+(`github::items::on-change`). So that these looks leave most of the hour to
+your own `gh`, the pages and every other program:
+
+- Together they use at most `max_look_points_per_hour` points, 1,000 by default
+  and at least 100: watches and pages share them. A request that has begun ends,
+  so it can be a few more. Each login has an hour of its own. The count is in
+  memory and starts over with the worker.
+- They stop while no more than a tenth of the login's hour is left, whoever used
+  the rest.
+
+Either way they go on when GitHub starts the hour over, and the first look
+brings what happened meanwhile. What an agent or a page calls is not counted and
+does not wait for this. `github::setup::webhooks-status` has the points `used`
+in this hour, the `most` they may use and, while they wait, why and until when
+in `looks`. The next look follows a change of the setting.
 
 ### Which server a call reaches
 
@@ -1122,7 +1150,7 @@ reads once when somebody does again.
   alone no list is heard of, only what is about these, or doesn't say what it is
   about. One observer names 50 at most; with more, or with one that is no
   `id`, it is refused. When more than 20 are open in all, each waits longer, so
-  that together they take about a quarter of the hour's points; 200 are looked at
+  that together they take 2,400 points an hour at most; 200 are looked at
   at all, and four of a host at once.
 - **`places` and `kinds`: the lists.** The worker looks every two minutes, which
   is the list's own `refresh_after_ms`. It shares the question of a list that
@@ -1186,7 +1214,12 @@ for too much at once, brings a pause of a minute and is named as what it is.
 Opening an item goes on to the last point, as every write does; only bringing
 one that is open up to date stops. An item that was read in the last quarter of
 an hour counts as open. The looks of `on-change` stop there as well, and never
-open one anew.
+open one anew. They also wait once all looks of the worker have used
+[what they may](#what-the-looks-may-use), which they share with the watches. An
+item that is open then has `late` too, for whoever reads it because it was told
+so, and a page that reads by itself gets a new answer. A list hears afterwards
+what changed. When the observed repositories change meanwhile, lists are told to
+read again, then and once more after the wait.
 
 **When something fails.** `sources`, `list` and `choices` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign

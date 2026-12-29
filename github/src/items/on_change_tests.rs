@@ -38,7 +38,7 @@ pub(super) fn shop(kind: &str) -> OnChangeArgs {
 }
 
 /// What a round told, and how long it waits for the next.
-async fn round(
+pub(super) async fn round(
     looks: &mut Looks,
     cfg: &Config,
     args: &[OnChangeArgs],

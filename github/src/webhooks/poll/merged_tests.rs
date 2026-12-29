@@ -1,5 +1,6 @@
 //! A merge by somebody who watches the pull request.
 use super::again_tests::watched;
+use super::budget_tests::used_up;
 use super::tests::{Fake, comment, items, waiting};
 use super::*;
 use crate::webhooks::ends::StoppedBecause;
@@ -72,6 +73,19 @@ async fn a_merge_that_waits_is_told_when_it_happens() {
     goes_in(&fake);
     fake.s.poll(true).await.unwrap();
     assert_eq!(waiting(&fake), ["merged"]);
+}
+
+// Prevents: a watch that goes on after its merge because the worker's own looks have
+// used their points, or a call that takes some of them.
+#[tokio::test]
+async fn the_look_after_a_merge_is_a_call() {
+    let fake = watched().await;
+    used_up(&fake).await;
+    let cfg = fake.s.cell.read().await.clone();
+    let used = budget::used(&cfg, None);
+    assert!(merge(&fake, true).await.is_some());
+    assert_eq!(budget::used(&cfg, None), used);
+    assert_eq!(fake.calls().last().unwrap()["whole"], true);
 }
 
 // Prevents: a look that finds the merge before the watch has ended tells it.

@@ -1,6 +1,6 @@
 query($first: Int!, $s0: String!, $a0: String, $s1: String!, $a1: String, $o0: String!, $n0: String!) {
   viewer { login }
-  rateLimit { limit remaining resetAt }
+  rateLimit { cost limit remaining resetAt }
   s0: search(query: $s0, type: ISSUE, first: $first, after: $a0) { issueCount pageInfo { hasNextPage } edges { cursor node { ...IssueRow } } }
   s1: search(query: $s1, type: ISSUE, first: $first, after: $a1) { issueCount pageInfo { hasNextPage } edges { cursor node { ...IssueRow } } }
   r0: repository(owner: $o0, name: $n0) { nameWithOwner }

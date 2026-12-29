@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::list::list;
 use super::looks::Looks;
-use super::on_change_tests::{PACE, args, look, shop};
+use super::on_change_tests::{PACE, args, look, round, shop};
 use super::tests::{TWO_MINUTES, later, spent};
 use crate::reads::demo::{Day, asked};
 
@@ -99,4 +99,33 @@ async fn an_older_answer_hides_nothing_that_is_known() {
     later(TWO_MINUTES).await;
     let gone = "pull_request:github.com/acme/shop#463";
     assert_eq!(look(&mut looks, &day, &both).await, [gone]);
+}
+
+/// The looks have used what they may. What changes until the hour is over is told
+/// after it, and whoever came meanwhile, with a list no look knows, reads again.
+#[tokio::test]
+async fn looks_that_wait_for_the_hour_lose_nothing() {
+    let mut day = Day::new().await;
+    day.cfg.max_look_points_per_hour = 1;
+    let docs = json!([{ "host": "github.com", "scope": "acme/docs" }]);
+    let both = [shop("pull_request"), args(docs, json!(["pull_request"]))];
+    let mut looks = Looks::default();
+    assert!(look(&mut looks, &day, &both[..1]).await.is_empty());
+    day.change(|state| {
+        let items = state["items"].as_array_mut().unwrap();
+        let pull = items.iter_mut().find(|i| i["number"] == 463).unwrap();
+        pull["state"] = json!("CLOSED");
+    });
+    let before = spent(&day).0;
+    for args in [&both[..1], &both[..]] {
+        later(PACE).await;
+        assert!(look(&mut looks, &day, args).await.is_empty());
+    }
+    assert_eq!(spent(&day).0, before, "GitHub was asked");
+    later(Duration::from_secs(60 * 60)).await;
+    let (events, _) = round(&mut looks, &day.cfg, &both).await;
+    let items: Vec<_> = events.iter().flat_map(|e| &e.items).collect();
+    assert_eq!(items, ["pull_request:github.com/acme/shop#463"]);
+    let again = events.iter().find(|e| e.items.is_empty()).unwrap();
+    assert!(again.places.iter().any(|at| at.scope == "acme/docs"));
 }

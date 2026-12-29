@@ -164,7 +164,7 @@
             "type": "integer"
           },
           "last_error": {
-            "description": "Why the last look failed, if it did.",
+            "description": "Why the last look failed, if it did; or why none is made now, and until when.",
             "type": [
               "string",
               "null"

@@ -1012,7 +1012,7 @@ def carry_out(graph, query, variables, host='github.com'):
         return [i and graph.item(i) for i in found]
     top = {
         '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://{host}/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
-        'rateLimit': {'resetAt': iso(reset), **graph.s['rate']}, 'repository': repository, 'search': search, 'nodes': by_id,
+        'rateLimit': {'resetAt': iso(reset), 'cost': points(query, variables), **graph.s['rate']}, 'repository': repository, 'search': search, 'nodes': by_id,
         'node': node,
     }
     data = select(top, root, {})

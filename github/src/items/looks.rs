@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::ask::{Ask, Index};
 use super::format::{Checks, Kind, id_of};
 use super::given::AGAIN;
-use super::me::{Host, hosts};
+use super::me::{Host, Me, hosts};
 use super::names;
 use super::on_change::{At, By, ItemsChanged, LEAST, OnChangeArgs, noticed};
 use super::parts::{moving, parts};
@@ -26,6 +26,7 @@ use super::rows::{checks_in, merges, shown as shown_in};
 use super::search::{ListRequest, PLACES, Place, StateFilter};
 use super::shown;
 use crate::config::Config;
+use crate::reads::budget;
 use crate::reads::facts::{some, text};
 use crate::reads::gh::{Repo, failure};
 use crate::reads::item;
@@ -313,7 +314,7 @@ struct Known {
     about: (String, Kind, bool),
     closed: bool,
     looks: Vec<Arc<Look>>,
-    /// The last look got no answer.
+    /// The last look got no answer, or there was none yet.
     late: bool,
     due: Instant,
 }
@@ -364,7 +365,12 @@ impl Question {
         if let Some(waits) = same.filter(|known| !now && Instant::now() < known.due) {
             return waits.clone();
         }
-        let found = look(cfg, self).await;
+        let used_up = |me: Arc<Me>| budget::used_up_by(cfg, self.host.told.as_deref(), &me.key);
+        let found = if self.host.me(cfg).await.ok().and_then(used_up).is_some() {
+            None
+        } else {
+            Some(look(cfg, self).await)
+        };
         // What is closed now can have been open before.
         let before = earlier.iter().filter(|known| known.about == about);
         let before = before.filter(|known| self.closed || !known.closed);
@@ -375,7 +381,7 @@ impl Question {
             }
         }
         let (looks, late, wait) = match found {
-            Ok(mut look) => {
+            Some(Ok(mut look)) => {
                 // The first look knows no word yet, and a page can.
                 let pages = shown::rows(&self.host.source(), self.kind);
                 look.settle(&[&once[..], &pages[..]].concat());
@@ -393,12 +399,16 @@ impl Question {
                 once.push(Arc::new(look));
                 (once, false, wait)
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 tracing::debug!(error = %e, "a look for the lists on screen failed");
                 // Not as long as the limit says: it can be over sooner, and until
                 // then this asks GitHub nothing.
                 (once, true, AGAIN)
             }
+            // The looks have used what they may. Of a question that is new
+            // nothing is known to compare with later, so it counts as late: when
+            // it is looked at, everybody reads again.
+            None => (once, same.is_none_or(|known| known.late), AGAIN),
         };
         Known {
             key,
@@ -545,7 +555,8 @@ impl Looks {
         }
         let mut asking = JoinSet::new();
         for q in questions(&hosts, args) {
-            asking.spawn(q.answer(cfg.clone(), earlier.clone(), told.clone(), arrived));
+            let answer = q.answer(cfg.clone(), earlier.clone(), told.clone(), arrived);
+            asking.spawn(budget::by_itself(answer));
         }
         while let Some(known) = asking.join_next().await {
             match known {

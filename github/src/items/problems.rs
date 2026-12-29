@@ -12,7 +12,7 @@ use super::format::{Problem, ProblemCode};
 use crate::config::Config;
 use crate::functions::writes::{BASE_MOVED, HEAD_MOVED};
 use crate::reads::gh;
-use crate::reads::limit;
+use crate::reads::{budget, limit};
 
 impl ProblemCode {
     fn name(self) -> &'static str {
@@ -142,10 +142,16 @@ impl Problem {
     ) -> Self {
         let kind = ProblemCode::of(code);
         let hold = limit::until(cfg, asked.host.as_deref());
+        let hold = hold.map(|hold| (hold.until, hold.in_words())).or_else(|| {
+            // Not for a refusal of GitHub's that has nothing to do with the looks.
+            let looks = budget::used_up(cfg, asked.host.as_deref());
+            let looks = looks.filter(|looks| looks.in_words() == message)?;
+            Some((looks.until, looks.in_words()))
+        });
         // Only the first line: a second one can carry an address.
         let first = message.lines().next().unwrap_or_default().trim();
         let who = asked.account.as_deref().unwrap_or("this login");
-        let words = match (kind, hold) {
+        let words = match (kind, &hold) {
             (ProblemCode::NotSignedIn, _) => format!(
                 "gh is not signed in to {}, or its token is no longer valid. Run `gh auth login`, or set `token` in the github configuration.",
                 asked.name
@@ -154,7 +160,7 @@ impl Problem {
                 "{} was not found, or {who} can't see it.",
                 place.unwrap_or("It")
             ),
-            (ProblemCode::RateLimited, Some(hold)) => hold.in_words(),
+            (ProblemCode::RateLimited, Some((_, words))) => words.clone(),
             (ProblemCode::RateLimited, None) => "GitHub allows no more for the moment.".into(),
             (ProblemCode::Timeout, _) => "GitHub took too long to answer.".into(),
             (ProblemCode::Unavailable, _) => {
@@ -175,7 +181,7 @@ impl Problem {
             account: asked.account.clone(),
             retry_at: hold
                 .filter(|_| kind == ProblemCode::RateLimited)
-                .map(|hold| moment(hold.until)),
+                .map(|(until, _)| moment(until)),
             sign_in_url: signs_in.then(|| format!("https://{}/settings/tokens", asked.name)),
             ..Self::plain(kind, words)
         }

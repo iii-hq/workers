@@ -5,6 +5,7 @@
 //! the page installs the tunnel worker only after the operator confirms.
 
 use super::*;
+use crate::reads::budget;
 
 pub const TUNNEL_WORKER: &str = "tunnel";
 /// tunnel's default `webhooks` target is http://127.0.0.1:3112.
@@ -68,6 +69,21 @@ pub struct SetupStatus {
     /// restarting will not help until this is fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_error: Option<String>,
+    /// What the worker's own looks at GitHub take of the login's hour.
+    #[serde(default)]
+    pub looks: LookPoints,
+}
+
+/// GitHub's points, on the host gh itself uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookPoints {
+    /// Those that the looks have used in this hour.
+    pub used: u64,
+    /// The most they may use: `max_look_points_per_hour`.
+    pub most: u64,
+    /// Why no look is made now, and until when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
 }
 
 /// How `tunnel::status` failed.
@@ -465,7 +481,8 @@ impl Service {
     }
 
     pub(super) async fn setup_status(&self, _req: SetupStatusRequest) -> Result<SetupStatus> {
-        let live = self.cell.read().await.webhooks.clone();
+        let cfg = self.cell.read().await.clone();
+        let live = &cfg.webhooks;
         let tunnel = match self
             .invoke("tunnel::status", json!({"tunnel_id": live.tunnel_id}))
             .await
@@ -506,6 +523,11 @@ impl Service {
             storage_error: (self.store.get().is_none() && (live.enabled || self.polls()))
                 .then(|| self.storage_error())
                 .flatten(),
+            looks: LookPoints {
+                used: budget::used(&cfg, None),
+                most: cfg.max_look_points_per_hour,
+                waits: budget::waits(&cfg, None),
+            },
         })
     }
 

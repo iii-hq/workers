@@ -26,6 +26,8 @@ pub(super) struct Looked {
 #[derive(Default)]
 pub(in crate::webhooks) struct Clock {
     pub(super) looked: BTreeMap<String, Looked>,
+    /// When a request last asked for a watch, whatever came of it.
+    tried: BTreeMap<String, Instant>,
     /// Which checks were required when somebody last asked.
     pub(super) required: Kept,
     /// What is left of the hour's points decides how often.
@@ -68,6 +70,17 @@ impl Clock {
     /// Looks at a watch again as soon as possible: somebody observes it again.
     pub(in crate::webhooks) fn forget(&mut self, id: &str) {
         self.looked.remove(id);
+    }
+    pub(super) fn tries(&mut self, id: &str, now: Instant) {
+        self.tried.insert(id.to_owned(), now);
+    }
+    pub(super) fn tried(&self, id: &str) -> Option<Instant> {
+        self.tried.get(id).copied()
+    }
+    /// Only these are watched any more.
+    pub(super) fn keep(&mut self, live: impl Fn(&str) -> bool) {
+        self.looked.retain(|id, _| live(id));
+        self.tried.retain(|id, _| live(id));
     }
     /// Which of the observed watches to look at now, and whether as a whole.
     /// One that is due takes those along that would be soon: they share the

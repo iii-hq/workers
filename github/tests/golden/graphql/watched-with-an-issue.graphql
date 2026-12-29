@@ -1,5 +1,5 @@
 query($o0: String!, $n0: String!, $p0: Int!, $o1: String!, $n1: String!, $p1: Int!) {
-  rateLimit { limit remaining resetAt } viewer { login }
+  rateLimit { cost limit remaining resetAt } viewer { login }
   r0: repository(owner: $o0, name: $n0) { pullRequest(number: $p0) { ...Watched ...Remarks } }
   r1: repository(owner: $o1, name: $n1) { issue(number: $p1) { ...WatchedIssue } }
 }

@@ -23,9 +23,10 @@ use crate::reads::who::digest;
 /// Items remembered at once; the one given out longest ago goes first, and none
 /// that somebody observes.
 const MANY: usize = 500;
-/// Ids that are read at their own pace. An item takes a point every minute at
-/// most, so these take 1,200 an hour, a quarter of what a login has. With more
-/// of them open each waits longer, and together they take no more than that.
+/// Ids that are read at their own pace. An item takes two points every minute at
+/// most, so these take 2,400 an hour, half of what a login has. With more of them
+/// open each waits longer, and together they take no more than that. What all
+/// looks may use is less: see `reads::budget`.
 pub(super) const MOST: usize = 20;
 /// One that GitHub gave no answer for is asked for again after this. While the
 /// limit is why, that asks GitHub nothing.

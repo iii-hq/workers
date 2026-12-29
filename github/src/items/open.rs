@@ -19,6 +19,7 @@ use super::on_change::{ON_CHANGE_FN, OnChangeArgs};
 use super::read;
 use crate::config::Config;
 use crate::configuration::ConfigCell;
+use crate::reads::budget;
 
 /// The longest that one waits before it is looked up when it is due: a read by
 /// a page can have moved that, and none is due again sooner than this.
@@ -35,7 +36,7 @@ pub(super) async fn look(cfg: &Config, id: &str, open: usize) -> Duration {
     if let Some(left) = given::left(id, open) {
         return left;
     }
-    if let Err(e) = read::look(cfg, id).await {
+    if let Err(e) = budget::by_itself(read::look(cfg, id)).await {
         tracing::debug!(error = %e, "a look at an open item failed");
     }
     given::left(id, open).unwrap_or(given::AGAIN)

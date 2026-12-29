@@ -92,7 +92,7 @@ pub(crate) fn query(kind: Kind, searches: usize, places: usize, host: &str, rest
     }
     with_fragments(
         format!(
-            "query({}) {{\n  viewer {{ login }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}",
+            "query({}) {{\n  viewer {{ login }}\n  rateLimit {{ cost limit remaining resetAt }}\n{fields}}}",
             vars.join(", ")
         ),
         FIELDS,

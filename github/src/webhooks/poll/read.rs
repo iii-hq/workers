@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::items::format::Kind;
 use crate::items::seen;
 use crate::reads::gh::{Problem, Rate, graphql};
+use crate::reads::{budget, limit};
 use crate::webhooks::types::{Inbox, Snapshot, StopOn, Topic, Watch};
 use crate::webhooks::{Failure, Result, normalize};
 
@@ -98,7 +99,7 @@ pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
     }
     parts.push(BY);
     format!(
-        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
+        "query({}) {{\n  rateLimit {{ cost limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
         vars.join(", "),
         parts.join("\n")
     )
@@ -171,6 +172,20 @@ impl Found {
     }
 }
 
+/// The code of one that is not read to its end, since the looks may ask for
+/// nothing more now. It is looked at again as if this look had not been.
+const LEFT: &str = "left_for_later";
+
+pub(super) fn left_for_later() -> Problem {
+    Problem {
+        code: LEFT.into(),
+        message: "The looks at GitHub wait".into(),
+    }
+}
+pub(super) fn is_left(found: &std::result::Result<Found, Problem>) -> bool {
+    matches!(found, Err(problem) if problem.code == LEFT)
+}
+
 /// The answer for each thing asked for, in order.
 pub(crate) struct Looks {
     pub found: Vec<std::result::Result<Found, Problem>>,
@@ -187,7 +202,9 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
     }
     let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
     let asked_at = Utc::now();
-    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars))
+    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars)).await;
+    // Whoever used up the hour: until when is known afterwards.
+    let answer = limit::noted(cfg, None, answer)
         .await
         .map_err(Failure::read)?;
     let mut found = Vec::new();
@@ -217,16 +234,17 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
             Topic::Issue => Kind::Issue,
         };
         seen::looked(repo, kind, *number, node, asked_at);
-        found.push(Ok(match topic {
-            Topic::PullRequest => {
-                let rest = later_checks(cfg, repo, node, &mut kept).await?;
-                Found::PullRequest(Look::read(node, rest, &kept))
-            }
+        found.push(match topic {
+            Topic::PullRequest => match later_checks(cfg, repo, node, &mut kept).await? {
+                Later::Left => Err(left_for_later()),
+                Later::TooMany => Ok(Found::PullRequest(Look::read(node, None, &kept))),
+                Later::All(rest) => Ok(Found::PullRequest(Look::read(node, Some(rest), &kept))),
+            },
             Topic::Issue => {
                 let me = &answer.data["viewer"]["login"];
-                Found::Issue(IssueLook::read(node, me, &kept))
+                Ok(Found::Issue(IssueLook::read(node, me, &kept)))
             }
-        }));
+        });
     }
     Ok(Looks {
         found,
@@ -234,14 +252,22 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
     })
 }
 
-/// The checks after the first hundred. `None` when there are more than we read.
+/// The checks after the first hundred.
+enum Later {
+    All(Vec<Value>),
+    /// There are more than we read.
+    TooMany,
+    /// The looks may not ask for them now.
+    Left,
+}
+
 /// What was kept back of them goes to `kept`.
 async fn later_checks(
     cfg: &Config,
     repo: &str,
     node: &Value,
     kept: &mut Vec<Problem>,
-) -> Result<Option<Vec<Value>>> {
+) -> Result<Later> {
     let commit = &node["commits"]["nodes"][0]["commit"];
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let mut page = commit["statusCheckRollup"]["contexts"]["pageInfo"].clone();
@@ -250,8 +276,12 @@ async fn later_checks(
         if page["hasNextPage"] != true {
             break;
         }
+        if !budget::may_ask(cfg, None).await {
+            return Ok(Later::Left);
+        }
         let vars = json!({ "owner": owner, "name": name, "oid": commit["oid"], "after": page["endCursor"] });
-        let answer = graphql(cfg, None, &more_checks_query(), vars)
+        let answer = graphql(cfg, None, &more_checks_query(), vars).await;
+        let answer = limit::noted(cfg, None, answer)
             .await
             .map_err(Failure::read)?;
         let contexts = &answer.data["repository"]["object"]["statusCheckRollup"]["contexts"];
@@ -259,7 +289,11 @@ async fn later_checks(
         page = contexts["pageInfo"].clone();
         kept.extend(answer.problems);
     }
-    Ok((page["hasNextPage"] != true).then_some(rest))
+    Ok(if page["hasNextPage"] == true {
+        Later::TooMany
+    } else {
+        Later::All(rest)
+    })
 }
 
 /// A part that GitHub kept back is silence otherwise: a token that may read

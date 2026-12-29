@@ -329,7 +329,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     );
     function!(
         "github::setup::webhooks-status",
-        "Checklist of PR webhook prerequisites (tunnel worker, cloudflared binary, http webhook listener), whether webhooks are enabled/active, and how to fix each missing item. Read-only; never installs anything.",
+        "Checklist of PR webhook prerequisites (tunnel worker, cloudflared binary, http webhook listener), whether webhooks are enabled/active, and how to fix each missing item. `looks` has the points of the login's hour that the worker's own looks at GitHub have used, the most they may use, and why they wait now, if they do. Read-only; never installs anything.",
         setup::SetupStatusRequest,
         setup::SetupStatus,
         setup_status
@@ -438,7 +438,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             async move {
                 let looks = s.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = storage_task(async move { looks.poll(false).await }).await {
+                    if let Err(e) = storage_task(async move { looks.look_by_itself(false).await }).await {
                         tracing::warn!(error = %e, "looking at the watched pull requests failed; trying again later");
                     }
                 });

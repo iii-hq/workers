@@ -1,5 +1,5 @@
 query($o0: String!, $n0: String!, $p0: Int!) {
-  rateLimit { limit remaining resetAt } viewer { login }
+  rateLimit { cost limit remaining resetAt } viewer { login }
   r0: repository(owner: $o0, name: $n0) { issue(number: $p0) { ...WatchedIssue } }
 }
 fragment WatchedIssue on Issue {

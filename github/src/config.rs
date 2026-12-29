@@ -39,6 +39,12 @@ pub struct Config {
     /// `GH_HOST` of the worker's environment). gh sends its enterprise token
     /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
     pub allowed_hosts: Vec<String>,
+    /// The most of a login's GraphQL points an hour (GitHub gives it 5,000) that
+    /// the worker's own looks may use together: at what is watched without
+    /// webhooks, and at what a page has open. Then they wait until the hour is
+    /// over. A call never counts and never waits for this.
+    #[schemars(range(min = 100))]
+    pub max_look_points_per_hour: u64,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
     /// Upper clamp for any per-call `timeout_ms`, in ms.
@@ -78,6 +84,7 @@ impl Default for Config {
             token: String::new(),
             pinned: false,
             allowed_hosts: Vec::new(),
+            max_look_points_per_hour: 1_000,
             default_timeout_ms: 30_000,
             max_timeout_ms: 120_000,
             max_output_bytes: 1_048_576,
@@ -128,6 +135,9 @@ impl Config {
     pub fn from_json(value: &Value) -> anyhow::Result<Config> {
         let config: Self = serde_json::from_value(value.clone())?;
         config.webhooks.notifications.validate()?;
+        if config.max_look_points_per_hour < 100 {
+            anyhow::bail!("max_look_points_per_hour must be at least 100");
+        }
         if !crate::webhooks::valid_watch_days(config.webhooks.max_watch_days) {
             anyhow::bail!(
                 "webhooks.max_watch_days must be 1..=30 (tunnel leases last at most 30 days)"

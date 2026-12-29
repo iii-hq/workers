@@ -9,7 +9,7 @@ pub(super) struct Fake {
     _dir: tempfile::TempDir,
 }
 
-fn pr(number: u64) -> Value {
+pub(super) fn pr(number: u64) -> Value {
     json!({
         "number": number, "title": "Add a cache", "url": format!("https://github.com/owner/repo/pull/{number}"),
         "state": "OPEN", "isDraft": false, "merged": false,
@@ -758,7 +758,9 @@ async fn a_rate_limit_keeps_the_watch_and_says_why() {
     assert!(fake.s.poll(true).await.is_err());
     let status = fake.s.status("w1").unwrap();
     assert_eq!(status.status, WatchState::Active);
-    assert!(status.health.last_error.unwrap().contains("rate_limited"));
+    let error = status.health.last_error.unwrap();
+    assert!(error.contains("rate_limited"), "{error}");
+    assert!(error.contains("No look at GitHub until"), "{error}");
     let asked = fake.calls().len();
     fake.s.clock.lock().await.looked.clear();
     fake.s.poll(false).await.unwrap();

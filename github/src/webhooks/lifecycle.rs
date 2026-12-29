@@ -5,6 +5,7 @@ static ABSENT_SUBSCRIBERS: std::sync::Mutex<std::collections::BTreeSet<String>> 
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 use super::again::Untold;
 use super::*;
+use crate::reads::budget;
 use sha2::Digest;
 
 // Hash both components so the longest valid identities fit the 128-byte limit.
@@ -891,6 +892,8 @@ impl Service {
     }
     async fn maintain_locked(&self) -> Result<OperationResponse> {
         let policy = self.cell.read().await.webhooks.notifications.clone();
+        let cfg = self.cell.read().await.clone();
+        let wait = budget::waits(&cfg, None).is_some();
         self.store()?.change(|d| {
             let expired: Vec<_> = d
                 .watches
@@ -899,7 +902,17 @@ impl Service {
                 .map(|w| w.spec.watch_id.clone())
                 .collect();
             for id in expired {
-                ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
+                let Some(w) = d.watches.get(&id) else {
+                    continue;
+                };
+                let overdue = w.progress.overdue;
+                // One that nobody hears is never looked at.
+                let looked_at = self.looks_at(w.spec.topic) && super::listeners::heard(d, &id, w);
+                if !looked_at || !(wait || overdue) {
+                    ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
+                } else if !overdue && let Some(w) = d.watches.get_mut(&id) {
+                    w.progress.overdue = true;
+                }
             }
             Ok(())
         })?;

@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::budget;
 use super::facts::{
     self, Card, Check, FRAGMENTS, Kind, Person, id, nodes, some, some_object, text,
 };
@@ -410,7 +411,7 @@ pub(crate) fn query(ask: Ask) -> String {
     format!(
         "query($owner: String!, $name: String!, $number: Int!, $before: String) {{
   viewer {{ ...Who url }}
-  rateLimit {{ limit remaining resetAt }}
+  rateLimit {{ cost limit remaining resetAt }}
   repository(owner: $owner, name: $name) {{
     viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge autoMergeAllowed
     issueOrPullRequest(number: $number) {{
@@ -1000,10 +1001,17 @@ pub(crate) async fn whole(
             KEPT.before(&who::question(&account, &of)).await
         }
     };
+    let spare = || {
+        if by_itself {
+            budget::spare(cfg, host, &account.key)
+        } else {
+            limit::spare(cfg, host, &account.key)
+        }
+    };
     let is_forgotten = old.as_ref().is_none_or(|(_, _, written)| *written);
     if by_itself
         && is_forgotten
-        && let Err(e) = limit::spare(cfg, host, &account.key)
+        && let Err(e) = spare()
     {
         // An old answer says that it is one.
         let late = old.and_then(|(old, ..)| old.instead_of(&e));
@@ -1025,7 +1033,7 @@ pub(crate) async fn whole(
         // Whoever opens one that nobody had open gets a new answer.
         if (moved || age >= after)
             && (age < OPEN || !matches!(asks, Asks::Page(_)))
-            && let Err(e) = limit::spare(cfg, host, &account.key)
+            && let Err(e) = spare()
             && let Some(late) = old.instead_of(&e)
         {
             return Ok(late);
@@ -1034,9 +1042,7 @@ pub(crate) async fn whole(
             within = Some(FRESH_EVERY);
         }
     }
-    if matches!(asks, Asks::Told { fresh: true, .. })
-        && limit::spare(cfg, host, &account.key).is_ok()
-    {
+    if matches!(asks, Asks::Told { fresh: true, .. }) && spare().is_ok() {
         within = Some(FRESH_EVERY);
     }
     answered_within(&KEPT, cfg, host, &of, within, || async {

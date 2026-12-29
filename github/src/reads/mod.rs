@@ -7,6 +7,7 @@
 //! `github::on-called`'s feed.
 
 pub mod artifacts;
+pub(crate) mod budget;
 pub mod code;
 pub mod facts;
 pub mod failed_log;

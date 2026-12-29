@@ -457,6 +457,10 @@ pub struct Progress {
     /// The ones of exactly that moment.
     pub remark_ids: BTreeSet<String>,
     pub draft: bool,
+    /// Its time was over while no look could be made. It ends after the next one,
+    /// which brings what happened until then.
+    #[serde(default)]
+    pub overdue: bool,
 }
 impl Watch {
     pub fn live(&self) -> bool {

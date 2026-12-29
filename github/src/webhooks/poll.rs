@@ -7,14 +7,19 @@
 //! watches that somebody observes are looked at; one nobody observes keeps
 //! where it was, and its next look brings what happened meanwhile.
 
+use std::collections::BTreeMap;
+
 use tokio::time::Instant;
 
 use super::again::Untold;
 use super::*;
+use crate::reads::budget;
 use crate::reads::gh::Problem;
 
 #[cfg(test)]
 mod again_tests;
+#[cfg(test)]
+mod budget_tests;
 mod clock;
 #[cfg(test)]
 mod edits_tests;
@@ -35,6 +40,10 @@ use read::{Found, Look};
 
 /// A pull request or an issue: its repository and number.
 type Thing = (Topic, String, u64);
+
+fn thing(w: &Watch) -> Thing {
+    (w.spec.topic, w.spec.repo.clone(), w.spec.number)
+}
 
 /// What a look brought: events with the source of each, and what the pull
 /// request as a whole came to.
@@ -172,13 +181,36 @@ impl Service {
             Ok(())
         })?;
         self.maintain().await?;
-        if let Err(e) = self.poll(true).await {
+        let looked = if asked {
+            self.poll(true).await
+        } else {
+            self.look_by_itself(true).await
+        };
+        if let Err(e) = looked {
             if asked {
                 return Err(e);
             }
             tracing::warn!(error = %e, "the first look after the start failed; trying again later");
         }
         self.operation_response()
+    }
+
+    /// The same as `poll` where nobody called for it: it counts, and waits when
+    /// the looks have used what they may.
+    pub(super) async fn look_by_itself(&self, anyway: bool) -> Result<()> {
+        budget::by_itself(self.poll(anyway)).await
+    }
+
+    /// What is wrong with the looks at `w`: why there are none now and until when,
+    /// and what the last one came to.
+    pub(super) fn trouble(&self, w: &Watch) -> Option<String> {
+        let looked_at = w.live() && self.looks_at(w.spec.topic);
+        // It is locked only while another configuration comes in.
+        let cfg = self.cell.try_read().ok().filter(|_| looked_at);
+        let waits = cfg.and_then(|cfg| budget::waits(&cfg, None));
+        let all = [waits, w.error.clone()].into_iter().flatten();
+        let all: Vec<String> = all.collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 
     /// Looks at what is due; `anyway` looks at everything observed at once.
@@ -189,9 +221,7 @@ impl Service {
         };
         self.adopt_observers()?;
         let data = self.store()?.read()?;
-        clock
-            .looked
-            .retain(|id, _| data.watches.get(id).is_some_and(Watch::live));
+        clock.keep(|id| data.watches.get(id).is_some_and(Watch::live));
         clock.required.forget_unwatched(&data);
         let observed: Vec<&Watch> = data
             .watches
@@ -208,19 +238,34 @@ impl Service {
             clock.due(&observed, now)
         };
         // Several watches of one pull request share its place in the request.
-        let mut things: Vec<Thing> = due
-            .iter()
-            .map(|w| (w.spec.topic, w.spec.repo.clone(), w.spec.number))
-            .collect();
+        let mut things: Vec<Thing> = due.iter().map(|w| thing(w)).collect();
         things.sort();
         things.dedup();
+        // The ones asked for longest ago come first: when the points do for some of
+        // them only, it is the turn of the others the next time.
+        let mut tried: BTreeMap<Thing, Option<Instant>> = BTreeMap::new();
+        for w in &due {
+            let last = clock.tried(&w.spec.watch_id);
+            let known = tried.entry(thing(w)).or_insert(last);
+            *known = last.min(*known);
+        }
+        things.sort_by_key(|thing| tried.get(thing).copied());
         let cfg = self.cell.read().await.clone();
         let mut batches: Vec<Vec<Thing>> = things
             .chunks(read::AT_ONCE)
             .map(<[Thing]>::to_vec)
+            .rev()
             .collect();
         let (mut failed, mut answered) = (None, false);
         while let Some(mut things) = batches.pop() {
+            // They stay due, so the first look after the wait brings all of it.
+            if !budget::may_ask(&cfg, None).await {
+                break;
+            }
+            things.sort();
+            for w in due.iter().filter(|w| things.contains(&thing(w))) {
+                clock.tries(&w.spec.watch_id, now);
+            }
             let looks = match read::look(&cfg, &things, whole).await {
                 Ok(looks) => looks,
                 // One that GitHub cannot answer must not take the others along.
@@ -231,6 +276,10 @@ impl Service {
                 }
                 Err(e) => {
                     let failing = self.unread(&things, &e, whole).await?;
+                    if whole {
+                        let _guard = self.operations.lock().await;
+                        self.end_overdue(&failing).await?;
+                    }
                     if !e.may_be_one_of_them() {
                         clock.refused(now);
                         return Err(e);
@@ -249,8 +298,13 @@ impl Service {
             let mut looks: Vec<_> = things.into_iter().zip(looks.found).collect();
             let data = self.store()?.read()?;
             required::ask(&cfg, &data, &mut looks, None, &mut clock.required).await;
+            looks.retain(|(_, found)| !read::is_left(found));
             let _guard = self.operations.lock().await;
-            for id in self.absorb(&looks, whole, None).await? {
+            let seen = self.absorb(&looks, whole, None).await?;
+            if whole {
+                self.end_overdue(&seen).await?;
+            }
+            for id in seen {
                 clock.saw(&id, now, whole);
             }
             // It keeps the error in health, and maintenance publishes again.
@@ -418,6 +472,34 @@ impl Service {
                 }
             }
             Ok(seen)
+        })
+    }
+
+    /// Ends those of these watches whose time was over while the looks waited: this
+    /// look was their last one.
+    async fn end_overdue(&self, ids: &[String]) -> Result<()> {
+        let data = self.store()?.read()?;
+        let overdue = |id: &&String| {
+            let w = data.watches.get(id);
+            w.is_some_and(|w| w.progress.overdue)
+        };
+        let ids: Vec<_> = ids.iter().filter(overdue).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let policy = self.cell.read().await.webhooks.notifications.clone();
+        self.store()?.change(|d| {
+            for id in ids {
+                let Some(w) = d.watches.get_mut(id) else {
+                    continue;
+                };
+                w.progress.overdue = false;
+                // Somebody can have asked for more time since.
+                if w.spec.expires_at <= Utc::now() {
+                    ends::end(d, id, ends::StoppedBecause::Expired, &policy);
+                }
+            }
+            Ok(())
         })
     }
 

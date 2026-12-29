@@ -287,6 +287,47 @@ async fn a_look_leaves_the_last_tenth_alone() {
     assert!(opened(&day, PULL).await.late.is_none());
 }
 
+/// The looks have used what they may: whoever has the item open hears that it
+/// waits, a page's own read goes on, and the first look after the hour tells what
+/// changed.
+#[tokio::test]
+async fn a_look_waits_when_the_looks_have_used_their_points() {
+    let mut day = Day::new().await;
+    day.cfg.max_look_points_per_hour = 1;
+    opened(&day, PULL).await;
+    later(DUE).await;
+    look(&day.cfg, PULL, 1).await;
+    let mut news = given::news();
+    day.change(|state| item(state, 482)["title"] = json!("Other"));
+    later(DUE).await;
+    let before = spent(&day).0;
+    look(&day.cfg, PULL, 1).await;
+    given::follow(&[PULL.to_string()].into_iter().collect());
+    given::heard(&news.try_recv().unwrap().event(), true);
+    let late = opened(&day, PULL).await.late.unwrap().problem;
+    assert!(
+        late.message.contains("max_look_points_per_hour"),
+        "{late:?}"
+    );
+    assert!(late.retry_at.is_some());
+    assert_eq!(spent(&day).0, before, "GitHub was asked");
+    // GitHub's own refusal of a call at that time has its own words.
+    let host = super::me::Host::unnamed().asked(None);
+    let refused = Problem::said(&day.cfg, &host, "rate_limited", "HTTP 429", None);
+    assert!(!refused.message.contains("max_look_points_per_hour"));
+    // Later nobody reads because of that any more.
+    later(Duration::from_secs(10)).await;
+    let got = opened(&day, PULL).await;
+    assert!(got.late.is_none() && got.item.title == "Other");
+    assert_eq!(spent(&day).0, before + 1, "a page asked");
+    day.change(|state| item(state, 482)["title"] = json!("Another"));
+    told(&mut news);
+    later(HOUR).await;
+    look(&day.cfg, PULL, 1).await;
+    assert_eq!(told(&mut news), [[PULL]]);
+    assert_eq!(opened(&day, PULL).await.item.title, "Another");
+}
+
 /// A window was told while the observer of another, which had just read it, was
 /// on its way.
 #[tokio::test]

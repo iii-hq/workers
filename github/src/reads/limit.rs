@@ -18,14 +18,15 @@ use crate::config::Config;
 /// GitHub asks to be left alone for a minute at least when it refuses for
 /// another reason than the hour's points.
 const PAUSE: TimeDelta = TimeDelta::minutes(1);
-const HOUR: TimeDelta = TimeDelta::minutes(60);
+pub(super) const HOUR: TimeDelta = TimeDelta::minutes(60);
 /// How long the last tenth is left alone when this computer's clock is so far
 /// ahead that the hour seems to be over: then one read asks how it is.
 const CLOCK_AHEAD: TimeDelta = TimeDelta::minutes(5);
 /// Asked again after this when it failed.
 const AFTER_FAILURE: Duration = Duration::from_secs(60);
-/// Logins and hosts remembered at once.
-const MANY: usize = 16;
+/// Logins and hosts remembered at once. The tests run beside each other, each with
+/// a login and a clock of its own: none of them is to forget one of another.
+pub(super) const MANY: usize = if cfg!(test) { 10_000 } else { 16 };
 
 /// Why lists and refreshes wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +48,17 @@ pub(crate) struct Hold {
 }
 
 impl Hold {
-    /// What a person reads.
-    pub fn in_words(&self) -> String {
-        let why = match self.why {
+    pub fn reason(&self) -> &'static str {
+        match self.why {
             Why::Hour => "GitHub's hourly limit for this login is nearly used up.",
             Why::Secondary => "GitHub asks for a pause: its secondary limit, not the hourly one.",
             Why::Refused => "GitHub allows no more for the moment.",
-        };
+        }
+    }
+
+    /// What a person reads.
+    pub fn in_words(&self) -> String {
+        let why = self.reason();
         let at = self.until.format("%H:%M");
         format!("{why} Lists and refreshes go on at {at} UTC.")
     }
@@ -83,20 +88,24 @@ fn left() -> MutexGuard<'static, HashMap<String, Left>> {
     LEFT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn key(cfg: &Config, host: Option<&str>) -> String {
+pub(super) fn key(cfg: &Config, host: Option<&str>) -> String {
     digest(&[&cfg.gh_bin(), host.unwrap_or_default(), &cfg.token])
 }
 
 fn keep(cfg: &Config, host: Option<&str>, hold: Option<Hold>) {
     let mut left = left();
     let key = key(cfg, host);
+    let account = left.remove(&key).and_then(|before| before.account);
+    put(&mut left, key, hold, account);
+}
+
+fn put(left: &mut HashMap<String, Left>, key: String, hold: Option<Hold>, account: Option<String>) {
     if left.len() >= MANY && !left.contains_key(&key) {
         let oldest = left.iter().min_by_key(|(_, known)| known.said);
         if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
             left.remove(&oldest);
         }
     }
-    let account = left.remove(&key).and_then(|before| before.account);
     let lasts = hold.and_then(|hold| (hold.until - Utc::now()).to_std().ok());
     let now = Left {
         hold,
@@ -144,18 +153,26 @@ pub(crate) fn until(cfg: &Config, host: Option<&str>) -> Option<Hold> {
 pub(crate) fn spare(cfg: &Config, host: Option<&str>, account: &str) -> Result<(), Error> {
     let mut left = left();
     let key = key(cfg, host);
-    let Some(known) = left.get_mut(&key) else {
-        return Ok(());
-    };
-    if known.account.as_deref().is_some_and(|was| was != account) {
-        left.remove(&key);
-        return Ok(());
+    let before = left.get(&key);
+    let theirs = before.filter(|known| known.account.as_deref().is_none_or(|was| was == account));
+    let hold = theirs.and_then(Left::hold);
+    if let Some(known) = left.get_mut(&key).filter(|_| hold.is_some()) {
+        known.account = Some(account.to_string());
+    } else {
+        // What GitHub says next is about them.
+        put(&mut left, key, None, Some(account.to_string()));
     }
-    known.account = Some(account.to_string());
-    match known.hold() {
+    match hold {
         Some(hold) => Err(failure("rate_limited", hold.in_words())),
         None => Ok(()),
     }
+}
+
+/// Whether it is known whose points were left the last time.
+pub(super) fn is_known(cfg: &Config, host: Option<&str>) -> bool {
+    let left = left();
+    let known = left.get(&key(cfg, host));
+    known.is_some_and(|known| known.account.is_some())
 }
 
 /// How long to leave GitHub alone after it did not answer.

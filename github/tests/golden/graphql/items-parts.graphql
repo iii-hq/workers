@@ -1,5 +1,5 @@
 query($ids: [ID!]!) {
-  rateLimit { limit remaining resetAt }
+  rateLimit { cost limit remaining resetAt }
   nodes(ids: $ids) { id ...PullParts }
 }
 fragment PullParts on PullRequest {

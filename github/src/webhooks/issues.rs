@@ -209,7 +209,8 @@ impl From<NotificationEvent> for IssueEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct IssueWatchHealth {
-    /// Why the last look failed, if it did.
+    /// Why the last look failed, if it did; or why none is made now, and until
+    /// when.
     pub last_error: Option<String>,
     /// Whether an observer that names the watch is there now. While none is,
     /// what happens is held and told to the next one.
@@ -291,7 +292,7 @@ impl Service {
             omitted_untold: 0,
             snapshot: w.issue.clone().unwrap_or_default(),
             health: IssueWatchHealth {
-                last_error: w.error.clone(),
+                last_error: self.trouble(w),
                 observed: listeners::observed(&d, id, w),
                 held_events: w.held.len(),
             },

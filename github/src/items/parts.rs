@@ -19,7 +19,7 @@ use crate::config::Config;
 use crate::reads::facts::{nodes, some, with_fragments};
 use crate::reads::gh::graphql;
 use crate::reads::kept::{FRESH_EVERY, Order};
-use crate::reads::{limit, who};
+use crate::reads::{budget, who};
 
 /// Rows in one request. GitHub gives a query ten seconds, and the checks of
 /// fifty pull requests take six.
@@ -93,7 +93,7 @@ pub(crate) fn query(kind: Kind) -> String {
     with_fragments(
         format!(
             "query($ids: [ID!]!) {{
-  rateLimit {{ limit remaining resetAt }}
+  rateLimit {{ cost limit remaining resetAt }}
   nodes(ids: $ids) {{ id ...{parts} }}
 }}"
         ),
@@ -216,7 +216,7 @@ async fn read(
     if wanted.is_empty() {
         return Vec::new();
     }
-    if let Err(e) = limit::spare(cfg, host, &me.key) {
+    if let Err(e) = budget::spare_here(cfg, host, &me.key) {
         return vec![Err(e)];
     }
     let ids: Vec<&String> = wanted.keys().collect();

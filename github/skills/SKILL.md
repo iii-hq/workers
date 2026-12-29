@@ -16,7 +16,9 @@ race. Never interval-poll PRs: the worker looks at GitHub itself, but only while
 somebody observes the watch.
 
 Inspect `status` and `health.last_error`: `preparing` is not active ingress;
-`cleanup_pending` is not successful cleanup. `unwatch` and manual `recover`
+`cleanup_pending` is not successful cleanup. "No look at GitHub until …" there
+means that the worker's own looks wait for the login's next hour: the watch goes
+on, and what happens meanwhile is told then. Do not poll in its place. `unwatch` and manual `recover`
 are mutations requiring approval. Internal `github::webhooks::*` functions
 must not be called by an agent. Observer targets must dedupe `event_id`; the
 observer's metadata reaches its target, and a target's error keeps the

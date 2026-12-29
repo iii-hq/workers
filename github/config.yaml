@@ -67,6 +67,12 @@ token: "${GH_TOKEN}"
 # environment). gh sends GH_ENTERPRISE_TOKEN to every host listed here.
 allowed_hosts: []
 
+# The most of a login's GraphQL points an hour (GitHub gives it 5,000) that the
+# worker's own looks may use together: at what is watched without webhooks, and
+# at what a page has open. Then they wait until the hour is over. A call never
+# counts and never waits for this.
+max_look_points_per_hour: 1000
+
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000
 

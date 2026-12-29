@@ -315,7 +315,7 @@ impl Service {
             snapshot: w.snapshot.clone(),
             health: Health {
                 enabled: self.config.enabled, pending_jobs: d.jobs.len(),
-                last_error: w.error.clone().or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
+                last_error: self.trouble(w).or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
                 observed, held_events: w.held.len(),
                 hook_ready, tunnel_status: d.tunnel_status,
                 cleanup_attempts: hook.map_or(0, |h| h.cleanup_attempts),

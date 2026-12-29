@@ -148,14 +148,27 @@ pub(crate) async fn graphql(
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let mut out = run(cfg, &args, Some(body.clone())).await?;
+    // One that ran out of time went out, and may have been charged.
+    let timed_out = |error: &Error| {
+        if matches!(error, Error::Remote { code, .. } if code == "timeout") {
+            super::budget::count(cfg, host, &Value::Null);
+        }
+    };
+    let out = run(cfg, &args, Some(body.clone())).await;
+    let mut out = out.inspect_err(timed_out)?;
     // What only reads can be asked twice; what writes may have written.
     if gave_up(&out) && !query.trim_start().starts_with("mutation") {
+        super::budget::count(cfg, host, &Value::Null);
         tokio::time::sleep(AGAIN_AFTER).await;
-        out = run(cfg, &args, Some(body)).await?;
+        let again = run(cfg, &args, Some(body)).await;
+        out = again.inspect_err(timed_out)?;
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
+    // Not without a connection: that would use up points nobody was charged.
+    if let Some(body) = &body {
+        super::budget::count(cfg, host, &body["data"]);
+    }
     let answer = match body {
         // Its body has the words and not the status, and that says whether a
         // write may have happened.
