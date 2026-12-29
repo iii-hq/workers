@@ -231,6 +231,17 @@ function DnsNames({ of, what = 'DNS name', none = '–' }: { of: (string | null 
 /** The device's own part of its DNS name, for where nothing can be covered. */
 const deviceOf = (dnsName: string) => dnsName.split('.', 1)[0]
 
+/** A sentence that can name a device in full, with the device's own part alone. */
+const withoutTailnet = (text: string, suffix: string | null | undefined) =>
+  (suffix ? text.replaceAll(`.${suffix}`, '') : text).replace(/(?<=[a-z0-9])\.[a-z0-9-]+\.ts\.net\b/gi, '')
+
+/** Two entries that would read the same are counted: one of each is another device. */
+const numbered = (options: { value: string; label: string }[]) =>
+  options.map((option, index) => {
+    const before = options.slice(0, index).filter(({ label }) => label === option.label).length
+    return before ? { ...option, label: `${option.label} (${before + 1})` } : option
+  })
+
 /** The tailnet of a personal account is called like its sign-in, such as `mira@github`. */
 function TailnetName({ name }: { name: string }) {
   return name.includes('@') ? <PrivateText value={name} what="sign-in" /> : name
@@ -702,13 +713,16 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy],
   )
 
+  // What Tailscale and the notices say can hold a device's full name.
+  const plain = (text: string) => withoutTailnet(text, status?.magic_dns_suffix)
+
   const visiblePeers = useMemo(() => (peers ?? []).filter((peer) => !onlineOnly || peer.online), [peers, onlineOnly])
 
   const exitOptions = useMemo(
     () => [
       { value: '', label: 'No exit node' },
       { value: 'auto:any', label: 'Best available (auto)' },
-      ...(exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: peer.hostname === deviceOf(peer.dns_name) ? peer.hostname : `${peer.hostname} · ${deviceOf(peer.dns_name)}` })),
+      ...numbered((exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: peer.hostname === deviceOf(peer.dns_name) ? peer.hostname : `${peer.hostname} · ${deviceOf(peer.dns_name)}` }))),
     ],
     [exitNodes],
   )
@@ -716,7 +730,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   // By name alone: an entry of a menu can't be covered.
   const sendOptions = useMemo(() => (fileTargets ?? []).map((t) => ({ value: t.name, label: t.name })), [fileTargets])
 
-  const certOptions = useMemo(() => (dns?.cert_domains ?? []).map((d) => ({ value: d, label: deviceOf(d) })), [dns])
+  const certOptions = useMemo(() => numbered((dns?.cert_domains ?? []).map((d) => ({ value: d, label: deviceOf(d) }))), [dns])
 
   const sectionMeta = (id: Section): ReactNode => {
     switch (id) {
@@ -834,7 +848,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Exit node</dt>
-                    <dd>{status.exit_node ?? 'none'}</dd>
+                    <dd>{status.exit_node ? plain(status.exit_node) : 'none'}</dd>
                   </div>
                   <div>
                     <dt>Version</dt>
@@ -1060,7 +1074,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                               {ping === 'pending'
                                 ? 'Pinging…'
                                 : typeof ping === 'string'
-                                  ? ping
+                                  ? plain(ping)
                                   : ping
                                     ? `${ping.direct ? 'Direct' : 'Relay'} · ${ping.replies.map((r) => (r.latency_ms == null ? '?' : `${r.latency_ms.toFixed(0)}ms`)).join(' ')}`
                                     : peer.relay
@@ -1098,7 +1112,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 ) : (
                   <>
                     <Select aria-label="Exit node" value={exitChoice} options={exitOptions} onChange={setExitChoice} />
-                    {suggestion && <p className="ts-note">{suggestion}</p>}
+                    {suggestion && <p className="ts-note">{plain(suggestion)}</p>}
                     <div className="ts-actions">
                       <Button variant="primary" disabled={busy || !online || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
                         Apply
@@ -1141,8 +1155,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <dd className="ts-mono">
                         <PrivateSentence
                           text={dns.split_dns_routes.map((r) => `${r.domain} → ${r.resolvers.join(', ')}`).join(' · ') || '–'}
-                          values={dns.split_dns_routes.flatMap((r) => r.resolvers)}
-                          what="IP address"
+                          values={dns.split_dns_routes.flatMap((r) => [r.domain, ...r.resolvers])}
+                          what="DNS route"
                         />
                       </dd>
                     </div>
@@ -1478,9 +1492,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
           </List>
         </PageSidebar>
         <PageMain className="ts-main">
-          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={<PrivateEmails text={error} />} />}
-          {notice && !error && <StatusPanel variant="success" headline="Done" detail={notice} />}
-          {status?.error && !error && <StatusPanel variant="warn" headline="Tailscale is not available" detail={<PrivateEmails text={status.error} />} />}
+          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={<PrivateEmails text={plain(error)} />} />}
+          {notice && !error && <StatusPanel variant="success" headline="Done" detail={plain(notice)} />}
+          {status?.error && !error && <StatusPanel variant="warn" headline="Tailscale is not available" detail={<PrivateEmails text={plain(status.error)} />} />}
           {status && status.installed && !status.error && !online && section !== 'overview' && (
             <StatusPanel variant="warn" headline="Tailscale is not connected" detail="Connect from the Overview section; most actions need the node online." />
           )}
