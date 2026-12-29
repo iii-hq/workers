@@ -376,6 +376,22 @@ impl Entry {
         Kept { definition, log }.put_right()
     }
 
+    /// Has a wait that is not over compare the change that comes with the
+    /// schedule as it was right `before` it: the change before that one may not
+    /// have been written there. Not stored: the change that comes does that.
+    fn wait_goes_on_under(&self, before: &Definition) {
+        let (log, stored) =
+            Entry::read(&self.log, |held| (held.value.clone(), held.stored.clone()));
+        let mut log = Log::clone(&log);
+        if let Some(waiting) = &mut log.waiting
+            && !waiting.is_over(before)
+        {
+            waiting.revision = before.revision;
+            waiting.armed_at = before.armed_at;
+            Entry::write(&self.log, log, stored);
+        }
+    }
+
     /// What it waits for, unless a pause ended that.
     fn waiting(&self) -> Option<Waiting> {
         current(&self.definition(), &self.log()).waiting.clone()
@@ -1031,7 +1047,11 @@ impl Keeper {
                 let news = next.runs.iter();
                 let news = news.take_while(|run| Some(&run.id) != last);
                 let passed: Vec<Run> = news.filter(|run| !run.status.started()).cloned().collect();
-                let waits = next.waiting != known.waiting;
+                let told = |log: &Log| {
+                    let waiting = log.waiting.as_ref()?;
+                    Some((waiting.reason, waiting.since, waiting.until, waiting.passed))
+                };
+                let waits = told(&next) != told(&known);
                 Entry::write(&entry.log, next, value);
                 for run in passed.iter().rev() {
                     self.ran(entry, run);
@@ -1044,7 +1064,7 @@ impl Keeper {
             if swap.current.is_null() && !stored.is_null() {
                 // State lost it (it keeps everything in memory, and
                 // restarted). What ran still ran: write all of it again.
-                Entry::write(&entry.log, log.into_owned(), Value::Null);
+                Entry::write(&entry.log, Log::clone(&known), Value::Null);
                 continue;
             }
             // Not what this process last wrote: an answer that was lost, or
@@ -1750,6 +1770,7 @@ impl Keeper {
                 continue;
             }
             let from_now = !next.enabled || next.armed_at != before.armed_at;
+            entry.wait_goes_on_under(&before);
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
@@ -1759,10 +1780,9 @@ impl Keeper {
                 let _ = self
                     .write_log_under(&no_claim, &entry, on_disk, |definition, log| {
                         let mut log = log.clone();
-                        // Other times keep the run it owes.
                         if let Some(waiting) = &mut log.waiting {
+                            waiting.revision = definition.revision;
                             waiting.armed_at = definition.armed_at;
-                            waiting.times_revision = definition.times_revision;
                         }
                         Some(log)
                     })

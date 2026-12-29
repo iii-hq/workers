@@ -627,12 +627,17 @@ async fn an_answer_about_another_target_counts_for_nothing() {
 /// at the pause, nor at the resume, nor before the worker stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pause_ends_the_wait_also_when_only_the_schedule_could_be_written() {
-    for restarted in [false, true] {
+    for (restarted, other_times) in [(false, false), (true, false), (true, true)] {
         let world = with_limits(used_up(in_an_hour()));
         let (mut keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
         world.refuses_runs.store(true, Ordering::SeqCst);
         keeper.pause(&id).await.ok().unwrap();
-        keeper.resume(&id, None).await.ok().unwrap();
+        let on = Wanted {
+            enabled: Some(true),
+            expression: other_times.then(|| HOURLY.to_string()),
+            ..Wanted::default()
+        };
+        keeper.update(&id, None, on).await.ok().unwrap();
         let stored = || !world.record(&runs_of(&id), &id)["waiting"].is_null();
         assert!(stored(), "State still has it");
         assert_eq!(waiting(&keeper, &id), None, "and it counts no more");
@@ -647,6 +652,35 @@ async fn a_pause_ends_the_wait_also_when_only_the_schedule_could_be_written() {
         assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
         keeper.shutdown();
     }
+}
+
+/// Prevents: the run a schedule owes lost to a new name, after a change of its
+/// times whose answer was lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_after_one_whose_answer_was_lost_is_no_pause() {
+    let world = with_limits(used_up(in_an_hour()));
+    let (keeper, id, at) = one_that_waits(&world, Wanted::default()).await;
+    *lock(&world.state) = StateIs::MuteToWrites;
+    let times = Wanted {
+        expression: Some(HOURLY.to_string()),
+        ..Wanted::default()
+    };
+    assert!(keeper.update(&id, None, times).await.is_err());
+    *lock(&world.state) = StateIs::Up;
+    until("the new times are known", || {
+        keeper.get(&id).ok().unwrap().definition.expression == HOURLY
+    })
+    .await;
+    let name = Wanted {
+        name: Some("Other".to_string()),
+        ..Wanted::default()
+    };
+    keeper.update(&id, None, name).await.ok().unwrap();
+    a_while().await;
+    assert_eq!(waiting(&keeper, &id).map(|waiting| waiting.at), Some(at));
+    lifted(&world);
+    until("the run it owes is made", || sent(&world) == 1).await;
+    keeper.shutdown();
 }
 
 /// A new chat starts on the model its profile names by now, not on the one the

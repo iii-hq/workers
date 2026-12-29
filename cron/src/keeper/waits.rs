@@ -40,8 +40,8 @@ fn begins(id: &str, at: i64, wait: &Wait, now: i64) -> Waiting {
         at,
         before: None,
         passed: 0,
+        revision: 0,
         armed_at: 0,
-        times_revision: 0,
     };
     put_off(&begun, wait, now).unwrap_or(begun)
 }
@@ -168,8 +168,8 @@ impl Keeper {
                         Held::Begins(wait, target) => {
                             changed.store(definition.target != *target, Ordering::SeqCst);
                             Some(Waiting {
+                                revision: definition.revision,
                                 armed_at: definition.armed_at,
-                                times_revision: definition.times_revision,
                                 ..begins(&id, at, wait, now_ms())
                             })
                         }
