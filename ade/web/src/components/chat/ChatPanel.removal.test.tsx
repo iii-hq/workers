@@ -308,9 +308,8 @@ describe('ChatPanel contextual delete confirmation', () => {
       'This chat and its subagent chats will be permanently deleted.',
     )
     expect(dialog()?.textContent).toContain(
-      'The parent will be notified, not stopped or deleted.',
+      'Any commands still running in the background will end too. The parent will be notified, not stopped or deleted. This cannot be undone.',
     )
-    expect(dialog()?.textContent).toContain('This cannot be undone.')
     // The dialog hands focus to Cancel on its next frame.
     await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
     expect(document.activeElement).toBe(button('Cancel'))
@@ -401,7 +400,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     const description = document.getElementById(descriptionId ?? '')
     expect(description?.textContent).not.toContain(title)
     expect(description?.textContent).toBe(
-      'This chat will be permanently deleted. This cannot be undone.',
+      'This chat will be permanently deleted. Any commands still running in the background will end too. This cannot be undone.',
     )
     await click('Delete')
     const alert = dialog()?.querySelector('[role="alert"]')

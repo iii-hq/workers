@@ -873,6 +873,7 @@ export function ChatPanel({
               {pendingRemoval.hasRunningWork
                 ? 'Running work will be stopped first. '
                 : null}
+              Any commands still running in the background will end too.{' '}
               {pendingRemoval.parentId
                 ? 'The parent will be notified, not stopped or deleted. '
                 : null}
