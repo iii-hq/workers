@@ -116,6 +116,7 @@ import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
+import { inTypedOrder } from './typed'
 import { Viewport } from './Viewport'
 
 const PICKED_FN = 'iii::browser-ui::picked'
@@ -625,11 +626,13 @@ export function SessionView({
     return text
   }, [])
 
+  const typedOrder = useMemo(() => inTypedOrder(runAction), [runAction])
+
   const flushTypeBuffer = useCallback(() => {
     const text = takeTypeBuffer()
     if (!text) return
-    void runAction(() => typeBrowserText(host.iii, sessionId, text))
-  }, [host, takeTypeBuffer, sessionId, runAction])
+    typedOrder.text(() => typeBrowserText(host.iii, sessionId, text))
+  }, [host, takeTypeBuffer, sessionId, typedOrder])
 
   const handleTextInput = useCallback(
     (text: string) => {
@@ -642,13 +645,10 @@ export function SessionView({
 
   const handlePressKey = useCallback(
     (key: string) => {
-      const text = takeTypeBuffer()
-      void runAction(async () => {
-        if (text) await typeBrowserText(host.iii, sessionId, text)
-        await pressBrowserKey(host.iii, sessionId, key)
-      })
+      flushTypeBuffer()
+      typedOrder.key(() => pressBrowserKey(host.iii, sessionId, key))
     },
-    [host, takeTypeBuffer, sessionId, runAction],
+    [host, flushTypeBuffer, sessionId, typedOrder],
   )
 
   // Flush any buffered text before the component unmounts, so keystrokes

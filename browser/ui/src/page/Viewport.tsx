@@ -1,6 +1,6 @@
 import * as ConsoleUi from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { LoaderCircle } from '@iii-workers/icons'
+import { Keyboard, LoaderCircle } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type BrowserClickOptions, type BrowserPickHint, elementLabel } from '../lib/browser'
 import { cn } from '../lib/cn'
@@ -8,6 +8,7 @@ import type { Annotation } from './annotations'
 import type { LiveStream } from '../lib/live-stream'
 import { createHintScheduler, type HintScheduler } from './hint-scheduler'
 import { streamPoint, useStreamInput } from './stream-input'
+import { TypingField } from './TypingField'
 import type { LiveFrame } from './useLiveFrames'
 
 /** Annotate mode: the frame is frozen, clicks drop pins instead of reaching
@@ -33,7 +34,8 @@ export interface ViewportAnnotation {
  * surface. Mouse and keyboard map from the rendered image rect to
  * page-viewport space, so the mapping survives any pane size: clicks, double
  * clicks, right clicks, wheel scroll, and (while the surface is focused)
- * typing and special keys all forward as `browser::act` — keyboard
+ * typing and special keys all forward as `browser::act` (characters by way
+ * of a hidden text field, `TypingField`) — keyboard
  * forwarding wins over page shortcuts, and Shift+Escape is the one reserved
  * way out of the surface. Events in the letterbox margin outside the image
  * do nothing. In pick mode the page is in
@@ -197,6 +199,22 @@ export function Viewport({
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
   useStreamInput(surfaceRef, videoRef, stream, streaming)
+
+  // Focus on the surface goes on to the hidden field that takes the typing.
+  // After a touch it stays: the field would open the phone's keyboard at every
+  // tap, so there the button does it.
+  const typingRef = useRef<HTMLTextAreaElement>(null)
+  const touchedRef = useRef(false)
+  const [typing, setTyping] = useState(false)
+  /** The surface was reached by keyboard, so it shows its focus ring. */
+  const [ringed, setRinged] = useState(false)
+  const typable = !annotating && !streaming
+  const focusTyping = () => typingRef.current?.focus({ preventScroll: true })
+  useEffect(() => {
+    if (typable && !touchedRef.current && document.activeElement === surfaceRef.current) focusTyping()
+    // The stream and annotate mode listen on the surface itself.
+    if (!typable && document.activeElement === typingRef.current) surfaceRef.current?.focus({ preventScroll: true })
+  }, [typable])
   // The stream paints into this pane's <video>. Annotating swaps the video
   // for a frozen frame and mounts a new one after, so it attaches again.
   useEffect(() => {
@@ -381,6 +399,18 @@ export function Viewport({
       e.preventDefault()
       e.stopPropagation()
       surfaceRef.current?.blur()
+      typingRef.current?.blur()
+      return
+    }
+    // A key an input method is using is not the page's.
+    if (e.nativeEvent.isComposing) return
+    // The console leaves its shortcuts off in a text field. This one is nobody's
+    // to see, so a chord goes on from the surface; AltGr writes a character.
+    const chord = e.metaKey || e.ctrlKey || e.altKey
+    if (chord && e.target === typingRef.current && !e.getModifierState('AltGraph')) {
+      e.stopPropagation()
+      const fromSurface = new KeyboardEvent('keydown', e.nativeEvent)
+      if (!surfaceRef.current?.dispatchEvent(fromSurface)) e.preventDefault()
       return
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -391,8 +421,10 @@ export function Viewport({
       return
     }
     if (e.key.length === 1) {
-      e.preventDefault()
       e.stopPropagation()
+      // The field reports what the key wrote (`onTyped`).
+      if (e.target === typingRef.current) return
+      e.preventDefault()
       onTextInput(e.key)
     }
   }
@@ -483,14 +515,28 @@ export function Viewport({
       }
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest('[data-annotation-pin], [data-annotation-callout]')) return
-        surfaceRef.current?.focus()
+        touchedRef.current = e.pointerType !== 'mouse'
+        // A tap beside the open keyboard leaves it open.
+        if (document.activeElement === typingRef.current) return
+        setRinged(false)
+        // Straight to the field: the surface may have had the focus since a tap.
+        if (typable && !touchedRef.current) focusTyping()
+        else surfaceRef.current?.focus()
+      }}
+      onMouseDown={(e) => {
+        if (document.activeElement === typingRef.current) e.preventDefault()
       }}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onPointerMove={handlePointerMove}
       onPointerEnter={() => onEngage?.()}
-      onFocus={() => onEngage?.()}
+      onFocus={(e) => {
+        onEngage?.()
+        if (e.target !== surfaceRef.current || !typable || touchedRef.current) return
+        setRinged(surfaceRef.current.matches(':focus-visible'))
+        focusTyping()
+      }}
       onPointerLeave={handlePointerLeave}
       onKeyDown={handleKeyDown}
       onPaste={(e) => {
@@ -502,7 +548,12 @@ export function Viewport({
         e.preventDefault()
         onTextInput(text)
       }}
-      className={cn('br-ui-vp', annotating && 'is-annotating', streaming && 'is-streaming')}
+      className={cn(
+        'br-ui-vp',
+        annotating && 'is-annotating',
+        streaming && 'is-streaming',
+        typing && ringed && 'is-ringed',
+      )}
     >
       {frame && annotation && ConsoleUi.AnnotationLayer ? (
         <ConsoleUi.AnnotationLayer
@@ -571,6 +622,39 @@ export function Viewport({
           </div>
         )
       )}
+      <TypingField
+        fieldRef={typingRef}
+        touch={() => touchedRef.current}
+        onTyped={(typed) => ('text' in typed ? onTextInput(typed.text) : onPressKey(typed.key))}
+        onFocusChange={setTyping}
+      />
+      {typable && frame ? (
+        <button
+          type="button"
+          className="br-ui-vp-keyboard"
+          aria-label="keyboard"
+          aria-pressed={typing}
+          // Before the surface hears of it: the tap is the button's alone.
+          onPointerDown={(e) => {
+            e.stopPropagation()
+            touchedRef.current = e.pointerType !== 'mouse'
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (typing) typingRef.current?.blur()
+            else focusTyping()
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <Keyboard size={16} aria-hidden />
+        </button>
+      ) : null}
       {hint ? (
         <div
           aria-hidden
