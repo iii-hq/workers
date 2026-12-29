@@ -1152,7 +1152,7 @@ struct Activity {
 }
 
 /// The hooked calls of a session in one root.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct RootCalls {
     running: usize,
     /// When the last one began or ended.
