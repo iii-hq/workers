@@ -973,6 +973,76 @@ describe('saving for one use', () => {
   })
 })
 
+// Prevents: "was not saved" about a value that was.
+it('never says that it was not saved when only the reply was lost', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  at.on['secrets::once::set'] = (_, next) => {
+    next()
+    throw new WireError('TIMEOUT')
+  }
+  at.on['secrets::once::status'] = () => {
+    throw new WireError('TIMEOUT')
+  }
+  await card.press('Save')
+  delete at.on['secrets::once::status']
+  // The card looks again by itself, before the save has asked.
+  await act(async () => at.connection.set('reconnecting'))
+  await act(async () => at.connection.set('connected'))
+  await wait(20_000)
+  expect(at.entry.state).toBe('answered')
+  expect(card.text()).toBe('npm token · saved for this command, once')
+})
+
+it('does not say so either when the store stopped before it could answer', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  at.on['secrets::once::set'] = (_, next) => {
+    next()
+    throw new WireError('invocation_stopped')
+  }
+  at.on['secrets::once::status'] = () => {
+    throw new WireError('function_not_found')
+  }
+  await card.press('Save')
+  expect(card.text()).toContain("The secrets worker isn't running")
+  // It is back, and still has the value.
+  delete at.on['secrets::once::status']
+  await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+  await wait(0)
+  expect(card.text()).toBe('npm token · saved for this command, once')
+})
+
+it('does not say so when the value was taken back before anybody read it', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  at.on['secrets::once::set'] = (_, next) => {
+    next()
+    at.forgotten.add(SECRET.request_id)
+    throw new WireError('TIMEOUT')
+  }
+  await card.press('Save')
+  expect(card.text()).toBe('npm token · closed')
+})
+
+it('still says it when another window answered and the store was slow to tell', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  at.once.set(SECRET.request_id, {})
+  at.on['secrets::once::status'] = () => {
+    throw new WireError('TIMEOUT')
+  }
+  await card.press('Save')
+  at.entry.state = 'answered'
+  await at.announce()
+  await wait(20_000)
+  expect(card.text()).toBe('npm token · saved for this command, once. Already answered. What you typed was not saved.')
+})
+
 it('stays "not answered in time" when the save arrives after that', async () => {
   const at = world()
   const card = await open(at)
@@ -985,7 +1055,8 @@ it('stays "not answered in time" when the save arrives after that', async () => 
   }
   await card.submit()
   await wait(10 * 60_000)
-  expect(card.text()).toBe('npm token · not answered in time. What you typed was not saved.')
+  // Whether it was saved, nobody knows yet, so the card doesn't say.
+  expect(card.text()).toBe('npm token · not answered in time')
   await act(async () => arrive())
   await wait(0)
   expect(card.text()).toBe('npm token · not answered in time')
