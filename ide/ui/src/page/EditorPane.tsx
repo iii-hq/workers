@@ -30,7 +30,7 @@ import {
   TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from '@iii-workers/icons'
+import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, MessageSquarePlus, RefreshCw, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Breadcrumbs } from './Breadcrumbs'
@@ -53,6 +53,7 @@ import {
   LARGE_FILE_PREVIEW_LINES,
 } from './large-file'
 import { isMissingFileError, loadErrorMessage } from './load-error'
+import { attachToChat, fileForChat } from './file-for-chat'
 import { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 import { PaneNotice } from './PaneNotice'
 import { dirname } from './paths'
@@ -415,6 +416,35 @@ function EditorPaneView({
       },
     ]
   }, [onAddToChat, absPath, relPath])
+  const [attaching, setAttaching] = useState(false)
+  const addFileToChat = async () => {
+    const current = cache.get(relPath)
+    if (pane.phase !== 'ready' || !current) {
+      const why =
+        pane.phase === 'error' && pane.locked
+          ? 'It is one of the protected paths (Settings › IDE).'
+          : pane.phase === 'error'
+            ? pane.message
+            : 'It is still loading.'
+      setReferenceNote(`${relPath} was not added. ${why}`)
+      return
+    }
+    // Not what the disk has: the person should know which one goes in.
+    const unsaved = current.readOnly === null && (dirty || missing)
+    setAttaching(true)
+    try {
+      const file = await fileForChat(host, { absPath, relPath, entry: current, draft })
+      setReferenceNote(
+        attachToChat(host, file, conversationId)
+          ? `Added ${relPath} to the message${unsaved ? ', as it is in the editor, with what is not saved' : ''}.`
+          : `${relPath} was not added: more than one chat is open. Close the others and try again.`,
+      )
+    } catch (error: unknown) {
+      setReferenceNote(`${relPath} was not added. ${errorMessage(error)}`)
+    } finally {
+      setAttaching(false)
+    }
+  }
   const { confirm, dialog: confirmDialog } = useConfirm()
   // Back to the same scroll and cursor after a tab switch or a remount.
   const rememberPlace = useCallback((state: unknown) => rememberViewState(absPath, state), [absPath])
@@ -583,6 +613,11 @@ function EditorPaneView({
               {lineCount.toLocaleString()} lines
             </button>
           ) : null
+        ) : null}
+        {host.chat?.compose ? (
+          <IconButton label="Add file to chat" disabled={attaching} onClick={() => void addFileToChat()}>
+            <MessageSquarePlus aria-hidden />
+          </IconButton>
         ) : null}
         {!entry?.image ? (
           <IconButton label="Compare with" onClick={() => onCompare(relPath)}>
