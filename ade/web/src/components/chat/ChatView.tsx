@@ -44,6 +44,8 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
+import { useLimitWait } from '@/hooks/use-limit-waits'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -160,10 +162,10 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
-  LockedAccountContext,
   lastTurnFailure,
   limitCardModel,
   limitDismissed,
+  limitStands,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
@@ -303,6 +305,7 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { LimitContexts } from './LimitContexts'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -342,6 +345,8 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
+import { useWaiting } from './waiting/use-waiting'
+import { WaitingRow, waitingSummary } from './waiting/WaitingRow'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -1163,6 +1168,29 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
+  // One row at the end of the chat for all it waits for, in every harness.
+  const showsWaiting = chatCaps.waiting && !conversation.draft
+  const waiting = useWaiting({
+    conversationId: conversation.id,
+    enabled: showsWaiting,
+    namesCommands: chatCaps.namesCommands,
+    waitingList: backend.waitingList,
+    onWaitingChanged: backend.onWaitingChanged,
+    stopWaiting: backend.stopWaiting,
+  })
+  const approvalsHere = useMemo(
+    () =>
+      new Set(
+        conversation.messages.flatMap((message) =>
+          message.role === 'function-call' &&
+          message.pendingApproval &&
+          message.sessionId
+            ? [message.sessionId]
+            : [],
+        ),
+      ),
+    [conversation.messages],
+  )
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -1181,6 +1209,8 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  const limitRecord = useLimitWait(conversation.id, realBackend)
+  const limitWait = useLimitWaitEntry(limitRecord)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1872,8 +1902,17 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
+        record: limitRecord,
       })
     : null
+  // At its limit, but it carries on by itself: no failure, and no error.
+  const shownStatus = streamingIndicator
+    ? 'working'
+    : limitWait?.waits
+      ? 'waiting'
+      : conversation.status === 'error'
+        ? 'error'
+        : 'ready'
   const limitCard =
     limitModel && !readOnly && !limitDismissed(conversation.id, limitModel.key)
       ? limitModel
@@ -3766,6 +3805,16 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
+  // The buttons beside what only the person can do. A side chat's pending quote
+  // stays for what they write themselves.
+  const answerAgent = useCallback(
+    (text: string) => {
+      if (submitBlockedRef.current) askAgent(text, false)
+      else void resendOriginal({ text, attachments: [] })
+    },
+    [askAgent, resendOriginal],
+  )
+
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
@@ -4856,30 +4905,26 @@ export function ChatView({
                       <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
                         <StatusDot
                           tone={
-                            conversation.status === 'error'
+                            shownStatus === 'error'
                               ? 'alert'
-                              : streamingIndicator
+                              : shownStatus === 'working'
                                 ? 'accent'
-                                : 'ok'
+                                : shownStatus === 'waiting'
+                                  ? 'ghost'
+                                  : 'ok'
                           }
                           pulse={streamingIndicator}
                         />
                         <span role="status" className="sr-only">
-                          {streamingIndicator
-                            ? 'working'
-                            : conversation.status === 'error'
-                              ? 'error'
-                              : 'ready'}
+                          {shownStatus}
                         </span>
                       </div>
                     }
                   />
                   <TooltipContent side="bottom">
-                    {conversation.status === 'error'
-                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                      : streamingIndicator
-                        ? 'working'
-                        : 'ready'}
+                    {shownStatus === 'error' && conversation.statusReason
+                      ? `error — ${conversation.statusReason}`
+                      : (limitWait?.waits && limitWait.line) || shownStatus}
                   </TooltipContent>
                 </Tooltip>
               </div>
@@ -5079,11 +5124,42 @@ export function ChatView({
             <AskInSideChatContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
-                  <LockedAccountContext.Provider value={lockedAccount}>
+                  <LimitContexts
+                    account={lockedAccount}
+                    lastFailureId={lastFailure?.id ?? null}
+                    stands={
+                      chatCaps.limits
+                        ? limitStands(limitRecord, Date.now())
+                        : null
+                    }
+                  >
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
                           messages={shownMessages}
+                          now={
+                            showsWaiting || limitWait ? (
+                              <WaitingRow
+                                key={conversation.id}
+                                conversationId={conversation.id}
+                                waiting={waiting}
+                                limit={limitWait}
+                                running={streamingIndicator}
+                                readOnly={readOnly}
+                                onOpenSession={
+                                  conversationsCtx?.openConversationInPanel
+                                }
+                                onAnswer={answerAgent}
+                                approvalsHere={approvalsHere}
+                                background={backgroundStore}
+                              />
+                            ) : undefined
+                          }
+                          nowSummary={waitingSummary(
+                            waiting,
+                            conversation.id,
+                            streamingIndicator,
+                          )}
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
@@ -5157,7 +5233,7 @@ export function ChatView({
                         />
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
-                  </LockedAccountContext.Provider>
+                  </LimitContexts>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
             </AskInSideChatContext.Provider>
@@ -5175,6 +5251,7 @@ export function ChatView({
                   chips and monitor cards open. */}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <p className="text-sm text-ink-faint">
@@ -5194,7 +5271,9 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {conversationsCtx ? (
+              {/* While a turn runs its sub-agents stay one click away; after
+                  it they stand in the row at the end. */}
+              {conversationsCtx && (!showsWaiting || streamingIndicator) ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
                   conversations={conversationsCtx.conversations}
@@ -5205,6 +5284,7 @@ export function ChatView({
               ) : null}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <ChecklistStatus key={conversation.id} lists={checklists} />

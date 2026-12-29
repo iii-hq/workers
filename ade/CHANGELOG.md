@@ -34,6 +34,26 @@
 
 ### Added
 
+- **A chat that waits for something only you can do says so at its end:** "Waiting on you", with the
+  agent's words for it ("Wake the Mac"), a clock, Details and Stop, apart from what goes on by itself.
+  Needs a harness with `harness::waiting::needs-person`.
+- **You can answer "Waiting on you" with a click.** "Done" when you did it and the chat didn't notice,
+  "That's yours" when it isn't yours to do. The chat gets a short message from you and goes on. The
+  message has none of the agent's words in it and allows nothing new. While the chat asks you a question
+  as well, the buttons are away: a message would answer that.
+- **The end of the chat says what it waits for,** in every harness: "Waiting on 2 sub-agents and 1
+  command", with a clock, Details and Stop, or "Running" for a dev server nobody waits for. A
+  sub-agent that asks you something comes first, and a usage limit stands there with its buttons.
+  When you have scrolled up, the button that jumps to the end says it too ("Waits for you",
+  "Waiting"). It takes the place of the background tray and the sub-agent chips above the
+  composer, which stay with a harness that has no `harness::waiting::list`.
+- **A chat at its usage limit says so at its end, with what you can do.** "Usage limit reached. Carries
+  on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
+  doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
+  limit is back, or after the chat has tried again. For a Claude Code account the card above the
+  composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
+  limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
+  `harness::usage-limits::list`.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.

@@ -14,7 +14,10 @@
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `waiting`        | `harness::waiting::list`    | the tray for background work and the sub-agent chips above the composer, no row at the end of the chat |
+ * | `namesCommands`  | `shell::list-session-jobs`  | the row says nothing of commands it can't check, unless the chat had some |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
+ * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
@@ -61,8 +64,15 @@ export interface ChatCapabilities {
   links: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::waiting::list`: one list of what a chat waits for. */
+  waiting: boolean
+  /** `shell::list-session-jobs`: the shell can name a chat's commands, so not
+   *  being told of them is a failure. */
+  namesCommands: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
+  /** `harness::usage-limits::list`: chats wait at a usage limit and say so. */
+  limits: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
   /** `tmux::accounts::credential`: a tmux worker new enough for the Chat. */
@@ -123,7 +133,10 @@ export const CAPABILITY_FUNCTIONS = {
   links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  waiting: 'harness::waiting::list',
+  namesCommands: 'shell::list-session-jobs',
   harnessRetry: 'harness::retry',
+  limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
@@ -143,7 +156,10 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   links: false,
   chatSettings: false,
   sideChats: false,
+  waiting: false,
+  namesCommands: false,
   harnessRetry: false,
+  limits: false,
   tmuxAccounts: false,
   tmuxCredential: false,
   claudeAccounts: false,
@@ -234,7 +250,10 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    waiting: ids.has(CAPABILITY_FUNCTIONS.waiting),
+    namesCommands: ids.has(CAPABILITY_FUNCTIONS.namesCommands),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
+    limits: ids.has(CAPABILITY_FUNCTIONS.limits),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
     claudeAccounts:

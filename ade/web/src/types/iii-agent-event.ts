@@ -54,6 +54,11 @@ export interface TurnCompletedEvent {
    * the real outcome. Absent on legacy events — treat as terminal.
    */
   terminal?: boolean
+  /**
+   * The turn failed at its provider's usage limit, and the harness starts the
+   * chat again by itself then: `terminal` is `false` for that.
+   */
+  waiting_for_limit?: { until_ms: number; provider_named: boolean }
   timestamp: number
   parent?: TurnParentLink
 }

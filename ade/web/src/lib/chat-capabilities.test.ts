@@ -60,7 +60,10 @@ describe('chat capabilities (spec §0.2)', () => {
       links: true,
       chatSettings: true,
       sideChats: true,
+      waiting: false,
+      namesCommands: false,
       harnessRetry: false,
+      limits: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -96,7 +99,10 @@ describe('chat capabilities (spec §0.2)', () => {
       links: false,
       chatSettings: false,
       sideChats: true,
+      waiting: false,
+      namesCommands: false,
       harnessRetry: false,
+      limits: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -110,6 +116,11 @@ describe('chat capabilities (spec §0.2)', () => {
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('turns the waiting row on with harness::waiting::list', () => {
+    const functions = [{ function_id: 'harness::waiting::list' }]
+    expect(capabilitiesFromCatalog({ functions }).waiting).toBe(true)
   })
 
   it('turns the listed sessions preview on with acp-client::sessions::preview', () => {
