@@ -84,8 +84,10 @@ import {
 import {
   bringBack,
   expandPane,
-  fullPaneOf,
+  fillWithOpened,
+  noteClosing,
   showAllPanes,
+  toggleFullPane,
   useFullPane,
 } from '@/lib/full-pane'
 import { registerPageCommands } from '@/lib/page-commands'
@@ -475,14 +477,6 @@ export function App({
       current === -1 ? start : (current + delta + roots.length) % roots.length
     focusPane(roots[next])
   }, [])
-  // The pane in use fills the tab; the same key brings the others back.
-  const toggleFullPane = useCallback(() => {
-    const { activeTab } = workspaceRef.current
-    const ids = tabPaneIds(activeTab)
-    if (fullPaneOf(activeTab)) return showAllPanes()
-    const used = [focusedPaneId(activeTab), decisionCaller.current?.paneId]
-    expandPane(activeTab, used.find((id) => id && ids.includes(id)) ?? ids[0])
-  }, [])
   // The keys split the pane you are in, the way an editor splits the group
   // it is in; with focus outside every pane, the tab grows at that edge.
   const splitWorkspacePanel = useCallback((side: 'left' | 'right') => {
@@ -493,6 +487,19 @@ export function App({
     if (commands) commands.split(side, beside)
     else current.addColumn(current.activeTab.id, side, beside)
   }, [])
+  // The pane in use fills the tab; the same key brings the others back.
+  // Where only the chat is left, it opens the page closed last instead.
+  const toggleFull = useCallback(() => {
+    const { activeTab } = workspaceRef.current
+    const ids = tabPaneIds(activeTab)
+    const used = [focusedPaneId(activeTab), decisionCaller.current?.paneId]
+    toggleFullPane(
+      activeTab,
+      used.find((id) => !!id && ids.includes(id)) ?? undefined,
+      (screen) =>
+        screen ? openWorkspaceScreen(screen) : splitWorkspacePanel('right'),
+    )
+  }, [openWorkspaceScreen, splitWorkspacePanel])
   useEffect(
     () =>
       subscribePanelOpen((event) => {
@@ -597,7 +604,7 @@ export function App({
       close: requestCloseTab,
       step: (delta) => workspaceRef.current.activateAdjacent(delta),
       split: splitWorkspacePanel,
-      toggleFullPane,
+      toggleFullPane: toggleFull,
       focusPane: stepPaneFocus,
     }),
     [
@@ -607,7 +614,7 @@ export function App({
       requestCloseTab,
       splitWorkspacePanel,
       stepPaneFocus,
-      toggleFullPane,
+      toggleFull,
     ],
   )
 
@@ -644,7 +651,7 @@ export function App({
     'panel.previous': () => stepPaneFocus(-1),
     // A dialog keeps the panels behind it as they are.
     'panel.full': () => {
-      if (!insideDialog(document.activeElement)) toggleFullPane()
+      if (!insideDialog(document.activeElement)) toggleFull()
     },
     // Out of range is a no-op rather than a wrap: pressing 7 with four
     // workspaces open should do nothing, not land somewhere surprising.
@@ -817,6 +824,8 @@ export function WorkspacePanes({
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
   const expanded = useFullPane(activeTab)
+  // Before the browser paints: the pane never shows at half the width first.
+  useLayoutEffect(() => fillWithOpened(activeTab), [activeTab])
   // A phone shows one pane at a time anyway.
   const fullPane = singleColumn ? null : expanded
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
@@ -1235,6 +1244,7 @@ export function WorkspacePanes({
         neighbor?.focus({ preventScroll: true })
       }
       showAllPanes()
+      noteClosing(activeTab, paneId)
 
       if (reducedMotion) {
         setPanelCommandInFlight(workspaceSignatureRef.current)
@@ -1252,7 +1262,7 @@ export function WorkspacePanes({
       setExitingPanel(nextExit)
     },
     [
-      activeTab.id,
+      activeTab,
       columns,
       enteringPanel,
       paneIds,
@@ -1554,6 +1564,7 @@ export function WorkspacePanes({
           (candidate) => candidate.id === activeTab.id,
         )
         if (!tab || !tabPaneIds(tab).includes(paneId)) return
+        for (const id of others) noteClosing(tab, id)
         setPanelCommandInFlight(workspaceSignatureRef.current)
         current.keepOnlyPane(activeTab.id, paneId)
       })

@@ -28,6 +28,9 @@
 - **A panel can fill the workspace and go back.** Alt+Shift+E (⌃⌘E on a Mac), "Expand panel" in the
   pane menu or the palette. The others stay open behind it, at their widths; the same key, "Show
   all panels" above it, or going to one of them brings them back.
+- **The key that fills the workspace with a panel works with none open, too.** With only the chat on
+  screen, Alt+Shift+E (⌃⌘E on a Mac) opens the panel you closed last and fills the workspace with
+  it, or an empty one where you pick a page. The same key then shows the chat beside it.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

@@ -39,6 +39,7 @@ import {
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useConversationsCtx } from '@/lib/conversations-context'
+import { opensFull } from '@/lib/full-pane'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   bindingsFor,
@@ -119,7 +120,8 @@ const WORKSPACE_ACTIONS: ReadonlyArray<{
   },
   {
     id: 'panel.full',
-    detail: 'Fill the workspace with this panel; again brings the others back',
+    detail:
+      'Fill the workspace with this panel, or the one closed last; again brings all back',
     icon: Maximize2,
   },
   {
@@ -332,15 +334,15 @@ export function PaletteHost({
       'workspace.close': () => workspace.close(workspace.activeTabId),
     }
     const several = workspace.tabs.length > 1
-    const panes = tabColumns(
+    const shown =
       workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ??
-        workspace.tabs[0],
-    )
+      workspace.tabs[0]
+    const panes = tabColumns(shown)
     const offered = (id: WorkspaceActionId): boolean => {
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
-      if (id === 'panel.next' || id === 'panel.previous' || id === 'panel.full')
-        return panes > 1
+      if (id === 'panel.full') return panes > 1 || opensFull(shown)
+      if (id === 'panel.next' || id === 'panel.previous') return panes > 1
       return several
     }
     const workspaceActions: PaletteEntry[] = WORKSPACE_ACTIONS.filter(

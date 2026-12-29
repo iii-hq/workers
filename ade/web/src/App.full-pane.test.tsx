@@ -3,10 +3,15 @@
 import type { PageRenderProps } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspacePanes } from '@/App'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
-import { expandPane, showAllPanes } from '@/lib/full-pane'
+import {
+  expandPane,
+  noteClosing,
+  showAllPanes,
+  toggleFullPane,
+} from '@/lib/full-pane'
 import { focusPane, paneRoot } from '@/lib/pane-focus'
 import { registerExtPage } from '@/lib/ui-slots'
 import type { WorkspaceTab } from '@/lib/workspace-tabs'
@@ -14,7 +19,7 @@ import type { WorkspaceTab } from '@/lib/workspace-tabs'
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: [] }),
 }))
-vi.mock('@/components/chat/ChatPanel', () => ({}))
+vi.mock('@/components/chat/ChatPanel', () => ({ ChatPanel: () => null }))
 vi.mock('@/components/chat/decision/DecisionSideChat', () => ({}))
 vi.mock('@/components/PaletteHost', () => ({}))
 vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
@@ -191,4 +196,54 @@ it('means nothing on a phone, which shows one pane anyway', async () => {
     phone.dispatchEvent(new Event('change'))
   })
   expect(seen()).toEqual(['a', 'b'])
+})
+
+describe('the key where only the chat is left', () => {
+  const chat = (panes: string[], screens: WorkspaceTab['screens'], id = 'tab') =>
+    show(['chat', ...panes], id, ['chat', ...screens])
+  const press = async () => {
+    const open = vi.fn()
+    await act(() => toggleFullPane(activeTab, 'chat', open))
+    return open
+  }
+
+  it('opens the page closed last, which fills the tab, and then shows both', async () => {
+    await chat(['a', 'b'], ['ext:a', 'ext:b'])
+    noteClosing(activeTab, 'b')
+    noteClosing(activeTab, 'a')
+    await chat([], [])
+    expect(await press()).toHaveBeenCalledExactlyOnceWith('ext:a')
+    // Until it is there, nothing changes.
+    expect(seen()).toEqual(['chat'])
+    await chat(['new'], ['ext:a'])
+    expect(seen()).toEqual(['new'])
+    expect(await press()).not.toHaveBeenCalled()
+    expect(seen()).toEqual(['chat', 'new'])
+  })
+
+  it('opens an empty pane where nothing was closed, and keeps it full for the page picked in it', async () => {
+    await chat([], [], 'fresh')
+    expect(await press()).toHaveBeenCalledExactlyOnceWith(null)
+    await chat(['new'], [null], 'fresh')
+    expect(seen()).toEqual(['new'])
+    await chat(['new'], ['ext:b'], 'fresh')
+    expect(seen()).toEqual(['new'])
+  })
+
+  it('forgets it when another workspace tab is shown first', async () => {
+    await chat([], [], 'one')
+    await press()
+    await show(['c'], 'two')
+    await chat(['new'], ['ext:a'], 'one')
+    expect(seen()).toEqual(['chat', 'new'])
+  })
+
+  it('does nothing for a page that is alone, and a closed chat is no page', async () => {
+    await show(['a'])
+    expect(await press()).not.toHaveBeenCalled()
+    await show(['chat', 'side'], 'chats', ['chat', 'chat:other'])
+    noteClosing(activeTab, 'side')
+    await chat([], [], 'chats')
+    expect(await press()).toHaveBeenCalledExactlyOnceWith(null)
+  })
 })

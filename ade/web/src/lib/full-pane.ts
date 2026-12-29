@@ -8,7 +8,12 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import { tabPaneIds, type WorkspaceTab } from '@/lib/workspace-tabs'
+import {
+  isChatScreen,
+  type TabScreen,
+  tabPaneIds,
+  type WorkspaceTab,
+} from '@/lib/workspace-tabs'
 
 /** Marks a pane that is out of sight because another one fills the tab. */
 export const AWAY_ATTR = 'data-pane-away'
@@ -42,7 +47,54 @@ export function expandPane(tab: WorkspaceTab, paneId: string): void {
 }
 
 export function showAllPanes(): void {
+  opening = null
   set(null)
+}
+
+/** The page closed last in each workspace tab: what the key brings back where
+    only the chat is left. */
+const closedLast = new Map<string, TabScreen>()
+
+export function noteClosing(tab: WorkspaceTab, paneId: string): void {
+  const screen = tab.screens[tabPaneIds(tab).indexOf(paneId)]
+  if (screen && !isChatScreen(screen)) closedLast.set(tab.id, screen)
+}
+
+/** The tab whose next new pane fills it, with the panes it has until then. */
+let opening: { tabId: string; panes: ReadonlySet<string> } | null = null
+
+/**
+ * The key: the pane in use fills the tab, or all of them come back. With the
+ * chat alone on screen it opens the page closed last beside it, or an empty
+ * pane (`null`), and that one fills the tab as soon as it is there.
+ */
+export function toggleFullPane(
+  tab: WorkspaceTab,
+  used: string | undefined,
+  open: (screen: TabScreen | null) => void,
+): void {
+  if (fullPaneOf(tab)) return showAllPanes()
+  const ids = tabPaneIds(tab)
+  if (ids.length > 1) return expandPane(tab, used ?? ids[0])
+  if (!opensFull(tab)) return
+  opening = { tabId: tab.id, panes: new Set(ids) }
+  open(closedLast.get(tab.id) ?? null)
+}
+
+/** Whether the key opens a page here: a page alone fills the tab already. */
+export function opensFull(tab: WorkspaceTab): boolean {
+  const [screen, ...others] = tab.screens
+  return others.length === 0 && !!screen && isChatScreen(screen)
+}
+
+/** The tab on screen changed: if that is the pane the key opened, it fills it. */
+export function fillWithOpened(tab: WorkspaceTab): void {
+  if (!opening) return
+  const { tabId, panes } = opening
+  const opened = tabPaneIds(tab).find((id) => !panes.has(id))
+  if (tabId === tab.id && opened === undefined) return
+  opening = null
+  if (tabId === tab.id && opened !== undefined) expandPane(tab, opened)
 }
 
 /** The pane that fills `tab` right now, if one does. */
