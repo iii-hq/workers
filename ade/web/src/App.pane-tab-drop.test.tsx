@@ -303,6 +303,7 @@ it('offers only possible moves from the keyboard and follows a moved tab on touc
     'Move right',
     'Move to the pane on the left',
     'Move to a new pane on the right',
+    'Move to a new pane below',
   ])
   await run(() => items()[1].click())
   expect(workspace.activeTab.screens).toEqual(['chat', 'workers', 'ext:ide'])
@@ -314,6 +315,7 @@ it('offers only possible moves from the keyboard and follows a moved tab on touc
     'Move left',
     'Move to the pane on the right',
     'Move to a new pane on the right',
+    'Move to a new pane below',
   ])
   await run(() => items()[2].click())
   expect(workspace.activeTab.screens).toEqual([

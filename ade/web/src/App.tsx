@@ -42,6 +42,7 @@ import {
   PanelDragHandle,
   ResizeHandle,
 } from '@/components/workspace/pane-controls'
+import { paneGrid, previewArea } from '@/components/workspace/pane-grid'
 import {
   enqueuePanelCommand,
   type PendingPanelCommand,
@@ -51,6 +52,7 @@ import {
   type PanelMotionDirection,
   panelMotionDirection,
 } from '@/components/workspace/panel-motion'
+import { RowDivider, useRowResize } from '@/components/workspace/RowDivider'
 import { usePanelDrag } from '@/components/workspace/use-panel-drag'
 import {
   type ScreenOption,
@@ -100,6 +102,7 @@ import {
   paneTabMoves,
 } from '@/lib/pane-tab-drop'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import { equalWidths, resizeWidths } from '@/lib/pane-widths'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
@@ -125,7 +128,6 @@ import {
   extPageIdForScreen,
   isChatScreen,
   MAX_COLUMNS,
-  MIN_COLUMN_FRACTION,
   type ScreenPlacement,
   screenLabel,
   sessionIdForChatScreen,
@@ -795,9 +797,18 @@ export function WorkspacePanes({
   // Match Tailwind's sm breakpoint even with a custom browser font size.
   const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
-  const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
+  const rowResize = useRowResize(activeTab, workspace.resizeRows)
+  const layout = useMemo(
+    () => paneGrid(rowResize.tab, singleColumn),
+    [rowResize.tab, singleColumn],
+  )
+  const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY) || layout.stacked
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
-  const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const layoutSignature = JSON.stringify([
+    activeTab.id,
+    paneIds,
+    layout.columns.map((c) => c.rows.map((r) => r.paneId)),
+  ])
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -1066,10 +1077,9 @@ export function WorkspacePanes({
     isResizingRef.current = false
     setIsResizing(false)
   }, [activeTab.id, clearPanelDrag])
-  const sizesKey = `${activeTab.id}:${columns}`
-  const prevSizesKeyRef = useRef(sizesKey)
-  if (prevSizesKeyRef.current !== sizesKey) {
-    prevSizesKeyRef.current = sizesKey
+  const prevSizesKeyRef = useRef(layoutSignature)
+  if (prevSizesKeyRef.current !== layoutSignature) {
+    prevSizesKeyRef.current = layoutSignature
     dragSizesRef.current = null
     commitPendingRef.current = false
     if (dragSizes !== null) setDragSizes(null)
@@ -1089,22 +1099,13 @@ export function WorkspacePanes({
     setDragSizes(null)
   }
   const sizes = dragSizes ?? storedSizes
+  const grid = dragSizes ? paneGrid(activeTab, singleColumn, dragSizes) : layout
 
   const resizePair = (index: number, delta: number) => {
     if (enteringPanel || exitingPanelRef.current) return
     const current = dragSizesRef.current ?? tabSizes(activeTab)
-    // With many horizontally scrollable panels, an equal share can be below
-    // the normal split minimum. Scale the floor with the panel count so the
-    // resize math remains valid instead of forcing a pair in one direction.
-    const minFraction = Math.min(MIN_COLUMN_FRACTION, 1 / (columns * 2))
-    const bounded = Math.max(
-      -(current[index] - minFraction),
-      Math.min(current[index + 1] - minFraction, delta),
-    )
-    if (bounded === 0) return
-    const next = [...current]
-    next[index] += bounded
-    next[index + 1] -= bounded
+    const next = resizeWidths(activeTab, current, index, delta)
+    if (next === current) return
     commitPendingRef.current = false
     dragSizesRef.current = next
     setDragSizes(next)
@@ -1181,7 +1182,8 @@ export function WorkspacePanes({
         `[data-workspace-panel="${column}"]`,
       )
       if (panel?.contains(document.activeElement)) {
-        const neighborColumn = column < columns - 1 ? column + 1 : column - 1
+        const at = layout.order.indexOf(column)
+        const neighborColumn = layout.order[at + 1] ?? layout.order[at - 1]
         containerRef.current
           ?.querySelector<HTMLElement>(
             `[data-workspace-panel="${neighborColumn}"]`,
@@ -1208,6 +1210,7 @@ export function WorkspacePanes({
       activeTab.id,
       columns,
       enteringPanel,
+      layout.order,
       panelDragRef,
       paneIds,
       reducedMotion,
@@ -1526,7 +1529,7 @@ export function WorkspacePanes({
 
   const resetSizes = () => {
     if (enteringPanel || exitingPanelRef.current) return
-    const equal = Array.from({ length: columns }, () => 1 / columns)
+    const equal = equalWidths(activeTab)
     commitPendingRef.current = false
     dragSizesRef.current = equal
     setDragSizes(equal)
@@ -1583,10 +1586,20 @@ export function WorkspacePanes({
     <div className="relative flex min-h-0 flex-1">
       <section
         ref={containerRef}
-        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
+        className={cn(
+          'relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5',
+          grid.stacked && 'workspace-pane-grid',
+        )}
+        style={
+          {
+            '--pane-tracks': grid.style?.['--pane-tracks'],
+            '--pane-min-height': grid.style?.['--pane-min-height'],
+          } as CSSProperties
+        }
         aria-label="workspace panels"
       >
-        {Array.from({ length: columns }, (_, column) => {
+        {grid.cells.map((cell, visualIndex) => {
+          const column = cell.row.index
           const screen = activeTab.screens[column] ?? null
           const paneId = paneIds[column]
           const selectedOnMobile = column === shownMobilePanel
@@ -1611,7 +1624,9 @@ export function WorkspacePanes({
           // 'right' only for the rightmost column of a multi-column tab —
           // a full-width single column keeps the default 'left' orientation.
           const panelSide: PanelSide =
-            columns > 1 && column === columns - 1 ? 'right' : 'left'
+            grid.columns.length > 1 && cell.column === grid.columns.length - 1
+              ? 'right'
+              : 'left'
           // The header ✕ on every screen: in a split the column goes; the
           // last column detaches its screen instead (back to the attach
           // affordance) — a tab never loses its final pane.
@@ -1629,6 +1644,7 @@ export function WorkspacePanes({
               style={
                 {
                   '--panel-grow': sizes[column] * 1000,
+                  ...cell.style,
                 } as CSSProperties
               }
               className={cn(
@@ -1663,7 +1679,7 @@ export function WorkspacePanes({
               }
               inert={isExiting || undefined}
               aria-hidden={isExiting || undefined}
-              aria-label={`panel ${column + 1} of ${columns}`}
+              aria-label={`panel ${visualIndex + 1} of ${columns}`}
               tabIndex={-1}
               {...panelDropEvents(paneId, requestPanelReorder, transferTab)}
               onAnimationEnd={(event) => {
@@ -1696,25 +1712,21 @@ export function WorkspacePanes({
                   aria-hidden
                   data-tab-drop={tabTarget.kind}
                   className={cn(
-                    'pointer-events-none absolute inset-y-0 z-40 bg-ring/15 ring-3 ring-inset ring-ring/50',
-                    tabTarget.kind === 'into'
-                      ? 'inset-x-0'
-                      : tabTarget.kind === 'left'
-                        ? 'left-0 w-1/2'
-                        : 'right-0 w-1/2',
+                    'pointer-events-none absolute z-40 bg-ring/15 ring-3 ring-inset ring-ring/50',
+                    previewArea[tabTarget.kind],
                   )}
                 />
               ) : null}
               {columns > 1 ? (
                 <PanelDragHandle
-                  index={column}
+                  index={visualIndex}
                   count={columns}
                   disabled={panelInteractionDisabled}
                   dragging={isDragged}
                   onDragStart={(event) => startPanelDrag(paneId, event)}
                   onDragEnd={clearPanelDrag}
                   onMove={(nextIndex) => {
-                    const targetPaneId = paneIds[nextIndex]
+                    const targetPaneId = paneIds[grid.order[nextIndex]]
                     if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
                   }}
                 />
@@ -1810,28 +1822,52 @@ export function WorkspacePanes({
               </div>
             </section>
           )
+          const divider =
+            cell.column > 0 && cell.position === 0 ? (
+              <ResizeHandle
+                key="divider"
+                value={grid.columns[cell.column - 1].width * 100}
+                disabled={panelInteractionDisabled || panelDrag !== null}
+                motionState={
+                  column === exitingDivider
+                    ? 'exiting'
+                    : column === enteringDivider
+                      ? 'entering'
+                      : undefined
+                }
+                onResize={(delta) => resizePair(cell.column - 1, delta)}
+                onCommit={commitResize}
+                onReset={resetSizes}
+                onResizeStart={startResize}
+                onResizeEnd={endResize}
+                containerWidth={() =>
+                  containerRef.current?.getBoundingClientRect().width ?? 0
+                }
+              />
+            ) : null
           return (
             <Fragment key={`${activeTab.id}:${paneId}`}>
-              {column > 0 ? (
-                <ResizeHandle
+              {cell.divider ? (
+                <div
                   key="divider"
-                  value={sizes[column - 1] * 100}
+                  className="workspace-width-divider"
+                  style={{ '--pane-track': cell.column * 2 } as CSSProperties}
+                >
+                  {divider}
+                </div>
+              ) : (
+                divider
+              )}
+              {cell.style && cell.position > 0 ? (
+                <RowDivider
+                  key={layoutSignature}
+                  style={cell.style}
+                  track={cell.track}
+                  position={cell.position}
+                  resize={rowResize}
                   disabled={panelInteractionDisabled || panelDrag !== null}
-                  motionState={
-                    column === exitingDivider
-                      ? 'exiting'
-                      : column === enteringDivider
-                        ? 'entering'
-                        : undefined
-                  }
-                  onResize={(delta) => resizePair(column - 1, delta)}
-                  onCommit={commitResize}
-                  onReset={resetSizes}
-                  onResizeStart={startResize}
-                  onResizeEnd={endResize}
-                  containerWidth={() =>
-                    containerRef.current?.getBoundingClientRect().width ?? 0
-                  }
+                  onStart={startResize}
+                  onEnd={endResize}
                 />
               ) : null}
               {pane}
@@ -1844,14 +1880,14 @@ export function WorkspacePanes({
         <>
           <EdgeAddZone
             side="left"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('left')}
           />
           <EdgeAddZone
             side="right"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('right')}

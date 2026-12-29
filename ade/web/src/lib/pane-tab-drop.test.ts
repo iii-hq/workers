@@ -170,6 +170,7 @@ describe('a tab dropped in the workspace', () => {
     expect(paneTabMoves(tab, editor).map((m) => m.label)).toEqual([
       'Move to the pane on the right',
       'Move to a new pane on the right',
+      'Move to a new pane below',
     ])
     expect(paneTabMoves(tab, tools)).toEqual([
       { label: 'Move to the pane on the left', target: intoPages },
@@ -188,4 +189,15 @@ describe('a tab dropped in the workspace', () => {
       expect(paneBodyTarget('p', width - edge + 1, width).kind).toBe('right')
     }
   })
+})
+
+it('picks the closest proportional edge and keeps corners deterministic', () => {
+  const target = (x: number, y: number) =>
+    paneBodyTarget('p', x, 400, y, 1000).kind
+  expect(target(200, 159)).toBe('above')
+  expect(target(200, 161)).toBe('into')
+  expect(target(200, 841)).toBe('below')
+  expect(target(50, 80)).toBe('left')
+  expect(target(350, 79)).toBe('above')
+  expect(target(395, 950)).toBe('right')
 })

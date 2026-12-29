@@ -13,14 +13,10 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetPage } from '@/components/ui/SheetNavigation'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
+import { visualOrder } from '@/lib/pane-stacks'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
-import {
-  screenLabel,
-  type TabScreen,
-  tabColumns,
-  tabLabel,
-} from '@/lib/workspace-tabs'
+import { screenLabel, type TabScreen, tabLabel } from '@/lib/workspace-tabs'
 
 interface MobileWorkspaceMenuProps {
   open: boolean
@@ -79,14 +75,13 @@ export function MobileWorkspaceMenu({
                 {workspace.tabs.map((tab) => {
                   const active = tab.id === workspace.activeTabId
                   const name = tabLabel(tab, extPageTitles)
-                  const panels = Array.from(
-                    { length: tabColumns(tab) },
-                    (_, column) => tab.screens[column] ?? null,
-                  ).map((screen, column) =>
-                    screen
-                      ? screenLabel(screen as TabScreen, extPageTitles)
-                      : `empty panel ${column + 1}`,
-                  )
+                  const panels = visualOrder(tab)
+                    .map((index) => tab.screens[index] ?? null)
+                    .map((screen, column) =>
+                      screen
+                        ? screenLabel(screen as TabScreen, extPageTitles)
+                        : `empty panel ${column + 1}`,
+                    )
                   // The panels line says something only when it adds to the
                   // name: a one-panel "chat" workspace is just "chat".
                   const detail =

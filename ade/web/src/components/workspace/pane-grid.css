@@ -1,0 +1,37 @@
+.workspace-pane-grid {
+  display: grid;
+  grid-template-columns: var(--pane-tracks);
+  grid-template-rows: minmax(var(--pane-min-height), 1fr);
+  overflow-y: auto;
+}
+
+.workspace-pane-grid > [data-workspace-panel],
+.workspace-pane-grid > .workspace-width-divider {
+  grid-row: 1;
+  grid-column: var(--pane-track);
+  min-width: 0;
+}
+
+.workspace-pane-grid > [data-workspace-panel] {
+  align-self: start;
+  top: calc((100% - var(--row-gaps)) * var(--row-top) + var(--row-offset));
+  height: calc((100% - var(--row-gaps)) * var(--row-height));
+}
+
+.workspace-pane-grid > .workspace-width-divider {
+  display: flex;
+}
+
+.workspace-pane-grid > .workspace-height-divider {
+  grid-row: 1;
+  grid-column: var(--pane-track);
+  align-self: start;
+  position: relative;
+  height: 6px;
+  top: calc(
+    (100% - var(--row-gaps)) *
+    var(--row-top) +
+    var(--row-offset) -
+    6px
+  );
+}

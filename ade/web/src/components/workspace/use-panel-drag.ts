@@ -33,7 +33,15 @@ function tabTarget(
     return { paneId, kind: 'into', gap }
   }
   const rect = event.currentTarget.getBoundingClientRect()
-  return paneBodyTarget(paneId, event.clientX - rect.left, rect.width)
+  const tabs = event.currentTarget.querySelector('[data-pane-tab-strip]')
+  const top = tabs?.getBoundingClientRect().bottom ?? rect.top
+  return paneBodyTarget(
+    paneId,
+    event.clientX - rect.left,
+    rect.width,
+    event.clientY - top,
+    rect.bottom - top,
+  )
 }
 
 function sameTarget(a: PanelTarget | null, b: PanelTarget | null) {

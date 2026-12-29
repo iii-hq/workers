@@ -31,8 +31,19 @@ export function paneBodyTarget(
   paneId: string,
   x: number,
   width: number,
+  y = 0,
+  height = 0,
 ): PaneTabTarget {
   const edge = Math.min(width / 4, 160)
+  const rowEdge = Math.min(height / 4, 160)
+  // Compare distances relative to the active bands. Horizontal wins ties.
+  if (
+    y > 0 &&
+    y < height &&
+    Math.min(y, height - y) / rowEdge <
+      Math.min(1, edge > 0 ? Math.min(x, width - x) / edge : 1)
+  )
+    return { paneId, kind: y < height / 2 ? 'above' : 'below' }
   return {
     paneId,
     kind: x < edge ? 'left' : x > width - edge ? 'right' : 'into',
@@ -117,6 +128,9 @@ export function paneTabMoves(tab: WorkspaceTab, source: PaneTabSource) {
   const target = { paneId: source.paneId, kind: 'right' } as const
   if (canDropPaneTab(tab, source, target))
     moves.push({ label: 'Move to a new pane on the right', target })
+  const below = { paneId: source.paneId, kind: 'below' } as const
+  if (canDropPaneTab(tab, source, below))
+    moves.push({ label: 'Move to a new pane below', target: below })
   return moves
 }
 

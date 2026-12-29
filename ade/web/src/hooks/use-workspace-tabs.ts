@@ -34,6 +34,7 @@ import {
   registerChatDraftRetirer,
 } from '@/lib/chat-draft-seeds'
 import { getIiiClient } from '@/lib/iii-client'
+import { type RowResize, withRowHeights } from '@/lib/pane-heights'
 import { moveStackFrame } from '@/lib/pane-stack-edits'
 import {
   type PaneTabSource,
@@ -312,6 +313,7 @@ export interface UseWorkspaceTabsReturn {
   reorderPanel: (id: string, paneId: string, targetPaneId: string) => void
   /** Persist drag-to-resize column fractions (index-aligned). */
   resizeColumns: (id: string, sizes: number[]) => void
+  resizeRows: (id: string, change: RowResize) => void
   /** Reuse an existing screen or place it beside chat without replacing panes. */
   openScreen: (screen: TabScreen, placement?: ScreenPlacement) => void
   /** Open relative to a specific tab without stealing a later tab selection. */
@@ -859,6 +861,12 @@ export function useWorkspaceTabs({
     [persist],
   )
 
+  const resizeRows = useCallback(
+    (id: string, change: RowResize) =>
+      editTab(id, (tab) => withRowHeights(tab, change)),
+    [editTab],
+  )
+
   const dropPaneTab = useCallback(
     (id: string, source: PaneTabSource, target: PaneTabTarget) => {
       const before = tabs.find((tab) => tab.id === id)
@@ -906,6 +914,7 @@ export function useWorkspaceTabs({
     keepOnlyPane,
     reorderPanel,
     resizeColumns,
+    resizeRows,
     openScreen,
     openScreenInTab,
     activatePaneTab,
