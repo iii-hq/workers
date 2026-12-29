@@ -170,7 +170,8 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
   }, [host, runningName])
 
   return (
-    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
+    // Once the worker is made, its name isn't typed text to keep any more.
+    <Dialog open closesWithTypedText={result !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent className="shui-new-worker">
         <DialogTitle>{result ? result.name : 'New worker'}</DialogTitle>
         {result === null ? (

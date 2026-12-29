@@ -157,7 +157,8 @@ export function CreateDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && !pending && onClose()}>
+    // What was typed stays for the next time it opens.
+    <Dialog open={open} closesWithTypedText onOpenChange={(next) => !next && !pending && onClose()}>
       {!open ? null : (
         <DialogContent className="cr-page-dialog">
           <DialogTitle>new sandbox</DialogTitle>

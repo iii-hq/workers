@@ -81,7 +81,8 @@ export function CreateDeviceDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // The name stays for the next time it opens.
+    <Dialog open={open} onOpenChange={onOpenChange} closesWithTypedText>
       <DialogContent className="ios-ui-create">
         <DialogTitle>New simulator</DialogTitle>
         <DialogDescription>
