@@ -12,7 +12,7 @@ export interface AgentFolders {
   /** The chat's own folders at the time, when they are not among those. */
   former: string[]
   /** False when a call, or where a command went, could not be read: there may
-      be another folder. */
+      be another folder. Messages the page hasn't loaded don't count. */
   complete: boolean
 }
 
@@ -28,6 +28,21 @@ const TOKEN =
 const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
 /** Programs that run the one they are given, after options of their own. */
 const RUNS = /^(?:time|timeout|env|sudo|nohup|nice)$/
+/** Which of their options go to a folder first, and which have a value in the
+    next word. */
+const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
+  env: {
+    to: /^(?:-[i0v]*C|--chdir(?:=|$))(.*)$/,
+    valued: /^(?:-[i0v]*[uS]|--unset)$/,
+  },
+  sudo: {
+    to: /^(?:-[AbEHknPS]*D|--chdir(?:=|$))(.*)$/,
+    valued: /^(?:-[AbEHknPS]*[ugphrtTURC]|--(?:user|group|prompt|host))$/,
+  },
+  timeout: { valued: /^(?:-[ks]|--(?:kill-after|signal))$/ },
+  nice: { valued: /^(?:-n|--adjustment)$/ },
+  time: { valued: /^-[fo]$/ },
+}
 const SHELL = /^(?:ba|da|z|k)?sh$/
 /** A command in the middle of a text: only the shell sees where it ends. */
 const WITHIN = /\$\([^)]*\b(?:cd|pushd|git\s+-C)\s/
@@ -71,6 +86,29 @@ class Trail {
     return folder
   }
 
+  /** Where programs like `env -C /repo` and `sudo -D /repo` run the one they are
+      given. Its own options, `curl -D -`, are none of theirs. */
+  wrapped(words: string[], at: string | null): string | null {
+    let from = at
+    let i = 0
+    while (RUNS.test(nameOf(words[i]))) {
+      const { to, valued } = OPTIONS[nameOf(words[i])] ?? {}
+      for (i += 1; /^-|^\w+=/.test(words[i] ?? ''); i += 1) {
+        if (words[i] === '--') {
+          i += 1
+          break
+        }
+        const folder = to?.exec(words[i])?.[1]
+        if (folder !== undefined)
+          from = this.go(folder || (words[++i] ?? '~'), from)
+        else if (valued?.test(words[i])) i += 1
+      }
+      // How long `timeout` waits.
+      if (/^[\d.]+[smhd]?$/.test(words[i] ?? '')) i += 1
+    }
+    return from
+  }
+
   /** Runs one command in `at` and says where it leaves the shell. What a
       program other than these does with its words, they are only words. */
   command(argv: string[], at: string | null): string | null {
@@ -78,19 +116,10 @@ class Trail {
     let from = at
     let start = argv.findIndex((word) => !BEFORE.test(word))
     if (RUNS.test(nameOf(argv[start]))) {
-      const wrapper = start
+      from = this.wrapped(argv.slice(start), from)
       start = argv.findIndex((word) =>
         /^(?:git|cd|pushd|\w*sh)$/.test(nameOf(word)),
       )
-      // `env -C /repo` and `sudo -D /repo` go there first.
-      const options = argv.slice(wrapper, start < 0 ? undefined : start)
-      const flag = options.findIndex((word) =>
-        /^(?:-[CD]|--chdir)\b/.test(word),
-      )
-      if (flag > 0) {
-        const to = /^(?:-[CD]|--chdir)=?(.+)$/.exec(options[flag])?.[1]
-        from = this.go(to ?? options[flag + 1] ?? '~', from)
-      }
     }
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
