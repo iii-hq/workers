@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::clone_dir::{
@@ -503,22 +503,29 @@ async fn run_for(
     }
     let mut child = command.spawn().ok()?;
     let pid = child.id();
-    let stdin = child.stdin.take();
-    // Both at once: git answers while it still reads.
+    let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             let _ = stdin.write_all(input).await;
         }
     };
-    let mut ended = std::pin::pin!(async { tokio::join!(feed, child.wait_with_output()).1 });
-    let Ok(out) = tokio::time::timeout(limit, &mut ended).await else {
-        // With what git started, such as a file watcher. Git itself is still
-        // held by `ended`.
-        kill_process_group(pid);
-        return None;
+    let answer = async {
+        let mut said = Vec::new();
+        // Both at once: git answers while it still reads.
+        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut said));
+        read.ok()?;
+        // Only now: the number of a git that was waited for can be another's.
+        Some((child.wait().await.ok()?.code()?, said))
     };
-    let out = out.ok()?;
-    Some((out.status.code()?, out.stdout))
+    if let Ok(answer) = tokio::time::timeout(limit, answer).await {
+        return answer;
+    }
+    // With what git started, such as a file watcher.
+    kill_process_group(pid);
+    // Where there are no groups, at least git itself.
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    None
 }
 
 #[cfg(test)]
@@ -538,11 +545,15 @@ mod tests {
         let mut git = command(at).unwrap();
         git.args([
             "-c",
-            "alias.w=!sh -c 'sleep 2; echo late > late' & wait",
+            "alias.w=!echo $PPID > git; sh -c 'sleep 2; echo late > late' & wait",
             "w",
         ]);
         let limit = Duration::from_millis(500);
         assert!(run_for(limit, git, None, None).await.is_none());
+        let git = std::fs::read_to_string(dir.path().join("git")).unwrap();
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(git.trim().parse().unwrap(), 0) } == 0;
+        assert!(!there, "git was not waited for");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!dir.path().join("late").exists());
     }
