@@ -20,6 +20,7 @@ mod check;
 pub mod fetch;
 pub mod install;
 pub mod npm;
+pub mod own;
 pub mod page;
 mod platform;
 pub(crate) mod record;
@@ -74,6 +75,8 @@ pub struct Agent {
     /// The Chat harness iii has for this agent. It is shown and leads there,
     /// and is not installed from here.
     pub harness: Option<&'static str>,
+    /// Set for one of iii's own, which isn't in the list.
+    pub own: Option<&'static own::Own>,
 }
 
 /// A program for one platform.
@@ -93,6 +96,8 @@ pub struct Package {
     pub name: String,
     pub version: String,
     pub launch: Launch,
+    /// iii's own program loads it: it needn't have one to start.
+    pub library: bool,
 }
 
 /// What the program is started with.
@@ -184,6 +189,14 @@ impl Registry {
         Ok(registry)
     }
 
+    /// With iii's own agents, which win over one of the same id.
+    fn with(mut self, all: &'static [own::Own]) -> Self {
+        self.agents
+            .retain(|agent| own::find(all, &agent.id).is_none());
+        self.agents.extend(all.iter().map(own::Own::agent));
+        self
+    }
+
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|agent| agent.id == id)
     }
@@ -244,6 +257,7 @@ fn agent(value: Value) -> Result<Option<Agent>, String> {
         npm: npm.transpose()?,
         python: python.transpose()?,
         harness: claude.then_some("claude-code"),
+        own: None,
     }))
 }
 
@@ -291,6 +305,7 @@ fn package(raw: RawPackage, split: fn(&str) -> Option<(&str, &str)>) -> Result<P
         name: name.into(),
         version: version.into(),
         launch: launch(raw.launch)?,
+        library: false,
     })
 }
 

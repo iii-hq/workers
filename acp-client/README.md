@@ -146,6 +146,13 @@ The agent runs with the `node` on the agent PATH, which isn't part of what iii i
 - **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
 - An entry of your own under the key `reg-<id>` wins over the installed agent.
 
+**An agent of iii's own** is for a maker who has a library for Node instead of a program. It is listed with the others and installed the same way: its page names the library, its one version and all packages that come along, and after the yes npm brings exactly those. What differs:
+
+- iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable.
+- The page's `command` is empty, and a note says what starts. Nobody is asked about a signature: there is no program that could have one.
+- The page asks `node` for its version, and has a `refusal` when that is older than the library needs or there is none.
+- It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii, so it has no **Update by itself**: the one installed before doesn't start any more then, says so, and is installed again through its page. Nor can you go back to it.
+
 ## Built-in agents
 
 **Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. [pi](#pi) does so even with `auto_allow` off, unless you add the extension in its section. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.

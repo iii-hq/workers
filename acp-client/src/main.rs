@@ -98,6 +98,7 @@ fn registry_place() -> Place {
     Place {
         fetch,
         folder: Some(folder),
+        own: acp_client::registry::own::OWN,
         signer: acp_client::registry::signature::signer(),
         fresh: None,
         retry: None,

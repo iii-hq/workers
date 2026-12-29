@@ -78,8 +78,9 @@ impl Locked {
         &self.brings.address
     }
 
-    pub(super) fn command(&self) -> &str {
-        &self.brings.command
+    /// None for a library.
+    pub(super) fn command(&self) -> Option<&str> {
+        self.brings.command.as_deref()
     }
 
     /// The optional packages npm couldn't get when it wrote the list.
@@ -227,7 +228,7 @@ impl Npm {
                     "One of its packages, {name}, didn't arrive as published, or isn't for this version of Node."
                 ));
             }
-            unpack::complete(&files, &brings.command)?;
+            unpack::complete(&files, brings.command.as_deref())?;
             Seal::of(&files).map_err(|e| format!("Could not read the program: {e}."))
         });
         let seal = sealed.await.map_err(|e| e.to_string())??;
@@ -237,7 +238,7 @@ impl Npm {
     /// The computer as npm's own Node sees it, else as the worker does.
     async fn computer(&self, at: &Path) -> Computer {
         let ask = ["-p", "process.platform + ' ' + process.arch"];
-        let env = self.env(&BTreeMap::new());
+        let env = env_with(&self.path, &BTreeMap::new());
         let said = read_output(Path::new("node"), &ask, &env, at, 1024, NODE_TIME, "").await;
         let said = said.unwrap_or_default();
         let (os, cpu) = match said.split_whitespace().collect::<Vec<_>>()[..] {
@@ -251,15 +252,6 @@ impl Npm {
             os,
             cpu,
         }
-    }
-
-    /// What every agent gets of the worker's environment, and `own`.
-    fn env(&self, own: &BTreeMap<String, String>) -> Vec<(String, String)> {
-        let parent = |name: &str| match name {
-            "PATH" => Some(self.path.clone()),
-            _ => std::env::var(name).ok(),
-        };
-        child_env(&parent, own, None, &[], None, &[])
     }
 
     /// Runs npm once. An error holds what it said, for the person.
@@ -283,7 +275,7 @@ impl Npm {
             private_folder(&folder).map_err(failed)?;
             own.insert(name.into(), folder.display().to_string());
         }
-        let env = self.env(&own);
+        let env = env_with(&self.path, &own);
         let mut args: Vec<String> = job.what.iter().map(|arg| arg.to_string()).collect();
         args.extend(settings(&way.address()));
 
@@ -328,6 +320,16 @@ impl Npm {
             false => Ok(()),
         }
     }
+}
+
+/// What every agent gets of the worker's environment, with this `PATH`, and
+/// `own`.
+pub(super) fn env_with(path: &str, own: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let parent = |name: &str| match name {
+        "PATH" => Some(path.to_string()),
+        _ => std::env::var(name).ok(),
+    };
+    child_env(&parent, own, None, &[], None, &[])
 }
 
 struct Job<'a> {

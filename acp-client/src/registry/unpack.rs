@@ -92,12 +92,17 @@ pub(super) fn unpack(
         Form::Bare => into.file(&within(Path::new(command))?, true, file)?,
     }
     into.finish()?;
-    complete(root, command)
+    complete(root, Some(command))
 }
 
 /// Makes all of `root` read-only once the program `command` is there. It may
-/// be a link, but not one that leads out.
-pub(super) fn complete(root: &Path, command: &str) -> Done {
+/// be a link, but not one that leads out. A library has none.
+pub(super) fn complete(root: &Path, command: Option<&str>) -> Done {
+    let program = command.map(|command| program(root, command)).transpose()?;
+    close(root, program.as_deref()).map_err(|e| failed("close the folder", &e))
+}
+
+fn program(root: &Path, command: &str) -> Result<PathBuf, String> {
     let program = root.join(within(Path::new(command))?);
     let real = program.canonicalize();
     let real = real.map_err(|_| "The download doesn't hold the program it should.".to_string())?;
@@ -107,7 +112,7 @@ pub(super) fn complete(root: &Path, command: &str) -> Done {
     if !real.starts_with(&root_real) || !real.is_file() {
         return Err("The download doesn't hold the program it should.".into());
     }
-    close(root, &real).map_err(|e| failed("close the folder", &e))
+    Ok(real)
 }
 
 struct Into<'a> {
@@ -336,13 +341,13 @@ fn runs(_: &fs::Metadata) -> bool {
 /// else, and `program` one that runs. A program can't quietly put a newer one
 /// in its place then; it is no wall against one that means to.
 #[cfg(unix)]
-fn close(root: &Path, program: &Path) -> io::Result<()> {
+fn close(root: &Path, program: Option<&Path>) -> io::Result<()> {
     set_modes(root)?;
-    set_mode(program, 0o500)
+    program.map_or(Ok(()), |program| set_mode(program, 0o500))
 }
 
 #[cfg(not(unix))]
-fn close(_: &Path, _: &Path) -> io::Result<()> {
+fn close(_: &Path, _: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 

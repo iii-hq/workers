@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::config::AgentEntry;
+use crate::registry::own::Adapter;
 use crate::registry::seal::Seal;
 
 /// Where a person installed an agent, and what the folder held then.
@@ -10,6 +11,8 @@ use crate::registry::seal::Seal;
 pub(crate) struct Installed {
     pub(crate) folder: PathBuf,
     pub(crate) seal: Seal,
+    /// iii's own program for a library, which isn't among the files.
+    pub(crate) adapter: Option<Adapter>,
 }
 
 /// Leave to start an agent's program. A `SpawnSpec` asks for one, and only
@@ -23,11 +26,22 @@ impl Checked {
     /// what it should look like. One iii installed has to be as it was then;
     /// the error is a sentence for the person.
     pub(crate) async fn of(entry: &AgentEntry) -> Result<Checked, String> {
-        let Some(Installed { folder, seal }) = entry.installed.clone() else {
+        let Some(installed) = entry.installed.clone() else {
             return Ok(Checked(()));
         };
-        let held = tokio::task::spawn_blocking(move || seal.holds(&folder)).await;
         let name = &entry.name;
+        let adapter = installed.adapter.as_ref();
+        if let Some(why) = adapter.and_then(|adapter| adapter.refusal.as_ref()) {
+            return Err(format!("{name} wasn't started. {why}"));
+        }
+        let held = tokio::task::spawn_blocking(move || {
+            let holds = installed.seal.holds(&installed.folder)?;
+            if let Some(adapter) = installed.adapter.filter(|_| holds) {
+                adapter.put()?;
+            }
+            Ok::<_, std::io::Error>(holds)
+        });
+        let held = held.await;
         match held.map_err(std::io::Error::other).flatten() {
             Ok(true) => Ok(Checked(())),
             Ok(false) => Err(format!(
@@ -72,6 +86,7 @@ mod tests {
         let entry = entry(Some(Installed {
             folder: folder.clone(),
             seal,
+            adapter: None,
         }));
         assert!(Checked::of(&entry).await.is_ok());
 

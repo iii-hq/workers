@@ -212,7 +212,10 @@ fn same_address(old: &str, new: &str) -> bool {
 
 pub(super) fn allowed(old: &Version, page: &Page, new: &Program) -> bool {
     let was = &old.program;
-    if page.refusal.is_some()
+    // A library has no command: only the version iii's own program was made for
+    // is of use, so a person says yes to each.
+    if was.command.is_empty()
+        || page.refusal.is_some()
         || !newer(&old.version, &page.version)
         || was.command != new.command
         || was.env != new.env

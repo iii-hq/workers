@@ -19,6 +19,8 @@ const FIRST_START: &str = "iii starts it right after the install, and later by i
 const SIGNATURE: &str = "Who signed its program file, if anybody did, shows after the download.";
 const NPM: &str = "iii can't tell who made these packages: npm only holds each one against its checksum, and a script has no signature.";
 
+const LIBRARY: &str = "It is a library, not a program: a program of iii's own, part of its worker for agents, starts with the Node.js of this computer and loads it.";
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Page {
     pub id: String,
@@ -57,7 +59,8 @@ pub struct Program {
     pub npm: Option<FromNpm>,
     /// The folder it would go to.
     pub folder: String,
-    /// The file in that folder that is started, and its arguments.
+    /// The file in that folder that is started, and its arguments. Empty for
+    /// a library, which a program of iii's own loads: a note says so.
     pub command: Vec<String>,
     pub env: BTreeMap<String, String>,
 }
@@ -120,6 +123,10 @@ pub(super) fn page(
         }
         if let Some(Asked::Npm(Ok(locked))) = asked {
             notes.extend(missing(&locked.missing().collect::<Vec<_>>()));
+        }
+        if let Some(own) = agent.own {
+            notes.push(LIBRARY.to_string());
+            notes.extend(own.notes.iter().map(|note| note.to_string()));
         }
     }
     let mut page = Page {
@@ -184,7 +191,9 @@ fn npm_program(
         sha256: None,
         folder: folder_for(agent, &npm.list, folder, automatic),
         npm: Some(npm),
-        command: command(locked.command(), &package.launch),
+        command: (locked.command())
+            .map(|program| command(program, &package.launch))
+            .unwrap_or_default(),
         env: package.launch.env.clone(),
     }
 }

@@ -16,6 +16,7 @@ use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::registry::fetch::{Fetch, Seen};
 use acp_client::registry::install::{Latest, Progress, Step, Yes};
+use acp_client::registry::own::Own;
 use acp_client::registry::shelf::{Place, ShowRequest, Signer};
 use acp_client::registry::signature::Signed;
 use iii_sdk::protocol::Caller;
@@ -38,6 +39,27 @@ const PLATFORMS: [&str; 6] = [
     "linux-x86_64",
     "linux-x86_64-musl",
 ];
+
+/// It has the id of the list's agent, and wins over it.
+static OWN: &[Own] = &[MADE_UP];
+/// The same one in a later iii.
+static LATER: &[Own] = &[Own {
+    package: ("made-up", "1.1.0"),
+    ..MADE_UP
+}];
+const MADE_UP: Own = Own {
+    id: "made-up",
+    name: "Made Up of iii",
+    description: "",
+    authors: &[],
+    license: None,
+    website: None,
+    package: ("made-up", "1.0.0"),
+    node: (22, 13),
+    adapter: "// iii's own program\n",
+    at: "III_MADE_UP",
+    notes: &["It has a bill of its own."],
+};
 
 /// A publisher that has one version of one agent, a program with no archive.
 struct Publisher {
@@ -125,6 +147,8 @@ struct Desk {
     /// The project's data, `acp-agents` of it.
     data: tempfile::TempDir,
     signer: Option<Signer>,
+    /// iii's own agents.
+    own: &'static [Own],
     /// The folder of a made-up npm.
     npm: tempfile::TempDir,
 }
@@ -147,6 +171,7 @@ impl Desk {
             agent,
             data: tempfile::tempdir().unwrap(),
             signer: None,
+            own: &[],
             npm: tempfile::tempdir().unwrap(),
         };
         desk.releases("1.0.0");
@@ -181,6 +206,22 @@ impl Desk {
         self.npm_has("1.0.0");
     }
 
+    /// The agent is iii's own, and npm has the library it needs. The Node of
+    /// this computer is the fake agent, whatever file it is given.
+    fn is_iii_s_own(&mut self, node: &str) {
+        self.own = OWN;
+        self.comes_from_npm();
+        let real = self.agent.wrapper(self.npm.path(), "agent-node");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo {node} ;;\n-p) echo linux x64 ;;\n*) cp \"$1\" '{}' && exec '{}' ;;\nesac\n",
+            self.npm.path().join("ran").display(),
+            real.display()
+        );
+        let node = self.npm.path().join("node");
+        std::fs::write(&node, script).unwrap();
+        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// The version of the agent's one package npm would take now.
     fn npm_has(&self, needs: &str) {
         let sum = format!("sha512-{}==", "A".repeat(86));
@@ -205,6 +246,7 @@ impl Desk {
         let registry = Place {
             fetch: Some(self.publisher.clone()),
             folder: Some(self.data.path().to_path_buf()),
+            own: self.own,
             signer: self.signer.clone(),
             // A new version shows at once.
             fresh: Some(Duration::ZERO),
@@ -1161,4 +1203,127 @@ async fn an_agent_from_npm_that_was_changed_does_not_start() {
     let row = worker.probe("reg-made-up").await.unwrap();
     assert!(row.detail.unwrap().contains("Install it again"));
     assert_eq!(desk.agent.cwds().len(), 3, "it started once more");
+}
+
+#[tokio::test]
+async fn an_agent_of_iii_s_own_loads_the_library_a_person_said_yes_to() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v22.13.0");
+    // Asked about a program only: a library has none.
+    desk.signer = Some(Arc::new(|_| Box::pin(async { Err("asked".into()) })));
+    let worker = desk.worker().await;
+    let page = worker.registry_show(request(json!({"id": "made-up"})));
+    let page = page.await.unwrap();
+    assert_eq!((page.refusal, page.name), (None, "Made Up of iii".into()));
+    let has = |words: &str| page.notes.iter().any(|note| note.contains(words));
+    assert!(has("It is a library") && has("It has a bill of its own."));
+    let program = page.program.unwrap();
+    assert!(program.command.is_empty() && program.env.is_empty());
+    assert_eq!(program.npm.unwrap().package, "made-up@1.0.0");
+
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert!(desk.offered());
+    eventually("it is probed", || async { desk.agent.cwds().len() == 2 }).await;
+    let folder = desk.folders()[0].clone();
+    let env = desk.agent.envs().pop().unwrap();
+    assert_eq!(env["III_MADE_UP"], json!(folder.display().to_string()));
+
+    // Only the version this iii was made for is of use, so none comes by itself.
+    let wish = json!({"id": "made-up", "fingerprint": page.fingerprint, "enabled": true});
+    let refused = worker.registry_updates(request(wish)).await.unwrap_err();
+    assert!(refused.contains("doesn't update by itself"), "{refused}");
+
+    // What starts is what this worker brought, whatever lies in its place.
+    let adapters = std::fs::read_dir(desk.data.path().join(".adapters"));
+    let adapters: Vec<PathBuf> = adapters.unwrap().map(|e| e.unwrap().path()).collect();
+    let [adapter] = &adapters[..] else {
+        panic!("{adapters:?}");
+    };
+    std::fs::write(adapter, "// another\n").unwrap();
+    worker.probe("reg-made-up").await.unwrap();
+    let ran = std::fs::read_to_string(desk.npm.path().join("ran")).unwrap();
+    assert_eq!(ran, "// iii's own program\n");
+    let started = desk.agent.cwds().len();
+
+    // The library is held to what was installed, like any agent's files.
+    let library = folder.join("node_modules/made-up/agent");
+    let open = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&library, open).unwrap();
+    std::fs::write(&library, "changed").unwrap();
+    let row = worker.probe("reg-made-up").await.unwrap();
+    assert!(row.detail.unwrap().contains("Install it again"));
+    assert_eq!(desk.agent.cwds().len(), started);
+}
+
+#[tokio::test]
+async fn an_agent_of_iii_s_own_asks_for_its_node_before_the_yes() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v20.11.1");
+    let worker = desk.worker().await;
+    let page = worker.registry_show(request(json!({"id": "made-up"})));
+    let refusal = page.await.unwrap().refusal.unwrap();
+    assert_eq!(
+        refusal,
+        "Made Up of iii needs Node.js 22.13 or newer. This computer has 20.11."
+    );
+    let yes = json!({"id": "made-up", "fingerprint": fingerprint(&worker).await});
+    assert_eq!(
+        worker.registry_install(request(yes)).await.unwrap_err(),
+        refusal
+    );
+}
+
+#[tokio::test]
+async fn a_library_nobody_loads_any_more_is_no_agent() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v22.13.0");
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    desk.own = &[];
+    let worker = desk.restart(worker).await;
+    assert!(!desk.offered());
+    // It can still be taken away.
+    remove(&worker).await.unwrap();
+    assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn a_later_iii_starts_only_the_library_it_was_made_for() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v22.13.0");
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    eventually("it is probed", || async { desk.agent.cwds().len() == 2 }).await;
+    worker.probe("reg-made-up").await.unwrap();
+    let started = desk.agent.cwds().len();
+
+    desk.own = LATER;
+    let worker = desk.restart(worker).await;
+    let row = worker.probe("reg-made-up").await.unwrap();
+    let why = row.detail.unwrap();
+    assert!(
+        why.contains("needs made-up@1.1.0 now, and made-up@1.0.0 is installed"),
+        "{why}"
+    );
+    assert!(why.ends_with("Install it again to go on."), "{why}");
+    assert_eq!(desk.agent.cwds().len(), started);
+    let agents = worker.registry_installed().await.unwrap().agents;
+    assert_eq!(agents[0].listed, some("1.1.0"));
+
+    let lock = desk.npm.path().join("lock");
+    let later = std::fs::read_to_string(&lock).unwrap();
+    std::fs::write(&lock, later.replace("1.0.0", "1.1.0")).unwrap();
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    // The one before is there, but no version to go back to.
+    assert_eq!(versions(&worker).await, [some("1.1.0"), None, None]);
+    let row = worker.probe("reg-made-up").await.unwrap();
+    assert_eq!(row.detail, None);
 }

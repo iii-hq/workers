@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check;
+use super::own::{self, Adapter, Own};
 use super::page::Program;
 use super::seal::Seal;
 use super::updates::{Source, Updates};
@@ -142,18 +143,39 @@ impl Version {
             && self.program.npm == other.program.npm
     }
 
+    fn library(&self) -> &str {
+        self.program.npm.as_ref().map_or("", |npm| &npm.package)
+    }
+
+    /// Whether it can start: a library is of use only to the agent of iii's
+    /// `own` that needs this version of it.
+    pub(super) fn can_start(&self, id: &str, own: &'static [Own]) -> bool {
+        !self.program.command.is_empty()
+            || own::find(own, id).is_some_and(|own| own.needs() == self.library())
+    }
+
     /// The agent's entry, as if the person had written one.
-    /// `agents`: the folder of all installed agents.
-    pub(super) fn entry(&self, id: &str, agents: &Path) -> AgentEntry {
+    /// `agents`: the folder of all installed agents. None for a library that
+    /// no agent of iii's `own` loads any more.
+    pub(super) fn entry(&self, id: &str, agents: &Path, own: &'static [Own]) -> Option<AgentEntry> {
         let folder = agents.join(id).join(&self.folder);
-        let command = self.program.command.first();
-        let command = folder.join(command.map_or("", String::as_str));
-        AgentEntry {
+        let mut env = self.program.env.clone();
+        let (command, args, adapter) = match self.program.command.split_first() {
+            Some((command, args)) => (folder.join(command), args.to_vec(), None),
+            None => {
+                let own = own::find(own, id)?;
+                let adapter = Adapter::of(own, self.library(), agents);
+                env.insert(own.at.into(), folder.display().to_string());
+                let args = vec![adapter.at.display().to_string()];
+                (PathBuf::from("node"), args, Some(adapter))
+            }
+        };
+        Some(AgentEntry {
             key: key(id),
             name: self.name.clone(),
             command: command.display().to_string(),
-            args: self.program.command.iter().skip(1).cloned().collect(),
-            env: self.program.env.clone(),
+            args,
+            env,
             mode: None,
             cwd: None,
             disabled: false,
@@ -161,9 +183,10 @@ impl Version {
             installed: Some(Installed {
                 folder,
                 seal: self.seal.clone(),
+                adapter,
             }),
             protocol: 1,
-        }
+        })
     }
 }
 
@@ -313,10 +336,11 @@ impl Record {
         &self,
         host: &dyn Host,
         agents: &Path,
+        own: &'static [Own],
     ) -> Result<Vec<AgentEntry>, String> {
         let all = self.all(host).await?;
         let now =
-            |(id, versions): (&String, &Versions)| Some(versions.now.as_ref()?.entry(id, agents));
+            |(id, versions): (&String, &Versions)| versions.now.as_ref()?.entry(id, agents, own);
         Ok(all.iter().filter_map(now).collect())
     }
 }

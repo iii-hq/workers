@@ -53,6 +53,12 @@ impl Manager {
                 if now.fingerprint != req.fingerprint {
                     return Err(ANOTHER.into());
                 }
+                if req.enabled && now.program.command.is_empty() {
+                    return Err(format!(
+                        "{} is a library that goes with this version of iii, so it doesn't update by itself.",
+                        now.name
+                    ));
+                }
                 if req.enabled && now.source.is_none() {
                     return Err(
                         "Install this agent once more by hand before turning on updates.".into(),
