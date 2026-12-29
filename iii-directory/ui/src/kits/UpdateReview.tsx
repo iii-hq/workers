@@ -255,7 +255,10 @@ function stateFor(item: ChangeItem, plan: Plan, choices: Choices): { label: stri
     return { label: 'resolved', tone: 'ok' }
   }
   if (f.local === 'edited' && f.change === 'modified') return { label: 'merges', tone: 'warn' }
-  if (f.collision) return { label: 'replaces', tone: 'warn' }
+  if (f.collision) {
+    if (decision === null) return { label: 'choose', tone: 'alert' }
+    return decision === 'keep' ? { label: 'kept yours', tone: 'quiet' } : { label: 'replaces', tone: 'warn' }
+  }
   if (f.change === 'kept') return { label: decision === 'overwrite' ? 'take kit' : 'kept yours', tone: 'quiet' }
   if (f.change === 'removed') return { label: decision === 'keep' ? 'keep local' : 'removed', tone: 'quiet' }
   if (f.local === 'missing') return { label: 'deleted here', tone: 'warn' }
@@ -485,7 +488,7 @@ function ChangeDetail({
       {head}
       {file.collision ? (
         <div className="dir-ui-kit-choice" data-tone="warn">
-          <span>This path already exists: it {ownerLabel(file.collision)}.</span>
+          <span>This path already exists: {ownerLabel(file.collision)}.</span>
           <DecisionRadio file={file} choices={choices} onChange={(d) => onChoose(file, d)} />
         </div>
       ) : null}
