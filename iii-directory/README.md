@@ -505,7 +505,7 @@ blocking it and no file that needs a decision.
 | `agents/<id>.md` | `<agents_folder>/<id>.md` (flat ids, like every profile) |
 | `skills/<path>.md` | `<skills_folder>/<handle>/<kit>/<path>.md` — skill id `<handle>/<kit>/<path>` (`SKILL.md` / `index.md` → `index`) |
 | `skills/claude-code/<name>/**.md` | the iii skill above, **and** `<claude_skills_folder>/<name>/…` for Claude Code **and** `<kit_agents_skills_folder>/<name>/…` for the other coding agents on the machine (see [Skills for coding agents](#skills-for-coding-agents)) |
-| `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range |
+| `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range. A worker whose version has no build for this computer is left out, with the warning `worker_no_build`: the kit's files install all the same |
 
 Kit skill namespaces have two segments. They pass `filter_unregistered`
 (they are not workers), and a kit's local override is
