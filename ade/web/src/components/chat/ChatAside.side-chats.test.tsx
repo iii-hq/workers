@@ -473,6 +473,41 @@ describe('ChatAside with the engine side chats', () => {
     },
   )
 
+  // Prevents: the passage quoted in one side chat sent in the next one.
+  it('leaves the quote with the side chat it is in when a reply opens a new one', async () => {
+    const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
+    const ctx = makeCtx([main, why, logs, fresh])
+    ctx.getDraftText.mockImplementation((id) =>
+      id === 'why' ? 'Why this?' : undefined,
+    )
+    mocks.ctx = ctx
+    mocks.call.mockResolvedValue({ session_id: 'fresh', meta: {} })
+    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+    render()
+    act(() => button('Open why')?.click())
+    quote = asked
+    render()
+    render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })
+    await settle()
+    expect(document.querySelector('[data-side-chat="fresh"]')).not.toBeNull()
+    expect(quote).toBeNull()
+    render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })
+    render({ seq: 2, tab: 'side-chat', openId: 'why' })
+    expect(quote).toBe(asked)
+  })
+
+  it('takes the quote of a side chat that did not start into no other one', async () => {
+    mocks.call.mockRejectedValue(new Error('no answer'))
+    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+    quote = asked
+    render({ seq: 1, tab: 'side-chat', quote: asked })
+    await settle()
+    // Still there for another try.
+    expect(quote).toBe(asked)
+    act(() => button('Open why')?.click())
+    expect(quote).toBeNull()
+  })
+
   it('forks at the reply a "Side chat" action names', async () => {
     mocks.call.mockResolvedValue({ session_id: 'why', meta: {} })
     render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })

@@ -499,6 +499,16 @@ export function ChatAside({
     })
   }, [])
 
+  /** Something is in the box of the side chat `id`, and wasn't sent. */
+  const holdsUnsent = (id: string) =>
+    Boolean(ctx.getDraftText(id)?.trim() || ctx.getDraftAttachments(id)?.length)
+  /** The side chat `id` goes off the screen: its quote stays with its text. */
+  const putQuoteAside = (id: string) => {
+    if (pendingQuote && holdsUnsent(id)) leftQuotes.set(id, pendingQuote)
+    onPendingQuoteChange(null)
+  }
+  const putQuoteAsideRef = useRef(putQuoteAside)
+  putQuoteAsideRef.current = putQuoteAside
   const openNewSideChat = useCallback(
     async (target: { entryId?: string; quote?: SideChatQuote }) => {
       if (openingRef.current) return
@@ -512,6 +522,8 @@ export function ChatAside({
           sessionId: conversation.id,
           ...target,
         })
+        // The quote in the box is of the one on screen, not of the new one.
+        if (openIdRef.current) putQuoteAsideRef.current(openIdRef.current)
         setOpenId(opened.session_id)
         sideChangedRef.current?.()
       } catch (error) {
@@ -526,16 +538,6 @@ export function ChatAside({
     },
     [conversation.id],
   )
-  /** Something is in the box of the side chat `id`, and wasn't sent. */
-  const holdsUnsent = (id: string) =>
-    Boolean(ctx.getDraftText(id)?.trim() || ctx.getDraftAttachments(id)?.length)
-  /** The side chat `id` goes off the screen: its quote stays with its text. */
-  const putQuoteAside = (id: string) => {
-    if (pendingQuote && holdsUnsent(id)) leftQuotes.set(id, pendingQuote)
-    onPendingQuoteChange(null)
-  }
-  const putQuoteAsideRef = useRef(putQuoteAside)
-  putQuoteAsideRef.current = putQuoteAside
   const openExistingSideChat = useCallback(
     (id: string) => {
       setSideError(null)
@@ -543,8 +545,8 @@ export function ChatAside({
       setFocusSide(true)
       if (id !== openIdRef.current) {
         if (openIdRef.current) putQuoteAsideRef.current(openIdRef.current)
-        const quote = leftQuotes.get(id)
-        if (quote) onPendingQuoteChange(quote)
+        // Its own quote or none, also after a new side chat that didn't start.
+        onPendingQuoteChange(leftQuotes.get(id) ?? null)
       }
       leftQuotes.delete(id)
       setOpenId(id)
