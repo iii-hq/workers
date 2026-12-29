@@ -432,9 +432,11 @@ only reads what it needs. **Run now** bypasses the check.
   [quiet request](#a-quiet-run) still comes last. A slash command stays as
   written because extra text would become arguments.
 
-To remove the check, turn off **Only if** or send the full `target` without
-`only_if` in `cron::schedules::update`. The editor hides the switch when the
-worker does not support checks.
+An update from one agent target to another keeps the saved check when the
+new target omits `only_if`. This lets older editors change a prompt safely.
+To remove the check, turn off **Only if** or set `target.agent.only_if` to
+`null` in `cron::schedules::update`. Changing to a function target also removes
+the check. The editor hides the switch on workers without this feature.
 
 ### A quiet run
 

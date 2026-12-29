@@ -54,6 +54,15 @@ fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusa
     })
 }
 
+/// Tells a `null` from a missing field.
+pub(crate) fn sent<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// What each run does.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -144,8 +153,13 @@ pub struct AgentWork {
     pub quiet: bool,
     /// Before a scheduled run, ask this function whether to start the agent.
     /// Only false or { "run": false } leaves the chat alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub only_if: Option<Box<FunctionWork>>,
+    /// An update that omits this keeps the existing check. Null removes it.
+    #[serde(
+        default,
+        deserialize_with = "sent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub only_if: Option<Option<Box<FunctionWork>>>,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -169,6 +183,10 @@ impl EachRun {
 const III: &str = "iii";
 
 impl AgentWork {
+    pub fn check_function(&self) -> Option<&FunctionWork> {
+        self.only_if.as_ref().and_then(Option::as_deref)
+    }
+
     /// The harness of its new chat, when that is not iii's own.
     pub fn other_harness(&self) -> Option<&str> {
         self.harness.as_deref().filter(|harness| *harness != III)
@@ -454,6 +472,13 @@ impl Definition {
             updated_at: now.timestamp_millis(),
             ..self.clone()
         };
+        // Older editors send the whole agent without knowing about checks.
+        if let (Work::Agent { agent: old }, Work::Agent { agent }) =
+            (&self.target, &mut next.target)
+            && agent.only_if.is_none()
+        {
+            agent.only_if.clone_from(&old.only_if);
+        }
         next.tidy();
         next.authority = match wanted.authority {
             Some(None) => None,
@@ -501,7 +526,13 @@ impl Definition {
         self.expression = self.expression.trim().to_string();
         let function = match &mut self.target {
             Work::Function(target) => Some(target),
-            Work::Agent { agent } => agent.only_if.as_deref_mut(),
+            Work::Agent { agent } => {
+                // An explicit null has done its job. Do not store it.
+                if matches!(agent.only_if, Some(None)) {
+                    agent.only_if = None;
+                }
+                agent.only_if.as_mut().and_then(Option::as_deref_mut)
+            }
         };
         if let Some(target) = function {
             if target.input.is_null() {
@@ -563,7 +594,7 @@ impl Definition {
                         "only a person's schedule starts an agent: an agent's calls a function",
                     );
                 }
-                if let Some(check) = &agent.only_if {
+                if let Some(check) = agent.check_function() {
                     check.check("target.agent.only_if")?;
                 }
                 if agent.prompt.trim().is_empty() {
@@ -869,6 +900,41 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Work>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn older_editors_keep_only_if_until_it_is_explicitly_removed() {
+        let check = json!({ "function_id": "acme::pending", "namespace": "shop", "input": [3] });
+        let target = json!({ "agent": { "prompt": "Look", "model": "m", "only_if": check } });
+        let saved = made(Wanted {
+            target: Some(serde_json::from_value(target).unwrap()),
+            ..wanted()
+        })
+        .unwrap();
+        let update = |from: &Definition, target: Value| {
+            let request =
+                crate::manage::update_request(json!({ "id": "s1", "target": target })).unwrap();
+            from.changed(request.wanted(None), 0, now()).unwrap()
+        };
+        // The old page chose a chat. The old app sent a new prompt and model.
+        for agent in [
+            json!({ "prompt": "Again", "session_id": "main" }),
+            json!({ "prompt": "Again", "model": "other", "each_run": "new_chat", "quiet": true }),
+        ] {
+            let edited = update(&saved, json!({ "agent": agent }));
+            let mut expected = agent;
+            expected["only_if"] = check.clone();
+            assert_eq!(json!(edited.target)["agent"], expected);
+        }
+        let plain = json!({ "agent": { "prompt": "Look", "model": "m" } });
+        let mut remove = plain.clone();
+        remove["agent"]["only_if"] = Value::Null;
+        assert_eq!(json!(update(&saved, remove).target), plain);
+        let function = update(&saved, json!({ "function_id": "acme::sync" }));
+        assert_eq!(json!(update(&function, plain.clone()).target), plain);
+        let replace = json!({ "agent": { "prompt": "Look", "model": "m",
+            "only_if": { "function_id": "acme::other", "input": {} } } });
+        assert_eq!(json!(update(&saved, replace.clone()).target), replace);
     }
 
     #[test]

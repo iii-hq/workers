@@ -227,6 +227,9 @@ describe('what is asked of the worker', () => {
     const { draft, change } = open({}, { prompt: 'Do it', model: 'm', only_if })
     expect(change()).toBeNull()
     expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main', only_if } })
+    expect(change({ chat: 'main', onlyIf: undefined })?.target).toEqual({
+      agent: { prompt: 'Do it', session_id: 'main', only_if: null },
+    })
     const onlyIf = { functionId: 'acme::other', namespace: '', input: '' }
     expect(change({ onlyIf })?.target).toEqual({
       agent: { prompt: 'Do it', model: 'm', only_if: { function_id: 'acme::other' } },

@@ -709,7 +709,7 @@ describe('the editor', () => {
     await act(async () => field('Only if').click())
     await press('Save')
     expect(sent('cron::schedules::update')[0]?.target).toEqual({
-      agent: { prompt: 'Look at it', session_id: 'main' },
+      agent: { prompt: 'Look at it', session_id: 'main', only_if: null },
     })
   })
 

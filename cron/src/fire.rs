@@ -335,7 +335,7 @@ impl Firing<'_> {
             waited: false,
         };
         let mut context = None;
-        let check_target = agent.only_if.as_deref().filter(|_| !self.by_hand);
+        let check_target = agent.check_function().filter(|_| !self.by_hand);
         if let Some(target) = check_target {
             // Leave the agent at least half the run even if the check never answers.
             let patience = (self.timeout() / 2).min(Duration::from_secs(60));
@@ -1203,11 +1203,11 @@ mod tests {
         let Work::Agent { agent } = &mut saved.target else {
             unreachable!()
         };
-        agent.only_if = Some(Box::new(FunctionWork {
+        agent.only_if = Some(Some(Box::new(FunctionWork {
             function_id: CHECK.into(),
             namespace: Some("shop".into()),
             input: json!({ "team": 3 }),
-        }));
+        })));
         saved
     }
 

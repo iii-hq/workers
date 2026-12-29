@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
+use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work, sent};
 use crate::keeper;
 use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Started, Written,
@@ -57,7 +57,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
-     the limit away. To remove only_if, send the whole agent target without it. With revision, \
+     the limit away. An agent target that omits only_if keeps its check. Use only_if: null to \
+     remove it. Switching to a function target also drops the check. With revision, \
      it fails with REVISION_CONFLICT when the schedule changed since it was read.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
@@ -109,15 +110,6 @@ pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed 
 
 const DEFAULT_RUNS: usize = 50;
 const MAX_RUNS: usize = 200;
-
-/// Tells a `null` from a missing field.
-fn sent<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::deserialize(deserializer).map(Some)
-}
 
 /// Fields a request does not have. A mistyped one is refused rather than
 /// ignored: a schedule would be saved with another time than the one asked

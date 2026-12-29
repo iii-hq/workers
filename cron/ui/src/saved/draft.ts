@@ -228,8 +228,8 @@ function checkKey(check: Draft['onlyIf']): string | undefined {
   return JSON.stringify([check.functionId, check.namespace, input])
 }
 
-function conditionFor(check: Draft['onlyIf']): Json {
-  if (!check) return {}
+function conditionFor(check: Draft['onlyIf'], before?: Draft): Json {
+  if (!check) return before?.onlyIf ? { only_if: null } : {}
   return {
     only_if: {
       function_id: check.functionId,
@@ -245,7 +245,7 @@ function conditionFor(check: Draft['onlyIf']): Json {
  */
 function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
   const prompt = draft.prompt.trim()
-  const condition = conditionFor(draft.onlyIf)
+  const condition = conditionFor(draft.onlyIf, shown)
   // What else there is says how a chat of its own is made: a chat somebody chooses now has none of it.
   if (draft.chat) return { prompt, session_id: draft.chat, ...condition }
   const { chat: _chat, session_id: _session, each_run: _each, quiet: _quiet, only_if: _check, ...kept } = saved
@@ -317,7 +317,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
     changed.target = { agent: agentFor(draft, agent, before) }
   } else if (agent && (checkChanged || draft.prompt.trim() !== before.prompt.trim())) {
     const { chat: _chat, only_if: _check, ...kept } = agent
-    changed.target = { agent: { ...kept, ...conditionFor(draft.onlyIf), prompt: draft.prompt.trim() } }
+    changed.target = { agent: { ...kept, ...conditionFor(draft.onlyIf, before), prompt: draft.prompt.trim() } }
   }
   if (Object.keys(changed).length === 0) return null
   return { id: schedule.id, ...(revision === undefined ? {} : { revision }), ...changed }
