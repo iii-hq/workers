@@ -3,7 +3,7 @@
 //! boot, `harness::on-turn-started` / `harness::on-turn-completed` at turn
 //! boundaries, `harness::on-message-queued` when a message parks in the
 //! mid-turn queue, `harness::on-observers-changed` when a session's observer
-//! set or fire count changes, and `harness::on-compaction` when a
+//! set, a fire count or a progress changes, and `harness::on-compaction` when a
 //! compaction starts and finishes (`/compact`, autocompact at the end of a
 //! turn, and a compaction inside a turn, which emits only its completion)
 //! (harness.md § Events emitted). Consumers
@@ -426,7 +426,7 @@ impl TurnEvents {
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
-            "A session's observer set or fire count changed: refetch harness::observers::list. \
+            "A session's observer set, a fire count or a progress changed: refetch harness::observers::list. \
              For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<ObserversChangedEvent>(),
         );

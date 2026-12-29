@@ -458,7 +458,24 @@ pub struct Binding {
     /// made in. See [`Self::limits_to`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<AtMost>,
+    /// How far its condition is on the way to the next delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::conditions::Progress>,
+    /// Absent on the harness's own bindings and on records of an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<MadeBy>,
     pub created_at: i64,
+}
+
+/// Where the call that made an observer came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MadeBy {
+    /// The session's agent, in a turn.
+    Agent,
+    /// A direct call of `harness::observe`: an app, a worker, code or another
+    /// harness.
+    Client,
 }
 
 impl Binding {
@@ -617,6 +634,8 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at: 0,
         }

@@ -347,6 +347,8 @@ async fn a_binding_observer_carries_its_id_pointer_and_expiry_backstop() {
         fires: 0,
         claimed_at: None,
         brake: None,
+        progress: None,
+        made_by: None,
         at_most: None,
         created_at: 0,
     };

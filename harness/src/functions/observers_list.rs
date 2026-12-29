@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bindings::brake::Stopped;
-use crate::bindings::{Binding, ConditionSpec};
+use crate::bindings::{Binding, ConditionSpec, MadeBy};
+use crate::conditions::Progress;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observe::Rule;
@@ -64,6 +65,9 @@ pub struct ObserverRow {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<ConditionSpec>,
+    /// How far a condition that waits for several things is: 7 of 10 arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Human-readable event text declared as `action`.
@@ -86,6 +90,10 @@ pub struct ObserverRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     pub fires: u64,
+    /// `agent`: an iii agent observed it in its turn. `client`: an app, a
+    /// worker, code or another harness called `harness::observe` for the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<MadeBy>,
     pub created_at: i64,
 }
 
@@ -133,6 +141,7 @@ fn row_from(binding: &Binding) -> ObserverRow {
         filters: source.and_then(|s| s.filters.clone()),
         target,
         conditions: binding.conditions.clone(),
+        progress: binding.progress,
         label,
         action: binding.event_action().map(str::to_string),
         rule: binding.rule().map(|text| Rule {
@@ -145,6 +154,7 @@ fn row_from(binding: &Binding) -> ObserverRow {
         max_fires: binding.lifecycle.max_fires,
         expires_at: binding.lifecycle.expires_at,
         fires: binding.fires,
+        made_by: binding.made_by,
         created_at: binding.created_at,
     }
 }
@@ -368,6 +378,8 @@ mod tests {
             fires: 3,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at,
         }
@@ -404,6 +416,18 @@ mod tests {
         assert_eq!(row.function_id.as_deref(), Some("state::on-changed"));
         assert!(row.label.is_none());
         assert!(row.action.is_none());
+    }
+
+    #[test]
+    fn a_row_says_how_far_it_is_and_who_made_it() {
+        let mut b = binding("sub_d", "state::set", 20);
+        let bare = json!(row_from(&b));
+        assert!(bare.get("progress").is_none() && bare.get("made_by").is_none());
+        b.progress = Some(Progress { have: 7, of: 10 });
+        b.made_by = Some(MadeBy::Client);
+        let row = json!(row_from(&b));
+        assert_eq!(row["progress"], json!({ "have": 7, "of": 10 }));
+        assert_eq!(row["made_by"], "client");
     }
 
     #[test]

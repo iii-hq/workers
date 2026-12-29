@@ -117,7 +117,8 @@ because a delivered call runs outside any turn and can never prompt a human.
 Ordinary iii functions, evaluated in order before each delivery,
 short-circuiting on the first skip. Each receives
 `{ event, condition_config, binding, context }` and returns
-`{ decision: "allow" | "skip", payload?, reason? }`; a bare boolean also works.
+`{ decision: "allow" | "skip", payload?, reason?, progress? }`; a
+bare boolean also works.
 A returned `payload` **replaces the event** downstream — that is how a barrier
 hands its aggregate to the notification. A condition that errors **skips and records
 why**, and the owner gets one actionable notice per binding.

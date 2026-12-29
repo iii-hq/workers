@@ -1168,6 +1168,8 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         fires: 0,
         claimed_at: None,
         brake: None,
+        progress: None,
+        made_by: None,
         at_most: None,
         created_at: 0,
     };

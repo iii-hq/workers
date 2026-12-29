@@ -1213,6 +1213,8 @@ pub(crate) async fn add_report(
         fires: 0,
         claimed_at: None,
         brake: None,
+        progress: None,
+        made_by: None,
         at_most: parent.and_then(|parent| parent.at_most),
         created_at: now,
     };
@@ -1511,6 +1513,8 @@ pub(crate) mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at: 1000,
         }

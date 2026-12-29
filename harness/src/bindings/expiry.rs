@@ -535,6 +535,8 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at: 0,
         }

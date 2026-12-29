@@ -11,6 +11,10 @@
   recipe with `session::on-status-changed`, whose `done` also means "waits for
   your answer" and "waits for its own timer". `harness::status` says what a
   session still waits for, as `waits_for`.
+- **An observer says how far it is.** A row of `harness::observers::list` has
+  `progress: { have, of }` when its condition says so, as `state::barrier` does
+  (7 of 10 arrived), and `made_by`: `agent` or `client`.
+  `harness::on-observers-changed` comes with every step.
 - **A rule's turn asks first.** A turn started by an observer with a `rule` asks
   before each call but a plain read, whatever its session is allowed, and so do
   its sub-agents, the observers it makes and the turn an answer to its question
