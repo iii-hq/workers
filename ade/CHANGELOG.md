@@ -42,8 +42,8 @@
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
   a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
-  list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
-  the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
+  list's view options goes back to one line per chat ("Compact"): the status stands beside
+  the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -124,14 +124,14 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
+  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
+  show the result. Kept per browser; "Compact" rows stay on one line.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
   five seconds to undo.
-- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
-  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
-  show the result. Kept per browser; "Compact" rows stay on one line.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

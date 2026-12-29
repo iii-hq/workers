@@ -197,7 +197,9 @@ export function ConversationFilterMenu({
   harnesses = false,
   working = false,
 }: ConversationFilterMenuProps) {
-  const filtering = !isDefaultConversationListView(view, defaults)
+  /* A saved working section counts only where the menu offers it. */
+  const inForce = working ? view : { ...view, workingSection: false }
+  const filtering = !isDefaultConversationListView(inForce, defaults)
   const grouping = CONVERSATION_GROUPING_OPTIONS.find(
     (option) => option.value === view.grouping,
   )
@@ -218,7 +220,7 @@ export function ConversationFilterMenu({
         render={
           <IconButton
             label="Chat view options"
-            tooltip={describeConversationListView(view)}
+            tooltip={describeConversationListView(inForce)}
             data-filtering={filtering || undefined}
             className={cn(
               'relative shrink-0',

@@ -242,12 +242,18 @@ describe('the chat list’s row forms', () => {
       ).not.toBeNull()
     })
 
-    it('has only the sign of its status on one line', () => {
+    it('leaves a sub-agent the sign alone', () => {
+      const agent = chat('Digs', { parentId: 'Loose', status: 'working' })
+      render({ grouping: 'recent' }, { conversations: alone({}, [agent]) })
+      const status = row('Digs').querySelector('[data-status="working"]')
+      expect(status?.querySelector('.sr-only')?.textContent).toBe('Working')
+    })
+
+    it('says its status in words on one line too', () => {
       const conversations = alone({ status: 'working' })
       render({ grouping: 'recent', rows: 'compact' }, { conversations })
       const status = row('Loose').querySelector('[data-status]')
-      expect(status?.getAttribute('title')).toBe('Working')
-      expect(status?.querySelector('.sr-only')?.textContent).toBe('Working')
+      expect(status?.querySelector('.sr-only')).toBeNull()
       expect(status?.textContent).toBe('Working')
     })
   })
