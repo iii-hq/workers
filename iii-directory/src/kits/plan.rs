@@ -765,34 +765,44 @@ fn collision_for(
     (LocalState::Absent, None, None)
 }
 
+/// Does this file hold something a person wrote here: their own file, or a
+/// kit's or worker's copy they edited? Only they can say whether it goes.
+fn holds_own_words(c: &Collision) -> bool {
+    c.owner == SourceKind::Local || c.modified == Some(true)
+}
+
 /// Warning for a collision, worded by owner — the local case is the strongest.
 fn collision_issue(path: &str, c: &Collision) -> Issue {
+    let version = c
+        .version
+        .as_deref()
+        .map(|v| format!(" {v}"))
+        .unwrap_or_default();
+    let edited = holds_own_words(c);
     let (code, message) = match c.owner {
         SourceKind::Worker => (
             "agent_overwrite",
             format!(
-                "{path} came from worker {}{} and will be replaced{}.",
+                "{path} came from worker {}{version} and {}.",
                 c.worker.as_deref().unwrap_or("?"),
-                c.version
-                    .as_deref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default(),
-                if c.modified == Some(true) {
-                    " (it was edited in this project)"
+                if edited {
+                    "was edited in this project; replacing it loses those edits"
                 } else {
-                    ""
+                    "will be replaced"
                 }
             ),
         ),
         SourceKind::Kit => (
             "agent_overwrite_kit",
             format!(
-                "{path} belongs to kit {}{}; replacing it moves the file to this kit.",
+                "{path} belongs to kit {}{version}{}; replacing it {}moves the file to this kit.",
                 c.kit.as_deref().unwrap_or("?"),
-                c.version
-                    .as_deref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default()
+                if edited {
+                    " and was edited in this project"
+                } else {
+                    ""
+                },
+                if edited { "loses those edits and " } else { "" },
             ),
         ),
         SourceKind::Local if path.starts_with("agents/") => (
@@ -842,6 +852,11 @@ fn collision_note(c: &Collision) -> String {
 }
 
 /// The plan entry for a file the kit adds (install, or new in an update).
+///
+/// A path that holds something a person wrote ([`holds_own_words`]) has no
+/// default: replacing it is theirs to say. Everything else in the way (an
+/// unedited copy of another kit's or a worker's file, a profile the new file
+/// only shadows) is replaced by default: nothing of theirs is lost.
 fn added_file(
     view: &LocalView<'_>,
     kit: &str,
@@ -866,6 +881,7 @@ fn added_file(
         ),
         None => (vec![Decision::Overwrite], None),
     };
+    let default = (!collision.as_ref().is_some_and(holds_own_words)).then_some(Decision::Overwrite);
     PlanFile {
         path: path.to_string(),
         source: source.to_string(),
@@ -881,7 +897,7 @@ fn added_file(
         collision,
         merge: None,
         conflicts: None,
-        default: Some(Decision::Overwrite),
+        default,
         options,
         skipped: false,
         note,

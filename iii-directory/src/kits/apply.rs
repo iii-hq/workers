@@ -481,7 +481,7 @@ fn decision_word(d: Decision) -> &'static str {
     }
 }
 
-fn options_text(file: &PlanFile) -> String {
+pub(super) fn options_text(file: &PlanFile) -> String {
     file.options
         .iter()
         .map(|d| decision_word(*d))

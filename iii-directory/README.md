@@ -493,7 +493,8 @@ iii call directory::download-kit kit=acme/kanban-team@1.3.0    # or a tag, or a 
 
 Nothing is written by that call: it builds a **plan** and answers with it.
 Review the plan in the ADE (**Agents & Skills → Kits**) or apply it from a script
-with `iii call directory::kits::apply plan_id=kp_…`. `apply=true` on
+with `iii call directory::kits::apply plan_id=kp_…`, and a choice in
+`decisions` for each file the plan has no default for. `apply=true` on
 `download-kit` applies at once only when the plan has no warnings, nothing
 blocking it and no file that needs a decision.
 
@@ -733,12 +734,17 @@ profiles it wrote, with their sha256), or the project itself (`local`).
 
 | The kit writes a path that… | Warning | Default |
 |---|---|---|
-| a worker's bundle wrote | `agent_overwrite` — "came from worker kanban 0.1.18 and will be replaced" | replace |
-| another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace |
-| was created in this project | `agent_overwrite_local` (the strongest) | replace |
+| a worker's bundle wrote | `agent_overwrite` — "came from worker kanban 0.1.18 and will be replaced" | replace; none when it was edited here |
+| another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace; none when it was edited here |
+| was created in this project | `agent_overwrite_local` (the strongest) | none |
 | a user-global profile (`~/.iii/agents`) has | `agent_shadows_global` | replace |
 | is `default`, `iii` or `iii-minimal` | `builtin_override` — replaces a built-in profile project-wide (not for `iii/base`'s `default`, which is that profile) | replace |
-| exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | replace |
+| exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | none |
+
+What a person wrote has no default (`default: null`): `apply` without a choice
+for it is refused with `D513`, and nothing is written. Where nobody can be
+asked (the base kit and the copies that install by themselves) what is there
+is kept, with a warning in the log.
 
 Every collision can be answered **keep**: the kit's file is not written and
 the lock marks it `skipped`; later updates respect that until it is reverted.
@@ -783,7 +789,8 @@ chat cards:
 
 - `change`: `added`, `modified`, `removed`, or `kept` (a `skipped` file whose
   kit version changed). `local`: `absent`, `intact`, `edited`, `missing`, or
-  `occupied` (someone else's file). File bodies are not in the plan;
+  `occupied` (someone else's file). `default: null` means that `apply` needs a
+  decision for the file. File bodies are not in the plan;
   `directory::kits::plan { plan_id, contents: true }` serves them.
 - An update merges a file you edited with the kit's change three ways
   (`diffy`): `merge: clean` defaults to `merged`; `merge: conflicts` has no
@@ -849,7 +856,8 @@ its badge counts plans waiting for review plus available updates.
   Files (the coding agents' copies too: intact / edited / missing / kept, with
   "View my changes" for edited ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with
-  replace / keep and a split diff for each, the permissions the kit asks for
+  replace / keep and a split diff for each ("Install" stays disabled while
+  one has neither a default nor a choice), the permissions the kit asks for
   (workers and binaries it adds or moves, functions its profiles preload), the
   contents in three columns with a preview that shows frontmatter as fields
   and the prompt as markdown (a coding agent's copy of a skill is listed
@@ -923,7 +931,7 @@ other adapter.
 | Function | Description |
 |---|---|
 | `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
-| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` or `agents-skills/<name>/` decides a whole skill folder of the coding agents); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its skills for coding agents (`claude_skills`, `claude_skills_folder`, `agents_skills`, `agents_skills_folder`), the `backups` of replaced files of theirs and any `warnings` (`claude_marker_not_updated`: such a skill's ownership marker could not be updated after the write). |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` or `agents-skills/<name>/` decides a whole skill folder of the coding agents); files left out take the plan's `default`, and one without a default (`null`) has to be there (`D513`). The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its skills for coding agents (`claude_skills`, `claude_skills_folder`, `agents_skills`, `agents_skills_folder`), the `backups` of replaced files of theirs and any `warnings` (`claude_marker_not_updated`: such a skill's ownership marker could not be updated after the write; `existing_file_kept`: an install nobody reviewed left a file that was there). |
 | `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
 | `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
 | `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
