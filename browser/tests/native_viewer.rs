@@ -198,15 +198,18 @@ fn serve_html(html: &'static str) -> String {
     let addr = listener.local_addr().expect("local addr");
     std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-                html.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+        for mut stream in listener.incoming().flatten() {
+            // Each on its own: Chromium opens connections ahead of need, and
+            // one that never asks must not hold those that do.
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     format!("http://{addr}/")
@@ -1494,5 +1497,276 @@ async fn webrtc_live_view_offers_video_and_input_and_stops_cleanly() {
         refused.as_ref().is_err_and(|e| e.contains("incognito")),
         "an incognito tab was offered a stream: {refused:?}"
     );
+    client.shutdown_async().await;
+}
+
+/// A viewer that pulls (`browser::frame` with `viewer_id` and `wait_ms`): each
+/// of its calls is answered with a picture it was not given, the newest there
+/// is, however long it takes to paint one, and all of them come back when it
+/// stops.
+#[tokio::test]
+async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "puller", "scale": 1 });
+    let pull = |since: Option<u64>| {
+        let mut args = json!({ "session_id": id, "viewer_id": "puller", "wait_ms": 10_000 });
+        if let Some(since) = since {
+            args["since_frame"] = json!(since);
+        }
+        try_call(&client, "browser::frame", args)
+    };
+    // Its first calls leave with its start, before it holds a lease.
+    let (started, first, second) = tokio::join!(
+        try_call(&client, "browser::screencast::start", viewer.clone()),
+        pull(None),
+        pull(None)
+    );
+    assert!(started.is_ok(), "{started:?}");
+    let mut seen: Vec<u64> = Vec::new();
+    for answer in [first, second] {
+        let answer = answer.expect("a first call");
+        assert_eq!(answer["active"], true, "{}", answer["active"]);
+        // One of the two may come back at once, to measure the way.
+        if answer["frame"].is_string() {
+            seen.push(answer["frame_seq"].as_u64().expect("frame_seq"));
+        }
+    }
+    let mut behind = Vec::new();
+    while seen.len() < 25 {
+        // Two calls wait at a time, and each picture takes long to paint.
+        let since = seen.iter().max().copied();
+        let (a, b) = tokio::join!(pull(since), async {
+            sleep(Duration::from_millis(60)).await;
+            pull(since).await
+        });
+        let newest = call(&client, "browser::frame", json!({ "session_id": id })).await;
+        let newest = newest["frame_seq"].as_u64().expect("frame_seq");
+        let mut latest = 0;
+        for answer in [a, b] {
+            let answer = answer.expect("a call");
+            assert!(
+                answer["frame"].is_string(),
+                "a page that moves had no picture"
+            );
+            let seq = answer["frame_seq"].as_u64().expect("frame_seq");
+            assert!(!seen.contains(&seq), "{seq} was handed out twice: {seen:?}");
+            assert!(
+                since.is_none_or(|since| seq > since),
+                "{seq} after {since:?}"
+            );
+            seen.push(seq);
+            latest = latest.max(seq);
+        }
+        behind.push(newest.saturating_sub(latest));
+        sleep(Duration::from_millis(150)).await;
+    }
+    behind.sort_unstable();
+    assert!(
+        behind[behind.len() / 2] < 2,
+        "a slow viewer fell behind the page: {behind:?} pictures"
+    );
+
+    // Nothing moves and nobody else comes: a call waits, until its viewer
+    // stops.
+    call(
+        &client,
+        "browser::navigate",
+        json!({ "session_id": id, "url": serve_html(STATIC_PAGE) }),
+    )
+    .await;
+    let mut since = seen.iter().max().copied();
+    loop {
+        let mut args = json!({ "session_id": id, "viewer_id": "puller", "wait_ms": 1_000 });
+        args["since_frame"] = json!(since);
+        let answer = call(&client, "browser::frame", args).await;
+        if answer["frame"].is_null() {
+            assert_eq!(answer["active"], true);
+            assert_eq!(answer["frame_seq"].as_u64(), since, "the caller's own");
+            break;
+        }
+        since = answer["frame_seq"].as_u64();
+    }
+    let asked = Instant::now();
+    let (left, _) = tokio::join!(pull(since), async {
+        sleep(Duration::from_millis(500)).await;
+        call(
+            &client,
+            "browser::screencast::stop",
+            json!({ "session_id": id, "viewer_id": "puller" }),
+        )
+        .await
+    });
+    let left = left.expect("the call that waited");
+    assert_eq!(left["active"], false);
+    assert!(left["frame"].is_null());
+    assert!(
+        asked.elapsed() < Duration::from_secs(8),
+        "the call waited its time out after its viewer had left"
+    );
+    client.shutdown_async().await;
+}
+
+/// The other end of a live view's video, as a page: takes the offer, keeps
+/// the `input` channel as `ch` and counts the frames it shows.
+const VIEWER: &str = r#"(async (sdp) => {
+    const pc = (window.pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' }))
+    window.said = []
+    window.frames = 0
+    pc.ontrack = (event) => {
+        const video = document.createElement('video')
+        video.muted = video.autoplay = true
+        video.srcObject = new MediaStream([event.track])
+        document.body.append(video)
+        const count = () => { window.frames++; video.requestVideoFrameCallback(count) }
+        video.requestVideoFrameCallback(count)
+    }
+    pc.ondatachannel = (event) => {
+        if (event.channel.label !== 'input') return
+        window.ch = event.channel
+        event.channel.onmessage = (message) => window.said.push(JSON.parse(message.data))
+    }
+    await pc.setRemoteDescription({ type: 'offer', sdp })
+    await pc.setLocalDescription(await pc.createAnswer())
+    await new Promise((resolve) => {
+        const done = () => pc.iceGatheringState === 'complete' && resolve()
+        pc.onicegatheringstatechange = done
+        done()
+        setTimeout(resolve, 3000)
+    })
+    return pc.localDescription.sdp
+})"#;
+
+/// `expression` of a tab until it is true.
+async fn wait_for(client: &IIIClient, session_id: &str, expression: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while evaluate(client, session_id, expression).await != true {
+        assert!(Instant::now() < deadline, "never true: {expression}");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Fingers sent on the video's data channel (`t`) are touches for the page:
+/// the page at rest shows at once, a swipe scrolls it on after the finger
+/// left, a tap clicks where the picture was touched whatever the page's zoom,
+/// one of two fingers lifts alone (the other touches again when it moves),
+/// and a viewer that goes takes its fingers off the page.
+#[tokio::test]
+async fn a_viewers_fingers_touch_the_page_over_the_video() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(INPUT_PAGE)).await;
+    call(
+        &client,
+        "browser::resize",
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true }),
+    )
+    .await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "fingers", "scale": 2 });
+    let offer = call(&client, "browser::stream::start", viewer).await;
+    let answer = evaluate(&client, &watcher, &format!("{VIEWER}({})", offer["sdp"])).await;
+    call(
+        &client,
+        "browser::stream::answer",
+        json!({ "session_id": id, "viewer_id": "fingers", "sdp": answer }),
+    )
+    .await;
+    wait_for(&client, &watcher, "window.frames > 0").await;
+    wait_for(
+        &client,
+        &watcher,
+        "window.said.some((m) => m.t === 'size' && m.touch === true && m.w === 412)",
+    )
+    .await;
+
+    let send = async |messages: &str| {
+        let script = format!(
+            "(async () => {{ const send = (k, p, ts) => ch.send(JSON.stringify({{ t: 't', k, p, ts }}));\
+             const wait = (ms) => new Promise((done) => setTimeout(done, ms)); {messages}; return true }})()"
+        );
+        assert_eq!(evaluate(&client, &watcher, &script).await, true);
+    };
+    let seen = "window.__events.join(' ')";
+    send("send('s', [[7, 100, 100]], 0); await wait(40); send('e', [], 40)").await;
+    wait_for(&client, &id, &format!("{seen}.includes('click')")).await;
+    let events = evaluate(&client, &id, seen).await;
+    let events = events.as_str().expect("events");
+    assert!(events.contains("pointerdown:touch"), "{events}");
+    assert!(
+        events.find("touchstart") < events.find("touchend"),
+        "{events}"
+    );
+
+    // 300 px in a fifth of a second; the packets come late and together, the
+    // times on them are the device's.
+    send(
+        "send('s', [[7, 200, 650]], 1000); await wait(120);\
+         for (let i = 1; i <= 12; i++) send('m', [[7, 200, 650 - i * 25]], 1000 + i * 16);\
+         send('e', [], 1000 + 13 * 16)",
+    )
+    .await;
+    wait_for(&client, &id, "window.scrollY > 500").await;
+
+    // A page made for a computer is 980 px wide and shown whole, at 412/980.
+    let wide = "<!doctype html><body style='margin:0;height:3000px'><script>\
+        addEventListener('click', (e) => { window.__at = [e.clientX, e.clientY] })</script>";
+    call(
+        &client,
+        "browser::navigate",
+        json!({ "session_id": id, "url": serve_html(wide) }),
+    )
+    .await;
+    wait_for(
+        &client,
+        &id,
+        "innerWidth === 980 && document.readyState === 'complete'",
+    )
+    .await;
+    sleep(Duration::from_millis(300)).await;
+    send("send('s', [[7, 206, 380]], 0); await wait(40); send('e', [], 40)").await;
+    wait_for(&client, &id, "!!window.__at").await;
+    let at = evaluate(&client, &id, "window.__at").await;
+    let near = |value: &Value, to: f64| (value.as_f64().expect("a number") - to).abs() < 3.0;
+    assert!(near(&at[0], 490.0) && near(&at[1], 904.0), "{at}");
+
+    evaluate(
+        &client,
+        &id,
+        "window.__fingers = []; for (const type of ['touchstart', 'touchend', 'touchcancel'])\
+         document.addEventListener(type, (e) => window.__fingers.push(type.slice(5) + e.touches.length)); true",
+    )
+    .await;
+    send(
+        "send('s', [[1, 100, 400]], 0); send('s', [[1, 100, 400], [2, 300, 400]], 10); await wait(30);\
+         send('e', [[2, 300, 400]], 40); send('m', [[2, 300, 401]], 50); await wait(100);\
+         send('m', [[2, 300, 420]], 150)",
+    )
+    .await;
+    wait_for(
+        &client,
+        &id,
+        "window.__fingers.join() === 'start1,start2,end1,end0,start1'",
+    )
+    .await;
+    call(
+        &client,
+        "browser::stream::stop",
+        json!({ "session_id": id, "viewer_id": "fingers" }),
+    )
+    .await;
+    wait_for(
+        &client,
+        &id,
+        "window.__fingers.join() === 'start1,start2,end1,end0,start1,cancel0'",
+    )
+    .await;
     client.shutdown_async().await;
 }
