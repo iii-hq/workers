@@ -68,12 +68,7 @@ describe('writeMarks', () => {
 
   // Prevents: the raw mark in what a worker reads as code, or a command or a
   // heading that is none any more.
-  it('leaves the place as it is in code and before the end of a command', () => {
-    expect(written('run `a b` now', 6, 10)).toEqual([
-      'run `a b` <b>now',
-      'a at 6',
-    ])
-    expect(written('```\nx\n```', 6)).toEqual(['```\nx\n```', 'a at 6'])
+  it('leaves the place as it is before the end of a command', () => {
     expect(written('/review this', 0, 4, 12)).toEqual([
       '/review this <c>',
       'a at 0',
@@ -82,6 +77,17 @@ describe('writeMarks', () => {
     expect(written('/review this', 7)).toEqual(['/review <a> this'])
     expect(written('!ls', 0)).toEqual(['!ls', 'a at 0'])
     expect(written('# Title', 0, 1, 2)).toEqual(['# <b> <c>Title', 'a at 0'])
+  })
+
+  // Prevents: the words cut inside code, and the next mark read as code.
+  it('takes the place away from what stands inside code', () => {
+    expect(written('run `a b` now', 6, 10)).toEqual(['run `a b` <b>now'])
+    expect(written('```\nx\n```', 6)).toEqual(['```\nx\n```'])
+    const picture = { ...image, offset: 6 }
+    expect(writeMarks('run `a b` now', [], [picture]).rest).toEqual([image])
+    expect(written('run `ab` on  or `c`', 6, 12)).toEqual([
+      'run `ab` on <b> or `c`',
+    ])
   })
 
   it('moves what has no mark along', () => {

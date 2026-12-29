@@ -247,6 +247,31 @@ describe('entrySegments', () => {
       })
     })
 
+    it('reads where each chip sat from its mark in the words', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-1',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'compare @attachment(id="a_2") with @attachment(id="a_1")',
+            },
+            fileBlock,
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with ',
+        attachments: [
+          { id: 'a_2', offset: 8 },
+          { id: 'a_1', offset: 14 },
+        ],
+      })
+    })
+
     it('tells a place at the end from no place at all', () => {
       const picture = (id: string) => [
         {

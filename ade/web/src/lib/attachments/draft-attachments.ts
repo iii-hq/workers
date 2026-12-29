@@ -142,7 +142,14 @@ export function reconcileDraftAttachments(
       .filter((a) => a.attachmentId)
       .map((a) => [a.attachmentId as string, a]),
   )
-  return fromMeta.map((a) => known.get(a.attachmentId as string) ?? a)
+  return fromMeta.map((a) => {
+    const own = known.get(a.attachmentId as string)
+    if (!own) return a
+    // The words came with it: another device can have moved the file in them.
+    return a.offset === undefined || a.offset === own.offset
+      ? own
+      : { ...own, offset: a.offset }
+  })
 }
 
 /** Server ids of the chips already stored, in chip order. */

@@ -41,6 +41,7 @@ import {
   getTurnStatus,
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
+  type HarnessQueuedMessage,
   type HarnessSendRequest,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
@@ -582,24 +583,28 @@ async function realListQueued(
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId).catch(() => null)
-  return (status?.queued ?? []).map((row) => {
-    const files = (row.message.content ?? []).flatMap((b) => {
-      const id = b.type === 'file' ? b.attachment_id : undefined
-      return id ? [{ id, attachmentId: id, name: '', size: 0, type: '' }] : []
-    })
-    const words = (row.message.content ?? [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text)
-      .join('\n')
-    return {
-      id: row.entry_id,
-      // A file's mark is no word of the message. The preview doesn't show files.
-      text: readMarks(words, files).text,
-      queuedAt: row.queued_at,
-      channel: row.channel,
-      origin: row.origin,
-    }
+  return (status?.queued ?? []).map((row) => ({
+    id: row.entry_id,
+    text: queuedText(row.message.content),
+    queuedAt: row.queued_at,
+    channel: row.channel,
+    origin: row.origin,
+  }))
+}
+
+/** The words of a waiting message. A file's mark is none of them. */
+export function queuedText(
+  content: HarnessQueuedMessage['message']['content'] = [],
+): string {
+  const files = content.flatMap((b) => {
+    const id = b.type === 'file' ? b.attachment_id : undefined
+    return id ? [{ id, attachmentId: id, name: '', size: 0, type: '' }] : []
   })
+  const words = content
+    .filter((b) => b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('\n')
+  return readMarks(words, files).text
 }
 
 /**

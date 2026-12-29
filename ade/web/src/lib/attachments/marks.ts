@@ -37,8 +37,9 @@ const WORD = /[\p{L}\p{N}_]/u
 /**
  * `prompt` with a mark for each stored file that has a place in it, and `rest`,
  * whatever has a place too, moved along. A file keeps its place without a mark
- * where nobody would read one: inside code, or in front of a command or in its
- * name.
+ * in front of a command or in its name, where nobody would read one. Inside
+ * code it has none any more: the words would be cut there, and a worker reads
+ * each piece for itself, so the marks behind it could end up between backticks.
  */
 export function writeMarks(
   prompt: string,
@@ -72,14 +73,22 @@ export function writeMarks(
     }
     return { text: out + prompt.slice(cursor), at, moved }
   }
-  const read = new Set(findProseMentions(put(wanted).text).map((m) => m.index))
-  const first = put(wanted).at
-  const { text, at, moved } = put(
-    wanted.filter(({ index }) => read.has(first.get(index) ?? -1)),
-  )
+  const inWords = (marks: typeof wanted) => {
+    const { text, at } = put(marks)
+    const read = new Set(findProseMentions(text).map((m) => m.index))
+    return marks.filter(({ index }) => read.has(at.get(index) ?? -1))
+  }
+  const { text, at, moved } = put(inWords(wanted))
+  const inCode = (at: number) =>
+    at > start && inWords([{ index: 0, at, id: 'x' }]).length === 0
   const along = <B extends { offset?: number }>(block: B): B => {
     const { offset } = block
     if (!isOffset(offset)) return block
+    if (inCode(offset)) {
+      const { offset: _, ...loose } = block
+      void _
+      return loose as B
+    }
     const last = moved.filter(({ from }) => from <= offset).at(-1)
     return last ? { ...block, offset: offset + last.by } : block
   }

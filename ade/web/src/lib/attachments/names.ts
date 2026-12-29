@@ -30,19 +30,59 @@ export function withOwnNames<T extends { name: string }>(
   })
 }
 
-/**
- * What to ask the store for: `image.png` for the `image-2.png` made here. It
- * numbers across the whole conversation, and asked for `image-2.png` it would
- * make `image-2-2.png` of it where the chat has one.
- */
-export function plainName(attachment: { name: string; file?: File }): string {
-  const { name } = attachment
-  const own = attachment.file?.name.trim().normalize('NFC')
-  if (!own) return name
+/** The number `withOwnNames` put behind a file's own name, 1 for none. */
+function numberOf({ name, file }: Named): { plain: string; n: number } {
+  const own = file?.name.trim().normalize('NFC') || name
   const [, stem, extension] = PARTS.exec(own) ?? [own, own, '']
+  const middle = name.slice(stem.length, name.length - extension.length)
   const numbered =
-    name.startsWith(stem) &&
-    name.endsWith(extension) &&
-    /^-\d+$/.test(name.slice(stem.length, name.length - extension.length))
-  return numbered ? own : name
+    name.startsWith(stem) && name.endsWith(extension) && /^-\d+$/.test(middle)
+  return numbered
+    ? { plain: own, n: Number(middle.slice(1)) }
+    : { plain: name, n: 1 }
 }
+
+interface Named {
+  name: string
+  file?: File
+}
+
+/**
+ * `files` in the order the store has to get them: it numbers files of one name
+ * as they come, so `image.png` goes before `image-2.png`, wherever the two
+ * stand in the sentence.
+ */
+export const inNameOrder = <T extends Named>(files: readonly T[]): T[] =>
+  files
+    .map((file) => ({ file, n: numberOf(file).n }))
+    .sort((a, b) => a.n - b.n)
+    .map(({ file }) => file)
+
+/**
+ * What to ask the store for: `image.png` for an `image-2.png` made here beside
+ * an `image.png`. In a chat that has an `image.png` already the two become
+ * `image-2.png` and `image-3.png`; asked for `image-2.png` it would answer
+ * `image-2-2.png`.
+ */
+export function nameToAsk(file: Named, beside: readonly Named[]): string {
+  const { plain, n } = numberOf(file)
+  const follows = beside.some((other) => {
+    const its = numberOf(other)
+    return key(its.plain) === key(plain) && its.n < n
+  })
+  return follows ? plain : file.name
+}
+
+/**
+ * The name a stored file goes by: the store's, unless another chip has it. A
+ * store from before iii-hq/workers#3248 doesn't number and answers the same
+ * name twice.
+ */
+export const storedName = (
+  answered: string,
+  file: Named,
+  beside: readonly Named[],
+): string =>
+  beside.some((other) => other !== file && key(other.name) === key(answered))
+    ? file.name
+    : answered

@@ -50,6 +50,7 @@ import {
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -4848,11 +4849,18 @@ export function useConversations(
           for (;;) {
             // Re-read under the chain: the user may have removed the chip, or
             // an earlier link may have stored it, while this one waited.
-            const chip = draftAttachmentsRef.current
-              .get(id)
-              ?.find((a) => a.file && !a.attachmentId && !failed.has(a.id))
+            const chips = draftAttachmentsRef.current.get(id) ?? []
+            const chip = inNameOrder(chips).find(
+              (a) => a.file && !a.attachmentId && !failed.has(a.id),
+            )
             if (!chip) break
-            const stored = await uploadAttachments(id, [chip])
+            const stored = await uploadAttachments(
+              id,
+              [chip],
+              undefined,
+              undefined,
+              chips,
+            )
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)

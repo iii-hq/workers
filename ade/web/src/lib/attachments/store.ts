@@ -21,7 +21,7 @@
 
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
-import { plainName } from './names'
+import { inNameOrder, nameToAsk, storedName } from './names'
 import { isOffset, type PlacedFileBlock } from './placement'
 import {
   type AttachmentFailure,
@@ -171,13 +171,15 @@ export async function uploadAttachments(
    * `attachmentId`) are not counted — there is nothing to wait for.
    */
   onProgress?: (progress: { done: number; total: number; id?: string }) => void,
+  /** The chips it stands beside, when not all of them go now. */
+  beside: readonly Attachment[] = attachments,
 ): Promise<UploadedAttachments> {
   const storable = attachments.filter((a) => a.file || a.attachmentId)
   if (storable.length === 0) return EMPTY_UPLOAD
   const total = storable.filter((a) => !a.attachmentId).length
   let done = 0
 
-  const blocks: PlacedFileBlock[] = []
+  const byChip = new Map<Attachment, PlacedFileBlock>()
   const place = (block: FileBlock, attachment: Attachment): PlacedFileBlock =>
     isOffset(attachment.offset)
       ? { ...block, offset: attachment.offset }
@@ -185,9 +187,10 @@ export async function uploadAttachments(
   const uploaded: UploadedAttachments['uploaded'] = []
   const failures: AttachmentFailure[] = []
 
-  for (const attachment of storable) {
+  for (const attachment of inNameOrder(storable)) {
     if (attachment.attachmentId) {
-      blocks.push(
+      byChip.set(
+        attachment,
         place(
           fileBlockFromAttachment(
             attachment as Attachment & { attachmentId: string },
@@ -207,7 +210,7 @@ export async function uploadAttachments(
       const data = await fileToBase64(attachment.file as File)
       const request = {
         session_id: sessionId,
-        name: plainName(attachment),
+        name: nameToAsk(attachment, beside),
         // A file dragged out of an archive often arrives with no type at all;
         // the store requires one, and the generic binary type is the honest
         // answer rather than a guess from the extension.
@@ -223,11 +226,15 @@ export async function uploadAttachments(
       if (!response?.block?.attachment_id) {
         throw new Error('the store returned no attachment reference')
       }
-      blocks.push(place(response.block, attachment))
+      const name = storedName(response.block.name, attachment, [
+        ...uploaded,
+        ...beside.filter((chip) => chip.attachmentId),
+      ])
+      byChip.set(attachment, place({ ...response.block, name }, attachment))
       uploaded.push({
         id: attachment.id,
         attachmentId: response.block.attachment_id,
-        name: response.block.name,
+        name,
       })
     } catch (err) {
       failures.push({
@@ -239,6 +246,7 @@ export async function uploadAttachments(
   }
   if (total > 0) onProgress?.({ done, total })
 
+  const blocks = storable.flatMap((chip) => byChip.get(chip) ?? [])
   return { blocks, uploaded, failures }
 }
 

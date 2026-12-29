@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { plainName, withOwnNames } from './names'
+import { inNameOrder, nameToAsk, storedName, withOwnNames } from './names'
 
 const named = (arriving: string[], present: string[] = []) =>
   withOwnNames(
@@ -53,24 +53,55 @@ describe('withOwnNames', () => {
   })
 })
 
-describe('plainName', () => {
-  const asked = (name: string, own?: string) =>
-    plainName({
-      name,
-      ...(own === undefined ? {} : { file: new File([], own) }),
-    })
+/** A chip and the name its file came with. */
+const chip = (name: string, own = name) => ({ name, file: new File([], own) })
 
-  it("is the file's own name where only a number was added here", () => {
-    expect(asked('image-2.png', 'image.png')).toBe('image.png')
-    expect(asked('backup-12.tar.gz', 'backup.tar.gz')).toBe('backup.tar.gz')
-    expect(asked('notes-2', 'notes')).toBe('notes')
+/** What a store that has `there` answers, asked in the order the chips go. */
+function stored(chips: ReturnType<typeof chip>[], there: string[] = []) {
+  const files = there.map((name) => ({ name }))
+  const answered = new Map<string, string>()
+  for (const each of inNameOrder(chips)) {
+    const [file] = withOwnNames([{ name: nameToAsk(each, chips) }], files)
+    files.push(file)
+    answered.set(each.name, file.name)
+  }
+  return chips.map(({ name }) => answered.get(name))
+}
+
+describe('names in the store', () => {
+  const first = chip('image.png')
+  const second = chip('image-2.png', 'image.png')
+
+  // Prevents: the names of two screenshots changed over when the message goes
+  // out, because the second one stands first in the sentence.
+  it('are the names on the chips, wherever they stand', () => {
+    expect(stored([first, second])).toEqual(['image.png', 'image-2.png'])
+    expect(stored([second, first])).toEqual(['image-2.png', 'image.png'])
+    expect(stored([second])).toEqual(['image-2.png'])
   })
 
-  it('keeps every other name', () => {
-    expect(asked('image-2.png', 'image-2.png')).toBe('image-2.png')
-    expect(asked('plan.png', 'image.png')).toBe('plan.png')
-    expect(asked('image-final.png', 'image.png')).toBe('image-final.png')
-    expect(asked('pasted.png', '')).toBe('pasted.png')
-    expect(asked('image-2.png')).toBe('image-2.png')
+  it('go on counting in a chat that has the name', () => {
+    expect(stored([second, first], ['image.png'])).toEqual([
+      'image-3.png',
+      'image-2.png',
+    ])
+  })
+
+  it('leave a name alone that only looks numbered', () => {
+    const own = chip('image-2.png')
+    expect(nameToAsk(own, [first, own])).toBe('image-2.png')
+    const plan = chip('plan.png', 'image.png')
+    expect(nameToAsk(plan, [first, plan])).toBe('plan.png')
+    const pasted = chip('pasted.png', '')
+    expect(nameToAsk(pasted, [pasted])).toBe('pasted.png')
+    expect(nameToAsk({ name: 'image-2.png' }, [first])).toBe('image-2.png')
+  })
+
+  it('stay apart with a store that does not number', () => {
+    expect(storedName('image.png', second, [first, second])).toBe('image-2.png')
+    expect(storedName('image-3.png', second, [first, second])).toBe(
+      'image-3.png',
+    )
+    expect(storedName('image.png', first, [first])).toBe('image.png')
   })
 })

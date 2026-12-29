@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildMessageInput } from './real'
+import { buildMessageInput, queuedText } from './real'
 
 const image = { type: 'image' as const, mime: 'image/png', data: 'AAAA' }
 const file = {
@@ -103,5 +103,24 @@ describe('buildMessageInput', () => {
     expect(message).toMatchObject({
       content: [{ type: 'text', text: 'hi' }, file],
     })
+  })
+})
+
+describe('queuedText', () => {
+  it('is the words of a waiting message, without the marks of its files', () => {
+    expect(
+      queuedText([
+        { type: 'text', text: 'make @attachment(id="a") red' },
+        { type: 'file', attachment_id: 'a' },
+      ]),
+    ).toBe('make  red')
+    expect(
+      queuedText([
+        { type: 'text', text: 'make ' },
+        { type: 'file', attachment_id: 'a' },
+        { type: 'text', text: ' red' },
+      ]),
+    ).toBe('make \n red')
+    expect(queuedText()).toBe('')
   })
 })
