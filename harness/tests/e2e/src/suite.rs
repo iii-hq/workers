@@ -365,7 +365,7 @@ async fn execute(
     let stuck_timeout = Duration::from_secs(spec.execution.stuck_timeout_seconds);
     let filesystem_metadata = prepare_filesystem_root(spec)?;
     if let Some(setup) = spec.setup {
-        setup(context, run_id).await.map_err(|error| {
+        setup(context, subject, run_id).await.map_err(|error| {
             subject_failure(
                 FailurePhase::Execute,
                 format!("scenario setup failed: {error}"),

@@ -490,6 +490,7 @@ mod tests {
             failure: None,
             context: None,
             todo: None,
+            waits_for: None,
         }
     }
 
