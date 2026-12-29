@@ -40,10 +40,34 @@ pub fn typed(address: &Address, cfg: &ShellConfig) -> Result<(), String> {
     if is_open(&place, cfg) {
         return Ok(());
     }
-    Err(format!(
-        "Repositories cannot be cloned from {} here: it is not in the setting repositories.hosts.",
-        shown(&place.to_string(), 200)
-    ))
+    let not = format!("Repositories cannot be cloned from {} here", named(&place));
+    Err(match open(cfg) {
+        Some(open) => format!("{not}, only from {open} (setting repositories.hosts)."),
+        None => format!("{not}: it is not in the setting repositories.hosts."),
+    })
+}
+
+fn named(place: &Place) -> String {
+    shown(&place.to_string(), 200)
+}
+
+/// Those that are open, for a sentence: an entry that names no host stays out, as
+/// it helps nobody and can hold a login.
+fn open(cfg: &ShellConfig) -> Option<String> {
+    const MOST: usize = 5;
+    let hosts = &cfg.repositories.hosts;
+    let mut hosts: Vec<_> = hosts.iter().filter_map(|entry| read(entry)).collect();
+    let more = hosts.len().saturating_sub(MOST);
+    hosts.truncate(MOST);
+    let mut names: Vec<_> = hosts.iter().map(named).collect();
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let last = names.pop()?;
+    Some(match names.is_empty() {
+        true => last,
+        false => format!("{} and {last}", names.join(", ")),
+    })
 }
 
 /// For where git goes in the end. `None` when nobody can tell.
@@ -128,6 +152,21 @@ mod tests {
                 .unwrap_err()
                 .contains("from ssh://github.com here")
         );
+
+        // The refusal says what to type instead.
+        let elsewhere = Address::parse("https://elsewhere.test/a/b").unwrap();
+        let said = |hosts: &[&str]| {
+            let mut cfg = cfg.clone();
+            cfg.repositories.hosts = hosts.iter().map(|host| host.to_string()).collect();
+            typed(&elsewhere, &cfg).unwrap_err()
+        };
+        assert_eq!(
+            said(&["GitHub.com", "https://me:secret@git.test", "ssh://own.test"]),
+            "Repositories cannot be cloned from elsewhere.test here, only from github.com and \
+             ssh://own.test (setting repositories.hosts)."
+        );
+        assert!(said(&["a.b"; 7]).contains("a.b, a.b, a.b, a.b, a.b and 2 more (setting"));
+        assert!(said(&["*"]).contains("it is not in the setting repositories.hosts."));
 
         cfg.repositories.hosts = vec!["www.github.com".into(), "www.git.test".into()];
         assert!(open(&cfg, "acme/web") && open(&cfg, "https://www.git.test/a/b"));
