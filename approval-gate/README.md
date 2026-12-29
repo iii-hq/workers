@@ -117,7 +117,7 @@ implementation):
 9. a write to the gate's own configuration entry that all of this allows →
    **hold**, in every mode
 10. a call that is still allowed, of a function its own worker marks as
-    needing a person (`metadata.needs_human`) → **hold**, in every mode. An
+    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
     be read; `needs_no_human` lifts it always (below)
 
@@ -292,10 +292,10 @@ there as before. Human-only, as the rest of `approval::*`.
 | `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
-Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
-holds wherever this table says allow, except in the columns with
-`approved_always`. There only `"each_time"` and a mark that cannot be read hold
-it.
+In `manual` and `auto`, unless `needs_no_human` lists it, a function its worker
+marks (`needs_human`) holds wherever this table says allow, except in the columns
+with `approved_always`. There only `"each_time"` and a mark that cannot be read
+hold it. `full` doesn't read the mark.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -329,9 +329,10 @@ A worker says so itself when it registers the function:
 { "id": "mail::send", "metadata": { "needs_human": true } }
 ```
 
-The gate then holds each call in every mode, past allow rules, trust entries
-and the policy's allow. An "approve always" grant for the function in this
-session lifts it. The gate reads the mark from the
+The gate then holds each call in `manual` and `auto`, past allow rules, trust
+entries and the policy's allow. In `full` it runs like any other: that mode is
+for people who don't want to be asked. An "approve always" grant for the
+function in this session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds. `approval::evaluate` answers with
 an error then (`approval/mark_unavailable`), not with a verdict.
@@ -353,7 +354,7 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
   older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
-  that must ask in any case, use `always_ask`.
+  that must ask in any case, in `full` too, use `always_ask`.
 - A gate older than this list refuses an entry that has the field, even with an
   empty list: remove the field, not only its entries, before going back to one.
 - A tool's own hints (`mcp.annotations`) are no mark.
