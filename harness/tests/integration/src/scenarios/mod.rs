@@ -35,6 +35,7 @@ mod exactly_once_function;
 mod function_call_id_collision;
 mod function_contract_reuse;
 mod harness_crash_recovery;
+mod hook_refuses_other_harness;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
 mod multi_turn_traces;
@@ -48,6 +49,7 @@ mod queued_message_edit_unqueue;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
+mod schedule_in_other_harness;
 mod set_description_ends_turn;
 mod side_chat_same_prefix;
 mod spawn_reuse_guard;
@@ -122,6 +124,8 @@ pub fn all() -> Vec<ScenarioFixture> {
         repeated_failed_call_breaker::scenario(),
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
+        schedule_in_other_harness::scenario(),
+        hook_refuses_other_harness::scenario(),
         set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
         spawn_reuse_guard::scenario(),
@@ -155,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 68);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

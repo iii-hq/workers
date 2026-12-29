@@ -535,7 +535,7 @@ fn answer_race_output(
 /// Create the observer an [`crate::fixtures::OBSERVE_ACTION`] describes and
 /// wait until it is active. The probe keeps no handle: the observer lives
 /// with the probe connection for the rest of the run.
-async fn observe_probe_action(
+pub(super) async fn observe_probe_action(
     services: &RunServices,
     payload: &Value,
     deadline: Deadline,

@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hook_report;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
@@ -124,7 +125,7 @@ pub const TEARDOWN_DESC: &str =
     "Internal control-plane: remove the observers a root harness session tree created.";
 
 pub const UNQUEUE_ID: &str = "harness::unqueue";
-pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked queued message by entry_id (the console's edit-queued path).";
+pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked queued message by entry_id (the console's edit-queued path, and a schedule's run that failed before its prompt started).";
 
 pub const EDIT_QUEUED_ID: &str = "harness::edit_queued";
 pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked queued message in place by entry_id, preserving its queue position.";
@@ -901,6 +902,16 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hook_report::ID,
+        hook_report::DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            hook_report::handle(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::ASK_OPEN_ID,
         ext_turn::ASK_OPEN_DESC,
         |d, r| async move { ext_turn::ask_open(&d, r).await },
@@ -1095,6 +1106,7 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::hooks::list",
             "harness::turn::report",
+            "harness::hook::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",

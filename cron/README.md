@@ -164,11 +164,11 @@ iii call cron::schedules::create --json '{
 | `name` | required | Up to 120 characters. |
 | `expression` | required | As for `cron::on-tick`. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
-| `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on. A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
+| `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on; only a prompt no agent has started on yet [is taken back](#a-run-that-fails-before-its-agent-starts). A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
 | `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
 
 | Function | Answers |
@@ -344,6 +344,68 @@ by the caller the engine names (iii 0.26 does). Elsewhere an agent cannot save
 one, and a run of one saved before is `failed` with that reason. Schedules
 without an `authority` run in any namespace.
 
+### An agent of another harness
+
+`target.agent.harness` starts Claude Code, Codex or any other harness the
+engine lists, instead of iii's own agent:
+
+```bash
+iii call cron::schedules::create --json '{
+  "name": "Morning triage",
+  "expression": "0 0 8 * * Mon-Fri",
+  "timezone": "America/Sao_Paulo",
+  "target": { "agent": { "prompt": "Sort the new issues", "harness": "claude-code" } }
+}'
+```
+
+- `model` is one of `harness::harnesses::models { harness }`; without it the
+  harness takes its default. `profile` is refused: profiles are iii's own.
+- The agent has the permissions of a chat a person starts in that harness, and
+  no more: what it must ask for waits in its chat for a person.
+- The schedule has a chat of its own in each harness it was given: `cron-<id>`
+  in iii, `cron-<id>-<harness>` in another. Somebody who moves that chat to
+  another harness moves the schedule's runs with it: they go on there, on that
+  harness's model. With `session_id` the chat is there already, and `harness` is
+  refused.
+- Whether the harness is there is seen when it fires. One that is not makes the
+  run `failed`, and says so. A run that makes up for a missed one waits a minute
+  for it first.
+
+A chat a schedule makes says so, in any harness: `metadata.started_by` is
+`{ kind: "schedule", worker: "cron", name, id }`, the schedule's name when the
+chat was made and its id, with a harness worker that records it. A message it
+sends into a chat somebody chose names the schedule too, for a harness that keeps
+who sent a message; the chat stays as it is.
+
+### A run that fails before its agent starts
+
+A prompt is for its run. When the run is `failed` before its agent has started on
+the prompt, the prompt does not run later, except where the end of this section
+says so:
+
+- Another harness that refuses the turn before its agent has the prompt (no
+  account it can read, say) does not keep it for the next turn or for
+  `harness::retry`. It stays in the chat, with the error.
+- In another harness, a prompt that waits behind another turn starts when that
+  turn ends, however it ends. iii's own agent reads it in the running turn or in
+  the next one. The run follows the turn that has it. If somebody stops iii's
+  turn first, the run is `failed` and the prompt stays in the chat, unanswered.
+- A prompt that stays in the queue (behind a message somebody sent that the
+  harness holds, or at `timeout_ms`) is taken out of it. `error` then says that
+  the prompt was not started. What waits before it stays as it is.
+- One that somebody takes out of the queue never starts. The run is `failed` and
+  says so once the turn before it has ended, or at `timeout_ms`, unless its chat
+  cannot be read.
+
+A prompt an agent has started on stays, and its chat goes on. One may also stay
+in the queue when the harness did not answer: `error` then says that the prompt
+may be waiting, or have started. When it left the queue and its chat cannot be
+read, `error` says that nobody could tell whether it started. The prompt of an
+`interrupted` run is not taken back. Taking one back may go on for 40 seconds
+past `timeout_ms`. A harness that does not know `options.drop_if_refused`, or
+does not answer a queued send with an `entry_id`, keeps such prompts, and they
+run later.
+
 ### Reading the schedules
 
 Three functions, for a screen that shows what runs and when. They change
@@ -358,7 +420,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |

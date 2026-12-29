@@ -4,6 +4,14 @@
 
 ### Added
 
+- **An `on-pre-call` hook can cover the chats of other harnesses.** Its args
+  take `harnesses` (globs; omit for iii's own chats, as before), and the worker
+  of a harness asks through `harness::hook::report` (internal) before its agent
+  runs a call. A hook can refuse the call there and never approves one; one
+  that changes or holds it refuses it.
+  `harness::harnesses::list` says under `hooks` what a hook can do in each
+  harness; one that says nothing is reached by none. In a hook's input `step`
+  and `depth` are optional now: iii's own chats always send them.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
@@ -58,6 +66,13 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **A message can be for now or not at all.** With `options.drop_if_refused:
+  true` on `harness::send`, a turn in another harness that is refused before its
+  agent got the message (its account could not be read, say) holds no later
+  message back, and neither a later send nor `harness::retry` hands that message
+  over again. Without it nothing changes.
+- **A send that is queued answers `entry_id`**, in iii's own loop and in another
+  harness: what `harness::unqueue` takes the message back by.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -93,6 +108,10 @@
 
 ### Fixed
 
+- **A message is not both taken back and run.** In another harness,
+  `harness::unqueue` could answer `removed: true` for a message the end of the
+  turn before was just starting. It now waits for that end, and answers
+  `removed: false`.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for

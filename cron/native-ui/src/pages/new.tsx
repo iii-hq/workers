@@ -159,7 +159,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     return profile ? { profile: profile.id } : model ? { model: model.id } : null
   }
   /** Whether a new chat needs it: one that goes on in a chat somebody chose has its model there. */
-  const needsAs = () => !oldAgent?.sessionId
+  const needsAs = () => !oldAgent?.sessionId && !oldAgent?.harness
   const [runsAgentChosen, setRunsAgent] = createSignal<boolean | null>(target ? target.kind === 'agent' : null)
   /** Running an agent is the first choice, when one can run here. */
   const runsAgent = () => runsAgentChosen() ?? !(agentsError() || noAgent())
@@ -361,7 +361,10 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
         agent: {
           prompt: prompt().trim(),
           ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
-          ...(as ?? {}),
+          // Another harness's agent keeps its own model: the ones offered here are iii's.
+          ...(oldAgent?.harness
+            ? { harness: oldAgent.harness, ...(oldAgent.model ? { model: oldAgent.model } : {}) }
+            : (as ?? {})),
         },
       }
     }
