@@ -76,16 +76,29 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses. The console opens tabs
   with no lifetime.
-- **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
-  for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
-  closed, the tab is kept and still listed (`active: false`). Any call on it,
-  or selecting it in the console, opens the page again at the url it
-  remembered; back/forward keep working from the tab's own stack. When the
-  last live tab sleeps, Chromium quits and its profile is flushed to disk;
-  the next tab launches it again. `max_sessions` caps *live* tabs: opening
-  one more puts the least recently used unwatched tab to sleep first.
-- **Logins stay.** What a regular tab signs in to is still signed in after
-  every tab slept, after a worker restart, and after a Chromium update.
+- **Sleep.** After `inactive_after_ms` without use (30 minutes by default),
+  the worker checks whether it can close the page. A sleeping tab stays listed
+  (`active: false`). Selecting it or calling it opens the remembered URL again.
+  Back and forward still work. When the last live tab sleeps, Chromium quits
+  and the next tab starts it again.
+- **Work stays open.** A tab stays live while watched, recorded, downloading
+  or waiting for a person through `browser::handoff`. So does a page with text
+  someone typed, a selected file, unmuted media playing or an objection to
+  leaving (`beforeunload`). A page or frame the worker cannot check within
+  half a second stays open too. You can still close any tab yourself.
+- **Room for one more.** At `max_sessions` live tabs (4 by default), opening
+  another one puts the least recently used eligible tab to sleep first. If
+  all are busy, up to four extra tabs can stay open. At that limit, close a
+  tab or finish work in one before opening another.
+- **Returning to a page.** The worker keeps the top page's scroll position and
+  session storage in memory for a sleeping HTTP or HTTPS tab. Only that tab
+  in its original profile gets them back, and only on the same origin
+  (scheme, host and port). Storage is available to the page's first script.
+  Clearing the site's storage or the profile clears the saved storage too.
+  This copy is lost on worker restart. If the storage takes more than 1 MiB
+  as UTF-8 JSON, the tab stays open and sends none of it to the worker.
+- **Cookie logins stay.** A regular tab keeps its cookies after every tab
+  slept, after a worker restart, and after a Chromium update.
   That includes logins a site keeps in a cookie without an expiry, which
   Chromium by itself drops whenever it quits (the worker passes
   `--restore-last-session`; the pages Chromium had open do not come back,
@@ -117,9 +130,9 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir`, no history kept, not restored
-  after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette,
-  with the word Incognito on the tab.
+  after a restart. The same checks protect a busy private tab. Once it can
+  sleep, it closes for good. The console shows it in Chrome's dark
+  private-window palette, with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and
@@ -187,12 +200,12 @@ Beside it there may be 24, with names of up to 48 characters, no two the same.
   why.
 - **Each profile in use runs a Chromium of its own**, since Chromium locks the
   profile it runs on. `max_browsers` (3) caps them. One more puts the profile
-  used longest ago to sleep, unless somebody watches or records one of its tabs
-  or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
-  why. Incognito tabs run in the default profile's Chromium and can't sleep:
-  they close with it (`make_room` as the reason on `browser::on-session-stopped`),
-  so that profile is the last choice while it has any. `max_sessions` caps the
-  tabs of all profiles together. When a Chromium dies, only the tabs of its
+  used longest ago to sleep, provided all its tabs can sleep.
+  Its tabs show `asleep_because: "make_room"`. Incognito tabs run in the
+  default profile's Chromium and close with it (`make_room` as the reason
+  on `browser::on-session-stopped`), so that profile is the last choice
+  while it has any. `max_sessions` counts
+  tabs across all profiles together. When a Chromium dies, only the tabs of its
   profile go to sleep (`asleep_because: "crashed"`), and incognito tabs in it
   are gone.
 - **Only Chromium has them.** Lightpanda and Obscura keep one set of cookies
@@ -1147,8 +1160,8 @@ browser:
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
   data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
-  max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
-  max_browsers: 3           # profiles in use at once, a Chromium each; the one used longest ago sleeps past it
+  max_sessions: 4           # live tab target across profiles, plus up to four if all are busy
+  max_browsers: 3           # profiles in use at once, a Chromium each; busy profiles stay open
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
   viewport_width: 1280

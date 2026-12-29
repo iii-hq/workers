@@ -2530,12 +2530,10 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
 
                 let active_sessions = sx.live_count() as u64;
-                if active_sessions >= cfg.max_sessions {
+                let limit = crate::session::hard_limit(cfg.max_sessions);
+                if active_sessions >= limit {
                     issues.push(doctor::DoctorIssue {
-                        what: format!(
-                            "session capacity reached ({active_sessions}/{})",
-                            cfg.max_sessions
-                        ),
+                        what: format!("session capacity reached ({active_sessions}/{limit})"),
                         enable_how: "stop a session with browser::sessions::stop, or raise \
                                      `max_sessions` in the worker config"
                             .to_string(),
@@ -2569,9 +2567,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
 
                 Ok::<_, Error>(doctor::DoctorOutput {
-                    ok: chromium_path.is_some()
-                        && !chromium_silent
-                        && active_sessions < cfg.max_sessions,
+                    ok: chromium_path.is_some() && !chromium_silent && active_sessions < limit,
                     engine: cfg.engine.as_str().to_string(),
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
@@ -3320,6 +3316,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             .build()
                         && session.page.execute(params).await.is_ok()
                     {
+                        sx.clear_sleeping_storage(&session.tab, &url).await;
                         cleared.push("storage".to_string());
                     }
                 }

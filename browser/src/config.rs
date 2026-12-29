@@ -329,14 +329,14 @@ pub struct WorkerConfig {
     pub data_dir: String,
     /// Launch sessions headless. Set false to watch a real window locally.
     pub headless: bool,
-    /// Maximum tabs kept live (with a page open) at once. Opening or waking
-    /// a tab past this puts the least recently used unwatched tab to sleep;
-    /// it fails only when every live tab is being watched.
+    /// Target number of live tabs. Opening or waking one puts the oldest
+    /// unused pages to sleep first. Up to four more can stay open when
+    /// every tab is busy. Zero disables opening tabs.
     pub max_sessions: u64,
     /// Maximum browser profiles in use at once, 1 or more. Each one runs a
     /// Chromium of its own, with its memory. Opening a tab in one more puts the
-    /// tabs of the profile used longest ago to sleep; it fails only when every
-    /// profile has a tab that is watched, recorded or waits for a person.
+    /// tabs of the profile used longest ago to sleep. A single busy tab
+    /// keeps its whole profile open.
     #[schemars(range(min = 1))]
     pub max_browsers: u64,
     /// Per-session console ring-buffer capacity (entries).

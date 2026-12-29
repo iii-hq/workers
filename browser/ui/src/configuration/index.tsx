@@ -1100,11 +1100,11 @@ export function BrowserConfigEditor({
               <SettingsList className="br-cfg-section-list">
                 <NumberField
                   field="max_sessions"
-                  label="Maximum live tabs"
+                  label="Live tab target"
                   value={value.max_sessions}
                   placeholder={DEFAULTS.max_sessions}
                   min={1}
-                  hint="Beyond this, the oldest unwatched tab sleeps."
+                  hint="The least recently used tab that can sleep goes first. If all are busy, up to four more can open."
                   error={fieldError(errors, 'max_sessions')}
                   onChange={(next) => setNumber('max_sessions', next)}
                 />
@@ -1114,7 +1114,7 @@ export function BrowserConfigEditor({
                   value={value.max_browsers}
                   placeholder={DEFAULTS.max_browsers}
                   min={1}
-                  hint="Each one runs its own Chromium. Beyond this, the profile used longest ago sleeps."
+                  hint="Each runs its own Chromium. A profile can sleep only when all its tabs can."
                   error={fieldError(errors, 'max_browsers')}
                   onChange={(next) => setNumber('max_browsers', next)}
                 />
@@ -1380,7 +1380,7 @@ export function BrowserConfigEditor({
                   label="Sleep idle tabs after (milliseconds)"
                   value={value.inactive_after_ms}
                   placeholder={DEFAULTS.inactive_after_ms}
-                  hint={`Currently ${durationLabel(numberValue(value.inactive_after_ms, DEFAULTS.inactive_after_ms))}. A tab nobody watches or calls for this long closes its page and keeps its place; selecting it loads the page again. Incognito tabs close instead. Set 0 to keep every page open.`}
+                  hint={`Currently ${durationLabel(numberValue(value.inactive_after_ms, DEFAULTS.inactive_after_ms))}. Busy tabs stay open. When an idle tab sleeps, selecting it loads the page again. Incognito tabs close instead. Set 0 to disable the idle timer.`}
                   error={fieldError(errors, 'inactive_after_ms')}
                   onChange={(next) => setNumber('inactive_after_ms', next)}
                 />
