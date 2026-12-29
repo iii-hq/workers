@@ -64,10 +64,6 @@
 - **The model's name stays readable in a narrow composer.** In the message box itself the harness
   is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
   permissions, the agent and the effort fold earlier than before, one after the other.
-- **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
-  logo, the headline and the line under it. The project's name opens the project picker, on a phone
-  too, and "or start without a project" stands under it. The composer starts a little over the
-  middle and keeps its place whatever appears under it.
 - **A new chat has one quiet row under its message box,** on a phone too: the machine when there are
   several, the branch, and the permissions. The row above the box is gone there, since the headline
   names the project, or it is in the row while there is no project yet. With the first message the
