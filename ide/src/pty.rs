@@ -2608,7 +2608,13 @@ mod tests {
         harness.wait_for_output(&opened.session_id, "[UTF-8]").await;
         // Whoever asks for the C locale gets it.
         let opened = charmap(&[("LANG", "C")]).await.expect("session opens");
-        harness.wait_for_output(&opened.session_id, "ASCII").await;
+        // Linux calls ASCII by the number of its standard.
+        let ascii = if cfg!(target_os = "macos") {
+            "[US-ASCII]"
+        } else {
+            "[ANSI_X3.4-1968]"
+        };
+        harness.wait_for_output(&opened.session_id, ascii).await;
         let _ = harness.manager.close_all().await;
     }
 
