@@ -529,6 +529,13 @@ fn forbidden_unprefixed_step(
              deny on them",
         );
     }
+    // What keeps the values for the secrets worker answers it alone. Its `get` is a value, not a hint.
+    if function_id.starts_with("onepassword::secrets::") {
+        return Some(
+            "onepassword answers the secrets worker alone — only secrets::list/get/status/detect \
+             are supported in a pipe",
+        );
+    }
     if function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id) {
         return Some(
             "only secrets::list/get/status/detect are supported in a pipe — other secrets \
@@ -1443,6 +1450,7 @@ mod tests {
             ("oauth::anthropic::login", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
+            ("onepassword::secrets::get", "the secrets worker alone"),
             ("identity::member::invite", "for a person to say"),
             ("identity-iii-cloud::token", "for a person to say"),
             ("router::chat", "routing"),
@@ -1751,6 +1759,7 @@ mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "onepassword::secrets::get",
             "identity::team::setup",
             "identity::member::invite",
             "identity::member::remove",
