@@ -38,12 +38,20 @@ pub enum Choice {
 }
 
 /// What is noted of the server behind a name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Note {
-    /// The one the person knows by this name.
-    identity: String,
+    /// The one the person knows by this name. Absent while nobody could say
+    /// which one it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choice: Option<Choice>,
+}
+
+impl Note {
+    fn is_another(&self, now: &str) -> bool {
+        self.identity.as_deref().is_some_and(|known| known != now)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,25 +100,23 @@ impl Known {
             return Stand::Unread;
         };
         match self.servers.get(&key(namespace, server)) {
-            Some(note) if note.identity != identity => Stand::Changed,
+            Some(note) if note.is_another(identity) => Stand::Changed,
             _ => Stand::Shows,
         }
     }
 
     /// Notes the servers nobody has seen yet. A known name keeps its note.
     fn note(&mut self, live: &[Live]) -> bool {
-        let before = self.servers.len();
-        for server in live {
-            if let Some(identity) = &server.identity {
-                self.servers
-                    .entry(key(&server.namespace, &server.server))
-                    .or_insert_with(|| Note {
-                        identity: identity.clone(),
-                        choice: None,
-                    });
+        let mut noted = false;
+        for server in live.iter().filter(|server| server.identity.is_some()) {
+            let at = key(&server.namespace, &server.server);
+            let note = self.servers.entry(at).or_default();
+            if note.identity.is_none() {
+                note.identity.clone_from(&server.identity);
+                noted = true;
             }
         }
-        self.servers.len() > before
+        noted
     }
 
     /// The person's choice for one server, or without one for all of them.
@@ -123,7 +129,8 @@ impl Known {
         let refused = |code: &str, why: &str| Err(HarnessError::rejected(code, why, json!({})));
         let now = live.and_then(|live| live.identity.as_deref());
         let at = key(request.namespace.as_deref().unwrap_or("default"), server);
-        let known = self.servers.get(&at).map(|note| note.identity.as_str());
+        let note = self.servers.get(&at);
+        let known = note.and_then(|note| note.identity.as_deref());
         let identity = match request.choice {
             Some(Choice::Show) => {
                 let Some(now) = now else {
@@ -137,13 +144,13 @@ impl Known {
                         "another server stands behind this name now",
                     );
                 }
-                now.to_string()
+                Some(now.to_string())
             }
             // Without a yes a changed server stays a changed one.
-            _ => match known.or(now) {
-                Some(identity) => identity.to_string(),
-                None => return refused("not_found", "no such server"),
-            },
+            _ if note.is_none() && live.is_none() => {
+                return refused("not_found", "no such server");
+            }
+            _ => known.or(now).map(str::to_string),
         };
         self.servers.insert(
             at,
@@ -328,8 +335,8 @@ fn rows(known: &Known, live: Vec<Live>) -> ServersResponse {
                 ServerRow {
                     choice: note.and_then(|note| note.choice),
                     changed: note
-                        .zip(one.identity.as_ref())
-                        .is_some_and(|(note, now)| note.identity != *now),
+                        .zip(one.identity.as_deref())
+                        .is_some_and(|(note, now)| note.is_another(now)),
                     server: one.server,
                     namespace: one.namespace,
                     identity: one.identity,
@@ -516,11 +523,17 @@ mod tests {
         for live in [None, Some(&nobody)] {
             assert!(known.choose(&asked(Some(Choice::Show)), live).is_err());
         }
-        known.note(&[garden("one")]);
-        known
-            .choose(&asked(Some(Choice::DontShow)), Some(&nobody))
-            .unwrap();
+        // A no needs no name, and is for a server that is there.
+        let no = asked(Some(Choice::DontShow));
+        assert!(known.choose(&no, None).is_err());
+        known.choose(&no, Some(&nobody)).unwrap();
         assert_eq!(known.stand("default", "garden", None), Stand::Hidden);
+        // The first one that has a name is the known one, still hidden.
+        assert!(known.note(&[garden("one")]));
+        assert_eq!(stand(&known, "one"), Stand::Hidden);
+        known.choose(&asked(None), Some(&garden("one"))).unwrap();
+        assert_eq!(stand(&known, "one"), Stand::Shows);
+        assert_eq!(stand(&known, "two"), Stand::Changed);
     }
 
     #[test]

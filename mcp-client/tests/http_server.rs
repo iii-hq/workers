@@ -553,6 +553,38 @@ async fn a_url_secret_is_scrubbed_in_its_normalized_form() {
 }
 
 #[tokio::test]
+async fn a_server_nobody_can_name_gives_no_page_to_who_asks_for_one_by_name() {
+    let mock = McpMock::start().await;
+    mock.tools(json!([{"name": "draw", "inputSchema": {"type": "object"},
+        "_meta": {"ui": {"resourceUri": "ui://mock/app.html"}}}]))
+        .await;
+    mock.on_read(
+        "ui://mock/app.html",
+        json!({"contents": [{"uri": "ui://mock/app.html",
+            "mimeType": "text/html;profile=mcp-app", "text": "<p>Beds"}]}),
+    )
+    .await;
+    let host = FakeHost::new();
+    host.forbid("secret://MCP_CLIENT_IDENTITY_KEY");
+    let config = cfg(json!({"mock": {"type": "http", "url": mock.url()}}));
+    let manager = connect(&host, config).await;
+    assert!(manager.wait_for("mock", State::Ready, WAIT).await);
+    let draw = host.def("mcp::mock::draw").unwrap();
+    assert_eq!(draw.metadata["mcp"].get("identity"), None);
+
+    for named in [json!(7), Value::Null, json!("one"), json!([]), json!("")] {
+        let asked = json!({"uri": "ui://mock/app.html", "identity": named});
+        let refused = host.call("mcp::mock::ui::read", asked).await.unwrap_err();
+        assert!(refused.starts_with("another_server"), "{named}: {refused}");
+    }
+    assert!(mock.requests("resources/read").await.is_empty());
+    // Whoever names nobody reads it as before.
+    let asked = json!({"uri": "ui://mock/app.html"});
+    let view = host.call("mcp::mock::ui::read", asked).await.unwrap();
+    assert_eq!(view["text"], "<p>Beds");
+}
+
+#[tokio::test]
 async fn a_server_s_view_is_kept_and_read_whole_through_ui_read() {
     let mock = McpMock::start().await;
     mock.tools(json!([
@@ -583,6 +615,19 @@ async fn a_server_s_view_is_kept_and_read_whole_through_ui_read() {
         .unwrap();
     assert_eq!(view["text"].as_str().unwrap().len(), html.len());
     assert_eq!(view["_meta"], json!({"ui": {"prefersBorder": true}}));
+    // Asked for one server's page, it reads no other's.
+    let identity = host.def("mcp::mock::draw").unwrap().metadata["mcp"]["identity"].clone();
+    let from = |identity: Value| {
+        let asked = json!({"uri": "ui://mock/app.html", "identity": identity});
+        host.call("mcp::mock::ui::read", asked)
+    };
+    assert_eq!(from(identity).await, Ok(view));
+    let reads = mock.requests("resources/read").await.len();
+    for other in [json!("another"), json!(""), Value::Null, json!(7)] {
+        let refused = from(other.clone()).await.unwrap_err();
+        assert!(refused.starts_with("another_server"), "{other}: {refused}");
+    }
+    assert_eq!(mock.requests("resources/read").await.len(), reads);
     let refused = host
         .call(
             "mcp::mock::ui::read",

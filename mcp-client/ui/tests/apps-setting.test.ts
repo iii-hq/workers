@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type AppServers, aboutRow, appsRow, choiceOf, waitsForAYes, whyNot } from '../src/apps-setting'
+import { type AppServers, aboutRow, appsRow, askedAbout, choiceOf, waitsForAYes, whyNot } from '../src/apps-setting'
 
 const known: AppServers = {
   all: 'show',
@@ -13,7 +13,8 @@ const known: AppServers = {
 describe('whose apps show', () => {
   it('is the row of the server on this page', () => {
     expect(appsRow(known, 'garden')?.namespace).toBe('default')
-    expect(appsRow(known, 'shed')?.namespace).toBe('laptop')
+    // Another machine's server of that name is not the one on this page.
+    expect(appsRow(known, 'shed')).toBeUndefined()
     expect(appsRow(known, 'pond')).toBeUndefined()
   })
 
@@ -40,6 +41,15 @@ describe('whose apps show', () => {
       false,
       false,
     ])
+  })
+
+  it('keeps to the changed server it asked about', () => {
+    const [, changed] = known.servers
+    const third = { ...changed, identity: 'three' }
+    expect(askedAbout(undefined, changed)).toBe('two')
+    expect(askedAbout('two', third)).toBe('two')
+    expect(askedAbout('two', { ...third, changed: false })).toBeUndefined()
+    expect(askedAbout('two', undefined)).toBeUndefined()
   })
 
   it('says when nobody knows which server it is', () => {

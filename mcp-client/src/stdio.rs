@@ -62,12 +62,39 @@ pub fn child_env(
     env.into_iter().collect()
 }
 
-/// The `PATH` the child has, which its program is looked up on.
-pub fn path_of(entry: &StdioEntry, resolved: &Resolved) -> String {
-    child_env(&|k| std::env::var(k).ok(), entry, resolved)
-        .into_iter()
-        .find(|(k, _)| k == "PATH")
-        .map_or_else(String::new, |(_, path)| path)
+/// The file the entry's command runs: found on the child's `PATH` as a start
+/// finds it, without following links. As it is written when it has a folder,
+/// or is found nowhere.
+pub fn program(entry: &StdioEntry, resolved: &Resolved, worker_cwd: &Path) -> String {
+    let env = child_env(&|k| std::env::var(k).ok(), entry, resolved);
+    let path = env.iter().find(|(k, _)| k == "PATH");
+    let cwd = entry.cwd.as_deref().unwrap_or(worker_cwd);
+    find(&entry.command, path.map_or("", |(_, path)| path), cwd)
+}
+
+fn find(command: &str, path: &str, cwd: &Path) -> String {
+    if command.contains(['/', '\\']) || path.is_empty() {
+        return command.to_string();
+    }
+    std::env::split_paths(path)
+        .map(|folder| cwd.join(folder).join(command))
+        .find(|program| runs(program))
+        .map_or_else(|| command.into(), |at| at.to_string_lossy().into_owned())
+}
+
+/// What a start passes over on `PATH`: a folder, or a file this user may not run.
+fn runs(program: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(program.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `name` is a C string that lives through the call.
+        program.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+    }
+    #[cfg(not(unix))]
+    program.is_file()
 }
 
 /// A started child and its three pipes.
@@ -81,8 +108,11 @@ pub struct Spawned {
 
 /// Runs the entry's command directly, no shell, in its own process group
 /// (a job object on Windows), with `child_env` as its whole environment.
+/// `program`: the file [`program`] found, so that the one that runs is the one
+/// the server is known by. It sees itself called by the command's own name.
 pub fn spawn(
     entry: &StdioEntry,
+    program: &str,
     resolved: &Resolved,
     worker_cwd: &Path,
 ) -> Result<Spawned, ServerError> {
@@ -94,7 +124,11 @@ pub fn spawn(
         return Err(failed(format!("working directory `{cwd}` does not exist")));
     }
     let env = child_env(&|k| std::env::var(k).ok(), entry, resolved);
-    let mut command = CommandWrap::with_new(&entry.command, |c| {
+    // Windows adds the ending of a program's name itself.
+    let program = if cfg!(unix) { program } else { &entry.command };
+    let mut command = CommandWrap::with_new(program, |c| {
+        #[cfg(unix)]
+        c.arg0(&entry.command);
         c.args(entry.args.iter().map(|a| resolved.text(a)))
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k, v)))
@@ -363,6 +397,56 @@ mod tests {
                 .collect(),
             cwd: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_the_file_a_start_finds() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("mcp-program-{}", std::process::id()));
+        let file = |folder: &str, mode: u32| {
+            let at = root.join(folder);
+            std::fs::create_dir_all(&at).unwrap();
+            let program = at.join("garden");
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(mode)).unwrap();
+            program.to_string_lossy().into_owned()
+        };
+        file("shadow", 0o644);
+        std::fs::create_dir_all(root.join("folder/garden")).unwrap();
+        let (one, two) = (file("one", 0o755), file("two", 0o755));
+        let find = |command: &str, folders: &[&str]| {
+            let folders = folders.iter().map(|folder| root.join(folder));
+            let path = std::env::join_paths(folders).unwrap();
+            super::find(command, path.to_str().unwrap(), &root)
+        };
+        // A file nobody may run, and a folder, are passed over.
+        assert_eq!(find("garden", &["shadow", "folder", "one", "two"]), one);
+        assert_eq!(find("garden", &["shadow", "two", "one"]), two);
+        // Counted from the folder the program starts in.
+        assert_eq!(super::find("garden", "one", &root), one);
+        for command in ["garden", "./garden"] {
+            assert_eq!(find(command, &["shadow"]), command);
+        }
+        assert_eq!(super::find("garden", "", &root), "garden");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_found_file_runs_under_the_commands_own_name() {
+        use tokio::io::AsyncReadExt;
+        let mut entry = entry(&[]);
+        entry.command = "garden".into();
+        entry.args = ["-c", "echo $0"]
+            .map(|arg| Text::Literal(arg.into()))
+            .to_vec();
+        let folder = std::env::temp_dir();
+        let mut started = spawn(&entry, "/bin/sh", &resolved(&[]), &folder).unwrap();
+        let mut said = String::new();
+        started.stdout.read_to_string(&mut said).await.unwrap();
+        assert_eq!(said.trim(), "garden");
+        started.child.wait().await;
     }
 
     fn resolved(pairs: &[(&str, &str)]) -> Resolved {

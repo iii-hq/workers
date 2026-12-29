@@ -15,8 +15,8 @@ use crate::refs::{Resolved, Text};
 
 /// HMAC-SHA-256 hex with this installation's own key
 /// ([`crate::identity_key`]). `None` when the address can't be read.
-/// `path` is the `PATH` the program is looked up on.
-pub fn identity(key: &Key, entry: &Entry, resolved: &Resolved, path: &str) -> Option<String> {
+/// `program` is the file a program's command runs ([`crate::stdio::program`]).
+pub fn identity(key: &Key, entry: &Entry, resolved: &Resolved, program: &str) -> Option<String> {
     let of = match &entry.transport {
         Transport::Http(http) => {
             let url = Url::parse(&resolved.text(&http.url)).ok()?;
@@ -32,7 +32,7 @@ pub fn identity(key: &Key, entry: &Entry, resolved: &Resolved, path: &str) -> Op
             let args: Vec<String> = stdio.args.iter().map(as_written).collect();
             json!([
                 "stdio",
-                found(&stdio.command, path),
+                program,
                 without_version(&stdio.command, args),
                 stdio.cwd.as_ref().map(|folder| folder.to_string_lossy())
             ])
@@ -54,17 +54,39 @@ fn as_written(text: &Text) -> String {
     }
 }
 
-/// Where a plain command is found, without following links: those often carry
-/// a version. As it is written when it has a folder, or is found nowhere.
-fn found(command: &str, path: &str) -> String {
-    if command.contains(['/', '\\']) {
-        return command.to_string();
-    }
-    std::env::split_paths(path)
-        .map(|folder| folder.join(command))
-        .find(|program| program.is_file())
-        .map_or_else(|| command.into(), |at| at.to_string_lossy().into_owned())
-}
+/// Options of the starters that take the next argument, which is no package.
+const NODE_TAKES_ONE: [&str; 12] = [
+    "-c",
+    "--call",
+    "--cache",
+    "--globalconfig",
+    "--loglevel",
+    "--node-options",
+    "--prefix",
+    "--registry",
+    "--script-shell",
+    "--userconfig",
+    "-w",
+    "--workspace",
+];
+const PYTHON_TAKES_ONE: [&str; 16] = [
+    "-p",
+    "--python",
+    "-w",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "-c",
+    "--constraints",
+    "--cache-dir",
+    "--default-index",
+    "--directory",
+    "--env-file",
+    "--index",
+    "--index-url",
+    "--extra-index-url",
+    "--project",
+];
 
 /// The arguments with the version taken off the package that a known starter
 /// (`npx`, `bunx`, `pnpm dlx`, `uvx`) runs.
@@ -72,9 +94,9 @@ fn without_version(command: &str, mut args: Vec<String>) -> Vec<String> {
     let starter = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let starter = starter.trim_end_matches(".cmd").trim_end_matches(".exe");
     let (first, names_it, takes_one): (_, &[&str], &[&str]) = match starter {
-        "npx" | "bunx" => (0, &["-p", "--package"], &["-c", "--call"]),
+        "npx" | "bunx" => (0, &["-p", "--package"], &NODE_TAKES_ONE),
         "pnpm" if args.first().is_some_and(|arg| arg == "dlx") => (1, &["--package"], &[]),
-        "uvx" => (0, &["--from"], &["-p", "--python", "--with", "-w"]),
+        "uvx" => (0, &["--from"], &PYTHON_TAKES_ONE),
         _ => return args,
     };
     let bare: fn(&str) -> &str = if starter == "uvx" {
@@ -161,7 +183,8 @@ mod tests {
     fn keyed(key: &[u8], raw: Value, resolved: &Resolved) -> Option<String> {
         let entry = check_entry("garden", &raw, true).entry.expect("an entry");
         let key = Key::new(ring::hmac::HMAC_SHA256, key);
-        identity(&key, &entry, resolved, "/nowhere")
+        let command = raw["command"].as_str().unwrap_or_default();
+        identity(&key, &entry, resolved, command)
     }
 
     #[test]
@@ -234,6 +257,20 @@ mod tests {
                     vec!["-p", "@garden/mcp@1.3.0", "garden"],
                     vec!["-p", "@garden/mcp@v2", "garden@2"],
                 ],
+            ),
+            (
+                "npx",
+                vec!["--cache", "/tmp/cache", "garden-mcp"],
+                vec![vec!["--cache", "/tmp/cache", "garden-mcp@1.3.0"]],
+            ),
+            (
+                "uvx",
+                vec!["--index-url", "https://pypi.example", "garden-mcp"],
+                vec![vec![
+                    "--index-url",
+                    "https://pypi.example",
+                    "garden-mcp==1.3.0",
+                ]],
             ),
             (
                 "npx",
@@ -313,6 +350,15 @@ mod tests {
             of(json!({ "command": "bunx", "args": ["garden-mcp"] })),
             garden
         );
+        // Another value of an option is another call of the starter.
+        assert_ne!(
+            of(
+                json!({ "command": "npx", "args": ["--registry", "https://a.example", "garden-mcp"] })
+            ),
+            of(
+                json!({ "command": "npx", "args": ["--registry", "https://b.example", "garden-mcp"] })
+            )
+        );
     }
 
     #[test]
@@ -322,20 +368,5 @@ mod tests {
             values: [("secret://TOKEN".to_string(), value.to_string())].into(),
         };
         assert_eq!(with(args.clone(), &holds("a")), with(args, &holds("b")));
-    }
-
-    #[test]
-    fn a_command_is_where_it_is_found() {
-        let folder = std::env::temp_dir().join(format!("mcp-identity-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("garden"), "").unwrap();
-        let path = folder.to_string_lossy().into_owned();
-        assert_eq!(
-            found("garden", &path),
-            folder.join("garden").to_string_lossy()
-        );
-        assert_eq!(found("garden", "/nowhere"), "garden");
-        assert_eq!(found("./garden", &path), "./garden");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

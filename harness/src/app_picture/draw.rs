@@ -386,7 +386,7 @@ pub async fn picture(
         at: now,
     };
     if let (Stand::Changed, Some(identity)) = (stand, identity) {
-        let page = read(deps, &app, &call_of.namespace).await;
+        let page = read(deps, &app, &call_of.namespace, identity).await;
         answer.reason = Some(NoPicture::ServerChanged);
         answer.changed = Some(Changed {
             identity: identity.to_string(),
@@ -399,19 +399,19 @@ pub async fn picture(
         answer.reason = Some(NoPicture::TooMany);
         return Ok(Some(answer));
     }
-    let drawn = if stand == Stand::Unread {
-        tracing::warn!(server = %app.server, "mcp-client doesn't say which server this is");
-        Err(NoPicture::Unread)
-    } else {
+    let drawn = if let (Stand::Shows, Some(identity)) = (stand, identity) {
         draw(
             deps,
             &request,
             &app,
-            &call_of.namespace,
+            (&call_of.namespace, identity),
             &given,
             &mut answer.left_out,
         )
         .await
+    } else {
+        tracing::warn!(server = %app.server, "mcp-client doesn't say which server this is");
+        Err(NoPicture::Unread)
     };
     match drawn {
         Ok(drawn) => answer.picture = Some(drawn),
@@ -425,11 +425,16 @@ pub async fn picture(
 }
 
 /// The app's page and the addresses it says it loads from, read from its own
-/// server.
-async fn read(deps: &Deps, app: &App, namespace: &str) -> Result<(String, Vec<String>), NoPicture> {
+/// server and from no other: `identity` is the one that was judged.
+async fn read(
+    deps: &Deps,
+    app: &App,
+    namespace: &str,
+    identity: &str,
+) -> Result<(String, Vec<String>), NoPicture> {
     let read = CallRequest {
         function_id: read_id(&app.server),
-        payload: json!({ "uri": app.uri }),
+        payload: json!({ "uri": app.uri, "identity": identity }),
         action: None,
         timeout_ms: Some(READ_MS),
     };
@@ -452,12 +457,12 @@ async fn draw(
     deps: &Deps,
     request: &AppPictureRequest,
     app: &App,
-    namespace: &str,
+    (namespace, identity): (&str, &str),
     given: &Handover,
     left_out: &mut Vec<String>,
 ) -> Result<Drawn, NoPicture> {
     let html;
-    (html, *left_out) = read(deps, app, namespace).await?;
+    (html, *left_out) = read(deps, app, namespace, identity).await?;
     if !left_out.is_empty() {
         return Err(NoPicture::NeedsInternet);
     }

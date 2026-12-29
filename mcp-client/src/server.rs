@@ -471,6 +471,8 @@ type Session = RunningService<RoleClient, Notifier>;
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
     generation: Option<String>,
+    /// Which server this session is with ([`crate::identity`]).
+    identity: Option<String>,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
@@ -479,6 +481,7 @@ impl Conn {
     fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
             generation: server.generation.lock().unwrap().clone(),
+            identity: server.info.lock().unwrap().identity.clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
@@ -491,6 +494,10 @@ impl Drop for Conn {
             end.cancel();
         }
     }
+}
+
+fn another_server(name: &str) -> String {
+    format!("another_server: another server stands behind `{name}` now")
 }
 
 /// A call's ask for a new session after a 401 on `Conn`, answered by the
@@ -1656,12 +1663,11 @@ impl Server {
         let Some(resolved) = self.resolve(entry).await else {
             return Err(None);
         };
-        let path = match &entry.transport {
+        let program = match &entry.transport {
             Transport::Http(_) => String::new(),
-            Transport::Stdio(stdio) => crate::stdio::path_of(stdio, &resolved),
+            Transport::Stdio(stdio) => stdio::program(stdio, &resolved, &self.worker_cwd),
         };
-        let key = self.identity_key.get(&*self.host).await;
-        let identity = key.and_then(|key| crate::identity::identity(&key, entry, &resolved, &path));
+        let identity = self.identity_of(entry, &resolved, &program).await;
         let (session, mut process) = match &entry.transport {
             Transport::Http(http) => {
                 let url = resolved_url(http, &resolved);
@@ -1723,7 +1729,7 @@ impl Server {
                 (session.await?, None)
             }
             Transport::Stdio(stdio) => {
-                let (session, process) = self.open_stdio(stdio, &resolved).await?;
+                let (session, process) = self.open_stdio(stdio, &program, &resolved).await?;
                 (session, Some(process))
             }
         };
@@ -2003,8 +2009,21 @@ impl Server {
         }
     }
 
+    /// Which server an entry stands for with what its references hold now.
+    async fn identity_of(
+        &self,
+        entry: &Entry,
+        resolved: &Resolved,
+        program: &str,
+    ) -> Option<String> {
+        let key = self.identity_key.get(&*self.host).await?;
+        crate::identity::identity(&key, entry, resolved, program)
+    }
+
     /// A new session after a 401 on a call, with the credential acquired
-    /// again: minted again, or the references resolved again. A failure sets
+    /// again: minted again, or the references resolved again. Where they lead
+    /// to another server now, the session ends and the normal way connects to
+    /// it, so nothing of it counts before its tools are listed. A failure sets
     /// the status and is the call's: a refused credential is
     /// `CredentialRejected`, anything else `Unavailable`.
     async fn reopen(
@@ -2029,6 +2048,13 @@ impl Server {
                 bearer_token(http, resolved)
             }),
         };
+        let known = self.info.lock().unwrap().identity.clone();
+        if bearer.is_some() && self.identity_of(entry, resolved, "").await != known {
+            let message = format!("{} is at another address now", self.name);
+            let (state, code) = (State::Unavailable, ErrorCode::ConnectFailed);
+            self.leave_ready(state, Stage::Connect, code, message);
+            return Err(self.unavailable());
+        }
         // With what was just acquired: no second resolve, no second mint.
         let session = match bearer {
             Some(bearer) => self
@@ -2174,10 +2200,11 @@ impl Server {
     async fn open_stdio(
         &self,
         stdio: &StdioEntry,
+        program: &str,
         resolved: &Resolved,
     ) -> Result<(Session, Process), Option<Duration>> {
         self.progress(Stage::Connect);
-        let spawned = match stdio::spawn(stdio, resolved, &self.worker_cwd) {
+        let spawned = match stdio::spawn(stdio, program, resolved, &self.worker_cwd) {
             Ok(spawned) => spawned,
             Err(e) => {
                 self.set(State::Unavailable, Some(Stage::Connect), Some(e));
@@ -2414,7 +2441,12 @@ impl Server {
             };
             if !retried && matches!(failure, CallFailure::CredentialRejected { .. }) {
                 retried = true;
+                let known = conn.identity.clone();
                 match self.recover(conn).await {
+                    // The request was meant for the server it was sent to.
+                    Ok(fresh) if fresh.identity != known => {
+                        return Err(another_server(&self.name));
+                    }
                     Ok(fresh) => conn = fresh,
                     Err(failure) => break failure,
                 }
@@ -2519,6 +2551,14 @@ impl Server {
                 };
                 if !uri.starts_with("ui://") {
                     return Err("invalid_argument: uri must be a ui:// address".into());
+                }
+                // The session this very request goes out on.
+                if let Some(expected) = args.get("identity")
+                    && expected
+                        .as_str()
+                        .is_none_or(|expected| conn.identity.as_deref() != Some(expected))
+                {
+                    return Err(another_server(&self.name));
                 }
                 let params = &ReadResourceRequestParams::new(uri.clone());
                 let read =

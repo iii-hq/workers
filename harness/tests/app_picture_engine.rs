@@ -99,8 +99,12 @@ async fn drawn_by(
         let page = json!({ "uri": "ui://garden/beds.html", "text": "<p>Beds" });
         others.register_function(
             id,
-            RegisterFunction::new(move |_: Value| Ok::<Value, iii_sdk::Error>(page.clone()))
-                .metadata(metadata),
+            // As mcp-client does: no page of another server than the one asked for.
+            RegisterFunction::new(move |asked: Value| match asked["identity"] == "two" {
+                true => Ok::<Value, iii_sdk::Error>(page.clone()),
+                false => Err(iii_sdk::Error::Handler("another_server".into())),
+            })
+            .metadata(metadata),
         );
     }
     others.register_function(

@@ -283,7 +283,10 @@ pub fn tool_wanted(
             ),
             request_format: json!({
                 "type": "object",
-                "properties": {"uri": {"type": "string", "description": "The view's ui:// address"}},
+                "properties": {
+                    "uri": {"type": "string", "description": "The view's ui:// address"},
+                    "identity": {"type": "string", "description": "The server it has to come from, as the tools' metadata says it (`mcp.identity`). Refused as `another_server` when another one answers."}
+                },
                 "required": ["uri"],
                 "additionalProperties": false
             }),

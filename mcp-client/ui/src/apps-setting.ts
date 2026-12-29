@@ -26,15 +26,18 @@ export const CHOICES = [
 ]
 export const OWN_CHOICES = [{ value: 'all' as const, label: 'Like all servers', icon: false as const }, ...CHOICES]
 
-/** This page's server among the harness's: mcp-client's own namespace is the default one. */
-export const appsRow = (known: AppServers, server: string): AppServerRow | undefined => {
-  const named = known.servers.filter((row) => row.server === server)
-  return named.find((row) => row.namespace === 'default') ?? named[0]
-}
+/** This page's server among the harness's, and no other of its name: mcp-client's own namespace is the default one. */
+export const appsRow = (known: AppServers, server: string): AppServerRow | undefined =>
+  known.servers.find((row) => row.server === server && row.namespace === 'default')
 
 /** Its apps would show, were it still the server the person knows. */
 export const waitsForAYes = (known: AppServers, row: AppServerRow): boolean =>
   row.changed && (row.choice ?? known.all) === 'show'
+
+/** The changed server the person is asked about: the first one the page showed, also when the rows are read again. A yes
+ * is for that one, so the harness refuses it once yet another server stands there. */
+export const askedAbout = (before: string | undefined, row: AppServerRow | undefined): string | undefined =>
+  row?.changed ? (before ?? row.identity) : undefined
 
 const NOBODY_KNOWS = "Nobody can say which server this is right now, so its apps can't show."
 

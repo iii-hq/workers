@@ -720,7 +720,12 @@ export function McpServersPage({
                             <>
                               <StatusPanel variant="warn" headline="Manage this account in the worker that added it." />
                               {item.kind === 'connection' ? (
-                                <AppsSetting key={server.name} iii={host.iii} server={server.name} />
+                                <AppsSetting
+                                  key={server.name}
+                                  iii={host.iii}
+                                  server={server.name}
+                                  functions={data.functions}
+                                />
                               ) : null}
                             </>
                           ) : (server || adding || selection.server) && item?.kind === 'connection' && draft ? (
@@ -739,7 +744,11 @@ export function McpServersPage({
                               onRemove={server && !adding ? () => void remove(server) : null}
                               saving={saving}
                               blocked={data.workerDown ? WORKER_DOWN : null}
-                              apps={server && !adding ? <AppsSetting iii={host.iii} server={server.name} /> : null}
+                              apps={
+                                server && !adding ? (
+                                  <AppsSetting iii={host.iii} server={server.name} functions={data.functions} />
+                                ) : null
+                              }
                               action={
                                 server && !adding ? (
                                   <>

@@ -5,6 +5,7 @@ import {
   type AppServers,
   aboutRow,
   appsRow,
+  askedAbout,
   CHOICES,
   choiceOf,
   OWN_CHOICES,
@@ -14,38 +15,54 @@ import {
 
 /** Whether the server's MCP Apps show in the chat. The harness keeps the choice, so without one that shows apps there
  * is nothing here. */
-export function AppsSetting({ iii, server }: { iii: ExtensionIii; server: string }) {
+export function AppsSetting({ iii, server, functions }: { iii: ExtensionIii; server: string; functions: unknown }) {
   const [known, setKnown] = useState<AppServers | null>(null)
   const [error, setError] = useState<string>()
   // The last change wins, whatever order the answers come in.
   const turn = useRef(0)
+  const saving = useRef(0)
 
+  // Read again whenever the page read its servers and their functions again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `functions` says that it did
   useEffect(() => {
+    // The answer to a choice brings the rows along.
+    if (saving.current > 0) return
     const mine = ++turn.current
     iii.call<AppServers>('harness::app::servers', {}).then(
       (now) => mine === turn.current && setKnown(now),
-      () => mine === turn.current && setKnown(null),
+      () => {},
     )
-  }, [iii])
+  }, [iii, functions])
 
-  const row = known && appsRow(known, server)
+  const row = known ? appsRow(known, server) : undefined
+  const [asked, setAsked] = useState<string>()
+  const about = askedAbout(asked, row)
+  if (about !== asked) setAsked(about)
   if (!known || !row) return null
-  const own = { server: row.server, namespace: row.namespace, identity: row.identity }
+  const own = { server: row.server, namespace: row.namespace, identity: about ?? row.identity }
   const waits = waitsForAYes(known, row)
   const choose = (choice: AppChoice | null, of: { server?: string; namespace?: string; identity?: string }) => {
     const mine = ++turn.current
     const before = known
     setError(undefined)
     setKnown(choiceOf(known, choice, of))
-    iii.call<AppServers>('harness::app::choose', { ...of, choice }).then(
+    saving.current++
+    const saved = iii.call<AppServers>('harness::app::choose', { ...of, choice }).finally(() => {
+      saving.current--
+    })
+    saved.then(
       (now) => mine === turn.current && setKnown(now),
       (why) => {
         if (mine !== turn.current) return
         setKnown(before)
         setError(whyNot(why))
-        // It may be another server by now: the row says so.
+        // It may be another server by now: the row says so, and asks about that one.
         iii.call<AppServers>('harness::app::servers', {}).then(
-          (now) => mine === turn.current && setKnown(now),
+          (now) => {
+            if (mine !== turn.current) return
+            setAsked(undefined)
+            setKnown(now)
+          },
           () => {},
         )
       },
