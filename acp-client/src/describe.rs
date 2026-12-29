@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::delegated;
 
 pub const WORKER: &str = "acp-client";
 
@@ -61,6 +62,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "switch_to": true,
             // The turn refuses a steer on a v1 connection, so an early yes is safe.
             "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
+            "delegation": delegated::runs(cache),
             "said": true,
         },
     });
@@ -417,14 +419,35 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false, "said": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false, "said": true})
         );
+    }
+
+    // Prevents: a sub-agent handed to an agent whose modes nobody knows yet,
+    // or to one that may act without asking the person.
+    #[test]
+    fn delegation_is_declared_for_an_agent_with_codexs_modes() {
+        let declared = |cache: Option<&AgentCache>| {
+            describe(&entry(), cache)["capabilities"]["delegation"].clone()
+        };
+        assert_eq!(declared(None), false);
+        let mut cache = probed();
+        for (modes, runs) in [
+            (&["default", "plan"][..], false),
+            (
+                &["read-only", "workspace-write", "agent", "agent-full-access"],
+                true,
+            ),
+        ] {
+            cache.absorb_session(&json!({"configOptions": [select("mode", modes[0], modes)]}));
+            assert_eq!(declared(Some(&cache)), runs, "{modes:?}");
+        }
     }
 
     #[test]

@@ -27,7 +27,6 @@ fn target(side_chats: bool) -> ForeignTarget {
         steer: true,
         said: false,
         effort: true,
-        permissions: true,
         delegation: true,
         side_chats,
         instructions: false,

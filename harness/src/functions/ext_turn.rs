@@ -314,7 +314,6 @@ impl ExtTurnRecord {
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
             effort: false,
-            permissions: false,
             delegation: false,
             side_chats: false,
             instructions: false,

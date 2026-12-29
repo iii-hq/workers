@@ -165,7 +165,10 @@ pub struct SpawnRequest {
     /// The harness that runs the child, an id of `harness::harnesses::list`;
     /// omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude
     /// Code: name a `model` from `harness::harnesses::models {"harness":
-    /// "claude-code"}` (omit it for Claude Code's default). Such a child takes
+    /// "claude-code"}` (omit it for Claude Code's default). Another harness
+    /// runs one when `harness::harnesses::list` says `delegation` of it, as
+    /// `acp-codex` (Codex) does: there it starts read-only, and the person can
+    /// let it write in its folder. Such a child takes
     /// only `task`, `display`, `model`, `provider`, `session_id` (a child you
     /// started there) and `options.thinking_level` / `options.filesystem_root`
     /// (a folder inside yours, on its first spawn); where the approval gate

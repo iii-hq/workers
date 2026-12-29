@@ -284,6 +284,11 @@ async fn read(
     let timings = manager.options.run.clone();
     let mut last = Instant::now();
     let (idled, woke) = loop {
+        // A sub-agent's mode is set again by its next turn, on a new process.
+        if let Some(why) = live.left_mode(&live.key) {
+            tracing::warn!(session_id = %live.session_id, %why, "a sub-agent's process stops between turns");
+            break (false, None);
+        }
         let quiet = live.between.last + timings.quiet;
         let busy = live.subagents.working();
         working.store(busy, Ordering::Relaxed);
@@ -334,7 +339,7 @@ async fn read(
 /// a turn reads before its prompt goes out. An option change goes to the
 /// chat's record only when it is `agents_own`, not the effect of a turn's sets.
 pub(crate) async fn handle(
-    manager: &Manager,
+    manager: &Arc<Manager>,
     key: &str,
     live: &mut Live,
     message: Inbound,
@@ -384,7 +389,7 @@ pub(crate) async fn handle(
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
             let before = live.values.chat_options();
             live.values.absorb_update(&update);
-            let after = live.values.chat_options();
+            let after = live.agents_own();
             // First, so the windows are told the list the new value is in.
             manager
                 .update_cache(key, live.sign_ins, |c| {
@@ -418,13 +423,15 @@ pub(crate) async fn handle(
 async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
-    let level = match live.limited {
-        true => AutoAllow::Off,
-        false => manager.allows_alone(&live.session_id, &live.key),
-    };
     let folder = live.folder.as_ref();
     let allow = match permission {
-        true => allow::answer(level, params, folder, &live.named),
+        true => {
+            let level = match live.limited || live.delegated {
+                true => AutoAllow::Off,
+                false => manager.level_now(&live.session_id, &live.key).await,
+            };
+            allow::answer(level, params, folder, &live.named)
+        }
         false => None,
     };
     let session = params.get("sessionId").and_then(Value::as_str);

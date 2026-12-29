@@ -26,6 +26,7 @@ describe('parseAgentOptions', () => {
         chosen: true,
         asks: true,
         auto_allow: false,
+        mode_follows: true,
       }),
     ).toEqual({
       rev: 3,
@@ -55,6 +56,7 @@ describe('parseAgentOptions', () => {
       chosen: true,
       asks: true,
       autoAllow: false,
+      modeFollows: true,
     })
   })
 
@@ -74,6 +76,8 @@ describe('parseAgentOptions', () => {
     })
     expect(view?.options.map((option) => option.id)).toEqual(['mode'])
     expect(view?.autoAllow).toBe(true)
+    // An older acp-client doesn't say.
+    expect(view?.modeFollows).toBe(false)
   })
 
   it('reads the level acp-client allows on its own', () => {
@@ -82,6 +86,8 @@ describe('parseAgentOptions', () => {
         ?.autoAllow
     expect(level(true, true)).toBe(true)
     expect(level(true, 'edits')).toBe('edits')
+    expect(level(false, 'chat')).toBe('chat')
+    expect(level(true, 'chat')).toBe('chat')
     expect(level(false, false)).toBe(false)
     // An older acp-client sends the boolean alone.
     expect(

@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -25,10 +25,11 @@ use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::delegated;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
-use crate::options::MOVED;
+use crate::options::{MOVED, OptionValue};
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
@@ -100,11 +101,21 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// An iii agent started the conversation as its sub-agent (`delegated`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegated: bool,
 }
 
 impl SessionRow {
@@ -122,6 +133,8 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
             home: None,
             ..self
         }
@@ -190,6 +203,10 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// The iii session whose agent started this conversation as its
+    /// sub-agent (chat-harnesses H32); the harness repeats it on each turn.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
     /// What the conversation's client tells the agent about it
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
@@ -481,6 +498,10 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// The conversation is an agent's sub-agent.
+    pub(crate) delegated: bool,
+    /// The mode a sub-agent's last turn gave it, with the option's id.
+    pub(crate) given_mode: Option<(String, OptionValue)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -493,10 +514,41 @@ pub(crate) enum Phase {
 pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
-    events: UnboundedSender<TurnEvent>,
+    events: TurnSender,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
+}
+
+/// The way into a running turn. A stop is also flagged as it is sent, for a
+/// wait inside the turn that reads no events.
+#[derive(Clone)]
+pub(crate) struct TurnSender {
+    events: UnboundedSender<TurnEvent>,
+    stopping: watch::Sender<bool>,
+}
+
+impl TurnSender {
+    fn channel() -> (TurnSender, UnboundedReceiver<TurnEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let stopping = watch::Sender::new(false);
+        (TurnSender { events, stopping }, receiver)
+    }
+
+    /// False when the turn reads no more events.
+    pub(crate) fn send(&self, event: TurnEvent) -> bool {
+        if event.stops() {
+            self.stopping.send_replace(true);
+        }
+        self.events.send(event).is_ok()
+    }
+
+    /// Waits until the turn is told to stop.
+    pub(crate) async fn stopped(&self) {
+        let mut stopping = self.stopping.subscribe();
+        // `self` holds the sender, so the channel never closes here.
+        let _ = stopping.wait_for(|stop| *stop).await;
+    }
 }
 
 pub(crate) enum TurnEvent {
@@ -515,6 +567,12 @@ pub(crate) enum TurnEvent {
     Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
 }
 
+impl TurnEvent {
+    pub(crate) fn stops(&self) -> bool {
+        !matches!(self, TurnEvent::Answer(..) | TurnEvent::Steer(..))
+    }
+}
+
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -524,7 +582,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn superseded(h: TurnHandle) -> JoinHandle<()> {
     match h.phase {
         Phase::Running => {
-            let _ = h.events.send(TurnEvent::Stale);
+            h.events.send(TurnEvent::Stale);
         }
         Phase::Reporting => h.task.abort(),
     }
@@ -572,8 +630,18 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        let parent = req.parent_session_id.as_deref();
+        let delegated = parent.is_some_and(|parent| !parent.trim().is_empty());
+        if delegated {
+            // Before anything of the chat changes. Any row counts, as for an adopt.
+            let row = load_row(self.host().as_ref(), &session_id).await;
+            let row = row.map_err(|e| format!("Could not read who started this chat: {e}"))?;
+            if row.is_some_and(|row| !row.delegated) {
+                return Err(delegated::TAKEN.to_string());
+            }
+        }
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
-        let (events, events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
@@ -639,6 +707,7 @@ impl Manager {
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
+                delegated: delegated || row.delegated,
                 ..row
             };
             save_row(host, &row).await.map(|()| row)
@@ -724,7 +793,11 @@ impl Manager {
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
-    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    pub async fn release(
+        self: &Arc<Self>,
+        key: &str,
+        req: ReleaseRequest,
+    ) -> Result<ReleaseResponse, String> {
         // One that arrives after the chat moved on would stop the next
         // agent's process and empty what the chat picked there. Asked before
         // anything is stopped: one that cannot tell leaves the agent session.
@@ -919,7 +992,7 @@ impl Manager {
             .cloned();
         conv.is_some_and(|conv| {
             lock(&conv.turn).as_ref().is_some_and(|h| {
-                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event).is_ok()
+                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
         })
     }
@@ -935,7 +1008,7 @@ impl Manager {
             if let Some(h) = lock(&conv.turn).as_ref()
                 && h.phase == Phase::Running
             {
-                let _ = h.events.send(TurnEvent::Remove(why.clone()));
+                h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
         stop_idle(&gone).await;
@@ -1098,7 +1171,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

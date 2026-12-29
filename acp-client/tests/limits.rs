@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
+use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
 use acp_client::options::SCOPE;
 use acp_client::runtime::RunTimings;
@@ -457,6 +458,34 @@ async fn limits_run_in_a_mode_that_holds_them() {
     }
 }
 
+// Prevents: a chat on Full, where nothing is asked, that goes past what its
+// client limited.
+#[tokio::test]
+async fn limits_hold_in_a_chat_on_full() {
+    for table in [V1, V2] {
+        let requests = vec![wants("iii call shop::ship id=7"), wants("make")];
+        let lab = lab(table, requests, fast_run()).await;
+        // No `auto_allow`, as a new install has it: the chat's mode counts.
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let full = json!({"settings": {"mode": "full", "always_allow": [], "approved_always": [],
+            "mode_set_at": 1}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", full);
+        lab.says(|command| match command {
+            "make" => Ok(json!({"calls_iii": false})),
+            other => asks(other),
+        });
+        lab.turn("t1", true).await;
+        for n in [1, 2] {
+            lab.card(n).await;
+            lab.pick(n, "Yes, proceed").await;
+            assert_eq!(lab.got(n).await, "allow_once");
+        }
+        assert_eq!(lab.ends("t1").await, "completed");
+        assert_eq!(lab.modes(), ["workspace-write"]);
+    }
+}
+
 // Prevents: a shell the agent left running outside its sandbox, before the
 // limits, used to go round them; and what it asks with no turn running
 // allowed by itself.
@@ -612,4 +641,41 @@ async fn a_rule_of_the_project_counts_where_the_turn_runs() {
     assert_eq!(report["failure"]["code"], "limits_not_held");
     assert_eq!(lab.prompts(), 0);
     assert_eq!(lab.described().await["capabilities"]["limits"], true);
+}
+
+// Prevents: a sub-agent's command run because its parent's limits allow it,
+// or a mode the limits bring that lets it write.
+#[tokio::test]
+async fn limits_never_allow_what_a_sub_agent_asks_the_person() {
+    let mut session = listed("agent", &MODES);
+    session["sessionId"] = json!("fake-1");
+    let requests = [
+        wants("iii call shop::orders"),
+        wants("iii call shop::wipe"),
+        wants("iii call shop::ship id=7"),
+    ];
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"permission": requests}],
+    });
+    let lab = lab_with(V1, script, fast_run()).await;
+    lab.says(|command| match command {
+        "iii call shop::orders" => Ok(json!({"calls_iii": true, "decision": "allow"})),
+        "iii call shop::wipe" => Ok(json!({"calls_iii": true, "decision": "deny"})),
+        other => asks(other),
+    });
+    let cwd = lab.s.folder.path().canonicalize().unwrap();
+    let child = json!({"limited": true, "parent_session_id": "s_parent", "cwd": cwd});
+    lab.s.turn_for("held", "s1", "t1", child).await.unwrap();
+    // Neither card has an "always": the next request would be one all the same.
+    let labels = ["Yes, proceed", "No, and tell Codex what to do differently"];
+    assert_eq!(lab.card(1).await, labels);
+    lab.pick(1, "Yes, proceed").await;
+    assert_eq!(lab.got(1).await, "allow_once");
+    assert_eq!(lab.got(2).await, "cancel");
+    assert_eq!(lab.card(3).await, labels);
+    lab.pick(3, "Yes, proceed").await;
+    assert_eq!(lab.ends("t1").await, "completed");
+    assert_eq!(lab.modes(), ["read-only"]);
+    assert!(lab.calls(ALWAYS).is_empty());
 }

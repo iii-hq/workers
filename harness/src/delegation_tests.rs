@@ -122,10 +122,13 @@ async fn a_conversations_limits_go_with_its_sub_agent_or_it_does_not_start() {
         let args = task(json!({}));
         crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &args, true).await
     };
-    let older = stack().await;
-    let text = refusal(spawn(&older).await);
-    assert!(text.contains("limits_not_held"), "{text}");
-    nothing_started(&older);
+    // `delegation` alone, or with the rules screen, does not hold them.
+    for permissions in [false, true] {
+        let older = stack_with(describe(permissions, true)).await;
+        let text = refusal(spawn(&older).await);
+        assert!(text.contains("limits_not_held"), "{text}");
+        nothing_started(&older);
+    }
 
     let holds = json!({ "model": true, "effort": true, "stop": true, "permissions": true,
         "delegation": true, "limits": true });
@@ -283,19 +286,30 @@ async fn the_models_arguments_never_name_the_parent() {
     assert_eq!(binding(&stack).await.owner.session_id, "p");
 }
 
-// Prevents: an agent's sub-agent in a harness whose agent's permission
-// questions never reach the person.
+// Prevents: a harness that keeps the promise of `delegation` refused because
+// it has no rules screen (`permissions`), as an ACP agent has none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_harness_that_asks_the_person_runs_a_sub_agent() {
+async fn a_harness_that_declares_delegation_alone_runs_a_sub_agent() {
     let stack = stack_with(describe(false, true)).await;
-    let message = refusal(spawn(&stack, task(json!({}))).await);
-    assert!(
-        message.contains("\"code\":\"unsupported_by_harness\""),
-        "{message}"
-    );
-    assert!(message.contains("\"what\":\"delegation\""), "{message}");
+    let child = started(spawn(&stack, task(json!({}))).await);
+    let turn = &stack.calls("cc::harness::turn")[0];
+    assert_eq!(turn["session_id"], child.session_id.as_str());
+    assert_eq!(turn["parent_session_id"], "p");
+}
+
+// Prevents: Codex refused for as long as the registry stays the same, because
+// its worker had not checked it yet when the routes were first read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_declares_delegation_later_runs_a_sub_agent_then() {
+    let stack = stack_with(describe_with(json!({ "model": true, "stop": true }))).await;
+    let refused = spawn(&stack, task(json!({}))).await;
+    assert_eq!(code_of(refused), "unsupported_by_harness");
     nothing_started(&stack);
-    assert!(report_binding(&stack).await.is_none());
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert("cc".into(), describe(false, true));
+    }
+    started(spawn(&stack, task(json!({}))).await);
 }
 
 // Prevents: a sub-agent run by a worker that predates H32 (provider-claude-code
@@ -308,7 +322,7 @@ async fn a_worker_that_does_not_declare_delegation_runs_no_sub_agent() {
         json!({ "model": true, "effort": true, "stop": true, "permissions": true }),
         json!({ "model": true, "effort": true, "stop": true, "permissions": true,
             "delegation": false }),
-        json!({ "model": true, "effort": true, "stop": true, "delegation": true }),
+        json!({ "model": true, "effort": true, "stop": true }),
     ] {
         let stack = stack_with(describe_with(capabilities.clone())).await;
         let message = refusal(spawn(&stack, task(json!({}))).await);
@@ -318,12 +332,38 @@ async fn a_worker_that_does_not_declare_delegation_runs_no_sub_agent() {
         );
         assert!(message.contains("\"what\":\"delegation\""), "{message}");
         assert!(
-            message.contains("Update the provider-claude-code worker"),
+            message.contains(
+                "Claude Code cannot run a sub-agent: its worker provider-claude-code does not \
+                 declare that a sub-agent there asks the person before it does more than it may \
+                 do alone. Drop `harness` to start an iii sub-agent."
+            ),
             "{message}"
         );
         nothing_started(&stack);
         assert!(report_binding(&stack).await.is_none());
     }
+}
+
+// Prevents: a refusal that leaves the agent guessing which harness would do.
+#[test]
+fn the_refusal_names_the_harnesses_that_run_a_sub_agent() {
+    let entry = |id: &str, name: &str, state: &str, delegation: bool| {
+        let value = json!({ "id": id, "name": name, "worker": "w", "state": state,
+            "capabilities": { "delegation": delegation } });
+        (format!("{id}::harness::describe"), value)
+    };
+    let described = [
+        entry("claude-code", "Claude Code", "ready", true),
+        entry("acp-codex", "Codex", "sign_in", true),
+        entry("acp-pi", "pi", "ready", false),
+    ];
+    let list = harnesses::catalogue(described.iter().map(|(f, v)| (f.as_str(), v.clone())));
+    let pi = harnesses::targets(&described)["acp-pi"].clone();
+    let message = no_delegation(&pi, &list);
+    assert!(
+        message.contains("These can: Claude Code (`claude-code`). Or drop"),
+        "{message}"
+    );
 }
 
 // Prevents: an option that configures an iii sub-agent silently dropped, so
@@ -1183,6 +1223,23 @@ async fn a_stopping_parent_starts_no_sub_agent() {
         "parent_stopping"
     );
     nothing_started(&stack);
+}
+
+// Prevents: a child started in a folder inside its parent's moved to the
+// parent's own by its next task: an ACP agent begins a new session there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_re_tasked_child_stays_in_the_folder_it_started_in() {
+    let stack = stack().await;
+    let args = task(json!({ "options": { "filesystem_root": "/work/app" } }));
+    let first = started(spawn(&stack, args).await);
+    end(&stack, &first, ReportStatus::Completed, None).await;
+    let args = task(json!({ "session_id": "s-new" }));
+    let mut next = parent("/work");
+    next.turn_id = "t_p2".into();
+    started(crate::subagent::spawn_from_turn(&stack.deps, &next, "call-2", &args, true).await);
+    let turns = stack.calls("cc::harness::turn");
+    let folders: Vec<&Value> = turns.iter().map(|turn| &turn["cwd"]).collect();
+    assert_eq!(folders, ["/work/app", "/work/app"]);
 }
 
 // Prevents: a re-task silently ignoring the folder it names (the child's

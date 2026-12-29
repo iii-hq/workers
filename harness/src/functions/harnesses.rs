@@ -59,8 +59,8 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `background` lists the conversation's background shells and monitors in \
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
-     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
-     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
+     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` \
+     runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
      of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
      gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
      function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one \
@@ -282,8 +282,9 @@ pub struct HarnessCapabilities {
     /// own settings), its permission questions are cards only the person
     /// answers, and a sub-agent turn for a conversation the person started
     /// is refused. `harness::spawn { harness }` starts a child only in a
-    /// harness that declares it and `permissions`. iii's own loop runs its
-    /// sub-agents itself and declares none.
+    /// harness that declares it; `permissions` is about the rules screen and
+    /// is not asked for. iii's own loop runs its sub-agents itself and
+    /// declares none.
     #[serde(default)]
     pub delegation: bool,
     /// Its conversations have side chats (`harness::side-chat::open`). In
@@ -1130,11 +1131,8 @@ pub struct ForeignTarget {
     /// The harness declares `effort`: a turn's `thinking_level` reaches its
     /// effort control.
     pub effort: bool,
-    /// The harness declares `permissions`: its agent's permission questions
-    /// reach the person as Chat cards and the Needs-you index.
-    pub permissions: bool,
     /// The harness declares `delegation`: its worker runs an agent's
-    /// sub-agent safely. With `permissions`, it may run one
+    /// sub-agent safely, its permission questions cards for the person
     /// (`harness::spawn { harness }`, chat-harnesses H32).
     pub delegation: bool,
     /// The harness declares `side_chats`: `<id>::permissions::check` says
@@ -1201,7 +1199,6 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 steer: entry.capabilities.steer,
                 said: entry.capabilities.said,
                 effort: entry.capabilities.effort,
-                permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
                 side_chats: entry.capabilities.side_chats,
                 instructions: entry.capabilities.instructions,
@@ -1582,7 +1579,7 @@ mod tests {
         let wire = serde_json::to_value(&list).unwrap();
         assert_eq!(wire["harnesses"][0]["capabilities"]["delegation"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["delegation"], true);
-        assert!(LIST_DESC.contains("one with `delegation` and"));
+        assert!(LIST_DESC.contains("one with `delegation` runs an agent's sub-agent"));
     }
 
     // Prevents: a client that must guess whose accounts a harness runs on
@@ -2143,7 +2140,6 @@ mod tests {
                 steer: false,
                 said: false,
                 effort: false,
-                permissions: false,
                 delegation: false,
                 side_chats: false,
                 instructions: false,

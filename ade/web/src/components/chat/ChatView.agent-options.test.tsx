@@ -128,7 +128,14 @@ function render(
 function withPending(pending: Promise<void> | null) {
   hook.changes = pending
   hook.handle = {
-    view: { rev: 1, options: [], chosen: true, asks: true, autoAllow: false },
+    view: {
+      rev: 1,
+      options: [],
+      chosen: true,
+      asks: true,
+      autoAllow: false,
+      modeFollows: false,
+    },
     error: null,
     refresh: vi.fn(),
     pick: vi.fn(),

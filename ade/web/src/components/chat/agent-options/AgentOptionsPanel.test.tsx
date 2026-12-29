@@ -35,7 +35,8 @@ const opencode: AgentOptionsView = {
   ],
   chosen: true,
   asks: true,
-  autoAllow: true,
+  autoAllow: 'chat',
+  modeFollows: true,
 }
 
 function handle(view: AgentOptionsView = opencode): AgentOptionsHandle {
@@ -114,7 +115,7 @@ describe('the agent options on a phone', () => {
     const options = handle()
     sheet(options, { running: true })
     const row = modeRow()
-    expect(row?.textContent).toBe('ModePlan')
+    expect(row?.textContent).toBe('ModePlan · Shows requests')
     act(() => row?.click())
     expect(options.refresh).toHaveBeenCalledTimes(1)
     const page = document.querySelector<HTMLElement>('[role="dialog"]')
@@ -162,13 +163,13 @@ describe('the agent options on a phone', () => {
     ])
   })
 
-  it('offers no reset to a chat without a pick, and says requests are allowed', () => {
+  it('offers no reset to a chat without a pick, and says what happens to requests', () => {
     sheet(handle({ ...opencode, chosen: false, asks: false }))
     act(() => modeRow()?.click())
     const page = document.querySelector<HTMLElement>('[role="dialog"]')
-    expect(page?.textContent).toContain(
-      'acp-client allows every request in this chat. Pick a mode to be asked.',
-    )
+    // No approval gate in this sheet, so no Full to name.
+    expect(page?.textContent).toContain('This chat shows you each request.')
+    expect(page?.textContent).not.toContain('On Full')
     expect(page?.textContent).not.toContain("Use the settings' default")
   })
 

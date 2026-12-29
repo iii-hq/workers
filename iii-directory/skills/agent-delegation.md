@@ -50,6 +50,15 @@ and `harness: "claude-code"`:
 - Only an agent's turn starts one: from the `iii` CLI or a guest's code the
   call is refused (`delegation_outside_turn`).
 
+## Codex: the same, read-only at first
+
+`harness: "acp-codex"` starts Codex the same way, when
+`harness::harnesses::list` says `delegation: true` of it. It starts read-only:
+it can read and run commands in its sandbox, and asks the person before it
+changes a file or uses the network. The person can let it write in its folder.
+Other ACP agents are refused (`unsupported_by_harness`); the refusal names
+what works.
+
 **Write the task as if the child can see nothing you can see** — it cannot. Name
 the repository, the file, the database, the resource ids, in the task itself.
 
@@ -115,4 +124,7 @@ state write survives both.
 
 - **Claude Code** (`harness::spawn` with `harness: "claude-code"`) — Claude
   Code with its own tools and login, as your sub-agent.
+- **Codex** (`harness::spawn` with `harness: "acp-codex"`) — Codex with its
+  own tools and login, as your sub-agent, read-only until the person lets it
+  write.
 - **`pi::task`** — the pi coding agent, provider-agnostic.

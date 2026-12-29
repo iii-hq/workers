@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::AgentEntry;
+use crate::delegated;
 use crate::host::state_set;
 use crate::manager::Manager;
 use crate::permission::single_line;
 use crate::report::{Report, TurnOutcome};
-use crate::runtime::lock;
+use crate::runtime::{load_row, lock};
 use crate::subagents::NAME_CHARS;
 
 pub const TASK_SCOPE: &str = "agent_tasks";
@@ -130,6 +131,13 @@ impl Manager {
             .ok_or_else(|| format!("acp-client has no agent {key}"))?;
         if req.task.trim().is_empty() {
             return Err("The task is empty.".into());
+        }
+        if let Some(session_id) = &req.session_id {
+            let row = load_row(self.host().as_ref(), session_id).await;
+            let row = row.map_err(|e| format!("Could not read who started this session: {e}"))?;
+            if row.is_some_and(|row| row.delegated) {
+                return Err(delegated::TASK_BY_SPAWN.into());
+            }
         }
         let harness = entry.harness_id();
         // Chosen here, not by the harness: the turn starts inside the send,

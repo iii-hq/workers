@@ -6,6 +6,7 @@ pub mod builtin;
 pub mod cache;
 pub mod config;
 pub mod configuration;
+mod delegated;
 pub mod describe;
 pub mod elicitation;
 pub mod functions;

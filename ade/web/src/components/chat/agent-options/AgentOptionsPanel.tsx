@@ -15,6 +15,7 @@ import {
 export function AgentOptionsPanel({
   options,
   running,
+  permissionMode,
   disabled,
 }: AgentOptionsProps) {
   const { view } = options
@@ -86,7 +87,7 @@ export function AgentOptionsPanel({
         </SheetMenuGroup>
       ) : null}
       <div className="space-y-1 px-1 text-sm text-ink-faint">
-        {agentOptionsNotes(view, running).map((note) => (
+        {agentOptionsNotes(view, running, permissionMode).map((note) => (
           <p key={note}>{note}</p>
         ))}
       </div>

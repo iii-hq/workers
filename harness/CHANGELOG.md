@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- **A harness that declares `delegation` runs an agent's sub-agent**
+  (chat-harnesses H32). It had to declare `permissions` too, which promises
+  the functions of the rules screen; an ACP agent has none. A refusal names
+  the harnesses that do run one, and asks the harness again first: an ACP
+  agent declares it only once it was checked.
+
+### Fixed
+
+- **A sub-agent in another harness keeps its folder when it gets another
+  task.** The turn named the caller's folder, not the one inside it the child
+  was started in.
+
 ### Added
 
 - **`harness::hooks::list` says what hooks there are** (internal): every hook

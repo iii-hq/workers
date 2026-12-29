@@ -2171,7 +2171,6 @@ async fn a_failed_relay_names_the_agent_when_known() {
         steer: false,
         said: false,
         effort: false,
-        permissions: false,
         delegation: false,
         side_chats: false,
         instructions: false,
