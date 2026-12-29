@@ -177,8 +177,8 @@ remove `vendor/native-ui` and `pnpm-workspace.yaml` (keep what the user added to
 
 ## 3. Write the app
 
-Before writing, install the SDK (write `native-ui/package.json`, but not in a worker that keeps its `copy:` of step 2;
-then `pnpm --dir <the worker folder> install`) and read
+Before writing, install the SDK: write `native-ui/package.json` (in a worker that keeps its `copy:` of step 2, only if it
+isn't there, and with `"workspace:*"` for the SDK's version), then run `pnpm --dir <the worker folder> install`. Read
 `native-ui/node_modules/@iii-dev/native-ui/README.md`, which is of the version the app gets: its **Components** (every
 component and its props), **Lists**, **The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`,
 `iii.storage`…) and **Pitfalls**. The files below are a complete app: a list of notes, a field and a button. Write them
