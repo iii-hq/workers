@@ -33,8 +33,9 @@ const COLORS = {
   line: '--color-ink-faint',
   surface: '--color-surface',
   'surface-alt': '--color-surface-active',
-  // `--border` is too faint in the dark to outline a shape.
-  border: '--color-ink-ghost',
+  // An outline says what a shape is (a diamond decides), so it is as strong
+  // as a line: `--border` and the ghost ink are too faint for that.
+  border: '--color-ink-faint',
   accent: '--color-accent-ink',
   critical: '--color-alert',
 }
