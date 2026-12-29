@@ -5,6 +5,7 @@ pub mod keys;
 pub mod node;
 pub mod peers;
 pub mod share;
+pub mod tailnet;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -112,6 +113,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
     specs.extend(keys::catalog());
+    specs.extend(tailnet::catalog());
     specs.extend(crate::egress::functions::catalog());
     specs
 }
@@ -131,6 +133,7 @@ pub fn register_all(
     let api = std::sync::Arc::new(crate::api::Api::new(config.clone(), engine.clone()));
     devices::register(iii, &api);
     keys::register(iii, &api);
+    tailnet::register(iii, &api);
 
     let changed = crate::egress::functions::register_event(iii);
     let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, changed));
