@@ -81,8 +81,8 @@ import {
   chatsShownIn,
   notePaneUsed,
 } from '@/lib/chats-on-screen'
-import { armCompletionBell } from '@/lib/completion-bell'
 import { ClosedPagesContext } from '@/lib/closed-pages'
+import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,

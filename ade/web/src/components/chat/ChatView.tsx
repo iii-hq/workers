@@ -309,6 +309,7 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { SubagentPages } from './SubagentPages'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -336,7 +337,6 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
-import { SubagentPages } from './SubagentPages'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 

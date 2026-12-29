@@ -12,8 +12,8 @@ import {
   withoutPanel,
   withPanelsOf,
 } from '@/lib/chat-panels'
-import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
 import { type ClosedPages, withPagesClosed } from '@/lib/closed-pages'
+import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
 import type { PartOf } from '@/lib/session-parents'
 import {
   isChatScreen,
@@ -422,8 +422,7 @@ function withClosings(
   rules: ChatViewRules,
 ): ClosedPages {
   const chats = chatColumns(after, rules.shown[after.id] ?? [])
-  const besideOf = (id: string) =>
-    chatBeside(id, chats, rules.partOf)?.chatId
+  const besideOf = (id: string) => chatBeside(id, chats, rules.partOf)?.chatId
   /** Every page on screen, with the chat it stands beside. */
   const pagesOf = (tab: WorkspaceTab) =>
     tabPaneIds(tab).flatMap((paneId) => {

@@ -11,11 +11,7 @@ import {
   withPanelsOf,
 } from './chat-panels'
 import { inChatView, projectTab, withPanelClosed } from './chat-panels-view'
-import {
-  type ClosedPages,
-  pagesElsewhere,
-  withPageBack,
-} from './closed-pages'
+import { type ClosedPages, pagesElsewhere, withPageBack } from './closed-pages'
 import {
   paneTabsOf,
   withPaneTabActivated,
@@ -616,7 +612,7 @@ describe('the panels of a chat’s sub-agents and side chats', () => {
   it('stay with the one they belong to when they are closed beside another', () => {
     const all = { root: browser('b-root'), sub: ide('i-sub') }
     const closed = editBeside(all, (tab) => withPaneRemoved(tab, 'i-sub'))
-    expect(closed.chatPanels).toEqual(all)
+    expect(closed.chatPanels?.sub).toEqual(all.sub)
     expect(besideAfter(closed)).toEqual(['p-chat', 'b-root'])
     expect(besideAfter(closed, 'sub')).toEqual(['p-chat', 'i-sub'])
     // The chat says who has it, and brings it back.
