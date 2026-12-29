@@ -583,9 +583,13 @@ pub(crate) enum TurnEvent {
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
     /// A message's text blocks the person sent while the turn runs, and the
-    /// person's row, written before the agent gets the message; the turn says
-    /// why it cannot take it now, else sends it to the agent.
-    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
+    /// person's row, written only when the turn accepts it.
+    Steer(
+        Vec<Value>,
+        Write,
+        oneshot::Sender<Result<(), &'static str>>,
+        tokio::time::Instant,
+    ),
 }
 
 impl TurnEvent {
@@ -785,7 +789,8 @@ impl Manager {
             entry_id: req.user_entry_id.clone(),
             content: content.cloned().unwrap_or_default(),
         };
-        let event = TurnEvent::Steer(prompt, row, reply);
+        let deadline = tokio::time::Instant::now() + STEER_WAIT;
+        let event = TurnEvent::Steer(prompt, row, reply, deadline);
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }

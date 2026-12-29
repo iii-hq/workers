@@ -34,6 +34,9 @@ pub struct AgentCaps {
     pub close: bool,
     pub list: bool,
     pub prompt_image: bool,
+    /// fx offers to take another prompt while it works.
+    #[serde(default)]
+    pub fx_steering: bool,
     /// The agent answers `auth/status`; a cache stored before this reads false.
     #[serde(default)]
     pub auth_status: bool,
@@ -401,6 +404,7 @@ impl AgentCache {
             system_prompt: advertised(
                 field(session, "systemPrompt", "system_prompt").filter(|v| !v.is_null()),
             ),
+            fx_steering: agent.pointer("/_meta/fx/steering") == Some(&Value::Bool(true)),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
@@ -429,6 +433,7 @@ impl AgentCache {
             resume: session,
             close: session,
             list: session,
+            fx_steering: false,
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
@@ -888,6 +893,7 @@ mod tests {
                 resume: true,
                 close: false,
                 list: false,
+                fx_steering: false,
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
@@ -928,6 +934,7 @@ mod tests {
                 resume: false,
                 close: true,
                 list: false,
+                fx_steering: false,
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
@@ -988,6 +995,7 @@ mod tests {
                 resume: true,
                 close: true,
                 list: true,
+                fx_steering: false,
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,

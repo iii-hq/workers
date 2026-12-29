@@ -201,6 +201,7 @@ struct Turn {
     req: TurnRequest,
     row: SessionRow,
     mapper: Mapper,
+    notes: Option<crate::steer::Notes>,
     writer: TranscriptWriter,
     /// Parks the pictures of the agent's reply.
     pictures: Pictures,
@@ -303,6 +304,7 @@ pub(crate) async fn run(
         turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
+        notes: None,
         writer,
         pictures: Pictures::new(manager.host().clone(), &req.session_id),
         context: None,
@@ -330,6 +332,9 @@ pub(crate) async fn run(
     // process there once the guard is gone.
     let mut live = held.lock().await;
     let result = turn.drive(&conv, &mut live, &mut events).await;
+    if let Some(tail) = turn.notes.as_mut().and_then(crate::steer::Notes::finish) {
+        turn.write_prepared(&tail).await;
+    }
     // A request read after the prompt ended may have opened one.
     turn.withdraw_all().await;
     // A progress report may have learned it after the prompt answered.
@@ -1925,27 +1930,27 @@ impl Turn {
         let v2 = rpc.wire() == Wire::V2;
         let mut tracker = TurnTracker::new(&live.acp_session_id);
         let mut prompts: Vec<Prompted> = Vec::new();
-        let mut answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + '_>> =
-            match v2 {
-                false => Box::pin(rpc.request("session/prompt", params)),
-                true => {
-                    let (id, answer) = rpc.send_fenced("session/prompt", params);
-                    let answer = Box::pin(answer);
-                    prompts.push(Prompted {
-                        id,
-                        own: true,
-                        answer,
-                    });
-                    tracker.sent();
-                    Box::pin(std::future::pending())
-                }
-            };
+        let mut requests = crate::steer::Prompts::default();
+        let steering = Habits::of(&self.entry).steering(&live.values);
+        let mut held = None;
+        if v2 {
+            let (id, answer) = rpc.send_fenced("session/prompt", params);
+            prompts.push(Prompted {
+                id,
+                own: true,
+                answer: Box::pin(answer),
+            });
+            tracker.sent();
+        } else {
+            requests.start(&rpc, params);
+        }
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         // A stop's `session/cancel` for an agent that would drop it now: sent
         // once the agent began, at this time at the latest.
         let mut cancel_at: Option<Instant> = None;
-        let mut begun = !Habits::of(&self.entry).drops_early_cancel;
+        let hold_cancel = Habits::of(&self.entry).drops_early_cancel;
+        let mut begun = false;
         let acp_session_id = live.acp_session_id.clone();
         let cancel = || {
             let _ = rpc.notify("session/cancel", json!({"sessionId": acp_session_id}));
@@ -2040,8 +2045,14 @@ impl Turn {
                     self.writer.tick().await;
                     live.tick().await;
                 }
-                answer = &mut answer => break Ended::Answer(answer),
-                Some(event) = events.recv() => match event {
+                answer = requests.answer(&rpc, kill_at.is_some()) => break Ended::Answer(answer),
+                Some(event) = async {
+                    if begun && held.is_some() {
+                        held.take()
+                    } else {
+                        events.recv().await
+                    }
+                } => match event {
                     TurnEvent::Remove(why) => break Ended::Removed(why),
                     TurnEvent::Answer(req, reply) => {
                         let delivered = self.answer(&req).await;
@@ -2051,9 +2062,9 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, row, reply) => {
-                        let refusal = if !v2 {
-                            Some("the agent speaks ACP version 1, which takes no message while it works")
+                    TurnEvent::Steer(prompt, row, reply, deadline) => {
+                        let refusal = if !v2 && steering.is_none() {
+                            Some("this ACP version 1 agent takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
                             // The agent holds a message until such a turn ends.
                             Some("the turn runs a slash command")
@@ -2075,8 +2086,13 @@ impl Turn {
                         } else {
                             None
                         };
-                        // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
-                        if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                        if let Some(why) = refusal {
+                            let _ = reply.send(Err(why));
+                        } else if v2 {
+                            // The harness waits under its lock. Write before the echo arrives.
+                            if reply.send(Ok(())).is_err() {
+                                continue;
+                            }
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2087,14 +2103,36 @@ impl Turn {
                                 answer,
                             });
                             tracker.sent();
+                        } else if let Some(how) = steering && !reply.is_closed() {
+                            // Concurrent prompts can be read in either order.
+                            if how.waits_for_work() && !begun {
+                                if held.is_none() {
+                                    held = Some(TurnEvent::Steer(prompt, row, reply, deadline));
+                                } else {
+                                    let _ = reply.send(Err("another message waits for the turn to start"));
+                                }
+                                continue;
+                            }
+                            let sent = requests.send(how, &rpc, &acp_session_id, prompt, deadline).await;
+                            let _ = reply.send(sent);
+                            if sent.is_ok() {
+                                if let Some(watch) = &mut watch {
+                                    watch.steered();
+                                }
+                                self.notes.get_or_insert_default().queued(how);
+                                let mut writes = self.mapper.close_open();
+                                writes.push(row);
+                                self.write(writes).await;
+                            }
                         }
                     }
                     event => {
                         self.note(&event);
                         self.cancelling = true;
+                        held = None;
                         if kill_at.is_none() {
                             let now = Instant::now();
-                            match begun {
+                            match begun || !hold_cancel {
                                 true => cancel(),
                                 false => cancel_at = Some(now + self.timings().cancel_hold),
                             }
@@ -2203,7 +2241,7 @@ impl Turn {
                 // The cancel gets a moment to reach the agent before the stop:
                 // until the prompt answers on v1, the agent goes idle on v2.
                 if !v2 {
-                    let _ = timeout(grace, &mut answer).await;
+                    let _ = timeout(grace, requests.answer(&rpc, true)).await;
                 } else if tracker.cancel().is_none() {
                     let idle = async {
                         while let Some(message) = live.inbound.recv().await {
@@ -2416,6 +2454,15 @@ impl Turn {
                 .child(session.as_deref(), &update, turn)
                 .await;
             return None;
+        }
+        let mut update = update;
+        if let Some(notes) = &mut self.notes {
+            if let Some(tail) = notes.filter(&mut update) {
+                self.write_prepared(&tail).await;
+            }
+            if update.is_null() {
+                return None;
+            }
         }
         let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
         let mut writes = Vec::new();

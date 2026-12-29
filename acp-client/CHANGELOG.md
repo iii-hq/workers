@@ -168,6 +168,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   update a computer that has `omp` there gets the new harness, and omp is
   started once for its probe. See the README's omp section for sign-in,
   approvals and what its questions can show.
+- **A message sent while Kiro, fx or Antigravity works can join the running
+  turn.** This takes Kiro's engine 3, fx with steering (from 0.0.18) or
+  Antigravity 1.5.0 or newer. A message with files or a slash command still
+  waits for the next turn. A message that reaches fx too late starts the
+  next prompt once.
 - **Antigravity's used-up usage limit shows as one.** The turn fails with
   "Antigravity's usage limit is reached." and the time it resets, when
   Antigravity recorded that, and the harness gets both as `llm.usage_limit` with

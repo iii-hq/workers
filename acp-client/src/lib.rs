@@ -35,6 +35,7 @@ pub mod rules;
 pub mod runtime;
 pub mod sessions;
 pub mod sign_in;
+mod steer;
 pub mod subagents;
 pub mod task;
 pub mod terminal;

@@ -58,8 +58,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "stop": true,
             "switch_from": true,
             "switch_to": true,
-            // The turn refuses a steer on a v1 connection, so an early yes is safe.
-            "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
+            "steer": (entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused))
+                || cache.is_some_and(|c| c.status == ProbeStatus::Ready && crate::habits::Habits::of(entry).steering(c).is_some()),
             "said": true,
         },
     });

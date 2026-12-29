@@ -88,6 +88,15 @@ impl Watch {
         }
     }
 
+    /// A reply to the first prompt can still arrive after a steer. Wait for
+    /// the steps of every message before taking a reply for the last one.
+    pub(crate) fn steered(&mut self) {
+        self.look_at = None;
+        if let Some(before) = &mut self.before {
+            before.prompts += 1;
+        }
+    }
+
     /// When [`Watch::finished`] is due, if it is.
     pub(crate) fn look_at(&self) -> Option<Instant> {
         self.look_at
@@ -189,6 +198,7 @@ struct Before {
     file: Option<(PathBuf, Identity)>,
     /// The index of the last one, -1 for none.
     step: i64,
+    prompts: i64,
     /// That of the last one before the running process.
     since: i64,
 }
@@ -204,6 +214,7 @@ impl Before {
             places,
             file,
             step,
+            prompts: 1,
             since: since.unwrap_or(step),
         })
     }
@@ -214,7 +225,7 @@ impl Before {
 
     fn finished(&self) -> io::Result<bool> {
         let file = self.file()?;
-        let done = steps::finished(&file, self.step, self.since).map_err(cause)?;
+        let done = steps::finished(&file, self.step, self.since, self.prompts).map_err(cause)?;
         Ok(done && !files::has_others(&file))
     }
 

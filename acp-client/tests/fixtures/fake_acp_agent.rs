@@ -86,6 +86,9 @@
 //!   `session/prompt` sends, before its `raw`), then `after`, and goes on
 //!   with `permission` and the end. A `stall` step with `cancel_exit` exits
 //!   with that code at the cancel instead of going idle.
+//! - On v1, `steer` waits for a second prompt or `_session/steer`, sends
+//!   `before`, answers with `result` or `error` (no answer with `hold`), then
+//!   sends `after` and ends the original prompt as usual.
 //! - `auth_status` (default false): the v2 `initialize` answer advertises
 //!   `capabilities.auth.status`, as Codex's does; script its `auth/status`
 //!   answer with `answers`.
@@ -162,7 +165,7 @@ struct Agent {
     busy: Mutex<HashSet<String>>,
     /// The v2 prompt messages so far, for their `messageId`.
     messages: AtomicUsize,
-    /// The v2 steps waiting for a steered prompt, by their session as JSON text.
+    /// The steps waiting for a steered prompt, by their session as JSON text.
     joins: Mutex<HashMap<String, Sender<(Value, Value)>>>,
     /// Steered prompts whose error answer waits for the next prompt: (id, answer).
     held: Mutex<Vec<(Value, Value)>>,
@@ -290,6 +293,17 @@ impl Agent {
     fn receive(self: &Arc<Self>, frame: Value) {
         let method = frame["method"].as_str();
         let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        if let (Some("session/prompt" | "_session/steer"), Some(id)) = (method, frame.get("id"))
+            && !self.v2.load(Ordering::SeqCst)
+            && let Some(join) = self
+                .joins
+                .lock()
+                .unwrap()
+                .remove(&params["sessionId"].to_string())
+        {
+            let _ = join.send((id.clone(), params));
+            return;
+        }
         match (method, frame.get("id")) {
             (None, Some(id)) => {
                 let waiting = self
@@ -569,7 +583,7 @@ impl Agent {
             self.busy.lock().unwrap().insert(busy.clone());
         }
         // Registered before the answer, so a steer the answer allows finds it.
-        let steered = step.get("steer").filter(|_| v2).map(|_| {
+        let steered = step.get("steer").map(|_| {
             let (join, joined) = mpsc::channel();
             self.joins.lock().unwrap().insert(busy.clone(), join);
             joined
@@ -613,6 +627,8 @@ impl Agent {
             let steer = &step["steer"];
             self.updates(session, &steer["before"], delay);
             match steer.get("error") {
+                _ if !v2 && steer["hold"] == json!(true) => {}
+                _ if !v2 => self.answer(&steer_id, steer),
                 Some(error) if steer["hold"] == json!(true) => {
                     let answer = json!({"error": error});
                     self.held.lock().unwrap().push((steer_id, answer));

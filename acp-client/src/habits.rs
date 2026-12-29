@@ -35,6 +35,8 @@ pub(crate) struct Habits {
     /// says more about a prompt's end than its answer does ([`Watch`]).
     keeps_steps: bool,
     pub(crate) modes: Modes,
+    /// How this program can take a message on ACP version 1.
+    pub(crate) steer: Option<Steer>,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -76,6 +78,7 @@ const AUTOPILOT: Modes = Modes {
 /// An agent with Codex's modes follows the chat under any program's name.
 const NONE: Habits = Habits {
     writes: &[],
+    steer: None,
     models_come_late: false,
     names_missing_model: false,
     drops_early_cancel: false,
@@ -86,6 +89,7 @@ const NONE: Habits = Habits {
 
 /// It reports a model before one is set, and the first prompt then fails.
 const ANTIGRAVITY: Habits = Habits {
+    steer: Some(Steer::Prompt),
     writes: &[OptionKind::Model],
     ends_with_a_stop: true,
     keeps_steps: true,
@@ -97,6 +101,7 @@ const ANTIGRAVITY: Habits = Habits {
 /// person's own for every new session, their terminal's included: those get
 /// only what the person picks.
 const FX: Habits = Habits {
+    steer: Some(Steer::Fx),
     writes: &[OptionKind::Mode],
     // `code` has fx review its own calls.
     modes: Modes {
@@ -108,6 +113,7 @@ const FX: Habits = Habits {
 
 /// Kiro's `mode` is its list of agents.
 const KIRO: Habits = Habits {
+    steer: Some(Steer::Kiro),
     models_come_late: true,
     names_missing_model: true,
     drops_early_cancel: true,
@@ -118,7 +124,30 @@ const KIRO: Habits = Habits {
     ..NONE
 };
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Steer {
+    Kiro,
+    Fx,
+    Prompt,
+}
+
 impl Habits {
+    /// Go by the probe for the menu and by this session for the message.
+    /// Kiro's engine 3 offers Autopilot even in CLI versions that also ship 2.
+    pub(crate) fn steering(&self, values: &AgentCache) -> Option<Steer> {
+        self.steer.filter(|how| match how {
+            Steer::Kiro => {
+                !values.lent.contains("autopilot") && values.chat_options().iter().any(is_autopilot)
+            }
+            Steer::Fx => values.caps.fx_steering,
+            Steer::Prompt => values
+                .agent_info
+                .as_ref()
+                .and_then(|info| info.version.as_deref())
+                .is_some_and(steers_with_prompt),
+        })
+    }
+
     /// Told by the program, so an entry of the person's that runs the same
     /// one counts too, under any key.
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
@@ -162,6 +191,17 @@ impl Habits {
         };
         let says_so = message.starts_with("The model ") && message.contains("not available");
         (self.names_missing_model && says_so).then(|| message.clone())
+    }
+}
+
+/// Antigravity 1.4 queues the prompt instead. A missing or unreadable
+/// version tells us nothing.
+fn steers_with_prompt(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let mut number = || parts.next()?.parse::<u32>().ok();
+    match (number(), number(), number(), parts.next()) {
+        (Some(major), Some(minor), Some(_), None) => (major, minor) >= (1, 5),
+        _ => false,
     }
 }
 
