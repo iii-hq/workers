@@ -13,6 +13,7 @@ import {
 import { getDefaultBackend } from '@/lib/backend'
 import {
   adeWorkerIds,
+  connectionReached,
   engineReturned,
   hasUnsavedWork,
   nothingRestarted,
@@ -194,6 +195,8 @@ export function EngineDisconnectOverlay({
               lost = false
               known = now
               setPhase('connected')
+              // Before the next render: what waited for it goes on now.
+              setConnectionGone(false)
               engineReturned()
               return
             }
@@ -229,6 +232,7 @@ export function EngineDisconnectOverlay({
             if (cancelled) return
             hasConnected = true
             known = adeWorkerIds(answer)
+            connectionReached()
           },
           () => undefined,
         )

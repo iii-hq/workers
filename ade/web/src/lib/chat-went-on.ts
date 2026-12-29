@@ -10,12 +10,13 @@ const TAIL_LIMITS = [15, 200]
 /**
  * Whether a person has written in a chat since it was last seen here, so that
  * a message that waited for the connection would go into another conversation
- * than the one it was written for. What the agent says does not count.
+ * than the one it was written for. What an agent or an automation says does
+ * not count.
  *
- * `seen`: the last entry this browser showed, `null` for an empty chat.
- * `known`: entries that are no news either, like what was queued then and what
- * went out from here since. `unknown` when it can't be told: the chat was
- * rewound, or nobody answers.
+ * `seen`: the last entry this browser showed, `null` when it showed none. A
+ * chat no person has written in is the same as before then.
+ * `known`: entries that are no news either, like what was queued at that time.
+ * `unknown` when it can't be told: the chat was rewound, or nobody answers.
  */
 export async function chatWentOn(
   sessionId: string,
@@ -31,13 +32,14 @@ export async function chatWentOn(
         timeoutMs: READ_MS,
       })
       const at = items.findIndex(({ entry_id }) => entry_id === seen)
-      const seesAll = at >= 0 || (seen === null && !hasMore)
-      if (!seesAll && hasMore && limit !== TAIL_LIMITS.at(-1)) continue
+      if (at < 0 && hasMore) continue
+      if (at < 0 && seen !== null) return 'unknown'
       const news = [...items.slice(at + 1), ...queued].filter(
-        ({ entry_id }) => !known.has(entry_id),
+        // The harness marks what no person wrote with an `origin`.
+        ({ entry_id, origin }) => !origin && !known.has(entry_id),
       )
-      if (!seesAll) return 'unknown'
-      return transcriptToMessages(news).some(isFromPerson) ? 'yes' : 'no'
+      if (!transcriptToMessages(news).some(isFromPerson)) return 'no'
+      return seen === null ? 'unknown' : 'yes'
     }
   } catch {
     // Nobody answers.

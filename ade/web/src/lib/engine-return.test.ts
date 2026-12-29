@@ -5,9 +5,13 @@ import {
   askTwice,
   connectionLostError,
   engineReturned,
+  isNotConnected,
+  notConnectedError,
   nothingRestarted,
+  onConnected,
   onceSaved,
   onEngineReturned,
+  setConnectionGone,
 } from './engine-return'
 
 const list = (...workers: [name: string | null, id: string][]) =>
@@ -89,4 +93,37 @@ it('onceSaved waits while the browser would ask', () => {
   vi.advanceTimersByTime(5_000)
   expect(read).toHaveBeenCalledOnce()
   vi.useRealTimers()
+})
+
+describe('onConnected', () => {
+  it('tells who waits for the connection each time it is there', async () => {
+    const early = vi.fn()
+    const offs = [onConnected(early)]
+    engineReturned()
+    expect(early).toHaveBeenCalled()
+    early.mockClear()
+
+    // Who comes later hears that it is there already.
+    const late = vi.fn()
+    offs.push(onConnected(late))
+    await Promise.resolve()
+    expect(late).toHaveBeenCalledOnce()
+    expect(early).not.toHaveBeenCalled()
+
+    // But not while it is gone.
+    setConnectionGone(true)
+    const waits = vi.fn()
+    offs.push(onConnected(waits))
+    await Promise.resolve()
+    expect(waits).not.toHaveBeenCalled()
+    setConnectionGone(false)
+    engineReturned()
+    expect(waits).toHaveBeenCalledOnce()
+    for (const off of offs) off()
+  })
+
+  it('knows a call that was never made', () => {
+    expect(isNotConnected(notConnectedError())).toBe(true)
+    expect(isNotConnected(connectionLostError())).toBe(false)
+  })
 })

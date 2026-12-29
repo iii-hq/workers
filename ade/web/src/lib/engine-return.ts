@@ -36,6 +36,33 @@ export function engineReturned(briefly = false): void {
       console.error('[engine] reading again after a break failed', error)
     }
   }
+  connectionReached()
+}
+
+let reached = false
+const connectedListeners = new Set<() => void>()
+
+/** The engine has answered: for the first time, or again after a break. */
+export function connectionReached(): void {
+  reached = true
+  for (const listener of [...connectedListeners]) listener()
+}
+
+/**
+ * Run `listener` each time it is certain that the engine answers: soon when it
+ * does already, once it does on a page that loads, and after every break the
+ * page stays through. For what waits for the connection. Returns the
+ * listener's removal.
+ */
+export function onConnected(listener: () => void): () => void {
+  connectedListeners.add(listener)
+  if (reached && !gone)
+    queueMicrotask(() => {
+      if (connectedListeners.has(listener)) listener()
+    })
+  return () => {
+    connectedListeners.delete(listener)
+  }
 }
 
 /** The connection has been gone for a second or more, or the engine behind it
@@ -71,6 +98,10 @@ export function notConnectedError(): Error {
     { code: 'NOT_CONNECTED' },
   )
 }
+
+/** The call was never made, so it can be made again without a second thought. */
+export const isNotConnected = (error: unknown): boolean =>
+  (error as { code?: unknown } | null)?.code === 'NOT_CONNECTED'
 
 /** The `code` of a stream's end when only the answer to the send was lost. */
 export const CONNECTION_LOST = 'connection_lost'

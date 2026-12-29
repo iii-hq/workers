@@ -6,12 +6,13 @@ import { fetchTranscriptTail } from './sessions/api'
 vi.mock('./iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('./sessions/api', () => ({ fetchTranscriptTail: vi.fn() }))
 
-type Entry = { id: string; role?: string; channel?: string }
+type Entry = { id: string; role?: string; channel?: string; origin?: object }
 let entries: Entry[]
 let queue: Entry[]
-const wire = ({ id, role = 'user', channel }: Entry) => ({
+const wire = ({ id, role = 'user', channel, origin }: Entry) => ({
   entry_id: id,
   channel,
+  origin,
   message: { role, content: [{ type: 'text', text: id }], timestamp: 1 },
 })
 const agent = (id: string) => ({ id, role: 'assistant' })
@@ -57,11 +58,19 @@ it('looks further back for what was seen', async () => {
   expect(fetchTranscriptTail).toHaveBeenCalledTimes(2)
 })
 
-it('knows a chat that was empty', async () => {
+it('takes no automation for a person', async () => {
+  entries.push({ id: 'every morning', origin: { by: 'schedule' } })
+  queue = [{ id: 'and this', channel: 'direct', origin: { by: 'rule' } }]
+  expect(await chatWentOn('s', 'hi')).toBe('no')
+})
+
+it('knows a chat nobody has written in, and only that, without a last entry', async () => {
   entries = []
   expect(await chatWentOn('s', null)).toBe('no')
+  entries = [agent('welcome')]
+  expect(await chatWentOn('s', null)).toBe('no')
   entries = [{ id: 'first' }]
-  expect(await chatWentOn('s', null)).toBe('yes')
+  expect(await chatWentOn('s', null)).toBe('unknown')
 })
 
 it('says when it cannot tell', async () => {

@@ -17,5 +17,12 @@ export async function readQueued(
   })
   return (status?.queued ?? [])
     .filter(({ channel = 'direct' }) => channel === 'direct')
-    .map(({ entry_id, message }) => ({ entry_id, message }) as TranscriptItem)
+    .map(
+      ({ entry_id, message, origin }) =>
+        ({
+          entry_id,
+          message,
+          ...(origin ? { origin } : {}),
+        }) as TranscriptItem,
+    )
 }
