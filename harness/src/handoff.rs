@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
@@ -221,6 +222,7 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
+    let mut files = FileNames::default();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
@@ -241,15 +243,17 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
-                let body = ContentBlock::join_text(&user.content);
+                let content = listed(&user.content, &files, Reader::Agent);
+                let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));
                 }
-                for block in &user.content {
+                for block in content.iter() {
                     if let ContentBlock::File { name, .. } = block {
                         lines.push(format!("attachment: {name}"));
                     }
                 }
+                files.remember(&user.content);
                 push(lines.join("\n"), entry.origin.is_none());
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
