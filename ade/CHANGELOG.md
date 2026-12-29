@@ -35,9 +35,6 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
-- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
-  turn ended first". One that ended while the chat was closed or offline is known to be over and
-  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
 - **A call nobody worded shows the function's title.** Where a row had only the function id, it shows
   the `metadata.title` the worker published, such as "Skip only the next run"; the id is on hover and
   in the opened row.
