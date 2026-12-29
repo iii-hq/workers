@@ -1,0 +1,132 @@
+[workspace]
+
+[package]
+name = "iii-browser-sign-ins"
+version = "0.1.0"
+edition = "2024"
+description = "Copies the sign-ins a person picks, site by site, from a browser on their own computer: finds browsers and profiles, counts cookies per site, reads the picked sites only"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished, as the other crates here.
+publish = false
+
+[lib]
+name = "iii_browser_sign_ins"
+path = "src/lib.rs"
+
+# What a person starts in a terminal on the computer their browser is on.
+[[bin]]
+name = "copy-sign-ins"
+path = "src/main.rs"
+required-features = ["program"]
+
+[features]
+default = ["program"]
+# Everything but the wire format: finding and reading browsers, the keychain,
+# and the conversation with the person. A receiver takes the crate without it.
+program = [
+  "dep:aes",
+  "dep:cbc",
+  "dep:iii-helpers",
+  "dep:iii-sdk",
+  "dep:libc",
+  "dep:pbkdf2",
+  "dep:rusqlite",
+  "dep:security-framework",
+  "dep:sha1",
+  "dep:tokio",
+  "dep:zbus",
+]
+
+[dependencies]
+# Chromium locks a cookie with AES-128-CBC under a PBKDF2-SHA1 key. The same
+# versions as in queue/Cargo.lock.
+aes = { version = "0.8", optional = true }
+cbc = { version = "0.1", optional = true }
+# The code and the key in it are base64url; as in the browser worker.
+base64 = "0.22"
+# Random bytes for a code. Already in every lock file.
+getrandom = "0.4"
+# HPKE, RFC 9180: encrypts the cookies to the receiver's key. New here: no
+# worker has an HPKE yet, and it is not something to write oneself. Only the
+# suite of wire/FORMAT.md, held to the RFC's own test vector in the tests, and
+# exactly this version: a new one is read before it is taken.
+hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
+# The program reaches iii as every worker does, over its worker socket, and
+# sends the package as a stream. `iii-helpers` only to switch the traces off.
+# The browser worker's own pins.
+iii-helpers = { version = "=0.27.0", optional = true }
+iii-sdk = { version = "=0.27.0", optional = true }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
+sha1 = { version = "0.10", optional = true }
+# Chromium 127 and later puts the SHA-256 of the host in front of the value.
+sha2 = "0.10"
+# Which site a cookie's host belongs to; the browser worker's own pin.
+psl = "=2.1.180"
+# The browser worker's own pin. `bundled`: a person's computer has no SQLite
+# this could count on. `backup`: a browser's database is copied into memory.
+rusqlite = { version = "=0.41.1", features = ["backup", "bundled"], optional = true }
+# Chromium's list of profiles and the content of a package are JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Drives the two futures of the program, `Destination::knows` and `put`.
+tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
+# Tells the parts of the address a person typed apart; in every worker.
+url = "2"
+# Wipes keys and cookie values when they are dropped.
+zeroize = { version = "1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+# Whether a lock's process lives, who holds a file lock, and no crash dumps.
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The keychain. Already in every worker's lock file, through rustls.
+security-framework = { version = "3", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The keyring (Secret Service) over the session bus, as computer/ uses zbus.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+
+[dev-dependencies]
+# The made-up computers of the tests.
+tempfile = "3"
+# A server, a console and an engine of the tests' own, for the way to iii. The
+# version of `tokio-tungstenite` is the SDK's.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+which = "8"
+
+[[test]]
+name = "chromium"
+required-features = ["program"]
+
+[[test]]
+name = "console"
+required-features = ["program"]
+
+[[test]]
+name = "firefox"
+required-features = ["program"]
+
+[[test]]
+name = "front"
+required-features = ["program"]
+
+[[test]]
+name = "program"
+required-features = ["program"]
+
+[[test]]
+name = "safari"
+required-features = ["program"]
+
+[[test]]
+name = "sources"
+required-features = ["program"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
