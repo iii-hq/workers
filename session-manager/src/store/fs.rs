@@ -4868,6 +4868,39 @@ mod tests {
         assert!(!path.with_extension("jsonl.trim").exists());
     }
 
+    // Prevents: chats a search reads side by side pushing each other's index
+    // out of the cache, each then read whole again for every chunk of it.
+    #[tokio::test]
+    async fn a_search_reads_each_file_for_its_index_once() {
+        use crate::service::SessionService;
+        let dir = tempfile::tempdir().unwrap();
+        let written = FsStore::new(dir.path()).unwrap();
+        let mut store = FsStore::new(dir.path()).unwrap().with_index_cache_bytes(0);
+        // A chunk holds one entry of this size.
+        let text = "walrus ".repeat(store.entry_read_chunk_bytes() as usize / 7 * 2 / 3);
+        let ids = ["s_1", "s_2", "s_3", "s_4"];
+        for id in ids {
+            written.put_meta(&meta(id, "session")).await.unwrap();
+            for name in ["e_1", "e_2"] {
+                let entry = entry(name, None, &text, 0);
+                written.put_entry(id, &entry).await.unwrap();
+            }
+        }
+        let replays = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = replays.clone();
+        store.after_replay = Some(std::sync::Arc::new(move |_: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let config = crate::config::WorkerConfig::default();
+        let service = SessionService::new(std::sync::Arc::new(store), &config);
+        let request = serde_json::from_value(serde_json::json!({ "query": "walrus" })).unwrap();
+        let found = service.search(request).await.unwrap();
+
+        assert_eq!(found.results.len(), ids.len());
+        assert_eq!(replays.load(Ordering::SeqCst), ids.len());
+    }
+
     // Prevents: a finished sub-agent's file, which nobody writes to again,
     // keeping its superseded lines for good.
     #[tokio::test]
