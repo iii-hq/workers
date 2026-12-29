@@ -586,6 +586,12 @@ fn forbidden_unprefixed_step(
              calls, so Home would show the change as the person's: call it from the turn",
         );
     }
+    if function_id == "reader::web::fetch" {
+        return Some(
+            "the page reader answers web alone — call web::fetch, which checks the address first \
+             and asks the reader itself",
+        );
+    }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
         // An account's token, whoever holds the account (chat-projects phase
@@ -1440,6 +1446,7 @@ mod tests {
             ("session::config-status", "worker"),
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
+            ("reader::web::fetch", "call web::fetch"),
             ("oauth::anthropic::login", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
@@ -1742,6 +1749,7 @@ mod tests {
             "session::store::get-attachment",
             "approval::resolve",
             "configuration::get",
+            "reader::web::fetch",
             "oauth::anthropic::login",
             "secrets::resolve",
             "secrets::access",
