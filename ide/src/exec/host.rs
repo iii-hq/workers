@@ -231,15 +231,24 @@ pub(crate) fn exit_status(_pid: u32) -> Option<std::process::ExitStatus> {
 /// yet does not run. It looks off the thread the worker answers on: Linux reads
 /// every process of the machine for it.
 pub(crate) async fn group_runs(pid: u32) -> bool {
-    let look = move || any_runs(|| listed(pid), |process| runs_in(process, pid));
+    let look = move || any_runs(|| listed(pid), |process| runs_in(process, pid), LOOK_FOR);
     tokio::task::spawn_blocking(look).await.unwrap_or(true)
 }
+
+/// How long one look goes on where processes start faster than they are read.
+const LOOK_FOR: Duration = Duration::from_secs(1);
 
 /// Whether one of the processes `list` names `runs`. They are named before they
 /// are read, so what one that ended in between had just started is in no list
 /// yet: only a list with no new name says that nothing runs. One that could not
-/// be had says nothing: what runs unseen would be out of the person's reach.
-fn any_runs(list: impl Fn() -> Option<Vec<u32>>, runs: impl Fn(u32) -> bool) -> bool {
+/// be had says nothing: what runs unseen would be out of the person's reach. Nor
+/// does a look that found new names for `long`.
+fn any_runs(
+    list: impl Fn() -> Option<Vec<u32>>,
+    runs: impl Fn(u32) -> bool,
+    long: Duration,
+) -> bool {
+    let began = Instant::now();
     let mut read = std::collections::HashSet::new();
     loop {
         let Some(mut new) = list() else { return true };
@@ -247,7 +256,7 @@ fn any_runs(list: impl Fn() -> Option<Vec<u32>>, runs: impl Fn(u32) -> bool) -> 
         if new.is_empty() {
             return false;
         }
-        if new.into_iter().any(&runs) {
+        if new.into_iter().any(&runs) || began.elapsed() >= long {
             return true;
         }
     }
@@ -642,6 +651,7 @@ mod tests {
 
     #[test]
     fn nothing_runs_only_when_every_process_was_seen_to_have_ended() {
+        const LONG: Duration = Duration::from_secs(60);
         // `lists`, one after the other; the last one stays.
         let any_runs = |lists: &[Option<&[u32]>], runs: &[u32]| {
             let next = std::cell::Cell::new(0);
@@ -649,7 +659,7 @@ mod tests {
                 let n = next.replace((next.get() + 1).min(lists.len() - 1));
                 lists[n].map(<[u32]>::to_vec)
             };
-            super::any_runs(list, |process| runs.contains(&process))
+            super::any_runs(list, |process| runs.contains(&process), LONG)
         };
         assert!(!any_runs(&[Some(&[])], &[]));
         assert!(!any_runs(&[Some(&[7, 8])], &[9]));
@@ -661,6 +671,10 @@ mod tests {
         assert!(any_runs(&lists, &[9]));
         assert!(!any_runs(&lists, &[]));
         assert!(any_runs(&[Some(&[7]), None], &[]));
+        // Processes that start faster than they are read.
+        let started = std::cell::Cell::new(0);
+        let list = || Some(vec![started.replace(started.get() + 1)]);
+        assert!(super::any_runs(list, |_| false, Duration::from_millis(20)));
     }
 
     /// However many wait, the processes are read once in a while for them all.
