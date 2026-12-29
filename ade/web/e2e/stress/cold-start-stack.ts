@@ -9,7 +9,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { openSync, readFileSync, rmSync } from 'node:fs'
+import { openSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -17,8 +17,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { registerWorker } from 'iii-browser-sdk'
-import { registerWorker as registerProcess } from 'iii-sdk'
-import { fromJSONSchema } from 'zod'
 import { coldStartAssets } from './cold-start-fixture'
 
 /**
@@ -169,87 +167,53 @@ function recordingProxy(adePort: number) {
 }
 
 /**
- * `answer`, if the real session-manager could give it: the file is the
- * contract its own tests hold it to.
- */
-function asSessionManager<T>(functionId: string, answer: T): T {
-  const file = path.join(
-    import.meta.dirname,
-    '../../../../session-manager/tests/golden/schemas',
-    `${functionId.replace('::', '.')}.json`,
-  )
-  const { response_schema } = JSON.parse(readFileSync(file, 'utf8'))
-  fromJSONSchema(response_schema).parse(answer)
-  return answer
-}
-
-/**
  * A question with an editor's selection, a call with its result, a reply that
  * was stopped, and the answer. PRIVATE marks what no browser may keep.
  */
 function madeUpChat(title: string) {
   const text = (words: string) => [{ type: 'text', text: words }]
-  const reply = {
-    role: 'assistant',
-    model: 'made-up',
-    provider: 'made-up',
-  }
+  const reply = { role: 'assistant', model: 'made-up', provider: 'made-up' }
   return [
     {
-      entry_id: 'question',
-      message: {
-        role: 'user',
-        content: text(
-          `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
-        ),
-        timestamp: 1,
-      },
+      role: 'user',
+      content: text(
+        `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
+      ),
+      timestamp: 1,
     },
     {
-      entry_id: 'call',
-      message: {
-        ...reply,
-        stop_reason: 'function_call',
-        content: [
-          {
-            type: 'function_call',
-            id: 'call-1',
-            function_id: 'shell::exec',
-            arguments: { command: `cat PRIVATE-${title}` },
-          },
-        ],
-        timestamp: 2,
-      },
+      ...reply,
+      stop_reason: 'function_call',
+      content: [
+        {
+          type: 'function_call',
+          id: 'call-1',
+          function_id: 'shell::exec',
+          arguments: { command: `cat PRIVATE-${title}` },
+        },
+      ],
+      timestamp: 2,
     },
     {
-      entry_id: 'result',
-      message: {
-        role: 'function_result',
-        function_call_id: 'call-1',
-        function_id: 'shell::exec',
-        content: text(`PRIVATE result of ${title}`),
-        timestamp: 3,
-      },
+      role: 'function_result',
+      function_call_id: 'call-1',
+      function_id: 'shell::exec',
+      content: text(`PRIVATE result of ${title}`),
+      timestamp: 3,
     },
     {
-      entry_id: 'stopped',
-      message: {
-        ...reply,
-        stop_reason: 'aborted',
-        content: text(`PRIVATE half of a reply about ${title}`),
-        timestamp: 4,
-      },
+      ...reply,
+      stop_reason: 'aborted',
+      content: text(`PRIVATE half of a reply about ${title}`),
+      timestamp: 4,
     },
     {
-      entry_id: 'answer',
-      message: {
-        ...reply,
-        stop_reason: 'end',
-        content: text(
-          `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
-        ),
-        timestamp: 5,
-      },
+      ...reply,
+      stop_reason: 'end',
+      content: text(
+        `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
+      ),
+      timestamp: 5,
     },
   ]
 }
@@ -259,10 +223,10 @@ export async function startColdStartStack(options: {
   adeBin: string
   logDir: string
   /**
-   * Titles of made-up chats, served by a made-up session-manager in place of
-   * the worker page files.
+   * The real session-manager with chats of these titles, newest first, in
+   * place of the worker page files.
    */
-  chats?: string[]
+  sessions?: { managerBin: string; titles: string[] }
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -353,7 +317,7 @@ export async function startColdStartStack(options: {
     ])
     await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
-    const assets = options.chats ? [] : coldStartAssets()
+    const assets = options.sessions ? [] : coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
     const worker = registerWorker(engineUrl)
     closers.push(() => worker.shutdown())
@@ -371,47 +335,23 @@ export async function startColdStartStack(options: {
         'cold-start::ui-content',
       )
     }
-    if (options.chats) {
-      const now = Date.now()
-      const sessions = options.chats.map((title, n) => ({
-        session_id: title.toLowerCase().replaceAll(' ', '-'),
-        title,
-        description: '',
-        status: 'idle',
-        created_at: now - n * 60_000,
-        updated_at: now - n * 60_000,
-        message_count: 5,
-      }))
-      // As a process: the engine lists no worker without a pid, and the
-      // console asks for chats only where it finds this one in the list.
-      const manager = registerProcess(engineUrl, {
-        workerName: 'session-manager',
-      })
-      closers.push(() => manager.shutdown())
-      const list = asSessionManager('session::list', { sessions })
-      manager.registerFunction('session::list', async () => list)
-      manager.registerFunction(
-        'session::messages-tail',
-        async ({ session_id }: { session_id: string }) => {
-          const title = sessions.find(
-            (session) => session.session_id === session_id,
-          )?.title
-          return asSessionManager('session::messages-tail', {
-            messages: title ? madeUpChat(title) : [],
-            has_more: false,
-          })
-        },
-      )
-      await until('the made-up session-manager to be listed', async () => {
-        const listed = await manager.call<
-          unknown,
-          { workers: { name: string }[] }
-        >({
-          function_id: 'engine::workers::list',
-          payload: {},
+    if (options.sessions) {
+      await start('session-manager', options.sessions.managerBin, [
+        '--url',
+        engineUrl,
+      ])
+      await listening('session-manager', 'session-manager ready')
+      for (const title of options.sessions.titles.toReversed()) {
+        const session_id = title.toLowerCase().replaceAll(' ', '-')
+        await worker.call({
+          function_id: 'session::ensure',
+          payload: { session_id, title },
         })
-        return listed.workers.some(({ name }) => name === 'session-manager')
-      })
+        await worker.call({
+          function_id: 'session::append-many',
+          payload: { session_id, messages: madeUpChat(title) },
+        })
+      }
     }
     let count = 0
     await until('every worker page file to be served', async () => {

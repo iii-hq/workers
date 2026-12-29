@@ -2,7 +2,8 @@
  * The chat list after a reload, part of `pnpm test:cold-start`.
  *
  * The browser keeps the list from the last visit and shows it until the engine
- * has answered. Here with a real engine, the real `ade` binary and a browser:
+ * has answered. Here with a real engine, the real `ade` and session-manager and
+ * a browser:
  *
  * - it is on screen while the engine has not even been reached, and so is the
  *   end of the chat that was open
@@ -103,12 +104,15 @@ function required(name: string): string {
   return path.resolve(value)
 }
 
-const project = (name: string, chats: string[]) =>
+const project = (name: string, titles: string[]) =>
   startColdStartStack({
     engineBin: required('III_ENGINE_BIN'),
     adeBin: required('COLD_START_ADE_BIN'),
     logDir: path.join(REPORT_DIR, 'cold-start-logs', name),
-    chats,
+    sessions: {
+      managerBin: required('COLD_START_SESSION_MANAGER_BIN'),
+      titles,
+    },
   })
 
 const rows = (page: Page) => page.locator('[data-conversation-id]')

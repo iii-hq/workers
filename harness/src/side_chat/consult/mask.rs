@@ -153,78 +153,20 @@ pub fn result(turn: &TurnRecord, content: &[ContentBlock]) -> Vec<ContentBlock> 
 mod tests {
     use super::*;
 
+    /// Shared with the browser's copy of these rules
+    /// (`ade/web/src/lib/saved-copy/mask.ts`), whose tests read them too.
+    fn cases() -> serde_json::Value {
+        serde_json::from_str(include_str!("mask.cases.json")).unwrap()
+    }
+
     #[test]
     fn a_secret_that_shows_is_masked() {
-        for (text, secret) in [
-            ("use password hunter2-PASTED", "hunter2-PASTED"),
-            ("a senha é abc123xyz, ok?", "abc123xyz"),
-            (
-                "curl -H 'Authorization: Bearer TOKEN-IN-COMMAND' https://x",
-                "TOKEN-IN-COMMAND",
-            ),
-            ("export STRIPE_SECRET=\"correct horse\"", "correct horse"),
-            ("{\"apiKey\": \"abcd-efgh-ijkl\"}", "abcd-efgh-ijkl"),
-            ("{\\\"token\\\": \\\"a1b2c3d4\\\"}", "a1b2c3d4"),
-            ("DB_PASSWORD=s3cr3tpass npm start", "s3cr3tpass"),
-            ("DB_PASSWORD=correcthorse npm start", "correcthorse"),
-            ("PGPASS=s3cr3tpass psql shop", "s3cr3tpass"),
-            ("DB_PWD=s3cr3tpass", "s3cr3tpass"),
-            ("MYSQL_PWD=correcthorse mysql", "correcthorse"),
-            ("STRIPE_KEY=a1b2c3d4e5f6", "a1b2c3d4e5f6"),
-            ("KEY=a1b2c3d4e5f6", "a1b2c3d4e5f6"),
-            ("export KEY=correcthorse", "correcthorse"),
-            ("rk_live_a1b2c3d4e5f6", "a1b2c3d4e5f6"),
-            ("rk_a1b2c3d4e5f6a7b8", "a1b2c3d4e5f6a7b8"),
-            ("ENCRYPTION_KEY=0f1e2d3c4b5a", "0f1e2d3c4b5a"),
-            ("encryptionKey: '0f1e 2d3c'", "0f1e 2d3c"),
-            ("signing_key = 0f1e2d3c4b5a", "0f1e2d3c4b5a"),
-            ("pass: s3cr3tpass", "s3cr3tpass"),
-            (
-                "{\"user\": \"ana\", \"pass\": \"correct horse\"}",
-                "correct horse",
-            ),
-            ("dbPass = \"correct horse\"", "correct horse"),
-            ("tool --user ana --pass s3cr3tpass", "s3cr3tpass"),
-            ("client_credentials=shop:a1b2c3d4", "a1b2c3d4"),
-            ("clientCredentials: 'shop a1b2c3d4'", "a1b2c3d4"),
-            ("tool --api-key 9f8e7d6c5b", "9f8e7d6c5b"),
-            ("Cookie: sid=1a2b3c4d5e", "1a2b3c4d5e"),
-            ("OPENAI: sk-proj-abcdef0123456789", "abcdef0123456789"),
-            ("ghp_abcdefghijklmnop1234", "abcdefghijklmnop1234"),
-            ("AKIAABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"),
-            ("postgres://shop:pa55@db.example.com/shop", "pa55"),
-            (
-                "git clone https://a1b2c3d4@example.com/shop.git",
-                "a1b2c3d4",
-            ),
-            (
-                "origin https://correcthorse:@example.com/shop",
-                "correcthorse",
-            ),
-            (
-                "http://correcthorse:x-oauth-basic@example.com",
-                "correcthorse",
-            ),
-            (
-                "redis://a1b2c3d4e5f6a7b8c9d0e1f2@cache.example.com:6379",
-                "a1b2c3d4e5f6",
-            ),
-            (
-                "https://x.example.com/a?X-Amz-Signature=deadbeef01&b=1",
-                "deadbeef01",
-            ),
-            ("https://hooks.slack.com/services/T0/B0/abcDEF", "abcDEF"),
-            ("eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", "c2lnbmF0dXJl"),
-            ("curl -u ana:s3nh4 https://x", "s3nh4"),
-            ("mysqldump -h db -ps3nh4 shop", "s3nh4"),
-            ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n", "MIIEow"),
-            (
-                "a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nb",
-                "MIIE",
-            ),
-        ] {
+        let masks = cases()["masks"].as_array().unwrap().clone();
+        assert!(!masks.is_empty());
+        for case in masks {
+            let (text, secret) = (case["text"].as_str().unwrap(), case["secret"].as_str());
             let masked = masked(text);
-            assert!(!masked.contains(secret), "{text}: {masked}");
+            assert!(!masked.contains(secret.unwrap()), "{text}: {masked}");
             assert!(masked.contains(MASK), "{text}: {masked}");
             assert_eq!(super::masked(&masked), masked, "twice: {text}");
         }
@@ -232,36 +174,10 @@ mod tests {
 
     #[test]
     fn what_is_no_secret_stays() {
-        for text in [
-            "the password field is empty",
-            "a secret garden, a token of thanks",
-            "fn token(password: String) -> Result<Token, Error>",
-            "const token = await getToken(user)",
-            "let api_key = config.api_key;",
-            "password = process.env.DB_PASSWORD",
-            "TOKEN=$TOKEN npm run x",
-            "authorization: required",
-            "tokens: 4096 of 8192",
-            "a basic idea and a bearer of news",
-            "grant_type=client_credentials&scope=a",
-            "tests pass: 120 of 130, bypass: v2beta1",
-            "all 130 tests pass 2026-12-25",
-            "compass = a1b2c3d4",
-            "PWD=/home/ana/web OLDPWD=/home/ana",
-            "PRIMARY KEY (id), sort_key: created_at2",
-            "the key: v2-of-the-plan",
-            "key: 'src/index.ts'",
-            "git@github.com:acme/shop.git",
-            "ssh://git@github.com/acme/shop.git",
-            "postgres://ana@localhost/shop",
-            "https://example.com/@acme/shop?by=ana@example.com",
-            "https://example.com/a and ana@example.com",
-            "KEY: the one that opens it",
-            "const KEY = 'src'",
-            "docker run -p 80:80 -u 1000:1000 x",
-            "https://example.com/a?b=1",
-            "src/token.rs:12",
-        ] {
+        let leaves = cases()["leaves"].as_array().unwrap().clone();
+        assert!(!leaves.is_empty());
+        for text in leaves {
+            let text = text.as_str().unwrap();
             assert_eq!(masked(text), text);
         }
     }

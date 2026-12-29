@@ -352,6 +352,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "harness/src/side_chat/consult/mask.cases.json",
         "acp-client/src/builtin.rs",
         "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",

@@ -3,8 +3,9 @@
  * in the browser. A help, never a promise: a secret in another shape passes, and
  * nothing on screen may say more than that.
  *
- * The rules and their cases are those of the harness's side chats
- * (`harness/src/side_chat/consult/mask.rs`): a change there belongs here too.
+ * The rules are those of the harness's side chats
+ * (`harness/src/side_chat/consult/mask.rs`). Both are tested with the cases in
+ * `mask.cases.json` beside them: a new rule starts with its case there.
  * Every repeat has an end here, because these patterns try again from each
  * letter where the harness's don't, and a long text must not hold up the page.
  */

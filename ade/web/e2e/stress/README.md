@@ -53,7 +53,9 @@ for the one before. It opens the built console, so it needs an engine and an
 
 ```sh
 (cd .. && cargo build)   # from ade/web; builds web/dist and ui/dist too
-III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade pnpm test:cold-start
+III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade \
+  COLD_START_SESSION_MANAGER_BIN=../../session-manager/target/debug/session-manager \
+  pnpm test:cold-start
 ```
 
 It starts both on free ports with a throwaway home, registers 123 made-up page
@@ -80,6 +82,7 @@ turns on the same machine, so whatever else it does lands on both:
 
 ```sh
 COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \
+  COLD_START_SESSION_MANAGER_BIN=/path/to/session-manager \
   STRESS_REPEAT=6 III_ENGINE_BIN=$(which iii) pnpm test:cold-start
 ```
 
@@ -89,9 +92,9 @@ records without failing.
 ### The saved chat list
 
 `saved-chat-list.spec.ts` runs with it, on the same engine and `ade` binaries and
-a made-up session-manager, whose answers have to fit the schemas that the real
-one's tests hold it to. It fails when the list from the last visit is not on
-screen while the engine is out of reach, when a project shows or keeps another
+the real session-manager, which gets its chats through its own functions. It
+fails when the list from the last visit is not on screen while the engine is
+out of reach, when a project shows or keeps another
 one's chats, in each of the moments in which the address can change hands, and
 when the saved list gains less than `LEAST_GAIN_MS` over the same page with it
 turned off. Both pages are reloaded in turns on the same machine, with 50 ms
