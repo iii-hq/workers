@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { type Chart, amount, atLeast, OTHER, shown, top, type View } from './usage'
+import { agentName } from './names'
+import { type Chart, amount, atLeast, OTHER, top, type View } from './usage'
 
 /** The colour of a band: by its place, so an agent keeps it in the legend. */
 const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
@@ -70,7 +71,7 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
               return (
                 <span key={name} className="usage-ui-key">
                   <i data-tone={tone(name, names)} aria-hidden />
-                  {name === OTHER ? 'Other' : shown(name)}
+                  {name === OTHER ? 'Other' : agentName(name, names)}
                   {value ? ` ${amount(value, view)}` : null}
                 </span>
               )

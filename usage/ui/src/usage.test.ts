@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { agentName, modelName } from './names'
 import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
 
 const used = (model: string, cost: number, input = 10): ModelUsed => ({
@@ -53,18 +54,26 @@ describe('the chart', () => {
     const day = chart(report(), 'cost')?.columns[2]
     expect(day?.total).toBe(6)
     expect(day?.bands).toEqual([
-      { name: 'b', value: 3 },
       { name: 'a', value: 3 },
+      { name: 'b', value: 3 },
     ])
     const many = report()
     // One of them has the name the rest is shown under.
-    const by_model = Array.from({ length: 9 }, (_, n) => used(`${n ? `agent${n}` : 'Other'}::m`, 9 - n))
+    const by_model = Array.from({ length: 9 }, (_, n) => used(`${n ? `agent${n}` : 'Other'}::m`, 9 - n, 90 - n))
     if (many.models) many.models.days = [{ day: '2026-12-28', complete: true, by_model }]
     const drawn = chart(many, 'cost')
     expect(drawn?.names).toHaveLength(7)
     expect(drawn?.columns[2].bands?.at(-1)).toEqual({ name: OTHER, value: 3 + 2 + 1 })
     expect(drawn?.columns[2].bands?.[0]).toEqual({ name: 'Other', value: 9 })
     expect(drawn?.columns[2].total).toBe(45)
+  })
+
+  it('keeps the order of the agents, and so their colours, in every view', () => {
+    const cheap = report()
+    const by_model = [used('dear::m', 9, 10), used('acp-codex::m', 0, 9000)]
+    if (cheap.models) cheap.models.days = [{ day: '2026-12-28', complete: true, by_model }]
+    expect(chart(cheap, 'cost')?.names).toEqual(['acp-codex', 'dear'])
+    expect(chart(cheap, 'tokens')?.names).toEqual(['acp-codex', 'dear'])
   })
 
   it('has no days with an older harness, and none without one', () => {
@@ -97,6 +106,16 @@ describe('the table', () => {
 })
 
 describe('what is written', () => {
+  it('names agents as the model picker does, and strangers as text', () => {
+    const all = ['acp-codex', 'claude-code', 'x\u200b', 'constructor']
+    expect(all.map((agent) => agentName(agent, all))).toEqual(['Codex', 'Claude Code', 'x\\u{200b}', 'constructor'])
+    const both = ['acp-codex', 'openai-codex']
+    expect(both.map((agent) => agentName(agent, both))).toEqual(['Codex (acp-codex)', 'Codex (openai-codex)'])
+    expect(modelName('acp-codex::gpt-5.5', all)).toBe('Codex · gpt-5.5')
+    expect(modelName('openrouter::a::b\u202e', all)).toBe('OpenRouter · a::b\\u{202e}')
+    expect(modelName('alone', all)).toBe('alone')
+  })
+
   it('shows a name as text with an end', () => {
     expect(shown('acp-codex::gpt 5.5')).toBe('acp-codex::gpt 5.5')
     expect(shown('a\u202eb\u200bc\nd\u00a0e')).toBe('a\\u{202e}b\\u{200b}c\\u{a}d\\u{a0}e')

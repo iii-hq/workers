@@ -26,7 +26,9 @@ import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Ha
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart } from './chart'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
+import { agentName, modelName } from './names'
 import {
+  agentOf,
   amount,
   atLeast,
   type By,
@@ -197,6 +199,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
     )
   }
   const drawn = chart(report, view)
+  const agents = [...new Set(models.by_model.map((used) => agentOf(used.model)))]
   const table = rows(models, drawn ? by : by === 'day' ? 'model' : by, view)
   return (
     <>
@@ -226,7 +229,13 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
             <TableBody>
               {table.map((row) => (
                 <TableRow key={row.name}>
-                  <TableCell className="usage-ui-name">{shown(row.name)}</TableCell>
+                  <TableCell className="usage-ui-name">
+                    {by === 'agent'
+                      ? agentName(row.name, agents)
+                      : by === 'model'
+                        ? modelName(row.name, agents)
+                        : row.name}
+                  </TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.cost, 'cost', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.tokens, 'tokens', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>

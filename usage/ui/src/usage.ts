@@ -91,7 +91,7 @@ export interface Column {
 }
 
 export interface Chart {
-  /** In the order they are drawn, the largest first. */
+  /** In the order they are drawn, the one with the most tokens first. */
   names: string[]
   columns: Column[]
 }
@@ -113,7 +113,8 @@ export function chart(report: Report, view: View): Chart | null {
   const value = (used: Used) => (view === 'cost' ? used.cost_usd : tokens(used))
   const all = new Map<string, number>()
   for (const day of report.models.days) {
-    for (const used of day.by_model) add(all, agentOf(used.model), value(used))
+    // By tokens in every view, so that an agent keeps its colour.
+    for (const used of day.by_model) add(all, agentOf(used.model), tokens(used))
   }
   const agents = [...all].sort((a, b) => b[1] - a[1]).map(([name]) => name)
   const own = new Set(agents.slice(0, AGENTS))
