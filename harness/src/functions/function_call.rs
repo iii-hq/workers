@@ -192,9 +192,9 @@ pub async fn handle(
         &arguments,
         &req.session_id,
         true, // direct pipeline now shares the session lifecycle lock
-        record
-            .as_ref()
-            .map(|rec| crate::functions::observe::CallerModel::from_options(&rec.options)),
+        record.as_ref().map(|rec| {
+            crate::functions::observe::CallerModel::from_options(&rec.options).calling(&req.call.id)
+        }),
     )
     .await;
     let data = if let Some(rec) = &record {

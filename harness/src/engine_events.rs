@@ -60,6 +60,9 @@ pub struct RecoveryKicks {
     /// The Needs-you index's reconcile with approval-gate's held calls; see
     /// [`crate::needs_you::approvals`].
     pub needs_you: Arc<Notify>,
+    /// The comparison of background jobs with the shells that run them; see
+    /// [`crate::background`].
+    pub background: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -113,6 +116,7 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.turns.notify_one();
     kicks.ext_turns.notify_one();
     kicks.needs_you.notify_one();
+    kicks.background.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }
@@ -190,6 +194,8 @@ pub async fn run_catalog(deps: Arc<Deps>) {
             count,
             "function-registry cache refreshed on worker announce"
         );
+        // A shell back from a restart is only known to answer from here on.
+        deps.kicks.background.notify_one();
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
     }
 }

@@ -356,6 +356,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            function_call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +380,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call being dispatched, as the transcript has it.
+    pub function_call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +390,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            function_call_id: None,
+        }
+    }
+
+    pub fn calling(self, function_call_id: &'a str) -> Self {
+        Self {
+            function_call_id: Some(function_call_id),
+            ..self
         }
     }
 }
@@ -484,9 +495,13 @@ pub async fn invoke(
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
+            // (`shell::kill-session-jobs`), and with its call, so the person
+            // finds it beside that call (`crate::background`); the stamps
+            // overwrite forged ones.
             "shell::exec_bg" => {
-                let args = with_caller_session_id(arguments, session_id);
+                crate::background::watch(deps, namespace.unwrap_or(&implicit));
+                let call_id = caller.and_then(|caller| caller.function_call_id);
+                let args = with_job_owner(arguments, session_id, call_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
@@ -774,6 +789,18 @@ fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
     let mut args = arguments.clone();
     if let Some(map) = args.as_object_mut() {
         map.insert("session_id".into(), Value::String(session_id.to_string()));
+    }
+    args
+}
+
+/// [`with_caller_session_id`], and the call that starts the job.
+fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
+    let mut args = with_caller_session_id(arguments, session_id);
+    if let Some(map) = args.as_object_mut() {
+        match call_id {
+            Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
+            None => map.remove("function_call_id"),
+        };
     }
     args
 }
@@ -3300,6 +3327,15 @@ pub(crate) mod tests {
         // Another harness's background shells and monitors (H26).
         "claude-code::background::stop",
         "acp-x::background::read",
+        // And this one's own, with the shell's behind them (chat-activity D8).
+        crate::background::LIST_ID,
+        crate::background::READ_ID,
+        crate::background::STOP_ID,
+        crate::background::ON_CHANGED_ID,
+        "shell::background::list",
+        "shell::background::read",
+        "shell::background::stop",
+        "shell::background::on-changed",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
@@ -3547,6 +3583,9 @@ pub(crate) mod tests {
             "claude-code::background::on-changed",
             "acp-x::background::list",
             "acp-x::background::stop",
+            "iii::background::on-changed",
+            "shell::background::list",
+            "shell::background::on-changed",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",

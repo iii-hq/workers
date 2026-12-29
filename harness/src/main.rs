@@ -272,6 +272,9 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The shells' background jobs, in their conversations: their notices, and
+    // what they answer at boot and on each engine worker change.
+    harness::background::register(&deps);
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
