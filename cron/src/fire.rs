@@ -207,7 +207,18 @@ const LATE: TimeDelta = TimeDelta::minutes(5);
 /// is: iii's own agent is not told which day "today" is. For when it was
 /// planned, when that was another minute: "remind me at 16:00" two days later
 /// is another message. A command stays as it is: words after it are its own.
-fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
+///
+/// A quiet one is told how to say that there was nothing.
+pub fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
+    let prompt = at_its_time(agent, definition, scheduled_at, now);
+    if agent.quiet {
+        quiet::asked(&prompt)
+    } else {
+        prompt
+    }
+}
+
+fn at_its_time(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
     let planned = DateTime::from_timestamp_millis(scheduled_at);
     let (Some(planned), Some(now)) = (planned, DateTime::from_timestamp_millis(now)) else {
         return agent.prompt.clone();
@@ -339,10 +350,7 @@ impl Firing<'_> {
         } else {
             self.scheduled_at
         };
-        let mut prompt = prompt(agent, self.definition, planned, asked_at);
-        if agent.quiet {
-            prompt = quiet::asked(&prompt);
-        }
+        let prompt = prompt(agent, self.definition, planned, asked_at);
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
         // is sent once.
