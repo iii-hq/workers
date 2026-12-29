@@ -75,7 +75,7 @@ async fn answer_for(
 /// The agent with the model its profile names by now, for a run in a new chat
 /// that names none itself: the chat before it may have been made with another.
 async fn as_its_profile(bus: &dyn Bus, agent: &AgentWork) -> Option<AgentWork> {
-    if agent.each_run != EachRun::NewChat || agent.model.is_some() {
+    if agent.each_run != Some(EachRun::NewChat) || agent.model.is_some() {
         return None;
     }
     let model = model_of_profile(bus, agent.profile.as_deref()?, TIMEOUT).await?;
@@ -110,7 +110,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
             asked[field] = json!(value);
         }
     };
-    let chat = match agent.each_run {
+    let chat = match agent.each_run.unwrap_or_default() {
         // The limit its latest run met is the next one's too, unless it was
         // changed since, to another harness perhaps.
         EachRun::NewChat => {

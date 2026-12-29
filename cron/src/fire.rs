@@ -199,7 +199,7 @@ pub fn chat_of(definition: &Definition, log: &Log, run: Option<&str>) -> Option<
     let Work::Agent { agent } = &definition.target else {
         return None;
     };
-    if agent.each_run == EachRun::NewChat {
+    if agent.each_run == Some(EachRun::NewChat) {
         return run.map(|run| format!("cron-{}-{run}", definition.id));
     }
     Some(agent.session_id.clone().unwrap_or_else(|| {
@@ -259,7 +259,7 @@ fn prompt_with_context(
     {
         prompt.push_str(data);
     }
-    if agent.quiet {
+    if agent.quiet.unwrap_or_default() {
         quiet::asked(&prompt)
     } else {
         prompt
@@ -458,7 +458,7 @@ impl Firing<'_> {
         } else {
             // Only the chat that every run goes on in is the schedule's own. One
             // made for a single run names the schedule under another key.
-            let mark = match agent.each_run {
+            let mark = match agent.each_run.unwrap_or_default() {
                 EachRun::SameChat | EachRun::FreshSession => "cron_schedule",
                 EachRun::NewChat => "cron_schedule_run",
             };
@@ -492,7 +492,7 @@ impl Firing<'_> {
             }
         }
         // Only the send is retried if someone gets in between the reset and the prompt.
-        if agent.each_run == EachRun::FreshSession
+        if agent.each_run == Some(EachRun::FreshSession)
             && let Err(outcome) = fresh::start(bus, &session_id, agent, self, time.up).await
         {
             return outcome;
@@ -504,7 +504,7 @@ impl Firing<'_> {
                 return Outcome::Failed(why.into());
             }
             // Read the row for this attempt, after any other turn that got there first.
-            let before = if agent.quiet && agent.session_id.is_none() {
+            let before = if agent.quiet.unwrap_or_default() && agent.session_id.is_none() {
                 quiet::row::read(bus, &session_id, within(LAST_LOOK_TIMEOUT)).await
             } else {
                 None
@@ -608,7 +608,7 @@ impl Firing<'_> {
                     Some("its chat stopped after the turn before it".to_string())
                 }
                 Some(Outcome::Ok)
-                    if agent.quiet
+                    if agent.quiet.unwrap_or_default()
                         && tokio::time::timeout_at(
                             time.up,
                             found_nothing(
@@ -1438,8 +1438,8 @@ mod tests {
                     profile: profile.map(str::to_string),
                     model: Some("acme/small".to_string()),
                     harness: None,
-                    each_run: EachRun::default(),
-                    quiet: false,
+                    each_run: None,
+                    quiet: None,
                     only_if: None,
                 },
             }),
@@ -1771,7 +1771,7 @@ mod tests {
 
     fn quietly(mut schedule: Definition) -> Definition {
         if let Work::Agent { agent } = &mut schedule.target {
-            agent.quiet = true;
+            agent.quiet = Some(true);
         }
         schedule
     }
@@ -2106,7 +2106,7 @@ mod tests {
             let Work::Agent { agent } = &mut schedule.target else {
                 panic!("it starts an agent");
             };
-            agent.each_run = EachRun::NewChat;
+            agent.each_run = Some(EachRun::NewChat);
             // Nobody has heard of the chat yet: it takes the profile.
             let harness = Harness::with(&[Value::Null, json!({ "status": "completed" })]);
             assert_eq!(run(&harness, &schedule).await, Outcome::Ok);

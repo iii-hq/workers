@@ -101,7 +101,8 @@ pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
 /// How often a fire looks whether the one before it was claimed.
 const CLAIM_POLL: Duration = Duration::from_millis(50);
-/// How often a late run asks whether the agent before it is done.
+/// A turn ending says nothing about work it left to sub-agents or observers,
+/// and a completion event missed during a restart would hold the run forever.
 const AT_WORK_POLL: Duration = Duration::from_secs(5);
 
 pub mod codes {
@@ -319,6 +320,7 @@ struct Entry {
     /// Up to when a run that waits for its turn makes up for what passed. One
     /// such run at a time: what passes meanwhile is made up for by it too.
     late: Mutex<Option<DateTime<Utc>>>,
+    stop_late: Notify,
     /// Up to when the late run that has its turn makes up, until its claim is
     /// written: a change before that writes off what it was for.
     owed: Mutex<Option<DateTime<Utc>>>,
@@ -354,6 +356,7 @@ impl Entry {
             due: Mutex::default(),
             claiming: Mutex::default(),
             late: Mutex::default(),
+            stop_late: Notify::new(),
             owed: Mutex::default(),
             handed: Mutex::default(),
             deleting: AtomicBool::new(false),
@@ -537,6 +540,7 @@ impl Entry {
     }
 
     fn stop(&self) {
+        self.stop_late.notify_waiters();
         let clocks = [lock(&self.timer).take(), lock(&self.waits).task.take()];
         for clock in clocks.into_iter().flatten() {
             clock.abort();
@@ -1384,19 +1388,35 @@ impl Keeper {
             let keeper = self.clone();
             let entry = entry.clone();
             tokio::spawn(async move {
-                let patience = keeper.patience.grace.to_std().unwrap_or_default();
-                target_is_there(keeper.bus.as_ref(), &definition, patience).await;
-                let _turn = loop {
-                    let turn = entry.turn.lock().await;
-                    // The fires that pass meanwhile are left to this run too.
-                    let waits = entry.definition().overlap == Overlap::Skip
-                        && !entry.is_deleted()
-                        && keeper.outlasted(&entry).await;
-                    if !waits {
-                        break turn;
+                let stopped = entry.stop_late.notified();
+                if !entry.definition().enabled || entry.is_deleted() {
+                    // A pause writes off these fires under the same lock.
+                    let _no_change = entry.logging.lock().await;
+                    lock(&entry.late).take();
+                    return;
+                }
+                let ready = async {
+                    let patience = keeper.patience.grace.to_std().unwrap_or_default();
+                    target_is_there(keeper.bus.as_ref(), &definition, patience).await;
+                    loop {
+                        let turn = entry.turn.lock().await;
+                        // Fires that pass meanwhile are left to this run too.
+                        if entry.definition().overlap != Overlap::Skip
+                            || !keeper.outlasted(&entry).await
+                        {
+                            break turn;
+                        }
+                        drop(turn);
+                        tokio::time::sleep(AT_WORK_POLL).await;
                     }
-                    drop(turn);
-                    tokio::time::sleep(AT_WORK_POLL).await;
+                };
+                let _turn = tokio::select! {
+                    biased;
+                    _ = stopped => {
+                        lock(&entry.late).take();
+                        return;
+                    }
+                    turn = ready => turn,
                 };
                 // A change writes the schedule, then off what this run was
                 // for, under `logging`: what it is for is taken under it too.

@@ -66,7 +66,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
-     the limit away. at with an offset needs timezone, and missed and overlap stay as they are: \
+     the limit away. An agent update keeps omitted each_run and quiet unless you choose a chat with session_id. \
+     at with an offset needs timezone, and missed and overlap stay as they are: \
      send 'run_once' and 'queue' with it for a time that must not be lost. An agent target that omits only_if keeps its check. Use only_if: null to \
      remove it. Switching to a function target also drops the check. With revision, \
      it fails with REVISION_CONFLICT when the schedule changed since it was read. A message still waiting for a free chat is not sent. Set target.agent.each_run to fresh_session to start fresh each time in the schedule's own chat.";

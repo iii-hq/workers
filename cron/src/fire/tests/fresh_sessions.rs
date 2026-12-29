@@ -4,7 +4,7 @@ fn starting_fresh(mut definition: Definition) -> Definition {
     let Work::Agent { agent } = &mut definition.target else {
         unreachable!()
     };
-    agent.each_run = EachRun::FreshSession;
+    agent.each_run = Some(EachRun::FreshSession);
     definition
 }
 

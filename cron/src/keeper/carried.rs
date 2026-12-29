@@ -44,6 +44,7 @@ impl Keeper {
     /// The schedule is paused or gone: the run in progress is not tried again.
     pub(super) fn carry_no_further(&self, entry: &Arc<Entry>) {
         entry.no_further.store(true, Ordering::SeqCst);
+        entry.stop_late.notify_waiters();
         self.end_the_wait(entry);
     }
 
