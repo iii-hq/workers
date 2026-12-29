@@ -746,6 +746,8 @@ nothing: files that somebody else sent straight to a cloud bucket are only told
 by a reading, which a question begins.
 
 ```typescript
+// The target gets the engine's observation, with the event in `input`.
+iii.registerFunction('gallery::on-latest-changed', async ({ input }) => gallery.refresh(input.bucket))
 iii.observe('storage::on-latest-changed', 'gallery::on-latest-changed')
 ```
 

@@ -145,7 +145,8 @@ export function buildLatestCases(providers: readonly Provider[]): TestCase[] {
       const { objects } = await latest(ctx);
       const newest = [last, ...[...keys].reverse().slice(0, 4)];
       assertEqual(objects.slice(0, 5).map((o: any) => o.key).join(), newest.join(), 'the newest five');
-      assertEqual(JSON.stringify(objects[4].rest), '{"prefix":"harness/latest-run/","files":3}', 'rest');
+      assertEqual(objects[4].rest?.prefix, 'harness/latest-run/', 'rest.prefix');
+      assertEqual(objects[4].rest?.files, 3, 'rest.files');
       assertTruthy(objects.slice(0, 4).every((o: any) => o.rest === undefined), 'only the last has it');
       // Two at a time, while more arrives.
       const seen: string[] = [];
@@ -174,8 +175,9 @@ export function buildLatestCases(providers: readonly Provider[]): TestCase[] {
       await latest(ctx);
       const calls: string[] = [];
       const target = `harness::on_latest_changed_${ctx.provider}`;
-      const fn = ctx.iii.registerFunction(target, async (event: any) => {
-        if (event.bucket === ctx.bucket) calls.push(event.event_id);
+      // The engine's own observation: the event is its `input`.
+      const fn = ctx.iii.registerFunction(target, async ({ input }: any) => {
+        if (input.bucket === ctx.bucket) calls.push(input.event_id);
         return null;
       });
       const observer = ctx.iii.observe('storage::on-latest-changed', target);
