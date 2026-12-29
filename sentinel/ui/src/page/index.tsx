@@ -19,7 +19,7 @@ import { Activity, ArrowLeft, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { client } from '../api'
 import type { GroupStatus, GroupSummary, StatusResponse } from '../api'
-import { EVENT, PAGE_ID } from '../shared'
+import { EVENT, FN, PAGE_ID } from '../shared'
 import { GroupDetailView } from './detail'
 import { GroupsListView, ListStatus } from './list'
 import { OPEN_STATES, PAGE_SIZE, behindNotice, bulkOutcome, sinceMs } from './present.js'
@@ -90,21 +90,28 @@ export function SentinelPage({
     panelContext?.context && typeof panelContext.context === 'object'
       ? (panelContext.context as { group_id?: string }).group_id
       : undefined
+  const handled = useRef<PageRenderProps['panelContext']>(undefined)
   useEffect(() => {
-    if (contextGroup) setSelected(contextGroup)
-  }, [contextGroup])
+    if (!contextGroup || handled.current?.id === panelContext?.id) return
+    handled.current = panelContext
+    setSelected(contextGroup)
+  }, [contextGroup, panelContext, setSelected])
 
   // Settled, so a filter is a query rather than one query per keystroke.
   const search = useDebounce(filters.search, 250)
   // A page of groups, and more on request; a new filter starts from one page.
-  const [limit, setLimit] = useState(PAGE_SIZE)
-  const statuses = filters.statuses.join(',')
   const relevance = filters.relevance ?? 'relevant'
+  const query = { statuses: filters.statuses, service: filters.service, window: filters.window, search, relevance }
+  const key = JSON.stringify(query)
+  const [page, setPage] = useState({ key, limit: PAGE_SIZE })
+  const limit = page.key === key ? page.limit : PAGE_SIZE
+  if (page.key !== key) setPage({ key, limit })
 
   const groups = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::${PAGE_ID}-ui::events::${pane}`,
     sources: [EVENT.groupChanged, EVENT.investigationChanged],
+    remember: [FN.groupsList, { ...query, limit }],
     fetch: useCallback(
       () =>
         api
@@ -126,16 +133,6 @@ export function SentinelPage({
     ),
   })
 
-  // `useWorkerLive` re-reads on its observed calls, not when the query
-  // itself changes. Without this the list answers the previous question until
-  // the next error arrives, and the search box looks broken.
-  const refresh = useRef(groups.refresh)
-  refresh.current = groups.refresh
-  useEffect(() => {
-    refresh.current()
-  }, [statuses, filters.service, filters.window, search, relevance, limit])
-  useEffect(() => setLimit(PAGE_SIZE), [statuses, filters.service, filters.window, search, relevance])
-
   // Every worker the list has shown, so narrowing to one does not make the
   // others vanish from the menu that would widen it again.
   const [workers, setWorkers] = useState<string[]>([])
@@ -147,12 +144,11 @@ export function SentinelPage({
     })
   }, [groups.data])
 
-  // The list refetches on every group event and on the fallback poll; each
-  // new answer is the detail's cue to re-read its own group.
+  // A new answer is the detail's cue to re-read its own group.
   const [revision, setRevision] = useState(0)
   useEffect(() => {
-    if (groups.data) setRevision((previous) => previous + 1)
-  }, [groups.data])
+    if (groups.data && groups.fresh) setRevision((previous) => previous + 1)
+  }, [groups.data, groups.fresh])
 
   // "12s ago" has to keep moving between refreshes.
   const [now, setNow] = useState(() => Date.now())
@@ -172,7 +168,10 @@ export function SentinelPage({
     listTop.current = scroller.current?.scrollTop ?? 0
     setSelected(groupId)
   }, [])
+  const previousGroup = useRef(selected)
   useEffect(() => {
+    if (previousGroup.current === selected) return
+    previousGroup.current = selected
     scroller.current?.scrollTo({ top: selected ? 0 : listTop.current })
   }, [selected])
 
@@ -225,7 +224,9 @@ export function SentinelPage({
         // On a group the header reads title, back, then where it failed —
         // the design's order — so the kicker rides after the back action
         // instead of in `description`, which renders before it.
-        description={selected ? undefined : describe(status)}
+        description={
+          selected ? undefined : groups.data && !groups.fresh ? (groups.loading ? 'Updating…' : 'Not updated') : describe(status)
+        }
         onClose={onRequestClose}
         actions={
           <IconButton label="Refresh" onClick={() => groups.refresh()}>
@@ -309,6 +310,7 @@ export function SentinelPage({
 
           {selected ? (
             <GroupDetailView
+              key={selected}
               api={api}
               host={host}
               groupId={selected}
@@ -327,7 +329,7 @@ export function SentinelPage({
             <GroupsListView
               api={api}
               onInvestigationStarted={result => { notify(result.existing ? 'Opening the existing group investigation.' : 'Group investigation started.'); groups.refresh(); host.chat?.selectConversation?.(result.session_id) }}
-              busy={bulk.busy}
+              busy={bulk.busy || !groups.fresh}
               onBulk={bulk.run}
               status={status}
               filters={filters}
@@ -339,7 +341,7 @@ export function SentinelPage({
               now={now}
               onFilters={setFilters}
               onOpen={openGroup}
-              onMore={() => setLimit((previous) => previous + PAGE_SIZE)}
+              onMore={() => setPage({ key, limit: limit + PAGE_SIZE })}
               total={groups.data?.total ?? 0}
               relevantTotal={groups.data?.relevant_total ?? 0}
               noiseTotal={groups.data?.noise_total ?? 0}

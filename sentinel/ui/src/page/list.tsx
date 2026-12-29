@@ -128,6 +128,7 @@ export function GroupsListView({
       previous.includes(id) ? previous.filter((other) => other !== id) : [...previous, id],
     )
   const apply = (action: string) => {
+    if (busy) return
     onBulk(action, selection)
     setPicked([])
   }
@@ -355,8 +356,8 @@ export function GroupsListView({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent>
-                <DropdownMenuItem onSelect={() => apply('ignore')}>Forever</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => apply('ignore-version')}>
+                <DropdownMenuItem disabled={busy} onSelect={() => apply('ignore')}>Forever</DropdownMenuItem>
+                <DropdownMenuItem disabled={busy} onSelect={() => apply('ignore-version')}>
                   Until the worker version changes
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -378,7 +379,7 @@ export function GroupsListView({
         </div>
       ) : null}
 
-      {reviewing ? <InvestigateMany api={api} groups={reviewing} onCancel={() => setReviewing(null)} onStarted={result => { setReviewing(null); setPicked([]); onInvestigationStarted(result) }} /> : null}
+      {reviewing ? <InvestigateMany api={api} disabled={busy || reviewing.some((group) => !visible.has(group.id))} groups={reviewing} onCancel={() => setReviewing(null)} onStarted={result => { setReviewing(null); setPicked([]); onInvestigationStarted(result) }} /> : null}
       {total > groups.length ? (
         // Without this every group past the first page was unreachable.
         <div className="sentinel-ui-more">
