@@ -230,6 +230,7 @@ pub(crate) async fn park(
     let Some(live) = slot.as_mut() else { return };
     live.between.close().await;
     live.between.mapper.take_compactions(turn);
+    live.between.mapper.forget_notice();
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
         let mut after = Between::new(&live.subagents, &format!("{}_after", turn.id()));
