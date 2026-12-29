@@ -1,0 +1,9 @@
+# Agent permissions for the identity-oidc worker.
+version: 1
+
+rules:
+  # Signing in is a person's to do, and tokens go through the others.
+  - '!identity-oidc::sign_in'
+  - '!identity-oidc::token'
+  - '!identity-oidc::verify'
+  - '!identity-oidc::on-config-change'

@@ -1,0 +1,57 @@
+[workspace]
+
+[package]
+name = "iii-identity-oidc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+description = "Accounts of any OpenID Connect provider for the identity worker: who is behind a token, and a token of this machine"
+
+[lib]
+name = "identity_oidc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "identity-oidc"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ed25519-dalek = "3"
+getrandom = "0.2"
+sha2 = "0.10"
+# Checks the provider's ID tokens. Its own HTTP client stays off: `provider.rs`
+# fetches with limits of its own.
+# Some providers write `updated_at` and `email_verified` as text.
+openidconnect = { version = "=4.1.0", default-features = false, features = ["accept-rfc3339-timestamps", "accept-string-booleans"] }
+# The system's certificates too: a company's provider often has its own.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+hmac = "0.12"
+log = "0.4"
+tempfile = "3"
+iii-helpers = "=0.27.0"
+iii-function-titles = { path = "../crates/function-titles" }
+tokio = { version = "1", features = ["io-util", "net"] }
+
+# Prioritize release binary size; retain the default feature set.
+[profile.release]
+opt-level = "z"
+strip = true
+lto = "fat"
+codegen-units = 1
