@@ -139,17 +139,28 @@ export async function findChatFile(
     const outside = looked.flatMap(({ where, top }) => {
       if (top === undefined) return []
       if (!inside(home, top)) return top
-      return inside(where, home) || inside(home, where) ? [] : where
+      if (inside(where, home)) return []
+      return inFolder.length === 0 || !inside(home, where) ? where : []
     })
-    if (inFolder.length === 0) {
-      const { top } = await lookWhereItWorked(home)
-      if (top !== undefined && top !== home) outside.push(top)
-    }
+    // Before a file from elsewhere opens alone: the chat's own checkout may have
+    // one too.
+    let chats = { unclear: false } as Awaited<
+      ReturnType<typeof lookWhereItWorked>
+    >
+    if (
+      inFolder.length === 0 &&
+      (outside.length > 0 || looked.some((at) => at.hit))
+    )
+      chats = await lookWhereItWorked(home)
+    if (chats.top !== undefined && chats.top !== home) outside.push(chats.top)
     const others = await Promise.all(
       [...new Set(outside)].map((folder) => search(folder).catch(() => null)),
     )
     const unclear =
-      !complete || others.includes(null) || looked.some((at) => at.unclear)
+      !complete ||
+      others.includes(null) ||
+      chats.unclear ||
+      looked.some((at) => at.unclear)
     // Then a file from elsewhere may not be the only one.
     if (inFolder.length === 0 && unclear) return written
     const hits = looked.flatMap(({ hit }) => hit ?? [])
