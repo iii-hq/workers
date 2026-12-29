@@ -3051,12 +3051,14 @@ target is never called.
 Its `events` are the moments that are announced once they have happened, by the
 harness or another worker: a turn that ended, a conversation compacted or
 deleted, a question or an approval for the person, settings, skills, agent
-profiles or projects that changed, a file that changed, a worktree made or
-removed. A worker observes them like a hook, to watch only; what one carries and
+profiles or projects that changed, a file that changed, a worktree made, moved
+or removed. A worker observes them like a hook, to watch only; what one carries and
 which args it takes is its own function's contract. An agent can't observe the
 `harness::*` ones. `available: false` says that no worker here
-announces it. A worktree somebody makes with plain `git` isn't announced, and
-neither is a question of an MCP server, since `mcp-client` lets a server ask none.
+announces it. `shell::on-worktree-changed` tells of every git worktree, also one
+somebody makes with plain `git`; `worktree::on-created` and `worktree::on-removed`
+only of the worktree worker's own. A question of an MCP server isn't announced,
+since `mcp-client` lets a server ask none.
 
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|

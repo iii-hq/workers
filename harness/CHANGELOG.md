@@ -21,9 +21,14 @@
   instead, or that the agent may ask again. The model reads it below the
   refusal, under the hook's name. The call stays refused, and a person's no
   gets no note.
+- **`harness::hooks::list` names notices, notifications and every worktree.** The
+  rows `notice`, `notification_sent` and `worktree_changed`, with
+  `harness::notices::on-changed`, `notifications::on-changed` and
+  `shell::on-worktree-changed` to observe where a worker here announces them.
 - **`harness::hooks::list` names the other events too.** Settings, skills,
-  projects, a file or a worktree that changed, a question for the person and
-  more, with the function to observe and whether a worker here announces it.
+  projects, a file or a worktree that changed (also one made with plain
+  `git`), a question for the person and more, with the function to observe and
+  whether a worker here announces it.
 - **A hook before a slash command.** `harness::hook::on-pre-command` gets the
   name and the arguments of the command a message starts with, in iii and in
   another harness, and may refuse the send (`command_refused`): no `/init` in

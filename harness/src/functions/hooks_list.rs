@@ -45,7 +45,7 @@ pub struct EventRow {
 
 /// One row per moment somebody would look for among the hooks. What an event
 /// carries is its own function's contract, so it is not repeated here.
-const EVENTS: [(&str, &str, &str); 17] = [
+const EVENTS: [(&str, &str, &str); 20] = [
     (
         "turn_started",
         "harness::on-turn-started",
@@ -92,6 +92,16 @@ const EVENTS: [(&str, &str, &str); 17] = [
         "A conversation needs the person, or no longer does: what a notification is about.",
     ),
     (
+        "notice",
+        "harness::notices::on-changed",
+        "The harness tells the person about a conversation, or takes that back.",
+    ),
+    (
+        "notification_sent",
+        "notifications::on-changed",
+        "A notification an agent, a schedule or a worker sent was shown, changed or taken back.",
+    ),
+    (
         "settings_changed",
         "configuration::on-updated",
         "A worker's settings changed.",
@@ -120,6 +130,11 @@ const EVENTS: [(&str, &str, &str); 17] = [
         "file_changed",
         "shell::on-changed",
         "Files in a folder changed, whoever wrote them. The observer's args name the folder: `path`.",
+    ),
+    (
+        "worktree_changed",
+        "shell::on-worktree-changed",
+        "A git worktree of a repository was made, moved or removed, by whatever way. The observer's args name the repository: `path`.",
     ),
     (
         "worktree_created",
