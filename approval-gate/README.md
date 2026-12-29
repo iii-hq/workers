@@ -118,7 +118,7 @@ implementation):
    **hold**, in every mode
 10. a call that is still allowed, other than by an `approved_always` grant,
     of a function its own worker marks as needing a person
-    (`metadata.needs_human`) → **hold**, in every mode, unless
+    (`metadata.needs_human`) → **hold** in `manual` and `auto`, unless
     `needs_no_human` lists it (below)
 
 Step 8 restores the spec's policy step
@@ -290,8 +290,9 @@ there as before. Human-only, as the rest of `approval::*`.
 | `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
-Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
-holds wherever this table says allow, except in the columns with `approved_always`.
+In `manual` and `auto`, a function its worker marks (`needs_human`) holds
+wherever this table says allow, except in the columns with `approved_always` and
+unless `needs_no_human` lists it. `full` doesn't read the mark.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -325,8 +326,9 @@ A worker says so itself when it registers the function:
 { "id": "mail::send", "metadata": { "needs_human": true } }
 ```
 
-The gate then holds each call in every mode, past allow rules, trust entries
-and the policy's allow. An "approve always" grant for the function in this
+The gate then holds each call in `manual` and `auto`, past allow rules, trust
+entries and the policy's allow. In `full` it runs like any other: that mode is
+for people who don't want to be asked. An "approve always" grant for the function in this
 session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds. `approval::evaluate` answers with
@@ -340,7 +342,7 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
 - **A mark is the worker's own word, read at that moment.** For a function
-  that must ask in any case, use `always_ask`.
+  that must ask in any case, in `full` too, use `always_ask`.
 - A gate older than this list refuses an entry that has the field, even with an
   empty list: remove the field, not only its entries, before going back to one.
 - A tool's own hints (`mcp.annotations`) are no mark.

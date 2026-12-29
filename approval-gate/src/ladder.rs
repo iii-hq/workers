@@ -40,9 +40,10 @@
 //!      that all of this allows → hold, in every mode and past every grant:
 //!      it could list a marked function in `needs_no_human`
 //!  10. a call that is still allowed, unless by an approved_always grant: a
-//!      function its own worker marks `metadata.needs_human` → hold, in every
-//!      mode, and so does one whose mark cannot be read. `needs_no_human`
-//!      lifts the mark: the person's word over the worker's
+//!      function its own worker marks `metadata.needs_human` → hold, and so
+//!      does one whose mark cannot be read. Not in mode full, where the mark is
+//!      not read. `needs_no_human` lifts the mark: the person's word over the
+//!      worker's
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
@@ -54,7 +55,7 @@ use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
 use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
-use crate::types::{ApprovalSettings, MatchedConstraint};
+use crate::types::{ApprovalSettings, MatchedConstraint, PermissionMode};
 
 /// The call being decided.
 #[derive(Debug, Clone, Copy)]
@@ -182,6 +183,10 @@ pub async fn decide_since(
     }
     if writes_own_entry(call.function_id, call.arguments) {
         return Outcome::Hold(HoldCause::OwnEntry);
+    }
+    // Full is for people who don't want to be asked.
+    if settings.mode == PermissionMode::Full {
+        return Outcome::Allow;
     }
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     if decision::approved_always_hit(settings, ns, implicit, id) {
@@ -501,19 +506,22 @@ async fn floor(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
 
     use super::*;
     use crate::config::PolicyConfig;
     use crate::policy::{ContractCall, MarkCall, PolicyCall};
-    use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
+    use crate::types::{AlwaysAllowEntry, GrantedBy};
 
     /// A policy that answers from a script and records what it was asked.
     pub(crate) struct FakePolicy {
         pub reply: Result<Value, String>,
         /// What the engine says about the called function's mark.
         pub marked: Result<bool, String>,
+        /// How often the mark was looked up.
+        pub marks_read: AtomicUsize,
         pub asked: Mutex<Vec<(String, Value, u64)>>,
     }
 
@@ -522,6 +530,7 @@ pub(crate) mod tests {
             Self {
                 reply: Ok(reply),
                 marked: Ok(false),
+                marks_read: AtomicUsize::new(0),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -530,6 +539,7 @@ pub(crate) mod tests {
             Self {
                 reply: Err(error.to_string()),
                 marked: Ok(false),
+                marks_read: AtomicUsize::new(0),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -545,6 +555,7 @@ pub(crate) mod tests {
         }
 
         fn needs_human(&self, _: &str, _: Option<&str>, _: u64) -> MarkCall {
+            self.marks_read.fetch_add(1, Ordering::Relaxed);
             let marked = self.marked.clone();
             Box::pin(async move { marked })
         }
@@ -629,11 +640,23 @@ pub(crate) mod tests {
         }
     }
 
-    /// A marked function holds, whatever mode, trust entry, rule or policy
-    /// allows it.
+    /// Prevents: mode full asking a person because of a mark.
+    #[tokio::test]
+    async fn full_runs_a_marked_function_without_reading_the_mark() {
+        let s = settings(PermissionMode::Full, &[]);
+        for marked in [Ok(true), Err("timed out".into())] {
+            let p = allowing_marked(marked);
+            let outcome = run(&config(vec![], None), &s, "mail::send", &p).await;
+            assert_eq!(outcome, Outcome::Allow);
+            assert_eq!(p.marks_read.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    /// In manual and auto a marked function holds, whatever trust entry, rule
+    /// or policy allows it.
     #[tokio::test]
     async fn a_marked_function_holds_whatever_allows_it() {
-        for mode in MODES {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
             let mut s = settings(mode, &["mail::send"]);
             s.always_allow = std::mem::take(&mut s.approved_always);
             for cfg in [
@@ -666,7 +689,7 @@ pub(crate) mod tests {
         let open = config(vec![json!("*")], None);
         let granted = settings(PermissionMode::Manual, &["mail::send"]);
         assert_eq!(run(&open, &granted, "mail::send", &p).await, Outcome::Allow);
-        let s = settings(PermissionMode::Full, &[]);
+        let s = settings(PermissionMode::Manual, &[]);
         let overruled = WorkerConfig {
             needs_no_human: vec!["mail::*".into()],
             ..open
@@ -684,10 +707,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn needs_no_human_covers_only_what_it_names() {
         let p = allowing_marked(Ok(true));
-        let s = settings(PermissionMode::Full, &[]);
+        let s = settings(PermissionMode::Manual, &[]);
         let ignoring = |pattern: &str| WorkerConfig {
             needs_no_human: vec![pattern.into()],
-            ..config(vec![], None)
+            ..config(vec![json!("*")], None)
         };
         let marked = Outcome::Hold(HoldCause::Marked);
         for (pattern, namespace, id, expected) in [

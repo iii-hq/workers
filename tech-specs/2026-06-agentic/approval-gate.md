@@ -103,8 +103,8 @@ Under every mode sits the deployment's **floor**, two optional lists of function
 call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
 matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
 `allow` rule or policy answer lifts either. A third list, **`needs_no_human`**, makes the gate ignore
-a worker's own mark (`metadata.needs_human: true`, held in every mode unless an `approved_always`
-grant covers it) and allows nothing by itself. While any of the three is non-empty, the floor also protects
+a worker's own mark (`metadata.needs_human: true`, held in `manual` and `auto` unless an
+`approved_always` grant covers it, and not read in `full`) and allows nothing by itself. While any of the three is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
 change the stored entry (its files under the `fs` adapter, through a shell) is the deployment's to
