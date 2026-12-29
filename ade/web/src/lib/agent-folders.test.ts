@@ -45,6 +45,21 @@ describe('foldersOfCall', () => {
     ],
     [{ command: 'env -iC/a make; sudo -n -u me -D /b make' }, ['/a', '/b']],
     [{ command: 'timeout -k 5 60 env -u X -C /a make' }, ['/a']],
+    [
+      { command: 'sudo -iu bob -D /c make; sudo --chroot /x -D /d ls' },
+      ['/c', '/d'],
+    ],
+    [{ command: 'timeout $T env -C /a make' }, ['/a']],
+    [{ command: 'sudo -u git git -C /repo pull' }, ['/repo']],
+    [
+      { command: 'env -C /git bash -c "cd b"; time { cd /c; }' },
+      ['/git', '/git/b', '/c'],
+    ],
+    [
+      { command: 'nohup setsid sh -c "cd /a"; sudo ionice -c 3 git -C /b gc' },
+      ['/a', '/b'],
+    ],
+    [{ command: 'env; timeout; sudo -u; nice -n 5' }, []],
     // Options of the program that they run.
     [{ command: 'timeout 60 curl -D - http://x', cwd: '/a' }, ['/a']],
     [{ command: 'sudo install -D -m 644 a b', cwd: '/a' }, ['/a']],
