@@ -25,7 +25,7 @@ async fn stack(calls: Value, outlives_restart: bool) -> Stack {
             (crate::state::TURN_SCOPE.into(), "s1".into()),
             json!({ "session_id": "s1", "turn_id": "t1", "status": "running", "step": 1,
                 "turn_count": 1, "depth": 0, "calls": calls, "created_at": 1, "updated_at": 1,
-                "options": { "model": "m", "provider": "anthropic" } }),
+                "options": { "model": "m", "provider": "anthropic", "max_turns": 16 } }),
         );
         data.state.insert(
             (ext_turn::SCOPE.into(), "f1".into()),

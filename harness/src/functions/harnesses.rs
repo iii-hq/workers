@@ -1472,7 +1472,7 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
-             delegation, side_chats, instructions, limits }"
+             delegation, side_chats, instructions, limits, outlives_restart }"
         ));
     }
 
