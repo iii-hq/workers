@@ -7,7 +7,7 @@ hidden: true
 
 This file is data for the workflow kit, not an agent: the Workflow agent reads it before it writes a board ticket card the person asks for. A session started on this profile only answers that `workflow-card` is not an agent.
 
-Before the first board write: `engine::functions::info {"function_ids":["kanban::ticket::create"]}`. Then one call per ticket, and a reply that names its key:
+Before the first board write: `engine::functions::info {"function_ids":["kanban::ticket::create"]}`. Then one call per ticket, and a reply that names its key. A ticket that needs others done first is created after them, with `"after":["<their keys>"]`; a create refused over one of those keys is sent again without that one, which the card's text names:
 ```json
 kanban::ticket::create {"title":"<what it delivers, ≤70 chars>","description":"<card>","status":"<when the person names a column>","project":"<when the person names one>","actor":"workflow","compact":true}
 ```
