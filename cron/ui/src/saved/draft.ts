@@ -221,6 +221,13 @@ export function problemOf(
   return draft.mode === 'expression' ? validateCron(draft.expression) : null
 }
 
+// After a lost save, get returns formatted input, and {} for blank or null.
+function checkKey(check: Draft['onlyIf']): string | undefined {
+  if (!check) return undefined
+  const input = JSON.parse(check.input.trim() || '{}') ?? {}
+  return JSON.stringify([check.functionId, check.namespace, input])
+}
+
 function conditionFor(check: Draft['onlyIf']): Json {
   if (!check) return {}
   return {
@@ -305,7 +312,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   // A chosen chat keeps its own model, and has nothing else to choose here.
   const own =
     !draft.chat && (draft.runsAs !== before.runsAs || draft.newChat !== before.newChat || draft.quiet !== before.quiet)
-  const checkChanged = JSON.stringify(draft.onlyIf) !== JSON.stringify(before.onlyIf)
+  const checkChanged = checkKey(draft.onlyIf) !== checkKey(before.onlyIf)
   if (agent && (draft.chat !== before.chat || own)) {
     changed.target = { agent: agentFor(draft, agent, before) }
   } else if (agent && (checkChanged || draft.prompt.trim() !== before.prompt.trim())) {

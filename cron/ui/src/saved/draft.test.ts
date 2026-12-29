@@ -236,6 +236,14 @@ describe('what is asked of the worker', () => {
     expect(rebased({ ...draft, onlyIf: undefined }, draft, now).onlyIf).toBeUndefined()
   })
 
+  it('recognizes the saved check after the worker fills in or formats its input', () => {
+    for (const [sent, input] of [['', {}], ['null', {}], ['{"team":3}', { team: 3 }]] as const) {
+      const only_if = { function_id: 'acme::pending', input }
+      const { change } = open({}, { prompt: 'Do it', model: 'm', only_if })
+      expect(change({ onlyIf: { functionId: 'acme::pending', namespace: '', input: sent } })).toBeNull()
+    }
+  })
+
   it('is quiet when asked, and never with a command or in a chosen chat', () => {
     expect(createRequest(filled({ quiet: true }), 'i').target).toEqual({
       agent: { prompt: 'Do it', model: 'm', quiet: true },
