@@ -17,7 +17,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { registerWorker } from 'iii-browser-sdk'
-import { registerWorker as registerProcess } from 'iii-sdk'
 import { coldStartAssets } from './cold-start-fixture'
 
 /**
@@ -167,15 +166,21 @@ function recordingProxy(adePort: number) {
   }
 }
 
+/** What was said in the chat of that title. */
+function madeUpChat(title: string) {
+  const text = `What grows in ${title}?`
+  return [{ role: 'user', content: [{ type: 'text', text }], timestamp: 1 }]
+}
+
 export async function startColdStartStack(options: {
   engineBin: string
   adeBin: string
   logDir: string
   /**
-   * Titles of made-up chats, served by a made-up session-manager in place of
-   * the worker page files.
+   * The real session-manager with chats of these titles, newest first, in
+   * place of the worker page files.
    */
-  chats?: string[]
+  sessions?: { managerBin: string; titles: string[] }
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -266,7 +271,7 @@ export async function startColdStartStack(options: {
     ])
     await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
-    const assets = options.chats ? [] : coldStartAssets()
+    const assets = options.sessions ? [] : coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
     const worker = registerWorker(engineUrl)
     closers.push(() => worker.shutdown())
@@ -284,33 +289,23 @@ export async function startColdStartStack(options: {
         'cold-start::ui-content',
       )
     }
-    if (options.chats) {
-      const now = Date.now()
-      const sessions = options.chats.map((title, n) => ({
-        session_id: title.toLowerCase().replaceAll(' ', '-'),
-        title,
-        description: '',
-        status: 'idle',
-        created_at: now - n * 60_000,
-        updated_at: now - n * 60_000,
-      }))
-      // As a process: the engine lists no worker without a pid, and the
-      // console asks for chats only where it finds this one in the list.
-      const manager = registerProcess(engineUrl, {
-        workerName: 'session-manager',
-      })
-      closers.push(() => manager.shutdown())
-      manager.registerFunction('session::list', async () => ({ sessions }))
-      await until('the made-up session-manager to be listed', async () => {
-        const listed = await manager.call<
-          unknown,
-          { workers: { name: string }[] }
-        >({
-          function_id: 'engine::workers::list',
-          payload: {},
+    if (options.sessions) {
+      await start('session-manager', options.sessions.managerBin, [
+        '--url',
+        engineUrl,
+      ])
+      await listening('session-manager', 'session-manager ready')
+      for (const title of options.sessions.titles.toReversed()) {
+        const session_id = title.toLowerCase().replaceAll(' ', '-')
+        await worker.call({
+          function_id: 'session::ensure',
+          payload: { session_id, title },
         })
-        return listed.workers.some(({ name }) => name === 'session-manager')
-      })
+        await worker.call({
+          function_id: 'session::append-many',
+          payload: { session_id, messages: madeUpChat(title) },
+        })
+      }
     }
     let count = 0
     await until('every worker page file to be served', async () => {
