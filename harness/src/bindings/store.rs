@@ -361,11 +361,52 @@ impl BindingStore {
         binding: &Binding,
         change: impl Fn(&mut super::brake::Brake) -> T,
     ) -> Result<Option<(T, Binding)>, HarnessError> {
+        self.update(binding, |next| change(next.brake.get_or_insert_default()))
+            .await
+    }
+
+    /// Batch `number` of `binding` arrived at `now`: one fire, stored in one
+    /// write with that, so a batch is never told and not counted. True when
+    /// it was the last one. `None` when the binding is gone.
+    pub async fn batch_arrived(
+        &self,
+        binding: &Binding,
+        number: u64,
+        now: i64,
+        limits: super::brake::Limits,
+    ) -> Result<Option<(bool, Binding)>, HarnessError> {
+        let counted = self
+            .update(binding, |next| {
+                let brake = next.brake.get_or_insert_default();
+                let is_sent = brake.sending.as_ref().map(|batch| batch.number) == Some(number);
+                brake.sent(number, Some(now), limits);
+                // Its time ran out meanwhile: who ends it tells that.
+                if !is_sent || next.is_exhausted(now) {
+                    return false;
+                }
+                next.fires += 1;
+                next.claimed_at = Some(now);
+                next.retires_after_fire(next.fires)
+            })
+            .await?;
+        if counted.is_some() {
+            self.events
+                .emit_observers_changed(&binding.owner.session_id)
+                .await;
+        }
+        Ok(counted)
+    }
+
+    async fn update<T>(
+        &self,
+        binding: &Binding,
+        change: impl Fn(&mut Binding) -> T,
+    ) -> Result<Option<(T, Binding)>, HarnessError> {
         const ATTEMPTS: usize = 8;
         let mut expected = binding.clone();
         for _ in 0..ATTEMPTS {
             let mut next = expected.clone();
-            let answer = change(next.brake.get_or_insert_default());
+            let answer = change(&mut next);
             match state::cas_binding(&self.iii, Some(&expected), &next, self.timeout_ms).await? {
                 None => return Ok(Some((answer, next))),
                 Some(current) if current.is_null() => return Ok(None),
