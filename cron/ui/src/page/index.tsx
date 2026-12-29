@@ -597,9 +597,15 @@ export function CronSchedulesPage({
       appliedContextRef.current = panelContext.id
       return
     }
-    // An open editor may hold something unsaved: it is not taken away.
+    // An open editor may hold something unsaved: it is not taken away, and what
+    // was asked for comes after it. Unless it is what was asked for.
     if (editing !== null) {
-      appliedContextRef.current = panelContext.id
+      const open = 'id' in editing ? editing.id : undefined
+      const isIt =
+        context.action === 'new'
+          ? open === undefined
+          : context.action === 'saved' && (!context.id || context.id === open)
+      if (isIt) appliedContextRef.current = panelContext.id
       return
     }
     if (context.action !== 'schedule') {
