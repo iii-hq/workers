@@ -1361,7 +1361,8 @@ It checks approval holds once for the list, with the same limits as
 Only expanded runs request live step details. While visible, the page observes
 `workflow::on-run-completed` and refreshes every five seconds with an active
 run on the page or every 30 seconds otherwise. The order can change between
-pages. The harness and `fp` refuse agent access to the cross-chat list.
+pages. `workflow::list-all` is refused to agents and guests, like the other lists
+over all chats.
 
 The Workflow section in the chat's Context panel lists the chat's runs with
 `workflow::list` and follows each with `workflow::status`. The worker also

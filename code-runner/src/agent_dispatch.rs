@@ -128,6 +128,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // The runs of every chat, for the console's page. An agent lists those
+        // of its own chat with `workflow::list`.
+        || function_id == "workflow::list-all"
         || [
             "harness::state::",
             "harness::handoff::",
