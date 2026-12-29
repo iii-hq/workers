@@ -276,6 +276,7 @@ mod tests {
             status_reason: None,
             kind: SessionKind::User,
             harness: None,
+            earlier_harnesses: None,
             metadata: Some(metadata),
             forked_from: None,
             draft: None,
