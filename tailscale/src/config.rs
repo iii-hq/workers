@@ -26,6 +26,18 @@ pub struct WorkerConfig {
     pub command_timeout_ms: u64,
     /// The tailnet admin API (devices, keys, DNS, users and tailnet settings).
     pub api: ApiConfig,
+    /// What the worker may change on this node, whoever calls: the serve ports and node-wide
+    /// actions named here, nothing else. Unset, nothing is guarded.
+    ///
+    /// A map of `ports`, a list of HTTPS port numbers, and `allow`, a list of `reset`, `funnel`,
+    /// `exit-node`, `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`,
+    /// `this-device`, `cert`, `file-send`, `file-receive`, `drive`, `bugreport`. Any other value
+    /// is stored too, and then the worker refuses every change to this node.
+    #[serde(deserialize_with = "crate::guard::read_guard")]
+    // Open on purpose: the engine refuses what the schema does not accept and keeps the value
+    // from before, which may be no guard at all. A mistake has to reach `read_guard`.
+    #[schemars(with = "serde_json::Value")]
+    pub node_guard: Option<crate::guard::NodeGuard>,
 }
 
 impl Default for WorkerConfig {
@@ -37,6 +49,7 @@ impl Default for WorkerConfig {
             allow_funnel: false,
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
+            node_guard: None,
         }
     }
 }
