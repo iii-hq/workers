@@ -35,7 +35,7 @@ pub enum RunStatus {
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
-    /// The fire came while the run before it was still in progress, or
+    /// The fire came while the previous run or its agent was still at work, or
     /// somebody asked for it not to run ([`Run::skipped_by`]), or its model
     /// could not work ([`Run::waited_for`]).
     Skipped,
@@ -191,8 +191,8 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
     /// What the schedule waited for instead of running. A `skipped` one with
-    /// neither this nor `skipped_by` came while the run before it was still in
-    /// progress.
+    /// neither this nor `skipped_by` came while the previous run or its agent
+    /// was still at work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited_for: Option<Reason>,
 }

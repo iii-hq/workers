@@ -339,8 +339,8 @@ pub struct CreateRequest {
     /// `skip`, `run_once` with `at`.
     #[serde(default)]
     pub missed: Option<Missed>,
-    /// What to do about a fire while a run is in progress. Default `skip`,
-    /// `queue` with `at`.
+    /// What to do about a fire while a run is in progress, or its agent still at
+    /// it in the schedule's own chat. Default `skip`, `queue` with `at`.
     #[serde(default)]
     pub overlap: Option<Overlap>,
     /// How long a run may take. Default 10 minutes, an hour for an agent; at

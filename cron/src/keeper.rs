@@ -35,8 +35,10 @@ use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
-use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
-use crate::fire::{Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
+use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work};
+use crate::fire::{
+    Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, target_is_there,
+};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
@@ -96,6 +98,8 @@ pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
 /// How often a fire looks whether the one before it was claimed.
 const CLAIM_POLL: Duration = Duration::from_millis(50);
+/// How often a late run asks whether the agent before it is done.
+const AT_WORK_POLL: Duration = Duration::from_secs(5);
 
 pub mod codes {
     /// Nothing was changed.
@@ -1154,7 +1158,8 @@ impl Keeper {
     /// A fire's time came.
     async fn on_time(self: &Arc<Self>, due: Due, give_up: DateTime<Utc>) {
         let (entry, at) = (due.entry.clone(), due.at);
-        let (_turn, give_up) = match entry.definition().overlap {
+        let overlap = entry.definition().overlap;
+        let (_turn, give_up) = match overlap {
             Overlap::Skip => {
                 // The turn and the claim on it are taken at once: a fire that
                 // finds the turn taken waits for this one to be written down.
@@ -1168,7 +1173,7 @@ impl Keeper {
                     Err(_) => {
                         drop(claiming);
                         if let Some(_due) = entry.left_to_late(due) {
-                            self.pass_busy(&entry, at).await;
+                            self.pass_busy(&entry, at, false).await;
                         }
                         return;
                     }
@@ -1201,12 +1206,41 @@ impl Keeper {
             }
         };
         let due = due.with_its_turn();
+        let asked = tokio::time::Instant::now();
+        if overlap == Overlap::Skip && self.outlasted(&entry).await {
+            if let Some(_due) = entry.left_to_late(due) {
+                self.pass_busy(&entry, at, true).await;
+            }
+            return;
+        }
+        // The question is none of the time it has to be claimed.
+        let give_up = give_up + asked.elapsed();
         self.run(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
-    /// A fire came while a run was in progress. It is skipped, but for one of a
-    /// schedule that waits: the run that one owes is for this fire too.
-    async fn pass_busy(&self, entry: &Entry, at: i64) {
+    /// Whether the agent of the last run is still at it in the schedule's own
+    /// chat, although the run is over: its time was up, say. Another prompt
+    /// would only wait behind it, and each later one too. In a chat somebody
+    /// chose others may be at work, and nobody can say which it is.
+    async fn outlasted(&self, entry: &Entry) -> bool {
+        let (definition, log) = (entry.definition(), entry.log());
+        let Work::Agent { agent } = &definition.target else {
+            return false;
+        };
+        let chat = chat_of(&definition, None).filter(|_| agent.session_id.is_none());
+        let Some(chat) = chat else {
+            return false;
+        };
+        // One whose end is not written down yet counts as well.
+        let last = log.active.last().or(log.latest.as_ref());
+        last.is_some_and(|run| {
+            run.status != RunStatus::Ok && run.session_id.as_ref() == Some(&chat)
+        }) && is_at_work(self.bus.as_ref(), &chat).await
+    }
+
+    /// A fire came while a run was in progress, or its agent was still at it.
+    /// `its_turn`: it has the turn itself, and waits for nobody's claim.
+    async fn pass_busy(&self, entry: &Entry, at: i64, its_turn: bool) {
         let (id, gap_id) = (new_id(), new_id());
         let waits = AtomicBool::new(false);
         let written = loop {
@@ -1215,7 +1249,9 @@ impl Keeper {
                 .write_log(entry, claims_on_disk, |definition, log| {
                     // That one is not missed: it is written down first. Nor
                     // is this one when the late run is made for it.
-                    if entry.claims_before(definition, log, at) || entry.claimed_at(at) {
+                    if entry.claims_before(definition, log, at)
+                        || (!its_turn && entry.claimed_at(at))
+                    {
                         too_soon.store(true, Ordering::SeqCst);
                         return None;
                     }
@@ -1317,7 +1353,18 @@ impl Keeper {
             tokio::spawn(async move {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
-                let _turn = entry.turn.lock().await;
+                let _turn = loop {
+                    let turn = entry.turn.lock().await;
+                    // The fires that pass meanwhile are left to this run too.
+                    let waits = entry.definition().overlap == Overlap::Skip
+                        && !entry.is_deleted()
+                        && keeper.outlasted(&entry).await;
+                    if !waits {
+                        break turn;
+                    }
+                    drop(turn);
+                    tokio::time::sleep(AT_WORK_POLL).await;
+                };
                 // A change writes the schedule, then off what this run was
                 // for, under `logging`: what it is for is taken under it too.
                 let due = {

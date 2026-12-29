@@ -169,7 +169,8 @@ pub enum Missed {
     RunOnce,
 }
 
-/// What to do about a fire while a run is still in progress.
+/// What to do about a fire while a run is still in progress, or its agent still
+/// at it in the schedule's own chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Overlap {

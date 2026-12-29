@@ -40,6 +40,8 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// For what is only asked to say better how a run ended, whose time may be up.
 const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
+/// A fire waits for the answer.
+const AT_WORK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often an agent's turn is looked at.
 const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 /// How far the harness's clock may be behind: what it observes since a moment
@@ -551,6 +553,18 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
     bus.call(Outgoing::new(HARNESS_STATUS_FN, request, patience))
         .await
         .ok()
+}
+
+/// Whether the agent in a chat is at work, or waits for a permission in the
+/// middle of it. `false` also when nobody can say.
+pub async fn is_at_work(bus: &dyn Bus, session_id: &str) -> bool {
+    let status = status(bus, session_id, AT_WORK_TIMEOUT).await;
+    status.is_some_and(|status| {
+        matches!(
+            status["status"].as_str(),
+            Some("running" | "awaiting_functions")
+        )
+    })
 }
 
 /// How a chat stands for a run that `began` then (epoch ms), with only the
