@@ -1,7 +1,16 @@
-import { heldElsewhere } from './CheckStage'
 import { needsAction, planHeld } from './model'
 import type { Route } from './route'
 import type { Deploy } from './types'
+
+/**
+ * A deployment iii cloud holds for confirmation that is not this page's: the worker's own markers on the record
+ * (a `check_id`, or the flag it sets when it approved or created it) say it started it. A matching commit proves
+ * nothing: a push by hand of the checked commit was planned before this check and may differ from its plan, so it
+ * is not ours to confirm here. A held one without the markers is "elsewhere": it locks nothing, and deploying from
+ * the check replaces it. A held one that is ours is confirmed on its own screen.
+ */
+export const heldElsewhere = (d: Deploy) =>
+  needsAction(d) && !(d.check_id || d.approved_by_worker || d.from_console === false)
 
 /**
  * Where a deployment opens, from every list that shows one. One that is held or still running opens the Deploy

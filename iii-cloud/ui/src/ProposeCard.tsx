@@ -4,8 +4,8 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Card } from '@iii-dev/console-ui'
 import { ArrowRight, Cloud, RotateCcw, RotateCw, X } from '@iii-workers/icons'
+import { Dot, Notice } from './cardParts'
 import { PAGE_ID, sha7, when, workerError } from './model'
-import { Dot, Notice } from './parts'
 import type { Route } from './route'
 import type { Proposal } from './types'
 

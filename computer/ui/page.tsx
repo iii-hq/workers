@@ -33,6 +33,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'computer',
     title: 'computer',
+    resumable: true,
     configurationId: 'computer',
     render: (props) => <ComputerPage host={host} {...props} />,
   })

@@ -8,11 +8,12 @@ export function formatAge(unixMs: number): string {
 }
 
 /** Where a session's desktop runs, for people: this machine, a sandbox, or
- * the remote host:port (the raw endpoint stays in tooltips). */
+ * the remote host:port. Never keep an unparsed URL in the rail. */
 export function describeEndpoint(endpoint: string): string {
   if (!endpoint || endpoint === 'native') return 'This machine'
   if (isSandbox(endpoint)) return 'Sandbox'
-  return shortEndpoint(endpoint)
+  const label = shortEndpoint(endpoint)
+  return label === endpoint ? 'Remote' : label
 }
 
 /** A sandbox desktop is thrown away when its session stops; others only

@@ -20,22 +20,30 @@ import {
 import { ChevronRight } from '@iii-workers/icons'
 import type { KeyboardEvent } from 'react'
 import type { ComputerSessionInfo } from '../lib/computer'
-import { describeEndpoint, formatAge } from '../lib/format'
+import { describeEndpoint, formatAge, isSandbox } from '../lib/format'
+
+export function sessionRow({ endpoint, ...row }: ComputerSessionInfo) {
+  return { ...row, location: describeEndpoint(endpoint), sandbox: isSandbox(endpoint) }
+}
+
+export type SessionRow = ReturnType<typeof sessionRow>
 
 interface SessionRailProps {
-  sessions: ComputerSessionInfo[]
+  sessions: SessionRow[]
+  fresh: boolean
   selectedId: string | null
   loading: boolean
   busyId: string | null
   onSelect: (sessionId: string) => void
   /** Without it (a phone), rows open the desktop and carry no Stop. */
-  onStop?: (session: ComputerSessionInfo) => void
+  onStop?: (session: SessionRow) => void
   /** Open the launcher from the empty list (narrow, where the stage is hidden). */
   onNew?: () => void
 }
 
 export function SessionRail({
   sessions,
+  fresh,
   selectedId,
   loading,
   busyId,
@@ -102,15 +110,15 @@ export function SessionRail({
               >
                 <span className="cp-ui-rail-head">
                   <StatusDot
-                    tone={session.screencast_active ? 'accent' : 'ink'}
-                    pulse={session.screencast_active}
+                    tone={fresh && session.screencast_active ? 'accent' : 'ink'}
+                    pulse={fresh && session.screencast_active}
                     aria-hidden
                   />
                   <span className="cp-ui-rail-id">{session.session_id}</span>
                   <Badge variant="default">{session.os}</Badge>
                 </span>
-                <span className="cp-ui-rail-meta" title={session.endpoint}>
-                  {describeEndpoint(session.endpoint)} · {session.screen.width}x
+                <span className="cp-ui-rail-meta" title={session.location}>
+                  {session.location} · {session.screen.width}x
                   {session.screen.height} · {formatAge(session.last_used_ms)}
                 </span>
               </button>
@@ -119,7 +127,7 @@ export function SessionRail({
                   variant="ghost"
                   size="sm"
                   className="cp-ui-rail-stop"
-                  disabled={busyId === session.session_id}
+                  disabled={!fresh || busyId === session.session_id}
                   onClick={() => onStop(session)}
                 >
                   Stop
