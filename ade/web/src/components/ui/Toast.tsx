@@ -67,13 +67,16 @@ export const toastManager = createBufferedToastManager()
 function ToastVisibleAutoDismiss({
   toastId,
   dismissAfterVisibleMs,
+  staysUnless,
   held,
 }: {
   toastId: string
   dismissAfterVisibleMs: number | undefined
+  staysUnless: (() => boolean) | undefined
   /** The pointer or the focus is on the messages: its time starts after that. */
   held: boolean
 }) {
+  const mayGo = useEffectEvent(() => staysUnless?.() ?? true)
   // It pauses on visibilitychange, focus and blur: only visible time counts.
   useEffect(() => {
     if (held || !dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return
@@ -90,10 +93,15 @@ function ToastVisibleAutoDismiss({
     const start = () => {
       if (startedAtMs !== null) return
       startedAtMs = Date.now()
-      timeoutId = window.setTimeout(
-        () => toastManager.close(toastId),
-        remainingMs,
-      )
+      timeoutId = window.setTimeout(() => {
+        if (mayGo()) {
+          toastManager.close(toastId)
+          return
+        }
+        startedAtMs = null
+        remainingMs = dismissAfterVisibleMs
+        start()
+      }, remainingMs)
     }
     const syncTimer = () => {
       if (document.visibilityState === 'visible' && document.hasFocus()) start()
@@ -279,6 +287,7 @@ function Toasts() {
                   <ToastVisibleAutoDismiss
                     key={`dismiss-${toast.updateKey}`}
                     dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
+                    staysUnless={toast.data?.staysUnless}
                     held={expanded}
                     toastId={toast.id}
                   />

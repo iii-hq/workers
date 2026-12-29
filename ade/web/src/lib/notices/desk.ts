@@ -203,8 +203,15 @@ export class NoticeDesk {
     this.dismissed.add(notice)
     this.env.windows.say({ type: 'dismissed', ...noticeRef(notice) })
     this.drop(notice.id)
+    // Unsaid, it would stay up on every other device.
+    const { window, harness } = this.env
+    if (harness.closed && notice.kind === 'told')
+      confirmShown(window, async () => harness.closed?.(notice))
     this.env.touched()
   }
+
+  /** Somebody is here and can read what is up. */
+  readonly isWatched = (): boolean => this.env.inUse()
 
   readonly open = (notice: Notice): void => {
     this.env.used()
@@ -371,7 +378,10 @@ export class NoticeDesk {
         shown: () => this.tell(notice),
         click: () => {
           window.focus()
-          this.open(notice)
+          // The system said nothing of its words: its toast does now.
+          if (notice.kind !== 'told') return this.open(notice)
+          this.env.used()
+          if (notice.session_id) host.openChat(notice)
         },
       },
     )

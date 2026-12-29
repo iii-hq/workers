@@ -21,11 +21,20 @@ export function sameList(
   return a.length === b.length && a.every((shown, i) => same(shown, b[i]))
 }
 
-/** All of a bundle's chats, or it still has something to say. */
+/** Seen, it is over: nobody has to do anything about it. */
+export function goesByItself({ kind, told }: Notice): boolean {
+  return kind === 'done' || (told !== undefined && !told.urgent)
+}
+
+/**
+ * All of a bundle's chats, or it still has something to say. What somebody sent
+ * stands in no chat.
+ */
 export function isOnScreen(
-  { session_id, chats }: Notice,
+  { kind, session_id, chats }: Notice,
   watched: readonly string[],
 ): boolean {
+  if (kind === 'told') return false
   return (chats ?? [session_id]).every((id) => watched.includes(id))
 }
 

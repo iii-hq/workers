@@ -38,6 +38,8 @@ export interface Notices {
   desk: NoticeDesk
   /** `covered` answers something else now. */
   look: () => void
+  /** A source is there that was not: everything is asked anew. */
+  again: () => void
   stop: () => void
 }
 
@@ -83,7 +85,7 @@ export function startNotices(env: NoticesEnv): Notices {
     mark: desk.mark,
     answered: (open, mark, first) => {
       // From its first answer on the harness says who rings.
-      if (first) leaveBellToNotices(true)
+      if (first && !harness.leavesTheBell) leaveBellToNotices(true)
       desk.reconcile(open, mark, first)
     },
   })
@@ -145,6 +147,7 @@ export function startNotices(env: NoticesEnv): Notices {
   return {
     desk,
     look: () => windows.look(),
+    again: () => presence.again(),
     stop: () => {
       window.removeEventListener('pagehide', leave)
       window.removeEventListener('pageshow', onShow)

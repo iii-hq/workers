@@ -36,13 +36,16 @@ export interface NoticeSettings {
   mode: NotificationMode
   onlyNeedsYou: boolean
   showNames: boolean
+  /** Words an agent or a program wrote, in a notice of the system. */
+  showWords: boolean
 }
 
 const DEVICE_KEY = 'iii-notices-device'
 const SYSTEM_KEY = 'iii-notices-system'
 const ONLY_NEEDS_YOU_KEY = 'iii-notices-only-needs-you'
 const NAMES_KEY = 'iii-notices-names'
-const KEYS = new Set([SYSTEM_KEY, ONLY_NEEDS_YOU_KEY, NAMES_KEY])
+const WORDS_KEY = 'iii-notices-words'
+const KEYS = new Set([SYSTEM_KEY, ONLY_NEEDS_YOU_KEY, NAMES_KEY, WORDS_KEY])
 
 /** Where the browser blocks storage, a choice lasts until a reload. */
 const unstored = new Map<string, string>()
@@ -89,11 +92,13 @@ export function getNoticeSettings(): NoticeSettings {
     mode: modeOf(read(SYSTEM_KEY) === 'true', loadCompletionBellEnabled()),
     onlyNeedsYou: read(ONLY_NEEDS_YOU_KEY) === 'true',
     showNames: read(NAMES_KEY) === 'true',
+    showWords: read(WORDS_KEY) === 'true',
   }
   if (
     current?.mode !== next.mode ||
     current.onlyNeedsYou !== next.onlyNeedsYou ||
-    current.showNames !== next.showNames
+    current.showNames !== next.showNames ||
+    current.showWords !== next.showWords
   )
     current = next
   return current
@@ -102,10 +107,11 @@ export function getNoticeSettings(): NoticeSettings {
 const listeners = new Set<() => void>()
 
 export function updateNoticeSettings(patch: Partial<NoticeSettings>): void {
-  const { mode, onlyNeedsYou, showNames } = patch
+  const { mode, onlyNeedsYou, showNames, showWords } = patch
   if (onlyNeedsYou !== undefined)
     write(ONLY_NEEDS_YOU_KEY, String(onlyNeedsYou))
   if (showNames !== undefined) write(NAMES_KEY, String(showNames))
+  if (showWords !== undefined) write(WORDS_KEY, String(showWords))
   if (mode !== undefined) {
     const system = hasDesktopNotifications(mode)
     // Two keys, and another window may read between them: what is turned on

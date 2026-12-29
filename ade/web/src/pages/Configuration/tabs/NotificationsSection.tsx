@@ -31,7 +31,8 @@ import { PhoneNoticeRows } from './PhoneNoticeRows'
  */
 export function NotificationsSection() {
   const realBackend = getDefaultBackend().id === 'real'
-  const { notices } = useChatCapabilities(realBackend)
+  const { notices, notifications } = useChatCapabilities(realBackend)
+  const any = notices || notifications
   const { phoneNotices, setPhoneNotices } = useChatSettings(realBackend)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
     loadCompletionBellEnabled,
@@ -72,7 +73,7 @@ export function NotificationsSection() {
       id={GENERAL_ANCHOR.notifications}
       title="Notifications"
       description={
-        !notices
+        !any
           ? 'Sounds only. No browser permission needed.'
           : (phoneNotices?.phone ?? 'off') === 'off'
             ? 'With the ADE closed on every device, nothing arrives.'
@@ -80,10 +81,10 @@ export function NotificationsSection() {
       }
     >
       <SettingsList>
-        {notices ? (
+        {any ? (
           <>
-            <NotificationSettings />
-            {phoneNotices ? (
+            <NotificationSettings chats={notices} sent={notifications} />
+            {notices && phoneNotices ? (
               <PhoneNoticeRows notices={phoneNotices} save={setPhoneNotices} />
             ) : null}
           </>

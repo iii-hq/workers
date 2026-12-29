@@ -339,6 +339,7 @@ export function Configuration({
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       notices: chatCaps.notices,
+      notifications: chatCaps.notifications,
       phoneNotices,
     }),
     [
@@ -350,6 +351,7 @@ export function Configuration({
       chatCaps.autocompact,
       chatCaps.harnesses,
       chatCaps.notices,
+      chatCaps.notifications,
       phoneNotices,
     ],
   )

@@ -7,6 +7,7 @@
  * draws them.
  */
 import {
+  Bell,
   CircleAlert,
   CircleCheck,
   MessageCircleQuestionMark,
@@ -15,10 +16,13 @@ import { type ReactNode, useEffect, useRef, useSyncExternalStore } from 'react'
 import { toastManager } from '@/components/ui/Toast'
 import type { NoticeDesk } from '@/lib/notices/desk'
 import type { Notice, NoticeKind } from '@/lib/notices/harness'
-import { noticeTitle } from '@/lib/notices/words'
+import { goesByItself } from '@/lib/notices/shown-notice'
+import { toastWords } from '@/lib/notices/words'
 
 /** "Done" goes by itself; the rest stays until it is settled or closed. */
 export const DONE_TOAST_MS = 5_000
+/** Words somebody wrote take longer to read. */
+export const TOLD_TOAST_MS = 10_000
 
 const ICON: Record<NoticeKind, ReactNode> = {
   done: <CircleCheck aria-hidden className="size-4 text-ok" />,
@@ -27,6 +31,7 @@ const ICON: Record<NoticeKind, ReactNode> = {
   ),
   limit: <CircleAlert aria-hidden className="size-4 text-warn" />,
   failed: <CircleAlert aria-hidden className="size-4 text-alert" />,
+  told: <Bell aria-hidden className="size-4 text-ink-faint" />,
 }
 
 export function NoticeToasts({
@@ -40,18 +45,33 @@ export function NoticeToasts({
   /** What is up here, by the toast's id, and the name it says. */
   const up = useRef(new Map<string, { notice: Notice; name: string }>())
 
-  const put = (id: string, notice: Notice, name: string) =>
+  const put = (id: string, notice: Notice, name: string) => {
+    const passing = goesByItself(notice)
+    const words = toastWords(notice, name)
+    const { link } = notice.told ?? {}
+    const time = notice.kind === 'told' ? TOLD_TOAST_MS : DONE_TOAST_MS
     // One that is up keeps its place and changes its words.
     toastManager.add({
       id,
       timeout: 0,
-      priority: notice.kind === 'done' ? 'low' : 'high',
-      title: noticeTitle(notice),
-      description: name,
+      priority: passing ? 'low' : 'high',
+      title: words.title,
+      description: words.from ? (
+        <>
+          {words.description ? (
+            <span className="block">{words.description}</span>
+          ) : null}
+          <span className="block">{words.from}</span>
+        </>
+      ) : (
+        words.description
+      ),
       data: {
         leadingIcon: ICON[notice.kind],
-        dismissAfterVisibleMs:
-          notice.kind === 'done' ? DONE_TOAST_MS : undefined,
+        dismissAfterVisibleMs: passing ? time : undefined,
+        // Its words are nowhere else: they wait for somebody to be here.
+        ...(notice.kind === 'told' ? { staysUnless: desk.isWatched } : {}),
+        ...(link ? { actionLayout: 'stacked-end' as const } : {}),
         onReadable: (readable) => desk.readable(notice, readable),
       },
       // Closed by the person or by its time, not because it went.
@@ -59,10 +79,20 @@ export function NoticeToasts({
         if (up.current.get(id)?.notice === notice) desk.dismiss(notice)
       },
       // Several chats are in the list beside it already.
-      actionProps: notice.chats
-        ? { children: '' }
-        : { children: 'Open chat', onClick: () => desk.open(notice) },
+      actionProps: link
+        ? {
+            // Where it goes, in letters that can't pass for others.
+            children: `Open ${new URL(link).host}`,
+            onClick: () => {
+              desk.dismiss(notice)
+              window.open(link, '_blank', 'noopener,noreferrer')
+            },
+          }
+        : notice.chats || !notice.session_id
+          ? { children: '' }
+          : { children: 'Open chat', onClick: () => desk.open(notice) },
     })
+  }
 
   // With every drawing: the names in them change by themselves.
   useEffect(() => {

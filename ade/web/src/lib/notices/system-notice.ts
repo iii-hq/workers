@@ -11,6 +11,7 @@
  */
 
 import type { Notice } from './harness'
+import { goesByItself } from './shown-notice'
 
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n
 const TAG_HASH_PRIME = 0x100000001b3n
@@ -53,7 +54,7 @@ export class SystemNotices {
         tag: noticeTag(key),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: notice.kind !== 'done' || windows,
+        requireInteraction: !goesByItself(notice) || windows,
       })
       this.up.set(notice.id, { notice, key, body, notification })
       notification.addEventListener('show', on.shown)

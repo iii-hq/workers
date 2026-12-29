@@ -16,6 +16,7 @@ export const GENERAL_ANCHOR = {
   chatNotices: 'settings-general-chat-notifications',
   noticesOnlyNeedsYou: 'settings-general-notifications-only-needs-you',
   noticesNames: 'settings-general-notifications-names',
+  noticesWords: 'settings-general-notifications-words',
   noticesPhone: 'settings-general-notifications-phone',
   noticesQuietHours: 'settings-general-notifications-quiet-hours',
   uiSounds: 'settings-general-ui-sounds',
@@ -113,6 +114,10 @@ const NOTICE_FIELDS: SettingsSearchField[] = [
     ],
     anchor: A.chatNotices,
   },
+]
+
+/** What only a harness that tells of chats has. */
+const CHAT_NOTICE_FIELDS: SettingsSearchField[] = [
   {
     key: 'notifications-only-needs-you',
     label: 'Only when a chat needs me',
@@ -127,6 +132,17 @@ const NOTICE_FIELDS: SettingsSearchField[] = [
     trail: ['Notifications'],
     keywords: ['privacy', 'title', 'name', 'hide'],
     anchor: A.noticesNames,
+  },
+]
+
+/** What the notifications worker brings. */
+const SENT_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'notifications-words',
+    label: 'Show what agents send in system notifications',
+    trail: ['Notifications'],
+    keywords: ['privacy', 'words', 'title', 'hide', 'locked'],
+    anchor: A.noticesWords,
   },
 ]
 
@@ -424,12 +440,15 @@ export function generalSearchFields(
     autocompact?: boolean
     harnesses?: boolean
     notices?: boolean
+    notifications?: boolean
     phoneNotices?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
-    ...(chat.notices ? NOTICE_FIELDS : BELL_FIELDS),
+    ...(chat.notices || chat.notifications ? NOTICE_FIELDS : BELL_FIELDS),
+    ...(chat.notices ? CHAT_NOTICE_FIELDS : []),
+    ...(chat.notifications ? SENT_FIELDS : []),
     ...(chat.notices && chat.phoneNotices ? PHONE_NOTICE_FIELDS : []),
     ...SOUND_AND_CHAT_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),

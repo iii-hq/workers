@@ -9,7 +9,7 @@ import { ringForCompletionEvent } from '@/lib/completion-bell'
 import type { Notice } from '@/lib/notices/harness'
 import { noticeDeviceId, updateNoticeSettings } from '@/lib/notices/settings'
 import { NoticesHost } from './NoticesHost'
-import { DONE_TOAST_MS } from './NoticeToasts'
+import { DONE_TOAST_MS, TOLD_TOAST_MS } from './NoticeToasts'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -431,5 +431,69 @@ describe('N24: a click', () => {
     await pass(1_000)
     expect(region()?.textContent ?? '').not.toContain('A chat needs you')
     expect(mocks.openConversation).not.toHaveBeenCalled()
+  })
+})
+
+describe('what agents and programs send', () => {
+  const sent = {
+    id: 'x',
+    title: 'The build failed',
+    session_id: 'chat-a',
+    by_agent: true,
+    urgency: 'normal',
+    revision: 5,
+    news: 5,
+  }
+  const answers = (notifications: unknown[]) =>
+    mocks.call.mockImplementation(async (id: string) =>
+      id.startsWith('notifications::')
+        ? { notifications }
+        : { ok: true, open: [] },
+    )
+  const closed = () =>
+    mocks.call.mock.calls.filter(([id]) => id === 'notifications::close')
+
+  it('shows with the worker alone, and the bell still rings', async () => {
+    setChatCapabilitiesForTests({ notices: false, notifications: true })
+    answers([sent])
+    await mount()
+    expect(readable()[0]).toContain('The build failed')
+    expect(readable()[0]).toContain('From Groceries')
+    mocks.once.mockClear()
+    await bell()
+    expect(mocks.once).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes everywhere once it was up while somebody was here, not before', async () => {
+    setChatCapabilitiesForTests({ notices: true, notifications: true })
+    answers([sent])
+    await mount()
+    await pass(TOLD_TOAST_MS * 3)
+    // Nobody has touched anything: its words wait.
+    expect(readable()).toHaveLength(1)
+    expect(closed()).toEqual([])
+    await act(async () => {
+      window.dispatchEvent(new Event('pointerdown'))
+    })
+    await pass(TOLD_TOAST_MS + 500)
+    expect(closed()).toEqual([
+      ['notifications::close', { id: 'x' }, { timeoutMs: 4_000 }],
+    ])
+  })
+
+  it('comes when the worker does, without starting the harness’s anew', async () => {
+    answers([sent])
+    await mount()
+    expect(readable()).toEqual([])
+    const observed = mocks.observed.length
+    await act(async () =>
+      setChatCapabilitiesForTests({ notices: true, notifications: true }),
+    )
+    await pass(300)
+    expect(readable()[0]).toContain('The build failed')
+    expect(mocks.observed.slice(observed).sort()).toEqual([
+      'notifications::on-changed',
+      'notifications::on-settings-changed',
+    ])
   })
 })

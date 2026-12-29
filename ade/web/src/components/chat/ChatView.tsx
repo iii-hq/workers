@@ -18,6 +18,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { AgentSwitched } from '@/components/notices/AgentSwitched'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { ProjectDot } from '@/components/projects/ProjectDot'
@@ -5258,6 +5259,10 @@ export function ChatView({
                   running={streamingIndicator}
                 />
               ) : null}
+              <AgentSwitched
+                key={`switched-${conversation.id}`}
+                sessionId={conversation.id}
+              />
               <QuestionNotice
                 questions={awaitingQuestions}
                 onDismiss={

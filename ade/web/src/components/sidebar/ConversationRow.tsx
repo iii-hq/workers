@@ -12,6 +12,7 @@ import {
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { NotificationsMenu } from '@/components/notices/NotificationsMenu'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -443,6 +444,9 @@ export function ConversationRow({
                   {pinned ? 'Unpin' : 'Pin'}
                 </ChatMenuItem>
                 <ChatWindowItem conversation={conversation} />
+                {depth === 0 ? (
+                  <NotificationsMenu sessionId={conversation.id} />
+                ) : null}
                 <ArrangeMenuItems
                   move={reorder}
                   archived={archived}

@@ -59,8 +59,16 @@ function lost(mode: NotificationMode, permission: NoticePermission): string {
     : `${why} You see notices only while the ADE is in front.`
 }
 
-export function NotificationSettings() {
-  const { mode, onlyNeedsYou, showNames } = useNoticeSettings()
+export function NotificationSettings({
+  chats,
+  sent,
+}: {
+  /** The harness tells of chats. */
+  chats: boolean
+  /** Agents and programs can send the person something. */
+  sent: boolean
+}) {
+  const { mode, onlyNeedsYou, showNames, showWords } = useNoticeSettings()
   const permission = useNoticePermission()
   const [refused, setRefused] = useState<NoticePermission | null>(null)
   const [requesting, setRequesting] = useState(false)
@@ -95,7 +103,13 @@ export function NotificationSettings() {
         description={
           <span role={problem ? 'alert' : undefined}>
             {problem ??
-              'When a chat finishes, fails, or needs input or approval. Applies to this device while the ADE is open.'}
+              `${[
+                chats &&
+                  'When a chat finishes, fails, or needs input or approval.',
+                sent && 'What agents and programs send you.',
+              ]
+                .filter(Boolean)
+                .join(' ')} Applies to this device while the ADE is open.`}
           </span>
         }
         control={
@@ -120,38 +134,60 @@ export function NotificationSettings() {
           </Select>
         }
       />
-      <SettingsRow
-        id={GENERAL_ANCHOR.noticesOnlyNeedsYou}
-        label="Only when a chat needs me"
-        description="Approvals, questions and failures. Finished turns stay quiet."
-        layout="inline"
-        control={
-          <Switch
-            aria-label="Only when a chat needs me"
-            checked={onlyNeedsYou}
-            disabled={mode === 'off'}
-            onCheckedChange={(checked) =>
-              updateNoticeSettings({ onlyNeedsYou: checked })
-            }
-          />
-        }
-      />
-      <SettingsRow
-        id={GENERAL_ANCHOR.noticesNames}
-        label="Show chat names in system notifications"
-        description="A locked screen shows them too. Inside the ADE a notification says which chat either way."
-        layout="inline"
-        control={
-          <Switch
-            aria-label="Show chat names in system notifications"
-            checked={showNames}
-            disabled={!hasDesktopNotifications(mode)}
-            onCheckedChange={(checked) =>
-              updateNoticeSettings({ showNames: checked })
-            }
-          />
-        }
-      />
+      {chats ? (
+        <SettingsRow
+          id={GENERAL_ANCHOR.noticesOnlyNeedsYou}
+          label="Only when a chat needs me"
+          description="Approvals, questions and failures. Finished turns stay quiet."
+          layout="inline"
+          control={
+            <Switch
+              aria-label="Only when a chat needs me"
+              checked={onlyNeedsYou}
+              disabled={mode === 'off'}
+              onCheckedChange={(checked) =>
+                updateNoticeSettings({ onlyNeedsYou: checked })
+              }
+            />
+          }
+        />
+      ) : null}
+      {chats ? (
+        <SettingsRow
+          id={GENERAL_ANCHOR.noticesNames}
+          label="Show chat names in system notifications"
+          description="A locked screen shows them too. Inside the ADE a notification says which chat either way."
+          layout="inline"
+          control={
+            <Switch
+              aria-label="Show chat names in system notifications"
+              checked={showNames}
+              disabled={!hasDesktopNotifications(mode)}
+              onCheckedChange={(checked) =>
+                updateNoticeSettings({ showNames: checked })
+              }
+            />
+          }
+        />
+      ) : null}
+      {sent ? (
+        <SettingsRow
+          id={GENERAL_ANCHOR.noticesWords}
+          label="Show what agents send in system notifications"
+          description="A locked screen shows it too. Without this it says only that there is something for you."
+          layout="inline"
+          control={
+            <Switch
+              aria-label="Show what agents send in system notifications"
+              checked={showWords}
+              disabled={!hasDesktopNotifications(mode)}
+              onCheckedChange={(checked) =>
+                updateNoticeSettings({ showWords: checked })
+              }
+            />
+          }
+        />
+      ) : null}
     </>
   )
 }

@@ -15,11 +15,24 @@ const WATCH_FN = 'ade::notices-watch'
 const CALL_MS = 4_000
 
 const KINDS = ['needs-you', 'done', 'failed', 'limit'] as const
-export type NoticeKind = (typeof KINDS)[number]
+/** `told`: somebody sent it with `notifications::send`, in words of its own. */
+export type NoticeKind = (typeof KINDS)[number] | 'told'
+
+/** The words of a notice of kind `told`: plain text, never drawn as anything else. */
+export interface Told {
+  title: string
+  text?: string
+  /** An https address. */
+  link?: string
+  /** It stays until it is closed or taken back. */
+  urgent: boolean
+  /** iii made the call for the agent of the chat. Else the chat is only what the sender says. */
+  byAgent: boolean
+}
 
 export interface Notice {
   id: string
-  /** The main chat, also when it was one of its sub-agents. */
+  /** The main chat, also when it was one of its sub-agents. Empty: about none. */
   session_id: string
   kind: NoticeKind
   /** What it needs the person for. Absent: the harness doesn't say. */
@@ -30,6 +43,7 @@ export interface Notice {
   news: number
   /** The chats of one notice for several that are done. */
   chats?: string[]
+  told?: Told
 }
 
 export interface NoticeEvent {
@@ -69,6 +83,10 @@ export interface NoticesHarness {
   /** Says that this device is there; answers what is open. */
   present: (presence: Presence) => Promise<Notice[]>
   shown: (deviceId: string, notice: Notice) => Promise<void>
+  /** The person closed it here, so it goes everywhere. */
+  closed?: (notice: Notice) => Promise<void>
+  /** It says nothing of how turns end: the completion bell keeps ringing. */
+  leavesTheBell?: boolean
   onChanged: (listener: (event: NoticeEvent) => void) => () => void
   /** It has started, maybe again: then it knows no device. */
   onReady: (listener: () => void) => () => void

@@ -20,6 +20,10 @@
 
 ### Added
 
+- **Agents and programs can tell you something.** With the `notifications` worker, what is sent with
+  `notifications::send` shows as a toast or a system notice, on the device you are at. A chat's
+  menu has **Notifications**: on, off, or only for what you named. A line over the message box says
+  when an agent switched them, with Undo.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
