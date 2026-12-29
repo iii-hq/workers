@@ -1,4 +1,4 @@
-/** examples/hello, catalog2, catalog3, catalog5, catalog6, catalog7 and widgets build (the known-good bundles for a host) and work in the harness. */
+/** examples/hello, catalog2, catalog3, catalog5, catalog6, catalog7, catalog8 and widgets build (the known-good bundles for a host) and work in the harness. */
 
 import { createSocket } from 'node:dgram'
 import { Resolver } from 'node:dns/promises'
@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { calls, files } from '../examples/catalog6/fixtures.mjs'
 import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
 import { calls as calls7, files as files7, WIDTHS } from '../examples/catalog7/fixtures.mjs'
+import { answers as answers8, calls as calls8, NOW as NOW8 } from '../examples/catalog8/fixtures.mjs'
 import { buildNativeUi } from '../src/build.mjs'
 import { ENUMS, TYPES } from '../src/generated/catalog'
 import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
@@ -970,10 +971,12 @@ describe('examples/catalog7', () => {
       }
       h.dispose()
     }
+    // What catalogue 8 gave them since.
+    const later: Record<string, string[]> = { Blocks: ['hue', 'selected', 'side', 'on select'], Pin: ['size'] }
     for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.has(t.name))) {
       const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
       expect(
-        all.filter((p: string) => !used.get(name)?.has(p)),
+        all.filter((p: string) => !used.get(name)?.has(p) && !later[name]?.includes(p)),
         name,
       ).toEqual([])
     }
@@ -1094,3 +1097,143 @@ function webpWidth(bytes: Uint8Array): number {
   if (kind === 'VP8L') return 1 + (b.readUInt16LE(21) & 0x3fff)
   return b.readUInt16LE(26) & 0x3fff
 }
+
+describe('examples/catalog8', () => {
+  type Named = { name: string }
+  const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
+  const NEW = ['Ring', 'Road', 'Tiles', 'Spine']
+  /** What catalogue 8 gave the types that were there. */
+  const GIVEN: Record<string, string[]> = {
+    Blocks: ['hue', 'selected', 'side', 'on select'],
+    Meter: ['states'],
+    Timeline: ['months'],
+    Chart: ['cone', 'marks', 'endLabels', 'yLabels', 'ticks', 'highlight', 'values'],
+    HeatGrid: ['cell', 'ink'],
+    Lanes: ['marks', 'folded'],
+    Pin: ['size'],
+    Sentence: ['on change'],
+  }
+  const out = join(pkg, 'examples/catalog8/dist/catalog8.js')
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog8/src/app.tsx'), outfile: out, ns: 'catalog8' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(8)
+    expect(r.widgets.map((w) => w.id)).toEqual(['far', 'lands', 'milestone', 'done'])
+    source = readFileSync(out, 'utf8')
+  })
+  const host = (options: Partial<TestHostOptions> = {}) =>
+    createTestHost({ bundle: source, ns: 'catalog8', calls: calls8, now: NOW8, ...options })
+  const open = async (page: string, options: Partial<TestHostOptions> = {}) => {
+    const h = await host(options)
+    await h.mount('root', { now: NOW8 })
+    await h.press(`open-${page}`)
+    return h
+  }
+  const pagesOf = async () => {
+    const root = await host()
+    await root.mount('root')
+    return root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+  }
+
+  it('opens every page, compact and wide, and its widgets at each size, without a warning or a violation', async () => {
+    const clean = (h: TestHost, name: string) => {
+      expect(h.violations, name).toEqual([])
+      const said = h.logs.filter((l) => l.level === 'warn' || l.level === 'error')
+      expect(said, name).toEqual([])
+      h.dispose()
+    }
+    const pages = await pagesOf()
+    expect(pages).toHaveLength(21)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const) clean(await open(page, { env: { windowClass } }), page)
+    }
+    const sizes = { far: ['S', 'M', 'L'], lands: ['M', 'L', 'XL'], milestone: ['S', 'M'], done: ['M'] } as const
+    for (const [id, all] of Object.entries(sizes)) {
+      for (const size of all) {
+        const h = await host()
+        await h.mountWidget(id, { now: NOW8 }, { size, w: 360, h: 160 })
+        clean(h, `${id} ${size}`)
+      }
+    }
+  })
+
+  it('uses every type, prop and event catalogue 8 added', async () => {
+    const used = new Map<string, Set<string>>()
+    for (const page of await pagesOf()) {
+      const h = await open(page)
+      for (const act of h.findAll({ type: 'Chip' })) await h.press(String(act.props?.testTag))
+      for (const type of [...NEW, ...Object.keys(GIVEN)]) {
+        for (const node of h.findAll({ type }, { templates: true })) {
+          const props = used.get(type) ?? new Set()
+          used.set(type, props)
+          const { events, ...rest } = node.props ?? {}
+          for (const name of [...Object.keys(rest), ...((events as string[]) ?? []).map((e) => `on ${e}`)])
+            props.add(name)
+        }
+      }
+      h.dispose()
+    }
+    for (const [name, given] of Object.entries(GIVEN))
+      expect(
+        given.filter((p) => !used.get(name)?.has(p)),
+        name,
+      ).toEqual([])
+    for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.includes(t.name))) {
+      const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
+      expect(
+        all.filter((p: string) => !used.get(name)?.has(p)),
+        name,
+      ).toEqual([])
+    }
+  })
+
+  it('arranges its pulse as the boards do: five in a row on a computer, two on a phone', async () => {
+    const h = await open('pulse', { env: { windowClass: 'wide' } })
+    const rows = (width: number) => {
+      const lines = new Map<number, string[]>()
+      for (const t of h.tiles('pulse', width, { heights: Object.fromEntries(['you', 'work'].map((id) => [id, 200])) }))
+        lines.set(t.y, [...(lines.get(t.y) ?? []), t.id])
+      return [...lines.values()]
+    }
+    expect(rows(1320)).toEqual([
+      ['you', 'work'],
+      ['webhooks', 'billing', 'mobile', 'search', 'docs'],
+      ['news', 'week'],
+    ])
+    expect(rows(361)).toEqual([
+      ['you'],
+      ['webhooks', 'billing'],
+      ['mobile', 'search'],
+      ['docs'],
+      ['work'],
+      ['news'],
+      ['week'],
+    ])
+  })
+
+  it('answers the question, and says when it lands with more people and with fewer', async () => {
+    const h = await open('project')
+    const said = () =>
+      (h.prop('say', 'parts') as (string | { text: string })[]).map((p) => (typeof p === 'string' ? p : p.text))
+    expect(said().join(' ')).toBe('With 4 agents it lands on Jan 9 , 4 days late .')
+    await h.step('say', 'agents', 1)
+    expect(said().join(' ')).toBe('With 5 agents it lands on Jan 5 , on the day .')
+    await h.step('say', 'agents', 1)
+    await expect(h.step('say', 'agents', 1)).rejects.toThrow('goes no higher')
+    expect((h.prop('landing', 'marks') as { label?: string }[])[1].label).toBe('Jan 3')
+    await h.press('answer-30')
+    expect(h.requests.at(-1)?.args).toMatchObject({ payload: { ticket: 'KAN-58', answer: '30 days' } })
+    expect(h.findAll('answer-30')).toHaveLength(1)
+    expect(h.prop('ask-KAN-58', 'tone')).toBe('default')
+    // An arc picked says its own count in the middle.
+    await h.select('project-ring', 'sp')
+    expect(h.find('project-ring').props).toMatchObject({ text: '7', unit: '/12', selected: 'sp' })
+    await h.select('project-ring', null)
+    expect(h.prop('project-ring', 'text')).toBe('55')
+  })
+
+  it('answers what a file can hold, as a host reads it from fixtures.json', () => {
+    expect(JSON.parse(JSON.stringify({ now: NOW8, answers: answers8 }))).toEqual({ now: NOW8, answers: answers8 })
+  })
+})
