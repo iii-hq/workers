@@ -52,9 +52,7 @@ describe('parse', () => {
       commandOf(args({ CommandLine: 'iii call engine::workers::list', toolSummary: 'List connected iii workers' })),
     ).toBe('iii call engine::workers::list')
     expect(commandOf(args({ command: ['ls', '-la'] }))).toBe('ls -la')
-    expect(commandOf(args({ command: ['bash', '-lc', 'cargo test -- --nocapture'] }))).toBe(
-      "bash -lc 'cargo test -- --nocapture'",
-    )
+    expect(commandOf(args({ command: ['bash', '-lc', 'cargo test -- --nocapture'] }))).toBe('cargo test -- --nocapture')
     expect(commandOf(args({ code: 'cat hello.txt', language: 'shell' }, 'other'))).toBe('cat hello.txt')
     expect(commandOf(args({ code: 'return 1' }, 'other'))).toBeUndefined()
     expect(commandOf(args({}, 'execute', 'make test'))).toBe('make test')
@@ -64,6 +62,44 @@ describe('parse', () => {
 
     expect(isExecuteCall('agent::other', args({ code: 'ls', language: 'shell' }, 'other'))).toBe(true)
     expect(isExecuteCall('agent::other', args({ code: 'ls' }, 'other'))).toBe(false)
+  })
+
+  // As Codex writes them: its adapter leaves the shell on a line that does several things.
+  it.each([
+    ["/bin/zsh -lc 'cat a.txt && rg todo src'", 'cat a.txt && rg todo src'],
+    ["/usr/bin/bash -c 'cat a\nrg b'", 'cat a\nrg b'],
+    ["/opt/homebrew/bin/bash -lc 'a; b'", 'a; b'],
+    ['/bin/bash -lc ls', 'ls'],
+    ["/bin/bash -lc 'ls' \t\n", 'ls'],
+    ['/bin/bash -lc ls\\ ', 'ls '],
+    [`/bin/zsh -lc "echo 'one' && echo \\"\\$HOME\\""`, `echo 'one' && echo "$HOME"`],
+    [`/bin/zsh -lc 'echo it'"'"'s; ls'`, "echo it's; ls"],
+    ["/bin/zsh -lc 'echo it'\\''s; ls'", "echo it's; ls"],
+  ])('shows_the_script_without_its_shell: %s', (command, shown) => {
+    expect(commandOf(args({ command }))).toBe(shown)
+  })
+
+  it.each([
+    // Something else runs, or runs too.
+    "sudo /bin/sh -c 'ls'",
+    "/work/project/bash -lc 'ls'",
+    "/bin/sh -c 'a' 'b'",
+    "/bin/zsh -lc 'a' && b",
+    "/bin/zsh -lc 'a' > out.txt",
+    "/bin/zsh -lc \n'a'",
+    // Not a space to the shell: it belongs to the name.
+    "/bin/bash -c 'cat report'\u00a0",
+    // The outer shell fills this in first.
+    '/bin/bash -c "echo $HOME"',
+    '/bin/bash -c $SCRIPT',
+    // Nothing to run is left, or it isn't a script.
+    "/bin/zsh -lc ''",
+    "/bin/zsh -lc 'unfinished",
+    '/bin/zsh -l script.sh',
+    'bash script.sh',
+    'git commit -c x',
+  ])('keeps_a_command_that_is_more_than_a_shell_and_its_script: %s', (command) => {
+    expect(commandOf(args({ command }))).toBe(command)
   })
 
   it('reads_the_description_from_any_key', () => {

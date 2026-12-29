@@ -57,6 +57,10 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **Claude Code links the chats it names.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click. A conversation that already runs keeps the note it began
+  with.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
@@ -186,10 +190,12 @@
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
-- **The message after a stopped `!` command is not run in the shell.** Claude
-  Code puts a command that was stopped back in its prompt, still for the shell,
-  and the next message was typed behind it and ran with it. The worker now
-  erases the command there.
+- **The message after a stopped one is read alone.** Claude Code puts a message
+  that was stopped before Claude answered back in its prompt, and a `!` command
+  that was not over, still for the shell. The next message was typed behind it:
+  Claude read the two as one, or the shell ran them. The worker now erases what
+  was put back, when nothing of the person's stands beside it, and such a Stop
+  ends the turn at once, not after 8 s.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
