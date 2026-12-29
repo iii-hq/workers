@@ -46,8 +46,9 @@ Three surfaces, one worker:
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default). A button under each finished reply
-   is there as soon as there is a voice; it begins at the text that is marked in the
-   reply, else at the start. While a reply is read, the
+   is there as soon as there is a voice and the console has a place for it; it reads
+   from the text that is marked in the reply, else from the start. A mark in another
+   reply does not count. While a reply is read, the
    word you hear lights up in it and the chat goes along, until you scroll
    away; click a word to read on from there. The light follows the times the
    voice gives (ElevenLabs does), else it is guessed from the length of the
