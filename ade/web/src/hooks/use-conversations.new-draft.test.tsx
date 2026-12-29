@@ -136,19 +136,6 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().messages).toEqual([files])
   })
 
-  // Prevents: what is typed next going into the chat that was just sent.
-  it('opens another one while the first message is on its way', async () => {
-    await boot()
-    const { id } = newChat()
-    vi.mocked(ensureSession).mockReturnValue(new Promise(() => {}))
-    await act(async () => void api.ensureSession(id, 'send me'))
-    let next = ''
-    await act(async () => {
-      next = api.createNew()
-    })
-    expect(next).not.toBe(id)
-  })
-
   it('starts empty once what was typed was sent', async () => {
     await boot()
     const { id } = newChat()

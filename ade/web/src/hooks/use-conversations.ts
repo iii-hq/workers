@@ -3842,16 +3842,12 @@ export function useConversations(
     [missingSessionIds],
   )
 
-  /** New chats whose session is being made for their first message. */
-  const startingRef = useRef(new Set<string>())
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
-      // One whose first message is on its way is not unsent any more.
-      const unsent = conversations.filter((c) => !startingRef.current.has(c.id))
-      const pending = draft ? undefined : unsentDraft(unsent, activeId)
+      const pending = draft ? undefined : unsentDraft(conversations, activeId)
       if (pending) {
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
@@ -4723,7 +4719,6 @@ export function useConversations(
       const harness = getChatCapabilities().harnesses
         ? (conv.harness ?? getHarnessCatalog().default)
         : DEFAULT_HARNESS_ID
-      startingRef.current.add(id)
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4775,8 +4770,6 @@ export function useConversations(
           console.warn('[conversations] session::ensure failed', err)
         }
         throw err
-      } finally {
-        startingRef.current.delete(id)
       }
     },
     [
