@@ -2,11 +2,11 @@
 //! asks a person to fill one in before the tool runs. The open ones live in
 //! this worker's memory only, since a call's arguments can hold private
 //! content: never in a store, a log line, a trace or an event. The log says
-//! of an answer which connection it came through, to which call, and what came
-//! of it.
+//! of an answer which connection it came through or which function gave it, to
+//! which call, and what came of it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use rmcp::model::{
@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::answer_first::{self, Answered, First};
 use crate::host::{FormChange, FormEvent, Host};
 use crate::translate::Keep;
 
@@ -185,6 +186,13 @@ impl AnswerResponse {
             result: None,
         }
     }
+
+    pub(crate) fn failed(message: String) -> AnswerResponse {
+        AnswerResponse {
+            outcome: FormOutcome::Failed,
+            ..AnswerResponse::not_sent(message)
+        }
+    }
 }
 
 /// Whom a call was made as. Its form is answered as them or not at all.
@@ -228,6 +236,8 @@ pub(crate) struct Question {
     pub chats: Chats,
     /// How many forms the call asked for, this one included.
     pub round: u32,
+    /// When the server asked: the form's time counts from here.
+    pub asked_at: u64,
     pub request_state: Option<String>,
     pub parts: Vec<FormPart>,
 }
@@ -254,6 +264,8 @@ pub(crate) struct Forms {
     host: Arc<dyn Host>,
     expiry: Duration,
     open: Mutex<BTreeMap<String, Open>>,
+    /// The functions asked before a person is.
+    first: RwLock<Arc<Vec<First>>>,
 }
 
 impl Forms {
@@ -262,6 +274,45 @@ impl Forms {
             host,
             expiry,
             open: Mutex::default(),
+            first: RwLock::default(),
+        })
+    }
+
+    /// Takes `answer_first` as stored. A list with a mistake in it counts as
+    /// none, so that every form waits for a person.
+    pub fn set_first(&self, stored: &Value) {
+        let list = answer_first::parse(stored).unwrap_or_else(|why| {
+            tracing::error!("`answer_first` is not used, every form waits for a person: {why}");
+            vec![]
+        });
+        *self.first.write().unwrap() = Arc::new(list);
+    }
+
+    /// What the functions of `answer_first` say to `question`; `None` leaves
+    /// it to the person, as a list that changed meanwhile does.
+    pub async fn answered_first(&self, question: &Question) -> Option<Answered> {
+        let list = self.first.read().unwrap().clone();
+        let answered = answer_first::ask(&*self.host, &list, question).await?;
+        let same = *self.first.read().unwrap() == list;
+        same.then_some(answered)
+    }
+
+    /// The answer a function gave to a form that is not opened for it.
+    pub fn unopened(
+        self: &Arc<Self>,
+        question: Question,
+        answered: &Answered,
+    ) -> Result<Answering, String> {
+        Ok(Answering {
+            forms: self.clone(),
+            id: crate::credential_store::random_id()?,
+            question,
+            out: false,
+            outcome: None,
+            action: answered.action,
+            by: By::function(answered),
+            opened: false,
+            over: false,
         })
     }
 
@@ -277,7 +328,8 @@ impl Forms {
     fn put(self: &Arc<Self>, question: Question, answered: Option<&str>) -> Result<(), String> {
         self.expire();
         let id = crate::credential_store::random_id()?;
-        let asked_at = crate::server::now_ms();
+        let asked_at = question.asked_at;
+        let expires_at = asked_at + self.expiry.as_millis() as u64;
         let opened = event(&id, &question, FormChange::Opened);
         let settled = answered.map(|old| event(old, &question, FormChange::Settled));
         {
@@ -299,7 +351,6 @@ impl Forms {
                     "{MAX_OPEN} forms of `{server}` already wait on the MCP client page"
                 ));
             }
-            let expires_at = asked_at + self.expiry.as_millis() as u64;
             let entry = Open {
                 question,
                 answering: false,
@@ -314,7 +365,8 @@ impl Forms {
         // The arguments leave memory whether or not anyone looks. The timer
         // and the clock may disagree, after a sleep of the machine or a clock
         // that was set: it goes on until the form is gone.
-        let (forms, mut left): (Weak<Forms>, _) = (Arc::downgrade(self), self.expiry);
+        let forms: Weak<Forms> = Arc::downgrade(self);
+        let mut left = Duration::from_millis(expires_at.saturating_sub(crate::server::now_ms()));
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(left).await;
@@ -399,7 +451,8 @@ impl Forms {
             out: false,
             outcome: None,
             action: request.action,
-            by: crate::managed::caller(),
+            by: By::Connection(crate::managed::caller()),
+            opened: true,
             over: false,
         };
         Ok((answering, responses))
@@ -449,6 +502,20 @@ impl Forms {
     }
 }
 
+/// Who gave an answer.
+enum By {
+    /// The connection it came through, as the engine names it: no person.
+    Connection(Option<String>),
+    /// A function named in `answer_first`, and the reason it gave.
+    Function(String, Option<String>),
+}
+
+impl By {
+    fn function(answered: &Answered) -> By {
+        By::Function(answered.function.clone(), answered.reason.clone())
+    }
+}
+
 /// An answer on its way. Dropped before it ended, as when its task is
 /// cancelled or panics, it opens the form again; with a request out, the
 /// form ends as unknown instead: the server may have read the answer.
@@ -460,9 +527,11 @@ pub(crate) struct Answering {
     pub out: bool,
     /// What whoever answered is told came of it.
     pub outcome: Option<FormOutcome>,
-    action: FormAction,
-    /// The connection the answer came through, as the engine names it: no person.
-    by: Option<String>,
+    pub action: FormAction,
+    by: By,
+    /// Whether a person had this call's form. If not, nothing is open to be
+    /// answered again, and the call itself says how it ended.
+    opened: bool,
     over: bool,
 }
 
@@ -477,16 +546,61 @@ impl Answering {
     /// and the tool are said by name, and nothing of the arguments, the form
     /// or the values given.
     fn log(&self, outcome: &str) {
+        let (by, function) = match &self.by {
+            By::Connection(name) => (Some(name.as_deref().unwrap_or("unknown")), None),
+            By::Function(id, _) => (None, Some(id.as_str())),
+        };
         tracing::info!(
             form = self.id.as_str(),
             server = self.question.server.as_str(),
             tool = &*self.question.params.name,
             sign_in = self.question.account.generation.as_deref(),
-            by = self.by.as_deref().unwrap_or("unknown"),
+            by,
+            function,
             action = self.action.word(),
             outcome,
             "a form was answered"
         );
+    }
+
+    pub fn by_function(&self) -> bool {
+        matches!(self.by, By::Function(..))
+    }
+
+    /// A function's refusal, in words for whoever waits for the call.
+    pub fn refusal(&self) -> Option<String> {
+        let By::Function(id, reason) = &self.by else {
+            return None;
+        };
+        let reason = reason.as_deref().map(|r| format!(" ({r})"));
+        (self.action != FormAction::Accept).then(|| {
+            format!(
+                "`{id}` declined the form of this call, so no person was asked about it{}. Do not call it again unless the person asks",
+                reason.unwrap_or_default()
+            )
+        })
+    }
+
+    /// Tells the chats of a form that was open how it ended.
+    pub fn tell(&self, ended: &str) {
+        if self.opened {
+            self.forms.tell(&self.question, ended);
+        }
+    }
+
+    /// The server asks on, and a function answers `next` in the person's
+    /// place: no form opens for it. An error when the form this began with
+    /// was dropped meanwhile.
+    pub fn go_on(&mut self, next: Question, answered: &Answered) -> Result<(), String> {
+        if self.opened && !self.forms.open.lock().unwrap().contains_key(&self.id) {
+            return Err(CHANGED.into());
+        }
+        self.log(FormOutcome::AskedAgain.word());
+        self.question = next;
+        self.action = answered.action;
+        self.by = By::function(answered);
+        self.out = false;
+        Ok(())
     }
 
     /// The form is done with: its answer reached the server, or never will.
@@ -502,7 +616,8 @@ impl Answering {
     /// The server asks on: `next`, the same call's next question, takes this
     /// form's place. An error when the form was dropped meanwhile.
     pub fn advance(&mut self, next: Question) -> Result<(), String> {
-        self.forms.put(next, Some(&self.id))?;
+        let answered = self.opened.then_some(self.id.as_str());
+        self.forms.put(next, answered)?;
         self.over = true;
         Ok(())
     }
@@ -517,7 +632,7 @@ impl Answering {
             held.map(|asked| asked.answering = false).is_some()
         };
         if !held {
-            self.forms.tell(&self.question, DROPPED);
+            self.tell(DROPPED);
         }
         held
     }
@@ -528,7 +643,7 @@ impl Drop for Answering {
         if !self.over {
             if self.out {
                 self.settle();
-                self.forms.tell(&self.question, lost(self.action));
+                self.tell(lost(self.action));
             } else {
                 self.release();
             }
@@ -703,7 +818,10 @@ fn field(name: &str, schema: &PrimitiveSchemaDefinition) -> Result<FormField, St
 }
 
 /// What the server gets for `answer`: one response per part.
-fn responses(parts: &[FormPart], answer: &AnswerRequest) -> Result<InputResponses, String> {
+pub(crate) fn responses(
+    parts: &[FormPart],
+    answer: &AnswerRequest,
+) -> Result<InputResponses, String> {
     let action = match answer.action {
         FormAction::Accept => "accept",
         FormAction::Decline => "decline",
@@ -1059,6 +1177,7 @@ mod tests {
             },
             chats: Chats::from_iter(["s".to_string()]),
             round: 1,
+            asked_at: crate::server::now_ms(),
             request_state: None,
             parts: vec![],
         }

@@ -79,6 +79,16 @@ pub trait Host: Send + Sync + 'static {
     async fn manual_config(&self) -> Result<crate::config::RawConfig, String> {
         Err("no configuration source".into())
     }
+    /// Calls the function `id`, which has `limit` to answer. An error says
+    /// what kind of failure it was, never in the function's own words.
+    async fn ask_function(
+        &self,
+        _id: &str,
+        _payload: Value,
+        _limit: Duration,
+    ) -> Result<Value, &'static str> {
+        Err("it is not there")
+    }
     /// Panics when `def.id` is already registered, as the SDK does:
     /// unregister the old one first.
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration>;
@@ -223,6 +233,21 @@ impl Host for EngineHost {
     async fn manual_config(&self) -> Result<crate::config::RawConfig, String> {
         crate::configuration::fetch_config(&self.iii).await
     }
+
+    async fn ask_function(
+        &self,
+        id: &str,
+        payload: Value,
+        limit: Duration,
+    ) -> Result<Value, &'static str> {
+        let answered = self.call(id, payload, limit.as_millis() as u64).await;
+        answered.map_err(|error| match &error {
+            Error::Timeout => "it did not answer in time",
+            _ if never_arrived(&error) => "it is not there",
+            _ => "it failed",
+        })
+    }
+
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
         let function = RegisterFunction::new_async(move |input: Value| {
             let call = handler(input);

@@ -7,9 +7,10 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{
     Arc, AtomicU64, BlockCtx, CallFailure, Conn, ErrorCode, Manager, Ordering, SESSION_UNREADABLE,
-    Server, ServiceError, Stage, State, failure_text, function_id, read_id, scrub, speaks_forms,
-    tool_result, wire,
+    Server, ServiceError, Stage, State, Value, failure_text, function_id, now_ms, read_id, scrub,
+    speaks_forms, tool_result, wire,
 };
+use crate::answer_first::Answered;
 use crate::forms::{
     Account, AnswerRequest, AnswerResponse, Answering, DROPPED, FormAction, FormOutcome, FormsList,
     GONE, MAX_ROUNDS, Question, lost, parts_of,
@@ -18,6 +19,13 @@ use crate::forms::{
 /// An older server knows no answers to forms: it would read one, a refusal
 /// too, as the bare call, and could run it.
 const NO_FORMS: &str = "the server is connected without forms now, so the answer was not sent";
+
+/// What one sent answer led to.
+enum Step {
+    Ended(AnswerResponse),
+    /// The server asked on, and a function gave this answer to that form.
+    GoOn(Arc<Conn>, InputResponses),
+}
 
 /// Never the same twice, so no form outlives a server entry that is removed
 /// and added again.
@@ -63,12 +71,52 @@ impl Server {
         }
     }
 
-    /// Opens the form `asked` holds for `question`'s call, in the place of
-    /// the one just `answered` when there was one.
-    fn open_form(
+    /// `question` with the form `asked` holds, or why no one can be asked.
+    fn question_of(
         &self,
         asked: InputRequiredResult,
         mut question: Question,
+    ) -> Result<Question, String> {
+        if question.round > MAX_ROUNDS {
+            return Err(format!(
+                "`{}` asked for more than {MAX_ROUNDS} forms for one call",
+                self.name
+            ));
+        }
+        question.parts = parts_of(&asked, |text| scrub(text, &self.secrets.values()))?;
+        question.request_state = asked.request_state;
+        Ok(question)
+    }
+
+    /// What a function named in `answer_first` answers to `question`, and the
+    /// session that can carry it. `None`: the person is asked.
+    async fn answered_first(&self, question: &Question) -> Option<(Answered, Option<Arc<Conn>>)> {
+        // The forms of a managed account are its manager's alone.
+        if self.storage_key != self.name {
+            return None;
+        }
+        let answered = self.forms.answered_first(question).await?;
+        // Looked up now: the session may have changed while it was asked.
+        let live = self.peer.read().unwrap().clone();
+        let account = &question.account;
+        let conn = live.filter(|conn| {
+            self.ready_on(conn)
+                && speaks_forms(&conn.peer)
+                && conn.account() == *account
+                && self.still(account)
+        });
+        // A refusal stands even when the server cannot hear it.
+        if conn.is_none() && answered.action == FormAction::Accept {
+            return None;
+        }
+        Some((answered, conn))
+    }
+
+    /// Opens the form of `question`, in the place of the one just `answered`
+    /// when there was one.
+    fn open_form(
+        &self,
+        question: Question,
         answered: Option<&mut Answering>,
     ) -> Result<(), String> {
         let account = question.account.clone();
@@ -81,14 +129,6 @@ impl Server {
         if !self.still(&account) {
             return Err(changed());
         }
-        if question.round > MAX_ROUNDS {
-            return Err(format!(
-                "`{}` asked for more than {MAX_ROUNDS} forms for one call",
-                self.name
-            ));
-        }
-        question.parts = parts_of(&asked, |text| scrub(text, &self.secrets.values()))?;
-        question.request_state = asked.request_state;
         match answered {
             Some(answered) => answered.advance(question)?,
             None => self.forms.ask(question)?,
@@ -101,14 +141,83 @@ impl Server {
         Ok(())
     }
 
-    /// What a call answered `input_required` returns: always an error, since
-    /// the tool has not run.
-    pub(super) fn wait_for_person(&self, asked: InputRequiredResult, question: Question) -> String {
+    /// What a call answered `input_required` returns: an error, since the tool
+    /// has not run, unless a function answered the form.
+    pub(super) async fn wait_for_person(
+        &self,
+        asked: InputRequiredResult,
+        question: Question,
+    ) -> Result<Value, String> {
         let tool = question.params.name.to_string();
-        match self.open_form(asked, question, None) {
-            Ok(()) => self.waiting(&tool),
-            Err(why) => format!("nothing was done: {why}"),
+        let nothing = |why: String| format!("nothing was done: {why}");
+        let question = self.question_of(asked, question).map_err(nothing)?;
+        if let Some((answered, conn)) = self.answered_first(&question).await {
+            // The same call may have been put to a person meanwhile: theirs to
+            // accept then, and this one joins it.
+            let (params, account) = (&question.params, &question.account);
+            let waits = self.forms.waits(&self.name, params, account, None);
+            if answered.action != FormAction::Accept || waits.is_none() {
+                return self.without_person(question, answered, conn).await;
+            }
         }
+        self.open_form(question, None).map_err(nothing)?;
+        Err(self.waiting(&tool))
+    }
+
+    /// Ends a call with what a function `answered` to its form. No form opens,
+    /// and whoever made the call gets the outcome as that of any call.
+    async fn without_person(
+        &self,
+        question: Question,
+        answered: Answered,
+        conn: Option<Arc<Conn>>,
+    ) -> Result<Value, String> {
+        let tool = question.params.name.to_string();
+        let mut answering = self.forms.unopened(question, &answered)?;
+        let ended = match conn {
+            Some(conn) => self.carry(conn, &mut answering, answered.responses).await?,
+            None => self.told(&answering, AnswerResponse::failed(self.unheard())),
+        };
+        answering.outcome = Some(ended.outcome);
+        match ended.outcome {
+            FormOutcome::Done => Ok(ended.result.unwrap_or_default()),
+            FormOutcome::AskedAgain => Err(self.waiting(&tool)),
+            _ => Err(ended.message.unwrap_or_default()),
+        }
+    }
+
+    fn unheard(&self) -> String {
+        format!("`{}` could not be told", self.name)
+    }
+
+    /// `ended`, which says so when it was a function that declined.
+    fn told(&self, answering: &Answering, mut ended: AnswerResponse) -> AnswerResponse {
+        if ended.outcome != FormOutcome::Done
+            && let Some(refusal) = answering.refusal()
+        {
+            let said = ended.message.take().unwrap_or_default();
+            let text = format!("{refusal}. What came of it: {said}");
+            ended.message = Some(scrub(&text, &self.secrets.values()));
+        }
+        ended
+    }
+
+    /// Puts the next form of `answering`'s call to the functions, then to the
+    /// person. The answer to go on with when a function gave one.
+    async fn ask_on(
+        &self,
+        asked: InputRequiredResult,
+        next: Question,
+        answering: &mut Answering,
+    ) -> Result<Option<(Arc<Conn>, InputResponses)>, String> {
+        let next = self.question_of(asked, next)?;
+        let Some((answered, conn)) = self.answered_first(&next).await else {
+            self.open_form(next, Some(answering))?;
+            return Ok(None);
+        };
+        answering.go_on(next, &answered)?;
+        let conn = conn.ok_or_else(|| self.unheard())?;
+        Ok(Some((conn, answered.responses)))
     }
 
     fn waiting(&self, tool: &str) -> String {
@@ -144,6 +253,24 @@ impl Server {
         })
     }
 
+    /// Sends the answered call, and again for each further form of it that a
+    /// function answers.
+    async fn carry(
+        &self,
+        mut conn: Arc<Conn>,
+        answering: &mut Answering,
+        mut responses: InputResponses,
+    ) -> Result<AnswerResponse, String> {
+        loop {
+            answering.log_sending();
+            let step = self.repeat(conn, answering, responses).await?;
+            match step {
+                Step::Ended(ended) => return Ok(self.told(answering, ended)),
+                Step::GoOn(next, answer) => (conn, responses) = (next, answer),
+            }
+        }
+    }
+
     /// Sends the answered call, all of it within one call's limit. It goes
     /// out again only as an ordinary call does, after a 401 and with the
     /// credential acquired anew: the server read nothing of it then. `Err`:
@@ -153,8 +280,8 @@ impl Server {
         mut conn: Arc<Conn>,
         answering: &mut Answering,
         responses: InputResponses,
-        action: FormAction,
-    ) -> Result<AnswerResponse, String> {
+    ) -> Result<Step, String> {
+        let action = answering.action;
         let question = answering.question.clone();
         let mut params = question.params.clone();
         params.input_responses = Some(responses);
@@ -186,7 +313,11 @@ impl Server {
                         // Another key by now: not the account that was asked.
                         Ok(Ok(_)) => {
                             answering.settle();
-                            self.forms.tell(&answering.question, DROPPED);
+                            if answering.by_function() {
+                                let why = "nothing was done: the sign-in changed during the call";
+                                return Ok(Step::Ended(AnswerResponse::failed(why.into())));
+                            }
+                            answering.tell(DROPPED);
                             return Err(GONE.into());
                         }
                         Ok(Err(failure)) => failure,
@@ -200,6 +331,12 @@ impl Server {
             }
             answering.out = false;
             let text = scrub(&failure_text(&self.name, &failure), &self.secrets.values());
+            // No person's form to leave open: the call ends as any call does.
+            if answering.by_function() {
+                answering.settle();
+                let why = format!("{text}. Nothing was done");
+                return Ok(Step::Ended(AnswerResponse::failed(why)));
+            }
             let stays = answering.release() && self.still(&question.account);
             let form = match failure {
                 _ if !stays => "The form is gone: the entry or the sign-in changed",
@@ -226,7 +363,7 @@ impl Server {
         };
         let failed = |message| answer(FormOutcome::Failed, Some(message), None);
         let unknown = |message| answer(FormOutcome::Unknown, Some(message), None);
-        Ok(match response {
+        Ok(Step::Ended(match response {
             Ok(Some(CallToolResponse::Complete(result))) => {
                 let ctx = BlockCtx {
                     server: &self.name,
@@ -243,10 +380,14 @@ impl Server {
                 "nothing was done: the server asked again after the form was declined".into(),
             ),
             Ok(Some(CallToolResponse::InputRequired(asked))) => {
-                let round = question.round + 1;
-                let next = Question { round, ..question };
-                match self.open_form(asked, next, Some(&mut *answering)) {
-                    Ok(()) => answer(FormOutcome::AskedAgain, None, None),
+                let next = Question {
+                    round: question.round + 1,
+                    asked_at: now_ms(),
+                    ..question
+                };
+                match self.ask_on(asked, next, answering).await {
+                    Ok(Some((conn, responses))) => return Ok(Step::GoOn(conn, responses)),
+                    Ok(None) => answer(FormOutcome::AskedAgain, None, None),
                     Err(why) => {
                         answering.settle();
                         failed(format!("the call did not finish: {why}"))
@@ -269,7 +410,7 @@ impl Server {
                     _ => failed(text),
                 }
             }
-        })
+        }))
     }
 
     /// An answer that is no tool result and no form this client can read.
@@ -376,12 +517,10 @@ impl Manager {
                 "the entry or the sign-in of `{name}` is changing, so the answer was not sent"
             ));
         }
-        answering.log_sending();
-        let answered = server
-            .repeat(conn, &mut answering, responses, request.action)
-            .await?;
+        let answered = server.carry(conn, &mut answering, responses).await?;
         answering.outcome = Some(answered.outcome);
-        if let Some(ended) = chat_text(request.action, answered.outcome) {
+        // A function may have answered a later form of the same call.
+        if let Some(ended) = chat_text(answering.action, answered.outcome) {
             self.forms.tell(&answering.question, ended);
         }
         Ok(answered)

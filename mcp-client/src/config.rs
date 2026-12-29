@@ -13,9 +13,10 @@ pub const KNOWN_FIELDS: [&str; 9] = [
     "type", "url", "headers", "command", "args", "env", "cwd", "auth", "disabled",
 ];
 
-/// The `mcpServers` map as stored; a wrong entry stays as its raw value.
+/// The `mcpServers` map as stored; a wrong entry stays as its raw value. Then
+/// `answer_first` as stored, null when it is not set.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RawConfig(pub BTreeMap<String, Value>);
+pub struct RawConfig(pub BTreeMap<String, Value>, pub Value);
 
 impl RawConfig {
     pub fn from_value(value: &Value) -> RawConfig {
@@ -24,7 +25,8 @@ impl RawConfig {
             .and_then(Value::as_object)
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
-        RawConfig(map)
+        let first = value.get(crate::answer_first::KEY).cloned();
+        RawConfig(map, first.unwrap_or_default())
     }
 }
 

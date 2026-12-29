@@ -2587,10 +2587,11 @@ impl Server {
                             account: conn.account(),
                             chats: chat.into_iter().collect(),
                             round: 1,
+                            asked_at: now_ms(),
                             request_state: None,
                             parts: vec![],
                         };
-                        Err(self.wait_for_person(asked, question))
+                        self.wait_for_person(asked, question).await
                     }
                     _ => Err(self.unread()),
                 }
@@ -2902,6 +2903,8 @@ impl Manager {
                 name.to_owned()
             }
         };
+        // Before the waits below: a function taken off the list answers no more.
+        self.forms.set_first(&raw.1);
         // Only one configuration writer runs at a time. Wait for sessions
         // on changed names before taking the map lock, so a queued edit of
         // one server cannot stall a callback on an unrelated server.

@@ -216,6 +216,10 @@ async fn a_managed_accounts_forms_are_its_managers_alone() {
         },
     );
     m.set_callback_observer("route");
+    // A function that answers for the console's servers is not sent these.
+    let first = json!([{"function_id": "policy::mail"}]);
+    host.set_manual(json!({ "answer_first": first }));
+    host.set_function("policy::mail", Some(json!({"action": "decline"})));
     let entry = json!({"type":"http","url":mock.url(),"auth":{"type":"oauth"}});
     let fingerprint = fingerprint(&entry);
     let put = Put {
@@ -233,6 +237,7 @@ async fn a_managed_accounts_forms_are_its_managers_alone() {
         waits.contains("with the worker that manages this account"),
         "{waits}"
     );
+    assert!(host.asked().is_empty());
 
     let form = m.forms().forms[0].id.clone();
     let by = |worker: &str| iii_sdk::InvocationCtx {

@@ -79,6 +79,8 @@ A server name matches `^[a-z0-9][a-z0-9-]{0,23}$`. Each entry is checked on its 
 
 An entry with `command` instead of `url` runs a local process: see stdio servers below.
 
+Beside `mcpServers` the value may hold `answer_first`, the functions that see a server's form before a person does: see [Functions that are asked first](#functions-that-are-asked-first).
+
 **References.** `secret://NAME` reads the vault; `env://NAME` reads the secrets worker's env store (the project's `.env`, or the secrets worker's own environment). `NAME` matches `^[A-Za-z_][A-Za-z0-9_.-]{0,127}$`. A reference is the whole value, never part of a longer string: `"Bearer secret://X"` is a literal, and a literal is refused where a credential belongs. The secret must be shared with `mcp-client` (`"consumers": ["mcp-client"]`).
 
 `${VAR}` is rejected anywhere in an entry: write `env://VAR` instead. Unknown fields are ignored, and `mcp-client::config::validate` reports each one as a warning, so an entry copied from another client still loads. `headersHelper` is never run.
@@ -336,7 +338,7 @@ The worker does not show views itself.
 A server may want a person to approve or complete a tool call before it runs, as Google's Workspace servers do for sending mail, sharing and trashing. In MCP 2026-07-28 it then answers the call with a form (`input_required`), and the client repeats the call with the person's answer.
 
 - A server that speaks MCP 2026-07-28 (see [Configuration](#configuration)) is told that the worker shows forms. No other server is.
-- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. Neither the worker nor an agent ever answers it.
+- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. The worker never answers it by itself, and an agent cannot; a function you name in `answer_first` can (see below).
 - `mcp-client::forms::list` returns the open forms. `mcp-client::forms::answer` takes `{id, action, content}`: `accept` with the values as `content.<part>.<field>`, checked against the form, or `decline` or `cancel` without them.
 
 ```bash
@@ -358,6 +360,37 @@ iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "c
 - `mcp-client::on-forms-changed` is raised when a form opens and when it is answered, expires or is dropped, with its id, server and tool and nothing it says.
 - Text, choices, several choices, numbers, whole numbers and yes/no fields are supported. A request to open a web page, a field of another kind and a server that only asks for the call to be repeated later are refused with the reason. A default the server suggests is not shown. A choice the server describes in a way this client cannot read, such as values that are not text or options without titles, is shown as a plain field. The server still checks the answer.
 - `mcp-client::managed::invoke` never waits for a person: it answers `TOOL_REFUSED`.
+
+### Functions that are asked first
+
+`answer_first` in this worker's configuration entry names functions that get a server's form before a person is asked. Each may decline it, answer it or leave it to the person. Without the list, or with an empty one, every form waits for a person.
+
+```json
+{"mcpServers": {…}, "answer_first": [
+  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "may_answer": true, "timeout_ms": 2000}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `function_id` | The function to call, in this worker's namespace. Not an `mcp::*` or `mcp-client::*` function. |
+| `servers` | Only the forms of these servers; `*` stands for any text. Without it, those of every server in `mcpServers`. |
+| `may_answer` | `true` lets the function accept a form of the servers it names exactly in `servers` (no `*`). By default it can only decline, and an `accept` leaves the form to the person. |
+| `timeout_ms` | How long it has, 5000 by default and 30000 at most. |
+
+All functions that match are called at the same time with `{server, tool, parts}`, where `parts` has the texts and fields as `mcp-client::forms::list` shows them. The call's arguments are not in it. The answer is `{action, content, reason}`:
+
+- `decline` ends the call: the server is told, and the caller gets the function's id and its `reason`, cut at 500 characters.
+- `ask` leaves the form to the person. So does no answer, an error, a late answer and one that cannot be read.
+- `accept` takes the values as `content.<part>.<field>`, as `mcp-client::forms::answer` does, and they are checked the same way. Values that do not fit leave the form to the person.
+- Of several answers a `decline` counts first, then an `ask`, then an `accept`. Two that accept with different values leave the form to the person.
+- A form that seems to be about a sign-in or a secret is never accepted by a function, only declined. This goes by words such as "password", "token" or "sign in" in its texts and field names, so it can miss one.
+
+When a function answers, no form opens, `mcp-client::on-forms-changed` is not raised, and the tool call returns what the server says to it, like any other call. A further form of the same call goes to the functions first too, also when a person answered the one before. If the server is not connected any more, an `accept` leaves the form to the person. If it turns the answer away unread, the call fails and nothing was done. The log has the same two lines as for a person's answer, with `function` and its id in place of `by`; a form that never opened has an id there that is listed nowhere.
+
+A list with a mistake in it, such as an unknown field, is not used at all: the worker logs an error and every form waits for a person. A change takes effect at once and reconnects nothing. The forms of managed accounts are never sent to these functions.
+
+Name only functions of workers you run yourself: a function with `may_answer` answers in your place.
 
 ## Resources and prompts
 
@@ -426,7 +459,7 @@ References are rewritten into the two forms this worker reads, because the confi
 
 - An entry runs only after an operator approved exactly that entry. A changed entry is `unapproved` until `mcp-client::servers::approve`: nothing connects and no secret is read. Turning `disabled` on or off needs no new approval. Approvals live in the vault secret `MCP_CLIENT_APPROVALS`.
 - Agents cannot call `mcp-client::*`: the harness, `fp::pipe`, `fp::batch` and `code-runner` refuse the prefix, so an agent cannot approve an entry. This is the protection. An external MCP client reaches these functions only as far as `mcp-server`'s access policy allows: keep `mcp-client::*` out of it.
-- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. Such a change takes effect at once, with no new approval and no warning.
+- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. And it can name a function in `answer_first` that answers forms in the person's place. Such a change takes effect at once, with no new approval and no warning.
 - A change to `MCP_CLIENT_APPROVALS` that the worker did not make puts every server back to `unapproved` and logs a warning. This lasts until the worker restarts: at start it trusts what is stored.
 - Inside `fp::pipe`, `fp::batch` and code-runner guest code, the approval gate sees only the outer call. Approving it, or answering "always" for it, approves every MCP write in it.
 - `fp::pipe` and `fp::batch` check every `::` suffix of a step id, so an MCP tool is refused as a step when `<server>::<tool>` is itself an id `fp` refuses (the list is `forbidden_unprefixed_step` in [`fp/src/pipe.rs`](https://github.com/iii-hq/workers/blob/main/fp/src/pipe.rs)). Every tool of a server named `harness`, `configuration`, `oauth`, `router`, `provider`, `run`, `approval`, `stream`, `iii`, `hook-fanout`, `mesh-node` or `mcp-client` is refused, and every tool of `session` other than its reads. Single ids are refused too, among them `workflow::start`, `workflow-result::submit`, `state::claim-namespace`, `database` tools other than `query` while the approval gate runs, and any tool named `on-config-change`. Such a server works everywhere else: pick another name to use its tools as steps.

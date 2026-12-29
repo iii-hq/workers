@@ -248,6 +248,10 @@ struct State {
     ops: Vec<RegOp>,
     events: Vec<ServerEvent>,
     form_events: Vec<FormEvent>,
+    /// What a function answers; one with `None` never does.
+    functions: HashMap<String, Option<Value>>,
+    /// The functions called and what they were sent.
+    asked: Vec<(String, Value)>,
     /// What the chats were told: session and text.
     told: Vec<(String, String)>,
     port: Option<u16>,
@@ -351,6 +355,14 @@ impl FakeHost {
         self.state().told.clone()
     }
 
+    pub fn set_function(&self, id: &str, reply: Option<Value>) {
+        self.state().functions.insert(id.into(), reply);
+    }
+
+    pub fn asked(&self) -> Vec<(String, Value)> {
+        self.state().asked.clone()
+    }
+
     pub fn set_manual(&self, value: Value) {
         self.state().manual = value;
     }
@@ -372,6 +384,24 @@ impl FakeHost {
 impl Host for FakeHost {
     async fn manual_config(&self) -> Result<RawConfig, String> {
         Ok(RawConfig::from_value(&self.state().manual))
+    }
+
+    async fn ask_function(
+        &self,
+        id: &str,
+        payload: Value,
+        _limit: Duration,
+    ) -> Result<Value, &'static str> {
+        let reply = {
+            let mut s = self.state();
+            s.asked.push((id.into(), payload));
+            s.functions.get(id).cloned()
+        };
+        match reply {
+            Some(Some(reply)) => Ok(reply),
+            Some(None) => std::future::pending().await,
+            None => Err("it is not there"),
+        }
     }
 
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
