@@ -809,6 +809,9 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
   # usage: agents read the sums, and only a person throws them away. A report
   # names no chat and not who called. The rows as State keeps them are its own.
   - '!usage::forget'
