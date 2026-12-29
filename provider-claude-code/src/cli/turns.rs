@@ -1036,8 +1036,14 @@ impl Worker {
             moved.map_err(EnsureError::Failed)?;
         }
         if let Some(to) = &goes_to {
-            // A newer turn can have named another folder during the waits.
             self.launch_still_wanted(id, owner, asking.as_deref())?;
+            // A newer turn can have named another folder, during the waits or
+            // right now: it starts Claude Code itself.
+            let sets_out = |s: &mut _| crate::cli::goes_to::sets_out(s, to, asking.as_deref());
+            if self.with(id, sets_out) != Some(true) {
+                tracing::info!(session = %id, %to, "the conversation no longer goes to that folder: nothing starts for this turn");
+                return Err(EnsureError::Stopped);
+            }
             // Run to its end as well.
             let (went, ended) = self
                 .watching_stop(

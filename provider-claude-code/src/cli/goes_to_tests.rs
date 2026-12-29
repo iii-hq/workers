@@ -41,6 +41,35 @@ async fn what_is_named_on_the_way_is_kept() {
     assert_eq!(named("/w/shop.fix"), Some("/w/shop.fix".into()));
 }
 
+// Prevents: a conversation taken to a folder that a newer turn just took back,
+// where that turn's message would then be worked on.
+#[tokio::test]
+async fn it_sets_out_only_for_the_folder_still_named() {
+    let to = "/w/shop.fix";
+    let mut s = Sess::new("c1", "/w/shop");
+    s.turn = Some(crate::cli::sess::Turn::new("t1", 0));
+    let name = |s: &mut Sess, cwd: &str| {
+        from_turn(s, &json!({ "cwd": cwd, "follow_folder": true }));
+    };
+    // The newer turn came first: it stays.
+    name(&mut s, to);
+    name(&mut s, "/w/shop");
+    assert!(!sets_out(&mut s, to, Some("t1")));
+    assert_eq!(s.going_to, None);
+    // Not for a turn that was replaced or stopped, whatever is named.
+    name(&mut s, to);
+    assert!(!sets_out(&mut s, to, Some("t0")));
+    s.turn.as_mut().unwrap().stopping = true;
+    assert!(!sets_out(&mut s, to, Some("t1")));
+    assert_eq!(s.going_to, None);
+    s.turn.as_mut().unwrap().stopping = false;
+    // It came after: what it named is kept, and is next.
+    assert!(sets_out(&mut s, to, Some("t1")));
+    assert_eq!(s.going_to.as_deref(), Some(to));
+    name(&mut s, "/w/shop");
+    assert_eq!(s.goes_to.as_deref(), Some("/w/shop"));
+}
+
 // Prevents: a Claude Code that starts in the old folder again, with what its last
 // start there recorded, because the first start in the new one didn't come about.
 #[tokio::test]

@@ -38,6 +38,19 @@ pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
     s.goes_to = to;
 }
 
+/// Takes the conversation off to `to`, if that is still the folder it goes to and the
+/// turn `asking` for it, if any, still runs. Both are looked at in the same step that
+/// says it is on its way: a turn that names another folder comes before that, and it
+/// stays, or after, and [`from_turn`] keeps what it named.
+pub(crate) fn sets_out(s: &mut Sess, to: &str, asking: Option<&str>) -> bool {
+    let runs = |turn: &str| (s.turn.as_ref()).is_some_and(|t| t.id == turn && !t.stopping);
+    let wanted = s.goes_to.as_deref() == Some(to) && asking.is_none_or(runs);
+    if wanted {
+        s.going_to = Some(to.to_string());
+    }
+    wanted
+}
+
 /// Why Claude Code can't go on in `to`, before anything of it ends.
 pub(crate) fn no_way(to: &str) -> Option<String> {
     if !Path::new(to).is_dir() {
@@ -67,17 +80,17 @@ impl Worker {
         }
     }
 
-    /// Makes `to` the folder of the conversation `id`, whose Claude Code ended:
-    /// carries its transcript there and has the daemon forget the session, which
-    /// it would start in the old folder again. `ran_in`: as for
-    /// [`Self::move_folder`]. On an error everything is as it was.
+    /// Makes `to` the folder of the conversation `id`, which has set out for it
+    /// ([`sets_out`]) and whose Claude Code ended: carries its transcript there and
+    /// has the daemon forget the session, which it would start in the old folder
+    /// again. `ran_in`: as for [`Self::move_folder`]. On an error everything is as
+    /// it was.
     pub(crate) async fn goes_to(
         self: &Arc<Self>,
         id: &str,
         to: &str,
         ran_in: Option<&str>,
     ) -> Result<(), String> {
-        self.with(id, |s| s.going_to = Some(to.to_string()));
         let went = self.carry_to(id, to, ran_in).await;
         self.with(id, |s| {
             s.going_to = None;
