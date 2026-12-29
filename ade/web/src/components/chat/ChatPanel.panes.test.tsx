@@ -96,7 +96,7 @@ let globalActive: string | null = null
 
 /** What of the store does not matter here. */
 const store = {
-  watchConversation: vi.fn(() => vi.fn()),
+  watchConversation: vi.fn((_id: string) => vi.fn()),
   createNew: vi.fn(),
   rename: vi.fn(),
   remove: vi.fn(),
@@ -315,6 +315,32 @@ describe('a reload', () => {
     await arrive()
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')
+  })
+
+  it('holds that chat all along, so that it is read once', async () => {
+    const holds = new Map<string, number>()
+    const letGo: string[] = []
+    const change = (id: string, by: number) => {
+      const now = (holds.get(id) ?? 0) + by
+      holds.set(id, now)
+      if (now === 0) letGo.push(id)
+    }
+    store.watchConversation.mockImplementation((id: string) => {
+      change(id, 1)
+      return vi.fn(() => change(id, -1))
+    })
+    try {
+      await reload({ 'pane-1': 'chat-c' })
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+      expect(holds.get('chat-c')).toBeGreaterThan(0)
+      expect(letGo).not.toContain('chat-c')
+      await pick('tab-a:pane-1', 'chat-a')
+      expect(letGo).toContain('chat-c')
+      expect(holds.get('chat-a')).toBeGreaterThan(0)
+    } finally {
+      store.watchConversation.mockImplementation(() => vi.fn())
+    }
   })
 
   it('does so when another browser tab has used another chat since', async () => {
