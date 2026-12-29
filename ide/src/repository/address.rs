@@ -16,6 +16,12 @@ const FOLDER: &str = "that is a folder on this computer: open it instead of clon
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
 
+/// The host as it is asked: without `www.` where that is the same.
+pub fn usual(host: &str) -> &str {
+    let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
+    bare.unwrap_or(host)
+}
+
 /// These have the same repositories with `www.` in front, and however large the
 /// letters of a path are.
 fn is_known(host: &str) -> bool {
@@ -156,8 +162,7 @@ impl Address {
         // Clone addresses have no query: where there is one, it is a key.
         let login = !url.username().is_empty() || url.password().is_some() || url.query().is_some();
         let host = url.host_str().ok_or_else(|| refuse(NONE))?;
-        let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
-        let host = bare.unwrap_or(host);
+        let host = usual(host);
         let mut parts: Vec<&str> = url
             .path()
             .split('/')

@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use super::address::{Address, Place};
+use super::address::{Address, Place, usual};
 use super::failure::Failure;
 use super::redirect::refused;
 use super::text::shown;
@@ -29,7 +29,7 @@ fn read(entry: &str) -> Option<Place> {
     if !(https || url.scheme() == "ssh") || !only_a_host || !url.username().is_empty() {
         return None;
     }
-    let host = url.host_str()?.to_ascii_lowercase();
+    let host = usual(&url.host_str()?.to_ascii_lowercase()).to_string();
     let port = url.port().unwrap_or(if https { 443 } else { 22 });
     Some(Place { https, host, port })
 }
@@ -128,6 +128,10 @@ mod tests {
                 .unwrap_err()
                 .contains("from ssh://github.com here")
         );
+
+        cfg.repositories.hosts = vec!["www.github.com".into(), "www.git.test".into()];
+        assert!(open(&cfg, "acme/web") && open(&cfg, "https://www.git.test/a/b"));
+        assert!(!open(&cfg, "https://git.test/a/b"));
 
         // An entry that names no host opens nothing, and closes the rest.
         for entry in ["", "*", "http://git.test", "git.test/team", "me@git.test"] {
