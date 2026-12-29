@@ -5786,7 +5786,7 @@ async fn spawn_event_pumps(
             // (the settled page after a resize or a navigation) is always
             // delivered. Dropping it instead left a stale picture on a
             // static page.
-            let mut held: Option<Arc<ScreencastFrameEvent>> = None;
+            let mut held: Option<(Arc<ScreencastFrameEvent>, f64)> = None;
             loop {
                 let wait = std::time::Duration::from_millis(
                     (FRAME_MIN_INTERVAL_MS - (now_ms() - last_push_ms))
@@ -5817,7 +5817,8 @@ async fn spawn_event_pumps(
                     // frame usually follows at once; on a page that does
                     // not repaint it may not, and
                     // `Sessions::expect_fresh_frame` captures one instead.
-                    if !s.frame_fits(&event, &bytes, s.cast_frame_density()) {
+                    let density = s.cast_frame_density();
+                    if !s.frame_fits(&event, &bytes, density) {
                         tracing::debug!(
                             session_id = %s.id,
                             width = event.metadata.device_width,
@@ -5829,12 +5830,14 @@ async fn spawn_event_pumps(
                         );
                         continue;
                     }
-                    held = Some(event);
+                    // With the density it came at: the cast may be another one
+                    // by the time it goes out.
+                    held = Some((event, density));
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
                 }
-                let Some(event) = held.take() else {
+                let Some((event, density)) = held.take() else {
                     continue;
                 };
                 last_push_ms = now_ms();
@@ -5842,7 +5845,7 @@ async fn spawn_event_pumps(
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint, and a recording
                 // reads the same channel at its own pace.
-                s.publish_frame(event, s.cast_frame_density());
+                s.publish_frame(event, density);
             }
         }));
     }

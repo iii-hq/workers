@@ -2026,6 +2026,13 @@ async fn a_recording_stays_sharp_whoever_leaves_and_however_slow_they_are() {
         (info["width"].clone(), info["height"].clone())
     };
     let sharp = (json!(824), json!(1520));
+    // A picture is always on its way, also when the density changes.
+    evaluate(
+        &client,
+        &id,
+        "(function f() { n.textContent = performance.now(); requestAnimationFrame(f) })()",
+    )
+    .await;
 
     call(&client, "browser::stream::start", viewer("video")).await;
     assert_eq!(record().await, sharp, "watched by video");
@@ -2052,17 +2059,19 @@ async fn a_recording_stays_sharp_whoever_leaves_and_however_slow_they_are() {
         }
     };
     let recorded = async {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while shown().await != (412, 760) {
-            assert!(Instant::now() < deadline, "its pictures never went light");
-            sleep(Duration::from_millis(100)).await;
+        for _ in 0..3 {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while shown().await != (412, 760) {
+                assert!(Instant::now() < deadline, "its pictures never went light");
+                sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(record().await, sharp, "watched over a slow network");
+            for _ in 0..10 {
+                assert_eq!(shown().await, (824, 1520), "the recording's own density");
+                sleep(Duration::from_millis(100)).await;
+            }
+            call(&client, "browser::recording::stop", session.clone()).await;
         }
-        assert_eq!(record().await, sharp, "watched over a slow network");
-        for _ in 0..20 {
-            assert_eq!(shown().await, (824, 1520), "the recording's own density");
-            sleep(Duration::from_millis(100)).await;
-        }
-        call(&client, "browser::recording::stop", session.clone()).await;
     };
     tokio::select! {
         () = puller() => {}
