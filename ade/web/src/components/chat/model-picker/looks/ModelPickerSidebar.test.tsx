@@ -124,3 +124,23 @@ it('tells the line which harness is the chat’s, whatever is open', async () =>
       ?.getAttribute('data-model-picker-provider'),
   ).toBe('iii')
 })
+
+it('puts T3 Code’s bar beside what is open', async () => {
+  ModelPickerSidebar = OfT3
+  const top = vi
+    .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      const rows = [...host.querySelectorAll('[data-model-picker-provider]')]
+      return 100 * (rows.indexOf(this) + 1)
+    })
+  const bar = () =>
+    host
+      .querySelector<HTMLElement>('[data-model-picker-selected-indicator]')
+      ?.style.getPropertyValue('--indicator-y')
+  const named = [...entries, entry('favorites', 'Another')]
+  await render(undefined, FAVORITES_TAB, named)
+  expect(bar()).toBe('90px')
+  await render(undefined, 'favorites', named)
+  expect(bar()).toBe('490px')
+  top.mockRestore()
+})

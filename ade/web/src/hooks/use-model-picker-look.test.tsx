@@ -17,6 +17,7 @@ let remote: { value: string | null; metadata: unknown; away: boolean }
 const writes = vi.fn()
 /** What the engine calls when the entry changed. */
 let changed = () => {}
+let connected = (_state: string) => {}
 
 const shown = () =>
   document.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value
@@ -48,7 +49,7 @@ async function open() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  rememberPickerLook(null)
+  rememberPickerLook(null, { saved: true })
   remote = {
     value: null,
     metadata: { iii_console: 'part' },
@@ -59,6 +60,10 @@ beforeEach(() => {
     return () => {}
   })
   vi.mocked(getIiiClient).mockResolvedValue({
+    addConnectionStateListener: (listener: (state: string) => void) => {
+      connected = listener
+      return () => {}
+    },
     call: async (fn: string, payload: { value: string }) => {
       if (remote.away) throw new Error('offline')
       if (fn === 'configuration::schema')
@@ -96,26 +101,35 @@ it('follows a choice made in another browser', async () => {
   await close()
 })
 
-it('stays as it was last here while the engine is away, and says when it could not be saved', async () => {
-  rememberPickerLook('t3')
-  remote.away = true
+it('keeps what was chosen while the engine is away, says so, and gives it over later', async () => {
+  remote.value = 'ade:iii'
   const close = await open()
-  expect(shown()).toBe('t3')
+  remote.away = true
   await act(async () =>
-    document.querySelector<HTMLElement>('input[value="iii"]')?.click(),
+    document.querySelector<HTMLElement>('input[value="t3"]')?.click(),
   )
   await settle()
-  expect(shown()).toBe('iii')
+  expect(shown()).toBe('t3')
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
     'Couldn’t save it on the engine',
   )
-  // Once it is back it gets the choice.
-  rememberPickerLook('t3')
+  // Also over a reload, and over what the engine had before.
+  await close()
+  const again = await open()
+  expect(shown()).toBe('t3')
   remote.away = false
-  act(() => changed())
+  act(() => connected('connected'))
   await settle()
   expect(shown()).toBe('t3')
   expect(remote.value).toBe('ade:t3')
+  await again()
+})
+
+it('goes back to the default with the engine, and doesn’t write its old choice again', async () => {
+  rememberPickerLook('t3', { saved: true })
+  const close = await open()
+  expect(shown()).toBe('iii')
+  expect(writes).not.toHaveBeenCalled()
   await close()
 })
 
@@ -135,7 +149,7 @@ it('leaves the entry of a worker that has the same name alone', async () => {
 it.each(['my-looks/t3', 'ade:unknown'])(
   'draws its own look for "%s", and leaves that choice alone',
   async (value) => {
-    rememberPickerLook('t3')
+    rememberPickerLook('t3', { saved: true })
     remote.value = value
     const close = await open()
     expect(shown()).toBe('iii')

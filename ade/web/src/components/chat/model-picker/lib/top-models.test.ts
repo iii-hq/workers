@@ -35,6 +35,8 @@ it('knows the newest of each line of models by its name, in any order', () => {
     'Claude Opus 5.6',
     'Claude Opus 5',
     'Opus 4.9',
+    'GPT-6.3 Astra 2026-04-23',
+    'GPT-6 Luna (20260423)',
     'Automatic',
   ]
   expect(

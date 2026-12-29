@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
+import { getIiiClient } from '@/lib/iii-client'
 import {
   type PickerLookId,
   parsePickerLook,
   pickerLookChoice,
-  rememberedPickerLook,
   rememberPickerLook,
+  unsavedPickerLook,
 } from '@/lib/model-picker-look'
 import { subscribeObserved } from '@/lib/observe-events'
 import {
@@ -15,17 +16,19 @@ import {
 
 const ENTRY = partEntries.modelPicker
 
-/** Saves under way: what the engine had before them is no news. */
-let saving = 0
+/** The newest save, while it is under way: what the engine had before it is no news. */
+let saving: symbol | null = null
 
 /** Shows at once; other browsers follow once the engine has it. */
 export async function choosePickerLook(look: PickerLookId): Promise<void> {
-  rememberPickerLook(look)
-  saving += 1
+  rememberPickerLook(look, { saved: false })
+  const own = Symbol(look)
+  saving = own
   try {
     await storePartChoice(ENTRY, pickerLookChoice(look))
+    if (saving === own) rememberPickerLook(look, { saved: true })
   } finally {
-    saving -= 1
+    if (saving === own) saving = null
   }
 }
 
@@ -44,18 +47,29 @@ export function ModelPickerLookSync() {
   useEffect(() => {
     let over = false
     let dispose: (() => void) | undefined
+    let offConnection: (() => void) | undefined
     const refresh = async () => {
+      // One made here while the engine was away goes to it first.
+      const unsaved = saving ? null : unsavedPickerLook()
+      if (unsaved) return choosePickerLook(unsaved)
       const theirs = await loadPartChoice(ENTRY)
-      if (over || saving > 0) return
+      if (over || saving || unsavedPickerLook()) return
       // A look this console doesn't have draws its own, and stays chosen there.
-      if (theirs) return rememberPickerLook(parsePickerLook(theirs))
-      // Nobody's choice there: one made here while it was away goes to it.
-      const own = rememberedPickerLook()
-      if (own) await choosePickerLook(own)
+      rememberPickerLook(parsePickerLook(theirs), { saved: true })
     }
     // An older engine has no such entry: the choice stays this browser's.
     const quietly = () => void refresh().catch(() => undefined)
     quietly()
+    // Nothing else says that an engine is back.
+    window.addEventListener('focus', quietly)
+    void getIiiClient()
+      .then((client) => {
+        if (over) return
+        offConnection = client.addConnectionStateListener((state) => {
+          if (state === 'connected') quietly()
+        })
+      })
+      .catch(() => undefined)
     void subscribeObserved(
       'configuration::on-updated',
       {
@@ -77,6 +91,8 @@ export function ModelPickerLookSync() {
       .catch(() => undefined)
     return () => {
       over = true
+      window.removeEventListener('focus', quietly)
+      offConnection?.()
       dispose?.()
     }
   }, [])

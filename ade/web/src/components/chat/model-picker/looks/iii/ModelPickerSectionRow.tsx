@@ -63,7 +63,7 @@ export function SubProviderSectionRow({
   section: SubProviderSection
 }) {
   const unavailable = section.unavailableReason !== undefined
-  const count = section.models.length
+  const { count } = section
   return (
     <ComboboxItem
       index={index}

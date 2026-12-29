@@ -36,6 +36,8 @@ export function modelsUsedLast(
 }
 
 const VERSION = /\d+(?:\.\d+)*/
+/** "2026-04-23" and "20260423", as in the name of one day's copy. */
+const DAY = /\(?\b20\d{2}([ -]?\d{2}){2}\b\)?/
 
 /**
  * Of Opus 4.8, 5 and 5.6 only 5.6: a catalogue gives no dates, and may list its
@@ -46,9 +48,10 @@ export function newestOfEach<T extends { name: string }>(
 ): T[] {
   const newest = new Map<string, { model: T; version: string }>()
   for (const model of models) {
-    const version = model.name.match(VERSION)?.[0] ?? ''
+    const name = model.name.replace(DAY, ' ')
+    const version = name.match(VERSION)?.[0] ?? ''
     // "Claude 4.6 Opus" and "Claude Opus 5" are one line.
-    const line = model.name
+    const line = name
       .replace(VERSION, ' ')
       .toLowerCase()
       .split(/[\s-]+/)
@@ -74,6 +77,7 @@ export function topModels(
   models: ReadonlyArray<ModelPickerItem>,
   favorites: ReadonlySet<string>,
   usedLast: ReadonlyArray<string>,
+  canPick: (model: ModelPickerItem) => boolean,
 ): ModelPickerItem[] | null {
   if (models.length <= SHORT_LIST) return null
   const keyOf = (model: ModelPickerItem) =>
@@ -85,12 +89,13 @@ export function topModels(
       favorites.has(providerModelKey(model.instanceId, model.slug)),
   )
   const offered = models.filter(
-    (model) => !model.isLegacy && !model.isUnavailable,
+    (model) => !model.isLegacy && !model.isUnavailable && canPick(model),
   )
   const others = [
     ...usedLast.flatMap((key) => byKey.get(key) ?? []),
     ...newestOfEach(offered),
     ...offered,
+    ...models,
   ].filter((model) => !always.includes(model))
   const room = Math.max(HANDFUL - always.length, 1)
   return [...always, ...[...new Set(others)].slice(0, room)]

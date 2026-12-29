@@ -73,6 +73,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
       className={cn(
         RAIL_BUTTON_CLASS_NAME,
         props.chosen && 'font-medium text-ink',
+        // Only looked at: no line leads there while it has no rows.
+        props.selected && !props.chosen && 'bg-ink/4',
         isDisabled &&
           'cursor-not-allowed text-ink-disabled hover:text-ink-disabled *:first:opacity-50',
       )}

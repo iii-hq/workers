@@ -5,13 +5,17 @@ import { cn } from '@/lib/utils'
 /** At the end of the picker's last line: how it looks, changed at once. */
 export function LookChoice() {
   const look = usePickerLook()
-  const { choose } = useChoosePickerLook()
+  const { choose, failed } = useChoosePickerLook()
   return (
     <fieldset
       aria-label="Look of this picker"
       className="ml-auto flex h-7 shrink-0 items-center gap-2.5 px-2 text-xs text-ink-faint"
     >
-      <span aria-hidden>Look</span>
+      {failed ? (
+        <span role="alert">Not saved on the engine</span>
+      ) : (
+        <span aria-hidden>Look</span>
+      )}
       {PICKER_LOOKS.map(({ id, title, description }) => (
         <label
           key={id}

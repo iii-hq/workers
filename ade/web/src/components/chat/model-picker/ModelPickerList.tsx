@@ -36,13 +36,16 @@ export function ModelPickerList({
   listRef,
   itemKeys,
   chosenIndex,
+  startsAtChosen,
   className,
   renderItem,
 }: {
   listRef: RefObject<ModelPickerListHandle | null>
   itemKeys: ReadonlyArray<string>
-  /** Where the chat's own model stands, or -1. In sight when the list opens. */
+  /** Where the chat's own model stands, or -1. */
   chosenIndex: number
+  /** In sight when the list opens. */
+  startsAtChosen: boolean
   /** Room around the rows. */
   className?: string
   renderItem: (key: string, index: number) => ReactNode
@@ -80,11 +83,13 @@ export function ModelPickerList({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the rows are what it looks at
   useLayoutEffect(updateFades, [itemKeys.length])
   // Once, on opening: later it would take the list from under the pointer.
-  const opensOn = useRef(chosenIndex)
+  const opensOn = useRef(startsAtChosen ? chosenIndex : -1)
   useLayoutEffect(() => {
     if (opensOn.current > 0)
       virtualizer.scrollToIndex(opensOn.current, { align: 'auto' })
   }, [virtualizer])
+  // Before the next: it puts the rows of this render in their places.
+  const height = virtualizer.getTotalSize()
   // For the picker's line, which can't see a row that is not drawn.
   const chosen = virtualizer.measurementsCache[chosenIndex]
 
@@ -122,7 +127,7 @@ export function ModelPickerList({
             className="relative h-(--list-h) w-full"
             style={
               {
-                '--list-h': `${virtualizer.getTotalSize()}px`,
+                '--list-h': `${height}px`,
               } as CSSProperties
             }
           >

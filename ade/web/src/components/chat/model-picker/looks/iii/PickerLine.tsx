@@ -108,6 +108,8 @@ export function PickerLine({
         hidden
         tabIndex={-1}
         aria-label="Show the chosen model"
+        // The search keeps the focus: the arrows go on from there.
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
           const list = within.current?.querySelector<HTMLElement>(LIST)
           list?.scrollTo({

@@ -402,6 +402,19 @@ for (const drawn of ['iii', 't3'] as const) {
       )
     })
 
+    test('opened on words, its first match is in sight, also with the own model far down', async ({
+      page,
+    }) => {
+      await openPage(page, '?at=right&ask=model&model=cobalt::model-3')
+      await expect(page.locator('[data-highlighted]')).toBeInViewport({
+        ratio: 1,
+      })
+      await expect(page.locator('[data-highlighted]')).not.toHaveAttribute(
+        'data-model-option',
+        'cobalt::model-3',
+      )
+    })
+
     test('eight levels fit without scrolling, with a note under the last', async ({
       page,
     }) => {

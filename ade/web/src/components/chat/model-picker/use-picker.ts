@@ -209,6 +209,8 @@ export function usePicker(
   const handleSelectInstance = (next: PickerTab) => {
     setSearchQuery('')
     setSelectedTab(next)
+    // Another list anyway: now the model just picked may come up in it.
+    setUsedLast(usedLastKeys(props))
     highlightedRef.current = null
     // Focusing the search on touch raises the on-screen keyboard on every tap.
     if (window.matchMedia?.('(pointer: coarse)').matches) return
@@ -265,12 +267,19 @@ export function usePicker(
     instanceOrder: instanceEntries.map((entry) => entry.instanceId),
   })
   const isAllExpanded = tab !== FAVORITES_TAB && expandedInstances.has(tab)
+  const top =
+    tab === FAVORITES_TAB || isSearching
+      ? null
+      : topModels(
+          filteredModels,
+          favorites,
+          usedLast,
+          (model) =>
+            getModelDisabledReason(model.instanceId, model.slug) === null,
+        )
   const rows = pickerRows({
     models: filteredModels,
-    top:
-      tab === FAVORITES_TAB || isSearching
-        ? null
-        : topModels(filteredModels, favorites, usedLast),
+    top,
     isAllExpanded,
     tab,
     isSearching,
@@ -388,6 +397,7 @@ export function usePicker(
       model,
       showSubProvider:
         model.subProvider === undefined ||
+        top?.includes(model) === true ||
         !rows.subProviders.has(
           modelPickerSubProviderSectionKey(model.instanceId, model.subProvider),
         ),
@@ -447,6 +457,7 @@ export function usePicker(
       onChange: (event: ChangeEvent<HTMLInputElement>) => {
         if (!isSearching)
           setSearchHeight(pickerContentRef.current?.offsetHeight ?? 0)
+        else if (!event.target.value.trim()) setUsedLast(usedLastKeys(props))
         setSearchQuery(event.target.value)
       },
       onKeyDown: onSearchKeyDown,
@@ -474,6 +485,8 @@ export function usePicker(
       listRef: modelListRef,
       itemKeys: rows.keys,
       chosenIndex: activeModelKey ? rows.keys.indexOf(activeModelKey) : -1,
+      // A search opens on its first match.
+      startsAtChosen: !isSearching,
     },
     rowOf,
     notices: {

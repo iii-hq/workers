@@ -22,6 +22,8 @@ export const PICKER_LOOKS: ReadonlyArray<{
 
 const DEFAULT_LOOK: PickerLookId = 'iii'
 const COPY_KEY = 'iii-model-picker-look'
+/** There while the engine has not taken the copy yet. */
+const UNSAVED_KEY = 'iii-model-picker-look-unsaved'
 
 /** As the entry has it: the console's own looks are `ade:NAME`. */
 export const pickerLookChoice = (look: PickerLookId) => `ade:${look}`
@@ -33,6 +35,7 @@ export const parsePickerLook = (value: unknown): PickerLookId | null =>
 const listeners = new Set<() => void>()
 /** Undefined until it is read; null while the person chose none. */
 let chosen: PickerLookId | null | undefined
+let unsaved: boolean | undefined
 
 /** What this browser last heard was chosen; null for nothing. */
 export function rememberedPickerLook(): PickerLookId | null {
@@ -46,14 +49,32 @@ export function rememberedPickerLook(): PickerLookId | null {
   return chosen
 }
 
+/** What was chosen here and the engine doesn't have yet. */
+export function unsavedPickerLook(): PickerLookId | null {
+  if (unsaved === undefined) {
+    try {
+      unsaved = localStorage.getItem(UNSAVED_KEY) !== null
+    } catch {
+      unsaved = false
+    }
+  }
+  return unsaved ? rememberedPickerLook() : null
+}
+
 const read = () => rememberedPickerLook() ?? DEFAULT_LOOK
 
 /** Null goes back to the default, also to a later one. */
-export function rememberPickerLook(look: PickerLookId | null): void {
+export function rememberPickerLook(
+  look: PickerLookId | null,
+  { saved }: { saved: boolean },
+): void {
   chosen = look
+  unsaved = !saved
   try {
     if (look) localStorage.setItem(COPY_KEY, pickerLookChoice(look))
     else localStorage.removeItem(COPY_KEY)
+    if (saved) localStorage.removeItem(UNSAVED_KEY)
+    else localStorage.setItem(UNSAVED_KEY, '1')
   } catch {
     // Without storage it holds until the page is closed.
   }
@@ -64,6 +85,7 @@ function subscribe(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== COPY_KEY && event.key !== null) return
     chosen = undefined
+    unsaved = undefined
     listener()
   }
   listeners.add(listener)

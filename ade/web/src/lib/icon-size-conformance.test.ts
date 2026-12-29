@@ -29,7 +29,6 @@ const TAKEN_OVER = [
   'ComposerControl',
   'EffortGlyph',
   'describeComposerEffort',
-  'looks/iii/ModelListRow',
   'looks/t3/LevelRow',
   'looks/t3/ModelListRow',
   'looks/t3/OptionRows',

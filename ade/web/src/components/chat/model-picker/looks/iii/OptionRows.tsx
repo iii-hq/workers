@@ -49,14 +49,23 @@ const KNOWN: Record<string, { name: string; icon: typeof Layers }> = {
   ultracode: { name: 'Ultracode', icon: Workflow },
 }
 
-function OptionName({ descriptor }: { descriptor: ProviderOptionDescriptor }) {
-  const known = KNOWN[descriptor.id]
-  const Icon = known?.icon ?? SlidersHorizontal
+const nameOf = (
+  { id, label }: ProviderOptionDescriptor,
+  controls: ReadonlyArray<ColumnControl>,
+) =>
+  // Beside a list of speeds it keeps its own name.
+  id === 'fastMode' &&
+  controls.some(({ descriptor }) => descriptor.id === 'serviceTier')
+    ? label
+    : (KNOWN[id]?.name ?? label)
+
+function OptionName({ id, name }: { id: string; name: string }) {
+  const Icon = KNOWN[id]?.icon ?? SlidersHorizontal
   return (
     <>
       <Icon aria-hidden className="size-4 shrink-0" />
       <span dir="auto" className="min-w-14 truncate text-xs">
-        {known?.name ?? descriptor.label}
+        {name}
       </span>
     </>
   )
@@ -78,6 +87,7 @@ const SHORTEST_NAME = 10
 function valuesOf(
   control: ColumnControl,
   traits: TraitsSelection,
+  name: string,
 ): OptionValue[] | null {
   const { descriptor } = control
   if (control.kind === 'boolean') {
@@ -91,7 +101,6 @@ function valuesOf(
     }))
   }
   const choices = selectableProviderOptionChoices(control.descriptor)
-  const name = KNOWN[descriptor.id]?.name ?? descriptor.label
   const letters = choices.reduce((sum, { label }) => sum + label.length, 0)
   if (
     choices.length !== 2 ||
@@ -116,13 +125,15 @@ export const Options: PickerLook['Options'] = ({
 }) => (
   <div className="mt-auto flex flex-col pt-2">
     {controls.map((control, index) => {
-      const row = { traits, tabStop: tabStop && index === 0 }
-      const values = valuesOf(control, traits)
+      const name = nameOf(control.descriptor, controls)
+      const row = { name, traits, tabStop: tabStop && index === 0 }
+      const values = valuesOf(control, traits, name)
       if (values)
         return (
           <OptionValuesRow
             key={control.descriptor.id}
             descriptor={control.descriptor}
+            name={name}
             values={values}
             tabStop={row.tabStop}
           />
@@ -154,10 +165,12 @@ function moveBetweenValues(event: KeyboardEvent<HTMLElement>) {
 
 function OptionValuesRow({
   descriptor,
+  name,
   values,
   tabStop,
 }: {
   descriptor: ProviderOptionDescriptor
+  name: string
   values: OptionValue[]
   tabStop: boolean
 }) {
@@ -167,7 +180,7 @@ function OptionValuesRow({
   )
   return (
     <div className={cn(COLUMN_ROW, 'cursor-default hover:text-ink/75')}>
-      <OptionName descriptor={descriptor} />
+      <OptionName id={descriptor.id} name={name} />
       <div
         role="radiogroup"
         aria-label={descriptor.label}
@@ -223,6 +236,7 @@ function MenuRow(props: ComponentProps<typeof Pressable>) {
  */
 function OptionMenuRow(props: {
   descriptor: SelectDescriptor
+  name: string
   traits: TraitsSelection
   /** Holds the column's tab stop when the model has no levels. */
   tabStop: boolean
@@ -270,7 +284,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        <OptionName descriptor={descriptor} />
+        <OptionName id={descriptor.id} name={props.name} />
         <span className="min-w-0 truncate font-medium text-ink in-disabled:text-ink-disabled">
           {current}
         </span>

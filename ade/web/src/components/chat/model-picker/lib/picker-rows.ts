@@ -147,11 +147,10 @@ export function flattenPickerModels(
   )
 }
 
-// Rendered heights in `--spacing` units. Chrome is the search, the heading and the list's foot, plus a 1px border.
+// Rendered heights in `--spacing` units. Each look adds what stands around them.
 const ROW_UNITS = 8
 const SUB_PROVIDER_ROW_UNITS = 11
 const ROW_SEPARATOR_UNITS = 0.5
-export const LIST_CHROME_UNITS = 20.5
 
 /** Fit the tallest tab, so switching tabs never resizes the popup and moves the rail under the cursor. */
 export function tallestTabUnits(
@@ -229,7 +228,10 @@ export interface SubProviderSection {
   key: string
   name: string
   unavailableReason?: string | undefined
+  /** Under it. */
   models: ReadonlyArray<ModelPickerItem>
+  /** With those that stand among the top ones. */
+  count: number
   isExpanded: boolean
 }
 
@@ -278,7 +280,16 @@ export function pickerRows(
     visibleModels: [...top, ...(rest?.visibleModels ?? [])],
     legacy: rest?.legacy ?? null,
     all,
-    subProviders: rest?.subProviders ?? new Map(),
+    subProviders: new Map(
+      [...(rest?.subProviders ?? [])].map(([key, section]) => [
+        key,
+        {
+          ...section,
+          count: models.filter(({ subProvider }) => subProvider === section.name)
+            .length,
+        },
+      ]),
+    ),
   }
 }
 
@@ -314,6 +325,7 @@ function wholeList(input: {
         name: subProvider.name,
         unavailableReason: subProvider.unavailableReason,
         models: grouped,
+        count: grouped.length,
         isExpanded: input.expandedSubProviderKeys.has(key),
       }
     })

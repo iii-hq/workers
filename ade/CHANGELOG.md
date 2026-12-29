@@ -35,8 +35,9 @@
   can't be changed. The separate harness button is gone.
 - **Two looks for the model picker.** iii's own, or T3 Code's, whose picker it is inside. Change it
   in the picker's last line or in Settings › Appearance; it changes at once, and on every device.
-- **The models you use come first.** A harness with more than twelve models shows your starred ones
-  and the ones you used last there; all the others are one row below. A search goes over all.
+- **The models you use come first.** A harness with more than twelve models shows your starred ones,
+  the ones you used last there, and then the newest of each line. All the others are one row below.
+  A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

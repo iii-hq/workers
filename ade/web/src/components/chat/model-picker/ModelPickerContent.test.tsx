@@ -342,7 +342,26 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       expect(rows()[0]).toBe('m::30')
     })
 
-    it('draws a long list in part only', async () => {
+  it('has the model just picked among the first once the search is cleared', async () => {
+      const over = { modelOptionsByInstance: new Map([['iii', many]]) }
+      await open({ ...over, model: 'm::0' })
+      await type('model 1234')
+      await open({ ...over, model: 'm::1234' })
+      await type('')
+      expect(rows()[0]).toBe('m::1234')
+    })
+
+    it('fills the first places with models that can be picked', async () => {
+      await open({
+        model: 'm::0',
+        modelOptionsByInstance: new Map([['iii', many]]),
+        getModelDisabledReason: (_, slug) =>
+          Number(slug.slice(3)) < 1990 ? 'No key yet' : null,
+      })
+      expect(rows().slice(0, 3)).toEqual(['m::0', 'm::1999', 'm::1990'])
+    })
+
+      it('draws a long list in part only', async () => {
       await open({ modelOptionsByInstance: new Map([['iii', many]]) })
       await allOf()
       expect(rows().length).toBeGreaterThan(5)
