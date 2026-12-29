@@ -143,8 +143,13 @@ describe('a status and a title', () => {
     expect(colour({ hasPendingApprovals: true })).toBe('text-warn-strong')
   })
 
-  it('leaves the title of a one-line row the room, with the sign alone', () => {
+  it('says it on one line too, but for a sub-agent’s, which has the sign alone', () => {
     draw({ variant: 'folder', thread: failed })
+    expect(host.querySelector('[data-status="failed"]')?.textContent).toBe(
+      'Failed',
+    )
+    expect(host.querySelector('[data-status] .sr-only')).toBeNull()
+    draw({ variant: 'folder', signOnly: true, thread: failed })
     const status = host.querySelector('[data-status="failed"]')
     expect(status?.querySelector('.sr-only')?.textContent).toBe('Failed')
     expect(status?.childNodes).toHaveLength(2)
