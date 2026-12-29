@@ -951,7 +951,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`delete_session_tree::recover`). Without it that read targets a
+/// (`limit_wait::recover`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 13] = [
+const PRIVATE_SCOPES: [&str; 14] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1018,6 +1018,8 @@ const PRIVATE_SCOPES: [&str; 13] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public state write could start a chat the person stopped.
+    crate::limit_wait::SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
@@ -1913,6 +1915,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::limit_wait::SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
         ] {

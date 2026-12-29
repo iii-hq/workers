@@ -275,6 +275,9 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # What a chat does at its usage limit (wait, or not) is the person's call;
+  # the change event is delivered by iii.
+  - '!harness::usage-limits::*'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
@@ -1145,4 +1148,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'

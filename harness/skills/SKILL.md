@@ -305,6 +305,8 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
+  for it, tries again or is past it (`{ session_id, wait }`).
 
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a
@@ -429,7 +431,8 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts six synchronous, in-path hook functions:
+The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
+observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling

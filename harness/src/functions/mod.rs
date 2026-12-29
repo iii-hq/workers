@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -794,13 +795,42 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     }
 
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
-    // control-plane like the rest (D37). Agents are denied `harness::retry`.
+    // control-plane like the rest (D37). Agents are denied `harness::retry`,
+    // and `harness::usage-limits::*`, what a chat does at its usage limit.
     register_internal(
         iii,
         deps,
         crate::accounts::RETRY_ID,
         crate::accounts::RETRY_DESC,
         |d, r| async move { crate::accounts::retry(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::LIST_ID,
+        crate::limit_wait::LIST_DESC,
+        |d, r| async move { crate::limit_wait::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CHECK_ID,
+        crate::limit_wait::CHECK_DESC,
+        |d, r| async move { crate::limit_wait::check(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CARRY_ON_ID,
+        crate::limit_wait::CARRY_ON_DESC,
+        |d, r| async move { crate::limit_wait::carry_on(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::DONT_WAIT_ID,
+        crate::limit_wait::DONT_WAIT_DESC,
+        |d, r| async move { crate::limit_wait::dont_wait(&d, r).await },
     );
     register_internal(
         iii,
@@ -882,6 +912,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         harnesses::COMMANDS_ID,
         harnesses::COMMANDS_DESC,
         |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
     );
     register_internal(
         iii,
@@ -1078,6 +1115,11 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::dont-wait",
+            "harness::usage-limits::on-changed",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",
@@ -1085,6 +1127,7 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",

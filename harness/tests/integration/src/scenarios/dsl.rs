@@ -528,7 +528,8 @@ impl Scenario {
     }
 
     /// Take `steps` in order after the send. `run.control` holds their answers
-    /// by label, and under `turns` what each stand-in harness was given.
+    /// by label, and under `turns` what each stand-in harness was given. Their
+    /// payloads may name `{{session_id}}`, the chat of the send.
     pub(super) fn other_harness_steps(
         mut self,
         steps: impl IntoIterator<Item = OtherHarnessStep>,
@@ -619,6 +620,20 @@ impl OtherHarnessStep {
             label: label.to_string(),
             function_id: function_id.to_string(),
             payload,
+        }
+    }
+
+    pub(super) fn call_until(
+        label: &str,
+        function_id: &str,
+        payload: Value,
+        expected: Value,
+    ) -> Self {
+        Self::CallUntil {
+            label: label.to_string(),
+            function_id: function_id.to_string(),
+            payload,
+            expected,
         }
     }
 
@@ -1087,6 +1102,7 @@ pub(super) struct Generation {
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    limit_resets_in_ms: Option<u64>,
 }
 
 impl Generation {
@@ -1099,6 +1115,7 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            limit_resets_in_ms: None,
         }
     }
 
@@ -1157,6 +1174,12 @@ impl Generation {
         self
     }
 
+    /// The [`Response::usage_limit`] it fails at ends `after_ms` after it was served.
+    pub(super) fn limit_resets_in_ms(mut self, after_ms: u64) -> Self {
+        self.limit_resets_in_ms = Some(after_ms);
+        self
+    }
+
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
@@ -1176,6 +1199,7 @@ impl Generation {
                 .collect(),
             frames,
             response,
+            limit_resets_in_ms: self.limit_resets_in_ms,
             on_serve: self.parked_message.map(|message| ServeEffectV1 {
                 steer: SteerSendV1 {
                     session_id: "{{session_id}}".to_string(),
