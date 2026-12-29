@@ -388,6 +388,9 @@ with `session_id`. A permission or a question that nobody answers waits in its
 own run's chat, and the next run may ask again in its own. The chats stay when
 the schedule is deleted.
 
+Such a chat has the schedule's id as `cron_schedule_run` in its metadata. Only the
+chat that all runs share has it as `cron_schedule`.
+
 ### A late run
 
 A run that starts five minutes or more after its time (it makes up for a missed
