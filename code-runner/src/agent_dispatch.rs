@@ -122,6 +122,10 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id == "shell::kill-session-jobs"
+        || function_id.ends_with("::shell::kill-session-jobs")
         || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"

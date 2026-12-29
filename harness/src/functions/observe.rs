@@ -622,6 +622,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
@@ -3339,6 +3342,8 @@ pub(crate) mod tests {
         "shell::background::read",
         "shell::background::stop",
         "shell::background::on-changed",
+        crate::functions::stop::KILL_SESSION_JOBS,
+        "laptop::shell::kill-session-jobs",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
