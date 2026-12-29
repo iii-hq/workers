@@ -78,7 +78,7 @@ pub const ASK_DESC: &str = "Ask the user for a decision between discrete options
      `keep_working: true` your turn goes on instead, for work that does not depend on the answer, \
      and the answer joins it or starts a new one. Set `about.class` to `security` for credentials or permissions, `publish` for a release \
      or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. \
-     It defaults to `scope` for other questions. Not available to sub-agents or structured-output turns.";
+     It defaults to `scope` for other questions. Not available to structured-output turns.";
 
 pub const TURN_ID: &str = "harness::turn";
 pub const TURN_DESC: &str =
@@ -332,6 +332,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(iii, deps, ASK_ID, ASK_DESC, |_d, r| async move {
         crate::ask::direct_handle(r).await
     });
+    // Same pattern: the turn loop answers it, for a question of a sub-agent
+    // that the turn's own session started.
+    register(
+        iii,
+        deps,
+        crate::ask_store::parent::REPLY_ID,
+        crate::ask_store::parent::REPLY_DESC,
+        |_d, r| async move { crate::ask_store::parent::direct_handle(r).await },
+    );
     // Same pattern: the turn loop answers it with the turn's own session.
     register(
         iii,
@@ -1136,6 +1145,7 @@ mod tests {
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
+                "harness::ask::reply-to-child",
                 "harness::ask::withdraw",
                 "harness::link-card",
                 "harness::metrics",

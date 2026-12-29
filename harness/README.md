@@ -1109,7 +1109,7 @@ can react:
 
 | Case | Result text |
 |---|---|
-| A sub-agent (depth > 0) or a turn with a JSON output contract | `harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead` |
+| A turn with a JSON output contract | `harness::ask is not available in a structured-output turn: nobody can answer it before the result is due; report blocked with your question instead` |
 | A second ask in the same step | `only one harness::ask per step; put all your questions (up to 4) in one call` |
 | Arguments that do not parse | `invalid harness::ask arguments: <serde error>` |
 | A broken limit | the field path and the limit, e.g. `questions[1].options[0].label must be at most 80 characters (got 81)` |
@@ -1158,7 +1158,8 @@ can't be delivered keeps its room until it is, or until its chat is deleted. `ha
 picture's `mime` and `attachment_id` and an empty `data`.
 
 `by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`
-(`message` is the harness's own, below, and refused here). The first answer
+(`message` and `agent` are the harness's own, below, and refused here). The
+first answer
 reserves the entry, delivers the same text as the chat card with idempotency
 key `ask:<session_id>/<question_id>`, and closes it. Concurrent or later
 answers fail with `already answered by <channel>`. The delivery reservation
@@ -1244,7 +1245,8 @@ card an earlier harness left open clears without anyone writing.
 
 `harness::ask::dismiss { session_id, question_id, by }` clears a question
 the person knows has gone stale, for any class. It closes the entry as
-`dismissed` and delivers nothing: the agent is not told and no turn starts.
+`dismissed` and delivers nothing: the agent is not told and no turn starts
+(only a sub-agent is told, see "Sub-agents").
 When no question in the session is left open and the last turn ended on one,
 the turn's ask marker is cleared, so the session no longer reads `awaiting
 answer`. Agents cannot call it. The console's "N unanswered questions" notice
@@ -1280,8 +1282,9 @@ also carries `deliver_to`, its v2 object (`permission`, `trust`, `terminal` or
 `held_message`, as `harness::ask::open` took it), `relay` once its answer is on the way, and
 `withdraw` when it was withdrawn with a reason.
 
-`harness::on-ask` fires when an entry is
-accepted and `harness::on-ask-settled` fires with the whole entry after an
+`harness::on-ask` fires when the person is asked: when an entry is accepted, or,
+for one its parent agent is asked first, when it is passed on (see "Sub-agents").
+`harness::on-ask-settled` fires with the whole entry after an
 answer (one by the next message included), dismissal, withdrawal, or default expiry answer.
 `harness::on-ask-relay { session_id, question_id, relay, root_session_id? }`
 fires when the worker an answer went to reports how it reached its agent
@@ -1303,9 +1306,60 @@ agent a message that it must not decide for the person, using idempotency key
 delivered as if the expiry channel answered it, with `(no answer within <n>
 min; default applied)` appended.
 
-**Agent rules.** Ask from a depth-0/root session; a sub-agent reports its
-blocked question to its parent, which consolidates and asks. When work is on
-a card, set `about` and explain `about.why`, and mark the option you recommend.
+**Sub-agents.** A sub-agent asks like any other agent; its entry carries
+`parent_session_id`, the session it was started from. While its question is
+open it has not finished: its completed turn is not terminal, no report goes to
+its parent, and its `harness::status` says `observing: true`. The answer starts
+the turn whose end is reported, however late: the parent's report is renewed
+at its 6-hour deadline while the question, or one of a sub-agent further down
+that it waits for, is open. Dismissing the question tells
+the sub-agent to finish without it (one that expired told it already).
+A question that is closed without an answer doesn't start the agent: the
+sub-agent ends on the reply it gave, and the report says so.
+Stopping the sub-agent or its parent, or a failure of its turn, withdraws the
+question (`turn_stopped`). A stop also takes back an answer given before it that
+is still being delivered (`answered_at`); one given after it goes on. A stopped
+sub-agent that also waits on an observer of its own still ends on that
+observer's next notification, unless the stop sets `quiet_deadlines`.
+
+**The parent agent first.** A sub-agent's question of the class `scope`,
+`routine` or `run_health` goes to the agent that spawned it. While it does, the
+entry carries `waits_on: "agent"`: `harness::on-ask` has not fired, the
+question is not in the Needs-you index, and the sub-agent's finished turn reads
+`done` with the reason `waiting for its parent agent`. The parent gets one
+message with the whole question (one too long for a message goes to the person
+at once) and replies with `harness::ask::reply-to-child { child_session_id,
+question_id, answers | ask_user: true }`. An answer closes the entry with `by:
+{channel: "agent"}` and tells the sub-agent that no person gave it; its message
+carries `origin.parent_answer`, so a handoff, memory and search don't take it
+for the person's. Otherwise
+the question is passed on: `waits_on` goes, `harness::on-ask` fires, and it is
+an ordinary question of the person's. That also happens when a turn of the
+parent that had the message ends without a reply (unless it ended on a question
+of its own), when the parent's session is deleted, and after 10 minutes. The
+person can answer or dismiss it at any time. `expires_in_min` runs from when
+the person is asked, so no default is applied while only the parent has the
+question. The person is asked at once when the parent cannot reply: it is
+stopped, failed or parked on a call, may not call that function, or started the
+sub-agent from outside a turn.
+
+Only the turn loop runs `harness::ask::reply-to-child`, for the session whose
+turn calls it: the entry's `parent_session_id`, written by the harness, must be
+that session. Questions of the classes `security`, `publish`, `external_cost`
+and `data`, and every worker's card, are refused there and always go to the
+person. A direct call fails. `by.channel` `agent` is refused in
+`harness::ask::answer`.
+
+**The class is the sub-agent's own claim.** Nothing checks it: a question about
+credentials or spending that the sub-agent marks `scope` does reach its parent,
+which can answer it. What the parent reads tells it to pass on anything about
+credentials or permissions, publishing, spending money, or changing or deleting
+data, whatever the class says. That is an instruction to a model, not a
+guarantee. No answer grants anything by itself: the approval gate still decides
+each call.
+
+**Agent rules.** When work is on a card, set `about` and explain `about.why`,
+and mark the option you recommend.
 Link the work on a card with `harness::link-card { ticket }`; a call from a
 sub-agent links its root session while preserving the root's other metadata,
 and a later call with another ticket replaces the link.
@@ -2967,7 +3021,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | Function | Args | Filter on | Event |
 |---|---|---|---|
 | `harness::on-ready` | none | — | `{ status: 'ready', timestamp }`. An observer added after boot receives the current ready event once it is active, as a call of the function for that observer alone (metadata `{ for_observer: <observer id> }`), in the same shape as the boot event. |
-| `harness::on-ask` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry when a question is accepted, with `root_session_id` when the session tree resolves. |
+| `harness::on-ask` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry when the person is asked (a sub-agent's question with its parent agent first: once it is passed on), with `root_session_id` when the session tree resolves. |
 | `harness::on-ask-settled` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry after it closes, with `root_session_id` when the session tree resolves. |
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |

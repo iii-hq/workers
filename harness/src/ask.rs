@@ -217,6 +217,12 @@ pub enum AskClass {
 }
 
 impl AskClass {
+    /// Nothing at stake that only the person may decide: no access,
+    /// publishing, money or data.
+    pub fn is_plain(self) -> bool {
+        matches!(self, Self::Scope | Self::Routine | Self::RunHealth)
+    }
+
     pub fn allows_expiry_answer(self) -> bool {
         matches!(self, Self::RunHealth | Self::Routine)
     }
@@ -512,10 +518,10 @@ fn check_text(field: &str, value: &str, max: Option<usize>) -> Result<(), String
     Ok(())
 }
 
-/// Refusal when no human can answer this turn: a sub-agent (depth > 0) or a
-/// turn that must deliver structured output.
-pub const NO_HUMAN_MESSAGE: &str = "harness::ask needs a human to answer and none is attached to \
-     this turn (sub-agent or structured-output turn); report blocked with your question instead";
+/// Refusal for a turn that must deliver structured output: its reply is read
+/// by a program, which cannot wait for an answer.
+pub const NO_HUMAN_MESSAGE: &str = "harness::ask is not available in a structured-output turn: \
+     nobody can answer it before the result is due; report blocked with your question instead";
 
 /// Refusal for a second `harness::ask` in the same step.
 pub const ONE_PER_STEP_MESSAGE: &str =
@@ -534,12 +540,11 @@ pub(crate) fn is_own_ask(function_id: &str, namespace: Option<&str>) -> bool {
 /// text for [`refused`]. Checked in order: someone to answer, one ask per
 /// step, the argument shape, then [`validate`].
 pub fn decide(
-    depth: u32,
     has_output_contract: bool,
     already_asked: bool,
     args: &Value,
 ) -> Result<AskRequest, String> {
-    if depth > 0 || has_output_contract {
+    if has_output_contract {
         return Err(NO_HUMAN_MESSAGE.into());
     }
     if already_asked {
@@ -580,6 +585,23 @@ pub fn awaiting_result(
             card: CardObjects::default(),
         }),
     }
+}
+
+/// How both texts of an accepted ask begin.
+const SHOWN: &str = "The questions are now shown to the user as a card of options";
+
+/// `result` for a sub-agent whose parent agent is asked first.
+pub fn asked_of_agent(mut result: ResultData) -> ResultData {
+    for block in &mut result.content {
+        if let ContentBlock::Text { text } = block {
+            *text = text.replacen(
+                SHOWN,
+                "The questions now go to the agent that started you, which answers them or shows them to the user",
+                1,
+            );
+        }
+    }
+    result
 }
 
 /// What the model reads after an ask that ends its turn. It may read it in
@@ -1168,7 +1190,7 @@ mod tests {
     fn a_keep_working_ask_says_so_to_the_model_and_on_the_card() {
         let mut args = contract_example();
         args["keep_working"] = json!(true);
-        let req = decide(0, false, false, &args).unwrap();
+        let req = decide(false, false, &args).unwrap();
         let result = awaiting_result("sess_1", "turn_3", "call_7", &req);
         assert_eq!(result.details["keep_working"], true);
         assert_eq!(result.details["status"], "awaiting_answer");
@@ -1183,6 +1205,22 @@ mod tests {
             assert!(text.contains(phrase), "missing {phrase:?} in {text:?}");
         }
         assert!(!text.contains("your turn ends on them"), "{text}");
+    }
+
+    #[test]
+    fn a_sub_agent_reads_that_its_parent_is_asked_first() {
+        for keep_working in [false, true] {
+            let req = AskRequest {
+                keep_working,
+                ..request(vec![valid_question()])
+            };
+            let shown = awaiting_result("sess_1", "turn_3", "call_7", &req);
+            assert!(only_text(&shown).starts_with(SHOWN));
+            let asked = asked_of_agent(shown.clone());
+            assert!(!only_text(&asked).contains(SHOWN), "{asked:?}");
+            assert!(only_text(&asked).contains("the agent that started you"));
+            assert_eq!(asked.details, shown.details);
+        }
     }
 
     #[test]
@@ -1216,35 +1254,18 @@ mod tests {
         );
     }
 
-    const NO_HUMAN: &str = "harness::ask needs a human to answer and none is attached to this \
-         turn (sub-agent or structured-output turn); report blocked with your question instead";
-
-    #[test]
-    fn decide_refuses_a_sub_agent_before_anything_else() {
-        // Even an already-asked step with broken arguments gets the depth
-        // refusal: it is checked first.
-        assert_eq!(
-            decide(1, false, true, &json!({ "questions": "nope" })),
-            Err(NO_HUMAN.to_string())
-        );
-        assert_eq!(
-            decide(1, false, false, &contract_example()),
-            Err(NO_HUMAN.to_string())
-        );
-    }
-
     #[test]
     fn decide_refuses_a_structured_output_turn() {
         assert_eq!(
-            decide(0, true, false, &contract_example()),
-            Err(NO_HUMAN.to_string())
+            decide(true, false, &contract_example()),
+            Err(NO_HUMAN_MESSAGE.to_string())
         );
     }
 
     #[test]
     fn decide_refuses_a_second_ask_in_the_step() {
         assert_eq!(
-            decide(0, false, true, &contract_example()),
+            decide(false, true, &contract_example()),
             Err(
                 "only one harness::ask per step; put all your questions (up to 4) in one call"
                     .to_string()
@@ -1254,24 +1275,24 @@ mod tests {
 
     #[test]
     fn decide_names_the_serde_error_for_malformed_arguments() {
-        let err = decide(0, false, false, &json!({ "questions": "not a list" })).unwrap_err();
+        let err = decide(false, false, &json!({ "questions": "not a list" })).unwrap_err();
         assert!(err.starts_with("invalid harness::ask arguments: "), "{err}");
         assert!(err.contains("invalid type"), "{err}");
-        let err = decide(0, false, false, &json!({})).unwrap_err();
+        let err = decide(false, false, &json!({})).unwrap_err();
         assert!(err.contains("missing field `questions`"), "{err}");
     }
 
     #[test]
     fn decide_returns_the_validation_message_for_broken_limits() {
         assert_eq!(
-            decide(0, false, false, &json!({ "questions": [] })),
+            decide(false, false, &json!({ "questions": [] })),
             Err("questions must have 1-4 entries (got 0)".to_string())
         );
     }
 
     #[test]
     fn decide_accepts_a_valid_request_at_the_top_level() {
-        let req = decide(0, false, false, &contract_example()).unwrap();
+        let req = decide(false, false, &contract_example()).unwrap();
         assert_eq!(
             req,
             serde_json::from_value::<AskRequest>(contract_example()).unwrap()
@@ -1319,7 +1340,6 @@ mod tests {
             assert!(schema["properties"].get(field).is_none(), "{field}");
         }
         let req = decide(
-            0,
             false,
             false,
             &json!({"questions": [{"header": "Permission", "question": "Run ls?",
@@ -1387,7 +1407,7 @@ mod tests {
             let fields = question.as_object_mut().unwrap();
             fields.insert("header".into(), json!("Replicas"));
             fields.insert("question".into(), json!("How many replicas?"));
-            decide(0, false, false, &json!({"questions": [question]}))
+            decide(false, false, &json!({"questions": [question]}))
         };
         assert_eq!(
             ask(json!({"options": []})),

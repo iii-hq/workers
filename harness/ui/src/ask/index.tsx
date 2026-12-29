@@ -626,6 +626,8 @@ function answeredBy(by: { channel: string; user?: string }): string {
       return 'Answered from Needs you.'
     case 'kanban':
       return 'Answered from the board.'
+    case 'agent':
+      return 'Answered by the agent that started it.'
     case 'expiry':
       return 'The deadline passed, so its default was used.'
     default:

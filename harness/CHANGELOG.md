@@ -9,6 +9,24 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A sub-agent's question goes to its parent agent first.** The agent that
+  spawned it answers with `harness::ask::reply-to-child` when the answer
+  follows from the task, or passes the question to the person. Its answer is
+  marked as an agent's (`origin.parent_answer`), so a handoff, memory and search
+  don't take it for the person's. Questions about
+  access, publishing, money and data always go to the person. An entry that
+  waits for the parent carries `waits_on: "agent"`; `harness::on-ask` fires,
+  and `expires_in_min` begins, when the person is asked.
+- **Sub-agents can ask.** `harness::ask` no longer refuses a sub-agent. While
+  its question is open the sub-agent does not count as finished, so its parent
+  gets no empty report; the answer goes on with it, and its real end is
+  reported. Stopping either of them closes the question. The entry names the
+  session it was started from (`parent_session_id`).
+  Before going back to an earlier harness, answer or dismiss every open question
+  of a sub-agent: that harness can't close its card, and deleting the chat there
+  doesn't finish. One its parent agent answered is missing from that harness's
+  lists, and its entry stays when the chat is deleted there. Starting this
+  version again puts both right.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

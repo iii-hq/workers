@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- **Default lets a sub-agent ask the user.** `agents/default.md` said that sub-agents cannot ask and report blocked
+  instead. With a harness that takes a sub-agent's question they can; an older one still refuses, and says to report
+  blocked. Structured-output turns still cannot ask. It also says that `keep_working` leaves the turn running.
+
 ## 0.1.3
 
 - **One worker per domain, in the language of the domain's ready library.** `iii-backend` said all of a project's

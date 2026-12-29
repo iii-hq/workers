@@ -1,4 +1,5 @@
 use super::*;
+use crate::ask::AskClass;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -1727,13 +1728,16 @@ async fn only_an_answer_closes_the_card_of_an_agent_that_kept_working() {
         assert!(settled.is_empty(), "{remark}");
         assert_eq!(state_of(&db, "s", "q"), "open");
     }
-    assert!(waits_for_answer(&deps, "s").await.unwrap());
+    assert_eq!(
+        waits_for_answer(&deps, "s").await.unwrap(),
+        Some(Awaited::Person)
+    );
     let settled = settle_by_message(&deps, "s", after, "Builds: my own words")
         .await
         .unwrap();
     assert_eq!(settled.len(), 1);
     assert_eq!(state_of(&db, "s", "q"), "answered");
-    assert!(!waits_for_answer(&deps, "s").await.unwrap());
+    assert_eq!(waits_for_answer(&deps, "s").await.unwrap(), None);
     server.abort();
 }
 
