@@ -5,7 +5,9 @@
 #   '*::list'          → allow any worker's ::list leaf
 #   '!function_id'     → deny (quote required — bare ! is YAML tag syntax)
 #   no match           → needs_approval
-# Harness loads via config `permissions_path` and hot-reloads on save.
+# No worker loads this file when it runs: the policy in force is the
+# `approval-gate` configuration entry. Tests of fp keep the calls it refuses as
+# steps in line with the denies here.
 
 version: 1
 
@@ -104,6 +106,14 @@ rules:
   - '!chat-server::on-config-change'
   - '!chat-server::on-team-change'
   - chat-server::status
+  # identity: who comes into a team and who goes is the person's to say, and an
+  # invite or a token opens the team to whoever reads it. The two reads name
+  # people and servers, no token and no code.
+  - identity::team::get
+  - identity::servers::list
+  - '!identity::*'
+  - '!identity-*::token'
+  - '!identity-*::verify'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -212,6 +222,7 @@ rules:
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
   - '!session::put-attachment'
+  - '!session::upload-*'
   - '!session::delete-attachment'
   # The @attachment chat mention provider is console/app plumbing (like
   # database's below); agents read a mentioned or attached file through
@@ -420,12 +431,35 @@ rules:
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
+  # How many agents work at once is what the person pays for.
+  - '!kanban::project::agents'
   - '!kanban::release::create'
   - '!kanban::release::update'
   - '!kanban::release::ship'
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
+  # The chat mention providers are console/app plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get. So are the sinks that
+  # follow the sessions at work.
+  - '!kanban::mention::search'
+  - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.
@@ -684,23 +718,28 @@ rules:
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
   - directory::registry::workers::info
-  # Read-only worktree registry surface; mutating worktree ops stay
-  # approval-gated (see the deny block above).
-  - worktree::list
-  - worktree::get
-  - worktree::status
+  # worktree: says whether a path is a usable repository. The rest stays
+  # approval-gated (see the deny block above), the reads list, get and status
+  # too: each runs git over all the files of the worktrees it is asked about.
   - worktree::validate
   # kanban: reads plus the ticket working loop (claim, report, move) that the
   # bundled agent profiles run — see kanban/skills/kanban-tickets.md.
   - kanban::config::info
   - kanban::board::get
+  - kanban::overview::get
   - kanban::ticket::list
   - kanban::ticket::get
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list
@@ -793,6 +832,9 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -883,10 +925,12 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # tailscale::devices::* has no rule on purpose, reads included: with an admin
-  # API credential they read owners, hostnames and subnet routes across the
-  # credential's whole inventory, so they fall through to needs_approval
-  # unless an operator grants that inventory access.
+  # tailscale::devices::*, keys::*, dns::config::*, users::* and
+  # tailnet::settings::* have no rule on purpose, reads included: with an admin
+  # API credential they read every user's login, hostnames, subnet routes, what
+  # each auth key and OAuth client may do, internal domains and security
+  # settings across the credential's whole inventory, so they fall through to
+  # needs_approval unless an operator grants that access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -931,12 +975,14 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create/branch create/commit create) and
-  # the escape hatches
-  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
-  # including writes) stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search,
+  # and gist revisions/comments) are safe reads. Mutations (create/
+  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
+  # create/branch create/commit create, and every gist write) and the escape
+  # hatches (github::exec — arbitrary gh commands; github::api — any REST
+  # endpoint including writes) stay at the needs_approval default. So do
+  # github::gist::list, which returns the links of secret gists (they open
+  # without a login), and github::gist::view, which returns their contents.
   - github::info
   - github::pr::list
   - github::pr::view
@@ -961,6 +1007,8 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind its native UI; that UI's writes (issue::reopen,
   # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
   # pr::viewed) keep needs_approval.
@@ -1129,4 +1177,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'

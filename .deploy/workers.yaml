@@ -900,6 +900,18 @@ workers:
       binary: http
       targets: *id001
     publish: true
+  identity:
+    source:
+      path: identity
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: identity
+      targets: *id001
+    publish: true
   iii-cloud:
     source:
       path: iii-cloud
@@ -2661,6 +2673,18 @@ workers:
         name: rust
         version: 1.97.1
       binary: home
+      targets: *id001
+    publish: true
+  palette:
+    source:
+      path: palette
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: palette
       targets: *id001
     publish: true
   control-plane:
