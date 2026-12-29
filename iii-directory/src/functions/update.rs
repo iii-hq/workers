@@ -53,7 +53,7 @@ use crate::functions::skills::{
     normalize_get_id, reject_function_id_shaped, resolve_title, resolve_visible_skills,
     validate_id,
 };
-use crate::sources::{mark_self_write, write_file_atomic};
+use crate::sources::{lock_agent_writes, mark_self_write, write_file_atomic};
 
 /// Recovery pointers for a missed skill update/delete target.
 const SKILL_UPDATE_NOT_FOUND_NEXT: &[NextAction] = &[
@@ -496,7 +496,9 @@ pub fn update_skill_in(
     };
     ensure_writable(&fs, agents_roots)?;
 
+    let writes = lock_agent_writes(); // a kit's apply may be about to delete it
     write_file_atomic(&fs.abs_path, req.content.as_bytes())?;
+    drop(writes);
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -880,8 +882,9 @@ fn validate_new_prompt_content(name: &str, content: &str) -> Result<String, Stri
 
 /// Shared content rules for both kinds: raw size cap and a non-empty
 /// body after frontmatter strip, mirroring `read_skill_with_frontmatter`
-/// so an accepted write is always a servable read.
-fn validate_skill_content(content: &str) -> Result<(), String> {
+/// so an accepted write is always a servable read. A merged text of a kit's
+/// plan passes it too (`kits::apply`).
+pub(crate) fn validate_skill_content(content: &str) -> Result<(), String> {
     if content.len() > SKILL_BODY_MAX_BYTES {
         return Err(invalid_input_message(
             "D113",
