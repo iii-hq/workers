@@ -30,6 +30,14 @@ struct Cli {
     url: String,
     #[arg(long)]
     manifest: bool,
+    /// The one Chromium that draws documents, by its absolute path. Together
+    /// with its checksum it wins over `render_chromium` in the settings, and
+    /// nothing changes it while the worker runs.
+    #[arg(long, env = "BROWSER_RENDER_CHROMIUM")]
+    render_chromium: Option<String>,
+    /// The SHA-256 of that program.
+    #[arg(long, env = "BROWSER_RENDER_CHROMIUM_SHA256")]
+    render_chromium_sha256: Option<String>,
 }
 
 /// SIGINT and SIGTERM both shut down cleanly: sessions own Chromium
@@ -113,6 +121,9 @@ async fn main() -> Result<()> {
         }
     });
 
+    configuration::pin_at_start(cli.render_chromium, cli.render_chromium_sha256)
+        .await
+        .map_err(anyhow::Error::msg)?;
     configuration::register_config(&iii, seed.as_ref())
         .await
         .map_err(anyhow::Error::msg)
@@ -121,6 +132,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading browser configuration")?;
+    let cfg = configuration::held_at_start(cfg);
     let scrapling_startup = cfg.scrapling.startup_snapshot();
     scrapling::adaptive::configure(&scrapling_startup.adaptive_storage_path)
         .map_err(anyhow::Error::msg)

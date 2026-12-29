@@ -737,9 +737,18 @@ render_chromium:
   (`chromium_missing`), and so are one value without the other, settings that
   can't be read, and an entry that is gone where one named a Chromium before. No
   other browser takes its place.
-- Whoever may write the `browser` settings may change it. The worker logs a
-  warning when it changes. Where agents may write settings, keep them from this
-  entry: deny `configuration::set` for it.
+- Whoever may write the `browser` settings may change it; to keep it out of the
+  settings, name it at the start, with `--render-chromium` and
+  `--render-chromium-sha256` (or `BROWSER_RENDER_CHROMIUM` and
+  `BROWSER_RENDER_CHROMIUM_SHA256`). The settings' entry isn't asked then, and
+  nothing changes the program while the worker runs. One of the two without the
+  other, or an empty one, stops the worker at its start; a program that is
+  missing or another one is refused at each drawing, as above.
+- The worker logs a warning when the settings' entry changes. Where agents may
+  write settings, keep them from it: deny `configuration::set` for it.
+- `browser::doctor` says which one counts, in `render_chromium`: the path, the
+  checksum, whether it comes `from` the `start` or the `settings`, and the
+  `problem` when it can't draw.
 
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC

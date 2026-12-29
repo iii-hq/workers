@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
-use crate::config::WorkerConfig;
+use crate::config::{RenderChromium, WorkerConfig};
 use crate::functions::render_html::{Job, PageError, PageSize};
 use pinned::Pinned;
 use sealed::{Kind, Sealed};
@@ -86,6 +86,20 @@ impl Default for Renderer {
 
 fn lock(idle: &Idle) -> std::sync::MutexGuard<'_, Vec<(Sealed, Instant)>> {
     idle.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Why nothing is drawn by the Chromium `pin` names, if that is so. Reads it
+/// whole.
+pub async fn pin_problem(pin: &RenderChromium) -> Option<String> {
+    let config = WorkerConfig {
+        render_chromium: Some(pin.clone()),
+        ..WorkerConfig::default()
+    };
+    match Pinned::of(&config) {
+        Ok(Some(pinned)) => pinned.check().await.err(),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    }
 }
 
 /// Clears the folders of browsers whose worker was killed. For the worker's

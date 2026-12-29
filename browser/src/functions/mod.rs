@@ -2389,10 +2389,12 @@ fn register_obscura_install(iii: &Arc<IIIClient>) {
 
 fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let settings = iii.clone();
     iii.register_function(
         DOCTOR_ID,
         RegisterFunction::new_async(move |_req: doctor::DoctorInput| {
             let sx = sx.clone();
+            let settings = settings.clone();
             async move {
                 let cfg = sx.config.load_full();
                 let mut issues = Vec::new();
@@ -2440,6 +2442,18 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let render_chromium = doctor::pinned_chromium(&settings, cfg.clone()).await;
+                let problem = render_chromium.as_ref().and_then(|it| it.problem.clone());
+                if let Some(problem) = problem {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!("no document is drawn: {problem}"),
+                        enable_how: "name the program and its SHA-256, in the worker's start \
+                                     options where they are set, else in the worker config \
+                                     `render_chromium`"
+                            .to_string(),
+                    });
+                }
+
                 let active_sessions = sx.live_count() as u64;
                 if active_sessions >= cfg.max_sessions {
                     issues.push(doctor::DoctorIssue {
@@ -2471,6 +2485,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
                     chromium_source,
+                    render_chromium,
                     headless_default: cfg.headless,
                     max_sessions: cfg.max_sessions,
                     active_sessions,

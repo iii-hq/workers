@@ -12,7 +12,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 
-use crate::config::{SharedConfig, WorkerConfig};
+use crate::config::{RenderChromium, SharedConfig, WorkerConfig};
 
 pub const DEFAULT_CONFIG_ID: &str = "browser";
 
@@ -77,6 +77,84 @@ fn applied(stored: Option<WorkerConfig>, known: &WorkerConfig) -> WorkerConfig {
     })
 }
 
+/// The Chromium for drawing that was named when the worker started. It is the
+/// one place that decides then: the settings are not asked, whatever is wrong
+/// with it.
+static AT_START: std::sync::OnceLock<RenderChromium> = std::sync::OnceLock::new();
+
+/// Takes the start options. An error where one of the two is missing or empty:
+/// the worker doesn't start then, for they were meant to decide. A program that
+/// isn't there or is another one is said at once, and refused at each drawing.
+pub async fn pin_at_start(
+    executable: Option<String>,
+    sha256: Option<String>,
+) -> Result<(), String> {
+    let Some(pin) = given(executable, sha256)? else {
+        return Ok(());
+    };
+    let pin = AT_START.get_or_init(|| pin);
+    match crate::html_render::pin_problem(pin).await {
+        None => tracing::info!(executable = pin.executable, "it alone draws documents"),
+        Some(error) => tracing::error!(%error, "no document is drawn until the worker starts anew"),
+    }
+    Ok(())
+}
+
+fn given(
+    executable: Option<String>,
+    sha256: Option<String>,
+) -> Result<Option<RenderChromium>, String> {
+    if executable.is_none() && sha256.is_none() {
+        return Ok(None);
+    }
+    let is_there = |it: &Option<String>| it.as_ref().is_some_and(|it| !it.trim().is_empty());
+    if !is_there(&executable) || !is_there(&sha256) {
+        return Err(
+            "--render-chromium and --render-chromium-sha256 (BROWSER_RENDER_CHROMIUM and \
+             BROWSER_RENDER_CHROMIUM_SHA256) go together, and neither may be empty"
+                .into(),
+        );
+    }
+    Ok(executable
+        .zip(sha256)
+        .map(|(executable, sha256)| RenderChromium { executable, sha256 }))
+}
+
+/// `config` with the start option in the place of what the settings say of the
+/// Chromium for drawing. Everything that keeps settings keeps them so.
+pub fn held(config: WorkerConfig) -> WorkerConfig {
+    match AT_START.get() {
+        Some(pin) => pinned(pin, config),
+        None => config,
+    }
+}
+
+/// [`held`] for the settings the worker starts with.
+pub fn held_at_start(config: WorkerConfig) -> WorkerConfig {
+    if AT_START.get().is_some() && config.render_chromium.is_some() {
+        tracing::warn!("`render_chromium` in the settings is ignored: the start option holds");
+    }
+    held(config)
+}
+
+/// Who said which Chromium draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PinnedBy {
+    /// The worker's start options.
+    Start,
+    /// `render_chromium` in the settings.
+    Settings,
+}
+
+/// See [`PinnedBy`].
+pub fn pinned_by() -> PinnedBy {
+    match AT_START.get() {
+        Some(_) => PinnedBy::Start,
+        None => PinnedBy::Settings,
+    }
+}
+
 /// The settings to draw with, read now: they say which Chromium may
 /// (`render_chromium`). Where they can't be read, nobody can tell. A page that
 /// asks for no more than any Chromium is drawn with the ones known before, as
@@ -87,6 +165,9 @@ pub async fn for_drawing(
     known: Arc<WorkerConfig>,
     sandboxed: bool,
 ) -> Result<Arc<WorkerConfig>, String> {
+    if let Some(pin) = AT_START.get() {
+        return Ok(Arc::new(pinned(pin, known.as_ref().clone())));
+    }
     let read = iii.call(CallRequest {
         function_id: "configuration::get".into(),
         payload: json!({ "id": config_id() }),
@@ -100,6 +181,13 @@ pub async fn for_drawing(
         Err(error) => Err(error.to_string()),
     };
     drawn_with(read, known, sandboxed)
+}
+
+fn pinned(pin: &RenderChromium, config: WorkerConfig) -> WorkerConfig {
+    WorkerConfig {
+        render_chromium: Some(pin.clone()),
+        ..config
+    }
 }
 
 fn drawn_with(
@@ -213,7 +301,7 @@ async fn on_config_change(
 ) -> bool {
     match stored_config(iii).await {
         Ok(stored) => {
-            let cfg = applied(stored, &config.load());
+            let cfg = held(applied(stored, &config.load()));
             crate::scrapling::adaptive::configure_quota(cfg.scrapling.adaptive_quota());
             let inject_guidance = cfg.scrapling.inject_guidance;
             if cfg.render_chromium != config.load().render_chromium {
@@ -313,12 +401,39 @@ mod tests {
 
     use super::*;
 
+    // Prevents: half a start option, or an empty one, taken for none, so that
+    // the settings would decide after all.
+    #[test]
+    fn half_a_start_option_is_an_error() {
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(given(None, None), Ok(None));
+        for (executable, sha256) in [
+            (some("/opt/chrome"), None),
+            (None, some("ab")),
+            (some("/opt/chrome"), some("")),
+            (some(" "), some("ab")),
+            (some(""), some("")),
+            (some(""), None),
+        ] {
+            let said = given(executable.clone(), sha256.clone()).unwrap_err();
+            assert!(
+                said.contains("go together"),
+                "{executable:?} {sha256:?}: {said}"
+            );
+        }
+        let whole = given(some("/opt/chrome"), some("ab")).unwrap().unwrap();
+        assert_eq!(
+            (whole.executable.as_str(), whole.sha256.as_str()),
+            ("/opt/chrome", "ab")
+        );
+    }
+
     // Prevents: a machine whose settings can't be read right now taken for one
     // that pins no Chromium for drawing.
     #[test]
     fn settings_that_cant_be_read_pin_nothing_and_free_nothing() {
         let pinned = WorkerConfig {
-            render_chromium: Some(crate::config::RenderChromium {
+            render_chromium: Some(RenderChromium {
                 executable: "/opt/chrome".into(),
                 sha256: "a".repeat(64),
             }),
