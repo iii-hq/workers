@@ -47,6 +47,7 @@ const client: Awaited<ReturnType<typeof getIiiClient>> = {
   on: () => () => {},
   observe: () => () => {},
   addConnectionStateListener: () => () => {},
+  addSocketStateListener: () => () => {},
   dispose: async () => {},
 }
 const workerInfo = (functions: string[]): WorkerInfoResponse => ({
