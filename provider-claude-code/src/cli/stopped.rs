@@ -37,13 +37,17 @@ impl Worker {
         }
     }
 
-    /// Whether the conversation's transcript is read to its end.
+    /// Whether the conversation's transcript is read to its end, and every
+    /// line of it handled: an interruption handled after this turn's end
+    /// would end the next one.
     fn transcript_read(&self, id: &str) -> bool {
-        let read = self.with(id, |s| s.offset);
-        let there = self
+        let size = self
             .jsonl_path(id)
-            .and_then(|file| std::fs::metadata(file).ok());
-        there.is_none_or(|file| read.is_some_and(|read| read >= file.len()))
+            .and_then(|file| std::fs::metadata(file).ok())
+            .map(|file| file.len());
+        self.with(id, |s| {
+            !s.busy && s.partial.is_empty() && size.is_none_or(|size| s.offset == size)
+        }) == Some(true)
     }
 }
 
@@ -113,17 +117,22 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_is_over_once_claude_code_sits_idle() {
         let grace = crate::cli::turns::CANCEL_GRACE_MS;
-        for (after, waits) in [
-            ("CLEAR● word\\r\\n\\r\\nFOOTER\\r\\n", false),
+        let idle = "CLEAR● word\\r\\n\\r\\nFOOTER\\r\\n";
+        for (after, handled, waits) in [
+            (idle, true, false),
             // Still at work: it may write its end yet.
-            ("", true),
+            ("", true, true),
+            // It wrote something that is not handled yet, its end maybe: that
+            // would end the next turn.
+            (idle, false, true),
         ] {
             let root = tempfile::tempdir().unwrap();
             let w = at_work(root.path(), after).await;
+            w.with("c1", |s| s.busy = !handled);
             let (took, status) = stopped(&w).await;
             assert_eq!(status, "cancelled", "{after:?}");
             assert!(took >= IDLE_MS, "{after:?}: {took} ms");
-            assert_eq!(took >= grace, waits, "{after:?}: {took} ms");
+            assert_eq!(took >= grace, waits, "{after:?} {handled}: {took} ms");
             w.stop();
         }
     }
