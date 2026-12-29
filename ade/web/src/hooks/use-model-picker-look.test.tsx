@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { ModelPickerRow } from '@/pages/Configuration/tabs/ModelPickerRow'
+import { getIiiClient } from '@/lib/iii-client'
+import { rememberPickerLook } from '@/lib/model-picker-look'
+import { subscribeObserved } from '@/lib/observe-events'
+import { ModelPickerLookSync } from './use-model-picker-look'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+vi.mock('@/lib/observe-events', () => ({ subscribeObserved: vi.fn() }))
+
+const id = 'console-model-picker'
+let remote: { value: string; metadata: unknown; away: boolean }
+const writes = vi.fn()
+/** What the engine calls when the entry changed. */
+let changed = () => {}
+
+const shown = () =>
+  document.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value
+const settle = () =>
+  act(async () => {
+    await new Promise((done) => setTimeout(done, 0))
+  })
+
+async function open() {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () =>
+    root.render(
+      <>
+        <ModelPickerLookSync />
+        <ul>
+          <ModelPickerRow />
+        </ul>
+      </>,
+    ),
+  )
+  await settle()
+  return async () => {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  localStorage.clear()
+  rememberPickerLook(null)
+  remote = {
+    value: 'default',
+    metadata: { iii_console: 'model-picker' },
+    away: false,
+  }
+  vi.mocked(subscribeObserved).mockImplementation(async (_, __, onEvent) => {
+    changed = () => onEvent({} as never)
+    return () => {}
+  })
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call: async (fn: string, payload: { value: string }) => {
+      if (remote.away) throw new Error('offline')
+      if (fn === 'configuration::schema')
+        return { id, metadata: remote.metadata }
+      if (fn === 'configuration::get') return { id, value: remote.value }
+      if (fn !== 'configuration::set') throw new Error(fn)
+      writes(payload)
+      const old_value = remote.value
+      remote.value = payload.value
+      return { old_value, new_value: payload.value }
+    },
+  } as never)
+})
+
+it('starts with iii’s own look, and keeps the one that is chosen on the engine', async () => {
+  const close = await open()
+  expect(shown()).toBe('iii')
+  await act(async () =>
+    document.querySelector<HTMLElement>('input[value="t3"]')?.click(),
+  )
+  expect(shown()).toBe('t3')
+  await settle()
+  expect(writes).toHaveBeenCalledWith(expect.objectContaining({ id, value: 't3' }))
+  await close()
+})
+
+it('follows a choice made in another browser', async () => {
+  const close = await open()
+  remote.value = 't3'
+  act(() => changed())
+  await settle()
+  expect(shown()).toBe('t3')
+  await close()
+})
+
+it('stays as it was last here while the engine is away, and says when it could not be saved', async () => {
+  rememberPickerLook('t3')
+  remote.away = true
+  const close = await open()
+  expect(shown()).toBe('t3')
+  await act(async () =>
+    document.querySelector<HTMLElement>('input[value="iii"]')?.click(),
+  )
+  await settle()
+  expect(shown()).toBe('iii')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'Couldn’t save it on the engine',
+  )
+  // Once it is back it gets the choice.
+  rememberPickerLook('t3')
+  remote.away = false
+  act(() => changed())
+  await settle()
+  expect(shown()).toBe('t3')
+  expect(remote.value).toBe('t3')
+  await close()
+})
+
+it('leaves the entry of a worker that has the same name alone', async () => {
+  remote.metadata = null
+  remote.value = 't3'
+  const close = await open()
+  expect(shown()).toBe('iii')
+  await act(async () =>
+    document.querySelector<HTMLElement>('input[value="t3"]')?.click(),
+  )
+  await settle()
+  expect(writes).not.toHaveBeenCalled()
+  await close()
+})

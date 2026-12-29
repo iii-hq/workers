@@ -37,6 +37,7 @@ import { HarnessMark } from '../HarnessMark'
 import { ModelMark } from '../ModelMark'
 import { providerForModel } from '../model-picker-presentation'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
+import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import {
@@ -482,6 +483,7 @@ export function usePickerBridge(
       ...(showReasoningEffort
         ? {
             effortColumn: <ComposerEffortColumn traits={traits} />,
+            footer: <ComposerPickerFooter traits={traits} />,
           }
         : {}),
     },

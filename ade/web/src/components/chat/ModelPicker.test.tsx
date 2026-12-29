@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
@@ -17,6 +18,7 @@ import {
   ModelPickerPanel,
   type ModelPickerProps,
 } from './ModelPicker'
+import { BOTH, handOf } from './model-picker/looks/hands'
 import type { HarnessChoice } from './model-picker/types'
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -69,6 +71,7 @@ const ONLY_III: HarnessChoice = {
 }
 
 let host: HTMLDivElement
+let look: PickerLookId = 'iii'
 let root: Root
 const onChange = vi.fn()
 const onEffort = vi.fn()
@@ -100,9 +103,11 @@ const props = {
 const render = (over: Partial<ModelPickerProps> = {}) =>
   act(async () =>
     root.render(
-      <TooltipProvider>
-        <ModelPicker {...props} showRefresh={false} {...over} />
-      </TooltipProvider>,
+      <PickerLookContext value={look}>
+        <TooltipProvider>
+          <ModelPicker {...props} showRefresh={false} {...over} />
+        </TooltipProvider>
+      </PickerLookContext>,
     ),
   )
 const panel = async (
@@ -111,9 +116,11 @@ const panel = async (
 ) => {
   await act(async () =>
     root.render(
-      <TooltipProvider>
-        <ModelPickerPanel {...props} onClose={onClose} {...over} />
-      </TooltipProvider>,
+      <PickerLookContext value={look}>
+        <TooltipProvider>
+          <ModelPickerPanel {...props} onClose={onClose} {...over} />
+        </TooltipProvider>
+      </PickerLookContext>,
     ),
   )
   return onClose
@@ -124,6 +131,12 @@ const get = (selector: string) => {
   return found
 }
 const click = (selector: string) => act(async () => get(selector).click())
+const turnOn = (name: string, on = true) =>
+  act(async () =>
+    handOf(look, (one) => document.querySelector(one))
+      .toggle(name, on)
+      .click(),
+  )
 const trigger = () => get('[data-model-picker-trigger]')
 const row = (id: string) => `[data-model-option="${id}"]`
 const rows = () =>
@@ -131,6 +144,11 @@ const rows = () =>
     (one) => one.dataset.modelOption,
   )
 const picked = (id: string) => get(row(id)).getAttribute('aria-selected')
+
+describe.each(BOTH)('in the look %s', (drawn) => {
+beforeEach(() => {
+  look = drawn
+})
 
 describe('the button', () => {
   it('names the model, its effort and its harness', async () => {
@@ -234,12 +252,11 @@ describe('a pick', () => {
         lockedReason,
       })
     await show('No')
-    // A fieldset does not turn off this switch: it is no button.
-    await click('[role="switch"]')
+    // A fieldset does not turn off T3 Code's switch: it is no button.
+    await turnOn('Show thinking')
     expect(onOptions).not.toHaveBeenCalled()
-    expect(get('[role="switch"]').getAttribute('aria-disabled')).toBe('true')
     await show(null)
-    await click('[role="switch"]')
+    await turnOn('Show thinking')
     expect(onOptions).toHaveBeenCalledWith([{ id: 'thinking', value: true }])
   })
 
@@ -551,18 +568,17 @@ describe('effort and speed', () => {
     await show()
     expect(document.body.textContent).toContain('Brand new')
     // The agent's own mode has a pill of its own.
-    expect(document.body.textContent).not.toContain('Mode')
-    const ultracode = () =>
-      [...document.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Ultracode',
-      )
-    await act(async () => ultracode()?.click())
+    expect(document.querySelector('[aria-label^="Mode"]')).toBeNull()
+    await turnOn('Ultracode')
     expect(onOptions).toHaveBeenCalledTimes(1)
     const chosen = onOptions.mock.calls[0][0]
     expect(chosen).toEqual([{ id: 'ultracode', value: true }])
     expect(onEffort).not.toHaveBeenCalled()
     await show(chosen)
-    expect(ultracode()?.getAttribute('aria-pressed')).toBe('true')
+    // It says so now: another press turns it off.
+    onOptions.mockClear()
+    await turnOn('Ultracode', false)
+    expect(onOptions).toHaveBeenCalledWith([{ id: 'ultracode', value: false }])
   })
 
   it('changes nothing but what was clicked', async () => {
@@ -659,7 +675,7 @@ describe('effort and speed', () => {
       ],
       onModelOptionsChange: onOptions,
     })
-    await click('[role="switch"]')
+    await turnOn('Show thinking')
     expect(onOptions).toHaveBeenCalledWith([{ id: 'thinking', value: true }])
     expect(onEffort).not.toHaveBeenCalled()
   })
@@ -730,4 +746,5 @@ describe('effort and speed', () => {
     await press()
     expect(onSpeed).toHaveBeenCalledTimes(1)
   })
+})
 })

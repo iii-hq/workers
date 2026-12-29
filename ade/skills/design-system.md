@@ -184,10 +184,12 @@ thumbnail card on hover. The desktop toolbar reads left to right as what the mes
 as, then what you do with it: the model trigger (the harness's mark, the model and its
 effort; how the model is paid for is the last line of its picker), the agent, memory and permission pickers; then injected
 actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
-Code's, on iii's harnesses and models: a rail with the favorites and every harness, the chosen
-one's models beside it, and every option of the current model in a column of its own (effort
-levels as rows; any other choice, as the model's row in the catalog lists it, as a row with a
-menu or a switch) with speed under both. The picker knows no option by name, so a new one of a
+Code's inside, on iii's harnesses and models: the starred models and every harness, the open
+one's models beside them, and every option of the current model in a column of its own (effort
+levels as rows, any other choice as the model's row in the catalog lists it). `use-picker.ts` is
+that inside; a look in `looks/` draws it and keeps nothing itself. iii's own makes its columns by
+space and says what is chosen by weight, with one line through harness, model and level; T3 Code's
+has a rail of logos and ticks. The picker knows no option by name, so a new one of a
 model or an agent shows without a change here. The popup has one size on every tab and in every
 search; what a pick would do to the chat, or why nothing can be changed, stands under the list,
 so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and

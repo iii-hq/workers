@@ -4,21 +4,15 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-
-import { type KeyboardEvent, use, useId } from 'react'
-import { Pressable } from '@/components/ui/Pressable'
+import { type KeyboardEvent, use } from 'react'
 import { levelNote } from '@/lib/level-notes'
+import { usePickerLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
-import {
-  COLUMN_ROW,
-  DockedPickerContext,
-  OptionRow,
-} from './ComposerOptionRows'
-import { LevelBars, levelBars } from './EffortGlyph'
-import { type ColumnControl, columnControls } from './effort-controls'
+import { DockedPickerContext } from './docked-context'
+import { levelBars } from './EffortGlyph'
+import type { ColumnControl } from './effort-controls'
 import { selectableProviderOptionChoices } from './lib/model-options'
-import { PickerHeading } from './PickerHeading'
-import { RowTooltip } from './RowTooltip'
+import { LOOKS } from './looks'
 import {
   getTraitsSectionVisibility,
   type TraitsSelection,
@@ -36,89 +30,6 @@ const latinKey = (event: globalThis.KeyboardEvent) =>
   /^[\p{L}\p{M}]+$/u.test(event.key) && !/\p{Script=Latin}/u.test(event.key)
     ? (event.code.match(/^Key([A-Z])$/)?.[1]?.toLowerCase() ?? event.key)
     : event.key
-
-/** On a phone the levels start where the models above them do; the options have the whole row. */
-const UNDER_THE_MODELS = 'max-sm:ml-36'
-
-const COLUMN_LABEL = 'px-2 pt-1.5 pb-1 text-ink-faint text-xs'
-
-function ColumnRow(props: {
-  label: string
-  /** How far up this level is, of how many. */
-  bars?: { filled: number; count: number } | null
-  /** Shown on hover; the column is too narrow to print it under the label. */
-  description?: string | undefined
-  /** What must be known before picking it: printed under the label, for touch too. */
-  note?: string | undefined
-  selected: boolean
-  /** The column's one tab stop: the selected level, else the first when none shows as selected. */
-  tabStop: boolean
-  isDefault?: boolean | undefined
-  disabled?: boolean
-  onPick: () => void
-}) {
-  const noteId = useId()
-  const rowProps = {
-    type: 'button',
-    role: 'radio',
-    'aria-checked': props.selected,
-    disabled: props.disabled,
-    'data-effort-row': true,
-    // Focus lands on a level after a model pick, and a typed letter finds one by its label.
-    'data-effort-level': props.label,
-    // Up and Down move between rows.
-    tabIndex: props.tabStop ? 0 : -1,
-    className: cn(COLUMN_ROW, props.selected && 'font-medium text-ink'),
-    onClick: props.onPick,
-  } as const
-  const content = (
-    <>
-      <span data-line-start className="flex w-4 shrink-0">
-        {props.bars ? <LevelBars {...props.bars} /> : null}
-      </span>
-      <span data-line-end className="min-w-0 truncate">
-        {props.label}
-      </span>
-      {props.isDefault ? (
-        <span
-          data-line-end
-          className="ml-auto font-normal text-ink-faint text-xs"
-        >
-          default
-        </span>
-      ) : null}
-    </>
-  )
-  const row = props.note
-    ? {
-        ...rowProps,
-        className: cn(rowProps.className, 'h-auto flex-wrap gap-y-0 py-1'),
-        'aria-label': props.label,
-        'aria-describedby': noteId,
-      }
-    : rowProps
-  const inside = props.note ? (
-    <>
-      {content}
-      <span id={noteId} className="w-full pl-6 font-normal text-ink-faint text-xs">
-        {props.note}
-      </span>
-    </>
-  ) : (
-    content
-  )
-  if (!props.description) return <Pressable {...row}>{inside}</Pressable>
-  return (
-    <RowTooltip
-      render={<Pressable {...row} />}
-      label={props.description}
-      side="right"
-      wide
-    >
-      {inside}
-    </RowTooltip>
-  )
-}
 
 function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp'
@@ -166,8 +77,9 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
 }
 
 function EffortLevels(props: { traits: TraitsSelectionInput }) {
+  const { classes, controlsOf, Options } = LOOKS[usePickerLook()]
   const traits = traitsSelection(props.traits)
-  const { effort, others } = columnControls(
+  const { effort, others } = controlsOf(
     traits.selectDescriptors,
     traits.booleanDescriptors,
   )
@@ -177,11 +89,11 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
         {traits.descriptors.map((descriptor) => {
           const value = traits.currentLabel(descriptor)
           return value ? (
-            <div key={descriptor.id}>
-              <div className={COLUMN_LABEL}>{descriptor.label}</div>
-              <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
-                {value}
+            <div key={descriptor.id} className="px-2 pb-1.5 text-xs">
+              <div className="pt-1.5 pb-1 text-ink-faint">
+                {descriptor.label}
               </div>
+              <div className="text-muted-foreground/80">{value}</div>
             </div>
           ) : null
         })}
@@ -196,71 +108,61 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
   return (
     <>
       {effort ? (
-        <EffortRows control={effort} traits={traits} locked={locked} />
-      ) : null}
-      {/* At the foot, so that they stay where they are beside a model with
-          fewer levels. */}
-      {others.length > 0 ? (
-        <div className="mt-auto flex flex-col pt-2">
-          {others.map((control, index) => (
-            <OptionRow
-              key={control.descriptor.id}
-              control={control}
-              traits={traits}
-              tabStop={(!effort || locked) && index === 0}
-            />
-          ))}
+        <div
+          role="radiogroup"
+          aria-label={effort.descriptor.label}
+          className={classes.levels}
+        >
+          <Levels control={effort} traits={traits} locked={locked} />
         </div>
+      ) : null}
+      {others.length > 0 ? (
+        <Options
+          controls={others}
+          traits={traits}
+          tabStop={!effort || locked}
+          underLevels={effort !== null}
+        />
       ) : null}
     </>
   )
 }
 
-function EffortRows(props: {
+function Levels(props: {
   control: ColumnControl
   traits: TraitsSelection
   locked: boolean
 }) {
-  const { control, traits } = props
-  const { descriptor } = control
+  const { LevelRow } = LOOKS[usePickerLook()]
+  const { control, traits, locked } = props
   if (control.kind === 'boolean') {
-    return (
-      <div
-        role="radiogroup"
-        aria-label={descriptor.label}
-        className={cn('flex shrink-0 flex-col gap-0.5', UNDER_THE_MODELS)}
-      >
-        {([true, false] as const).map((value) => (
-          <ColumnRow
-            key={String(value)}
-            label={value ? 'On' : 'Off'}
-            selected={(control.descriptor.currentValue === true) === value}
-            tabStop={(control.descriptor.currentValue === true) === value}
-            onPick={() => traits.changeBoolean(descriptor.id, value)}
-          />
-        ))}
-      </div>
-    )
+    const { descriptor } = control
+    const current = descriptor.currentValue === true
+    return ([true, false] as const).map((value) => (
+      <LevelRow
+        key={String(value)}
+        label={value ? 'On' : 'Off'}
+        selected={current === value}
+        tabStop={current === value}
+        onPick={() => traits.changeBoolean(descriptor.id, value)}
+      />
+    ))
   }
-  const { locked } = props
-  const value = traits.selectValue(control.descriptor)
-  const choices = selectableProviderOptionChoices(control.descriptor)
+  const { descriptor } = control
+  const value = traits.selectValue(descriptor)
+  const choices = selectableProviderOptionChoices(descriptor)
   // An "Ultrathink:" prefix selects a level the column does not offer.
   const shown = choices.some((option) => option.id === value)
-  const bars = levelBars(control.descriptor)
+  const bars = levelBars(descriptor)
   return (
-    <div
-      role="radiogroup"
-      aria-label={descriptor.label}
-      className={cn('flex shrink-0 flex-col gap-0.5', UNDER_THE_MODELS)}
-    >
+    <>
       {locked ? (
         <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
           {ULTRATHINK_IN_BODY_NOTE}
         </div>
       ) : null}
       {choices.map((option, index) => (
-        <ColumnRow
+        <LevelRow
           key={option.id}
           label={option.label}
           bars={bars.get(option.id)}
@@ -271,19 +173,20 @@ function EffortRows(props: {
           // One that is called so needs no second word for it.
           isDefault={option.isDefault && !option.label.startsWith('Default')}
           disabled={locked}
-          onPick={() => traits.changeSelect(control.descriptor, option.id)}
+          onPick={() => traits.changeSelect(descriptor, option.id)}
         />
       ))}
-    </div>
+    </>
   )
 }
 
 function NoEffortRow() {
+  const { classes } = LOOKS[usePickerLook()]
   return (
     <div
       className={cn(
         'flex h-8 items-center px-2 text-ink-faint text-sm',
-        UNDER_THE_MODELS,
+        classes.noLevels,
       )}
     >
       No effort levels
@@ -295,37 +198,29 @@ function NoEffortRow() {
 export function ComposerEffortColumn(props: {
   traits: TraitsSelectionInput | null
 }) {
+  const { classes, controlsOf, EffortHeading } = LOOKS[usePickerLook()]
   const picker = use(DockedPickerContext)
   const visibility = props.traits
     ? getTraitsSectionVisibility(props.traits)
     : null
-  const controls =
-    props.traits && visibility
-      ? columnControls(
-          visibility.selectDescriptors,
-          visibility.booleanDescriptors,
-        )
-      : null
+  const controls = visibility
+    ? controlsOf(visibility.selectDescriptors, visibility.booleanDescriptors)
+    : null
   return (
     <>
-      <PickerHeading className={UNDER_THE_MODELS}>
-        <span dir="auto" className="shrink-0 truncate">
-          {controls?.effort?.descriptor.label ??
-            (controls?.others.length ? 'Options' : 'Effort')}
-        </span>
-        {/* Where the line leads here, it says of which model. */}
-        {visibility?.modelIsUnavailable ? null : (
-          <span
-            data-effort-of
-            className="min-w-0 truncate in-data-line-whole:sr-only"
-          >
-            of {picker.modelLabel}
-          </span>
-        )}
-      </PickerHeading>
+      <EffortHeading
+        label={
+          controls?.effort?.descriptor.label ??
+          (controls?.others.length ? 'Options' : 'Effort')
+        }
+        modelLabel={visibility?.modelIsUnavailable ? null : picker.modelLabel}
+      />
       <div
         data-effort-list
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-2 max-sm:overscroll-auto"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain max-sm:overscroll-auto',
+          classes.effortList,
+        )}
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >

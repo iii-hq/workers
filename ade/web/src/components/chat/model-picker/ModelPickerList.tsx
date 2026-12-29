@@ -36,12 +36,15 @@ export function ModelPickerList({
   listRef,
   itemKeys,
   chosenIndex,
+  className,
   renderItem,
 }: {
   listRef: RefObject<ModelPickerListHandle | null>
   itemKeys: ReadonlyArray<string>
   /** Where the chat's own model stands, or -1. In sight when the list opens. */
   chosenIndex: number
+  /** Room around the rows. */
+  className?: string
   renderItem: (key: string, index: number) => ReactNode
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -101,7 +104,8 @@ export function ModelPickerList({
             chosen ? chosen.start + MODEL_LIST_ESTIMATED_ITEM_SIZE / 2 : ''
           }
           className={cn(
-            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain max-sm:overscroll-y-auto pb-2 [--fade-size:1.5rem]',
+            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain max-sm:overscroll-y-auto [--fade-size:1.5rem]',
+            className,
             fade.top &&
               fade.bottom &&
               '[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-size),black_calc(100%-var(--fade-size)),transparent)]',

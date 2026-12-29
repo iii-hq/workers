@@ -2,14 +2,17 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
+import { ComposerPickerFooter } from './ComposerPickerFooter'
 import { describeComposerEffort } from './describeComposerEffort'
 import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './lib/types'
+import { BOTH, handOf } from './looks/hands'
 import type { TraitsSelectionInput } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -41,6 +44,7 @@ const CLAUDE: ProviderOptionDescriptor[] = [
   { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
 ]
 
+let look: PickerLookId = 'iii'
 let root: Root
 let host: HTMLDivElement
 let chosen: ReadonlyArray<ProviderOptionSelection> | undefined
@@ -64,9 +68,12 @@ function Picker({ options }: { options: ProviderOptionDescriptor[] }) {
     onModelOptionsChange: setModelOptions,
   }
   return (
-    <TooltipProvider>
-      <ComposerEffortColumn traits={traits} />
-    </TooltipProvider>
+    <PickerLookContext value={look}>
+      <TooltipProvider>
+        <ComposerEffortColumn traits={traits} />
+        <ComposerPickerFooter traits={traits} />
+      </TooltipProvider>
+    </PickerLookContext>
   )
 }
 const open = (options = CLAUDE) =>
@@ -87,6 +94,11 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+})
+
+describe.each(BOTH)('in the look %s', (drawn) => {
+beforeEach(() => {
+  look = drawn
 })
 
 it('lists the levels, marks the default and takes a pick', async () => {
@@ -166,63 +178,27 @@ it.each([
   },
 )
 
-const value = (option: string, label: string) => {
-  const found = [
-    ...get(`[role="radiogroup"][aria-label="${option}"]`).children,
-  ].find((el) => el.textContent === label)
-  if (!(found instanceof HTMLElement)) throw new Error(`${label} is missing`)
-  return found
-}
-
-it('has Ultracode and Fast a click away, last of the options', async () => {
+it('has Ultracode and Fast a click away', async () => {
   await open()
-  await click(value('Ultracode', 'On'))
-  await click(value('Fast Mode', 'Fast'))
+  const hand = () => handOf(look, (one) => document.querySelector(one))
+  await click(hand().toggle('Ultracode', true))
+  await click(hand().fast('Fast Mode'))
   expect(chosenFor('ultracode')).toBe(true)
   expect(chosenFor('fastMode')).toBe(true)
   expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
     'Ultracode',
   )
-  // The chosen word stays chosen.
-  await click(value('Ultracode', 'On'))
-  expect(chosenFor('ultracode')).toBe(true)
-  await click(value('Ultracode', 'Off'))
+  await click(hand().toggle('Ultracode', false))
   expect(chosenFor('ultracode')).toBe(false)
-  expect(
-    [...host.querySelectorAll('[role="radiogroup"]')]
-      .slice(-2)
-      .map((el) => el.ariaLabel ?? el.getAttribute('aria-label')),
-  ).toEqual(['Fast Mode', 'Ultracode'])
 })
 
-it('draws an option it has never heard of: in a row, or as a list', async () => {
+it('draws an option it has never heard of', async () => {
   await open()
   const mode = get('[aria-label="Mode: Ask first"]')
   expect(mode.textContent).toContain('Ask first')
-  await click(value('Show thinking', 'On'))
+  const hand = handOf(look, (one) => document.querySelector(one))
+  await click(hand.toggle('Show thinking', true))
   expect(chosenFor('thinkingNotes')).toBe(true)
-})
-
-it('draws as many bars as there are levels', async () => {
-  const bars = () =>
-    [...host.querySelectorAll('[data-level-bars]')].map((el) =>
-      el.getAttribute('data-level-bars'),
-    )
-  const list = (...ids: string[]): ProviderOptionDescriptor[] => [
-    {
-      id: 'effort',
-      label: 'Reasoning',
-      type: 'select',
-      options: ids.map((id) => ({ id, label: id })),
-    },
-  ]
-  await open(list('low', 'medium', 'high'))
-  expect(bars()).toEqual(['1/3', '2/3', '3/3'])
-  await open(list('low', 'medium', 'high', 'xhigh', 'max'))
-  expect(bars()).toEqual(['1/5', '2/5', '3/5', '4/5', '5/5'])
-  // None for one that leaves it to the model, nothing filled for "none".
-  await open(list('default', 'none', 'low', 'high'))
-  expect(bars()).toEqual(['0/2', '1/2', '2/2'])
 })
 
 it('moves by arrows and by a letter', async () => {
@@ -246,4 +222,28 @@ it('says so when there is nothing to choose', async () => {
   await open([])
   expect(host.textContent).toContain('No effort levels')
   expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+})
+})
+
+it('draws as many bars as there are levels', async () => {
+  look = 'iii'
+  const bars = () =>
+    [...host.querySelectorAll('[data-level-bars]')].map((el) =>
+      el.getAttribute('data-level-bars'),
+    )
+  const list = (...ids: string[]): ProviderOptionDescriptor[] => [
+    {
+      id: 'effort',
+      label: 'Reasoning',
+      type: 'select',
+      options: ids.map((id) => ({ id, label: id })),
+    },
+  ]
+  await open(list('low', 'medium', 'high'))
+  expect(bars()).toEqual(['1/3', '2/3', '3/3'])
+  await open(list('low', 'medium', 'high', 'xhigh', 'max'))
+  expect(bars()).toEqual(['1/5', '2/5', '3/5', '4/5', '5/5'])
+  // None for one that leaves it to the model, nothing filled for "none".
+  await open(list('default', 'none', 'low', 'high'))
+  expect(bars()).toEqual(['0/2', '1/2', '2/2'])
 })

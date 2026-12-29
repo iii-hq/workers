@@ -11,6 +11,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  modelPicker: 'settings-general-model-picker',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -69,6 +70,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  {
+    key: 'modelPicker',
+    label: 'Model picker',
+    trail: ['Appearance'],
+    description: 'How the model picker looks.',
+    keywords: ['style', 'look', 'T3 Code', 'harness', 'effort'],
+    anchor: A.modelPicker,
   },
   {
     key: 'notifications',

@@ -27,11 +27,15 @@
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
 - **One picker for the harness, the model and its options.** The composer's model button opens
-  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
-  their models beside them, and the effort, speed and other options of the current model next to
-  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
-  switch of harness does to the chat before you click, and why something can't be changed. The
-  separate harness button is gone.
+  one picker for all three: the harnesses, their models beside them, and next to those the effort,
+  speed and other options of the current model. One line runs through what is set, a dotted one
+  shows what you only look at. It keeps its size, searches all harnesses and works by keyboard
+  alone. It says what a switch of harness does to the chat before you click, and why something
+  can't be changed. The separate harness button is gone.
+- **Two looks for the model picker.** iii's own, or T3 Code's, whose picker it is inside. Change it
+  in the picker's last line or in Settings › Appearance; it changes at once, and on every device.
+- **The models you use come first.** A harness with more than twelve models shows your starred ones
+  and the ones you used last there; all the others are one row below. A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -46,8 +50,8 @@
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
-- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
-  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+- **A star on every model.** A click on it puts the model among the starred ones, or takes it out.
+  There is no limit of five any more. A star belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
 - **A default model for new chats.** Settings › New chats has the model they start on, with its
   effort and options, in any harness. A project can have its own. The harness keeps them, so they

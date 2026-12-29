@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS, type HarnessEntry } from '@/lib/harnesses'
-import { providerInstanceEntry } from './lib/instances'
-import { FAVORITES_TAB, type PickerTab } from './lib/picker-rows'
-import { ModelPickerSidebar } from './ModelPickerSidebar'
+import { providerInstanceEntry } from '../lib/instances'
+import { FAVORITES_TAB, type PickerTab } from '../lib/picker-rows'
+import { ModelPickerSidebar as OfIii } from './iii/ModelPickerSidebar'
+import { ModelPickerSidebar as OfT3 } from './t3/ModelPickerSidebar'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 const entry = (id: string, name: string, over: Partial<HarnessEntry> = {}) =>
@@ -22,6 +23,7 @@ const entries = [
 ]
 const onSelect = vi.fn()
 const onFocusSearch = vi.fn()
+let ModelPickerSidebar: typeof OfIii = OfIii
 let root: Root
 let host: HTMLDivElement
 const render = (
@@ -61,13 +63,21 @@ afterEach(async () => {
   host.remove()
 })
 
+describe.each([
+  ['iii', OfIii, 'Starred'],
+  ['t3', OfT3, 'Favorites'],
+] as const)('in the look %s', (_, sidebar, starred) => {
+beforeEach(() => {
+  ModelPickerSidebar = sidebar
+})
+
 it('shows the favorites, then every harness, and which one is open', async () => {
   await render()
   expect(
     [...host.querySelectorAll('button')].map((el) =>
       el.getAttribute('aria-label'),
     ),
-  ).toEqual(['Starred', 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
+  ).toEqual([starred, 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
   expect(button('iii').getAttribute('aria-pressed')).toBe('true')
   await act(async () => button('Codex').click())
   expect(onSelect).toHaveBeenCalledWith('acp-codex')
@@ -95,16 +105,18 @@ it('goes right to the search', async () => {
 it('marks what is open, also beside a harness that is called favorites', async () => {
   const open = () =>
     [...host.querySelectorAll('button[aria-pressed="true"]')].map(
-      (el) => el.textContent,
+      (el) => el.getAttribute('aria-label'),
     )
   const named = [...entries, entry('favorites', 'Another')]
   await render(undefined, FAVORITES_TAB, named)
-  expect(open()).toEqual(['Starred'])
+  expect(open()).toEqual([starred])
   await render(undefined, 'favorites', named)
   expect(open()).toEqual(['Another'])
 })
+})
 
 it('tells the line which harness is the chat’s, whatever is open', async () => {
+  ModelPickerSidebar = OfIii
   await render(undefined, 'acp-codex')
   expect(
     host

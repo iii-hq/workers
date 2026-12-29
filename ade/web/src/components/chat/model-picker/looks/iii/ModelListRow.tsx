@@ -10,15 +10,14 @@ import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/ui/Kbd'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
-import { HarnessMark } from '../HarnessMark'
-import { ModelMark } from '../ModelMark'
-import { providerForModel } from '../model-picker-presentation'
-import type { ModelPickerItem } from './lib/picker-rows'
-import type { ProviderInstanceId } from './lib/types'
-import { modelPickerModelKey } from './modelPickerKeys'
-import { getDisplayModelName } from './providerIconUtils'
-import { RowTooltip } from './RowTooltip'
-import { ComboboxItem } from './ui/combobox'
+import { HarnessMark } from '../../../HarnessMark'
+import { ModelMark } from '../../../ModelMark'
+import { providerForModel } from '../../../model-picker-presentation'
+import { modelPickerModelKey } from '../../modelPickerKeys'
+import { getDisplayModelName } from '../../providerIconUtils'
+import { RowTooltip } from '../../RowTooltip'
+import { ComboboxItem } from '../../ui/combobox'
+import type { ModelRowProps } from '../../use-picker'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -28,9 +27,6 @@ import { ComboboxItem } from './ui/combobox'
 export const STAR_OUTLINE =
   '[&_path]:fill-none [&_path]:stroke-current [&_path]:stroke-2'
 
-const SHOWN_ON_ROW =
-  'opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100'
-
 function RowWord({ children }: { children: ReactNode }) {
   return (
     <span data-line-end className="shrink-0 text-xs text-ink-faint">
@@ -39,25 +35,32 @@ function RowWord({ children }: { children: ReactNode }) {
   )
 }
 
-export function ModelListRow(props: {
-  index: number
-  model: ModelPickerItem
-  /** Off under a heading that already names the model's provider. */
-  showSubProvider: boolean
-  isFavorite: boolean
-  /** Rows of several harnesses: the logo says which. */
-  mixed: boolean
-  isSelected: boolean
-  /** The chat's own, which the line runs through. */
-  isActive: boolean
-  jumpLabel: string | null
-  disabledReason: string | null
-  onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void
-}) {
+/** What a row does under the pointer and by keyboard. */
+export const PICKER_ROW =
+  'text-ink/75 not-data-disabled:hover:text-ink data-disabled:text-ink-disabled data-highlighted:bg-ink/4 data-highlighted:text-ink'
+
+export function ModelListRow(
+  props: ModelRowProps & {
+    index: number
+    /** Rows of several harnesses. */
+    mixed: boolean
+  },
+) {
   const { model } = props
   const name = getDisplayModelName(model)
   const starLabel = props.isFavorite ? 'Remove star' : 'Star'
   const star = model.isFixed ? null : (
+    <span
+      data-line-end={props.isFavorite || undefined}
+      className={cn(
+        // Over the number, which takes the pointer.
+        'z-10 flex shrink-0 rounded-sm',
+        // The line goes behind it.
+        props.isActive && 'bg-popover',
+        !props.isFavorite &&
+          'absolute right-0 opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100',
+      )}
+    >
           <RowTooltip
             render={
               <Button
@@ -76,13 +79,6 @@ export function ModelListRow(props: {
                 }}
                 disabled={Boolean(props.disabledReason)}
                 data-model-star={props.isFavorite ? 'on' : 'off'}
-                className={cn(
-                  'shrink-0',
-                  // The line goes behind it.
-                  props.isActive && 'bg-popover',
-                  !props.isFavorite && 'absolute right-0',
-                  !props.isFavorite && SHOWN_ON_ROW,
-                )}
                 aria-label={`${starLabel}: ${name}`}
               />
             }
@@ -92,10 +88,10 @@ export function ModelListRow(props: {
               className={cn('size-3.5', !props.isFavorite && STAR_OUTLINE)}
             />
           </RowTooltip>
-          )
+    </span>
+  )
   const row = (
     <ComboboxItem
-      selectedFill={false}
       index={props.index}
       value={modelPickerModelKey(model.instanceId, model.slug)}
       disabled={Boolean(props.disabledReason)}
@@ -103,6 +99,7 @@ export function ModelListRow(props: {
       data-line-of={model.instanceId}
       data-line-model={props.isActive ? 'set' : undefined}
       className={cn(
+        PICKER_ROW,
         'group relative w-full min-w-0! max-w-full cursor-pointer',
         props.isSelected && 'text-ink',
         props.disabledReason &&
@@ -170,11 +167,10 @@ export function ModelListRow(props: {
       <span className="relative flex min-h-6 min-w-6 shrink-0 items-center justify-end gap-0.5">
         {star}
         {props.jumpLabel ? (
-          <Kbd
+          <span
             aria-hidden
             className={cn(
-              // The star may lie under it.
-              'pointer-events-none max-sm:hidden pointer-coarse:hidden',
+              'max-sm:hidden pointer-coarse:hidden',
               // The line passes there.
               props.isActive && 'invisible',
               !model.isFixed &&
@@ -182,8 +178,8 @@ export function ModelListRow(props: {
                 'group-hover:opacity-0 group-data-highlighted:opacity-0',
             )}
           >
-            {props.jumpLabel}
-          </Kbd>
+            <Kbd>{props.jumpLabel}</Kbd>
+          </span>
         ) : null}
       </span>
     </ComboboxItem>

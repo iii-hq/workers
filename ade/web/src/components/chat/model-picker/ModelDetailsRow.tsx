@@ -34,7 +34,7 @@ export function ModelDetailsRow({
     return null
   const selected = options.find((option) => option.id === value)
   return (
-    <div className="flex items-center px-2 pb-1.5">
+    <div className="flex items-center min-w-0 px-1.5 py-1">
       <ModelDetailsPopover
         modelId={value}
         modelLabel={

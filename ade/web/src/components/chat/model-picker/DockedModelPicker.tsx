@@ -7,10 +7,12 @@
  */
 import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
 import { cn } from '@/lib/utils'
-import { DockedPickerContext } from './ComposerOptionRows'
+import { usePickerLook } from '@/lib/model-picker-look'
+import { DockedPickerContext } from './docked-context'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
+import { LookChoice } from './LookChoice'
 import { ModelPickerContent } from './ModelPickerContent'
-import { PickerLine } from './PickerLine'
+import { LOOKS } from './looks'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -21,6 +23,8 @@ export interface DockedModelPickerProps
   modelLabel: string
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
+  /** Under both columns, as wide as they are. */
+  footer?: ReactNode
   /** The last line: usable also while nothing can be changed. */
   details?: ReactNode
   /** The model's options can be looked at, not changed. */
@@ -56,11 +60,14 @@ function focusEffort(
 export function DockedModelPicker({
   modelLabel,
   effortColumn,
+  footer,
   details,
   optionsDisabled = false,
   className,
   ...picker
 }: DockedModelPickerProps) {
+  const look = usePickerLook()
+  const { classes, Line } = LOOKS[look]
   const rootRef = useRef<HTMLDivElement>(null)
   /** The model just picked, until the chat has it: it may check it first. */
   const picked = useRef<ModelPick | null>(null)
@@ -106,6 +113,7 @@ export function DockedModelPicker({
       <div
         ref={rootRef}
         data-model-picker-docked
+        data-picker-look={look}
         // On by hand: a model still on its way no longer takes the focus along.
         onKeyDownCapture={() => {
           picked.current = null
@@ -116,16 +124,23 @@ export function DockedModelPicker({
         )}
       >
         {/* First, so that it lies under the rows. */}
-        <PickerLine within={rootRef} />
+        {Line ? <Line within={rootRef} /> : null}
         {/* One fixed height, so a model with more options never resizes the popup: eight
             levels fit, with a note under one. Short windows shrink it and keep the last line. */}
-        <div className="relative flex h-108 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
+        <div
+          className={cn(
+            'relative flex min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col',
+            classes.body,
+          )}
+        >
           {content}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Left goes back from the radios and switches inside it */}
           <div
             data-model-picker-effort
-            // Its heading stands beside the others, under the search.
-            className="flex min-h-0 w-59 flex-col pt-11 pr-2 pl-4 max-sm:h-72 max-sm:w-full max-sm:shrink-0 max-sm:pt-2 max-sm:pl-2 sm:shrink-0"
+            className={cn(
+              'flex min-h-0 flex-col max-sm:w-full max-sm:shrink-0 sm:shrink-0',
+              classes.effort,
+            )}
             onKeyDown={(event) => {
               if (
                 event.key !== 'ArrowLeft' ||
@@ -144,7 +159,15 @@ export function DockedModelPicker({
             </fieldset>
           </div>
         </div>
-        {details}
+        {footer ? (
+          <fieldset disabled={optionsDisabled} className="contents">
+            {footer}
+          </fieldset>
+        ) : null}
+        <div className="flex shrink-0 items-center in-data-[picker-look=t3]:border-t in-data-[picker-look=t3]:border-edge">
+          {details}
+          <LookChoice />
+        </div>
       </div>
     </DockedPickerContext>
   )

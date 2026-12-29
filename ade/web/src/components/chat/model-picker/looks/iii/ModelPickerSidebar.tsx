@@ -13,43 +13,20 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { cn } from '@/lib/utils'
-import { HarnessMark } from '../HarnessMark'
+import { HarnessMark } from '../../../HarnessMark'
 import {
   isProviderInstancePickerReady,
   type ProviderInstanceEntry,
-} from './lib/instances'
-import { FAVORITES_TAB, type PickerTab } from './lib/picker-rows'
-import type { ProviderInstanceId } from './lib/types'
+} from '../../lib/instances'
+import { FAVORITES_TAB, type PickerTab } from '../../lib/picker-rows'
+import type { ProviderInstanceId } from '../../lib/types'
+import { describeUnavailableInstance } from '../describe-unavailable'
 import { PickerHeading } from './PickerHeading'
 import { STAR_OUTLINE } from './ModelListRow'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
 // pane layout; see viewport-breakpoint-conformance.test.ts.
-
-function describeUnavailableInstance(entry: ProviderInstanceEntry): string {
-  const label = entry.displayName
-  // An unavailable instance (a driver this build lacks or the policy leaves out) says why instead.
-  if ((!entry.enabled && entry.isAvailable) || entry.status === 'disabled') {
-    return `${label}: Disabled in settings.`
-  }
-  if (entry.status === 'ready' && entry.isAvailable) {
-    return label
-  }
-  const message = entry.snapshot.message?.trim()
-  if (message) {
-    return entry.status === 'error'
-      ? `${label}: Unavailable. ${message}`
-      : entry.status === 'warning'
-        ? `${label}: Limited. ${message}`
-        : `${label}: Not ready. ${message}`
-  }
-  return entry.status === 'error'
-    ? `${label}: Unavailable.`
-    : entry.status === 'warning'
-      ? `${label}: Limited.`
-      : `${label}: Not ready.`
-}
 
 const PICKER_TOOLTIP_SIDE = 'left' as const
 const PICKER_TOOLTIP_SIDE_OFFSET = 8
@@ -225,6 +202,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           className={cn(RAIL_BUTTON_CLASS_NAME, 'shrink-0')}
           onClick={props.onAddProvider}
           type="button"
+          aria-label="Add provider"
         >
           <PlusIcon className="size-4 shrink-0" aria-hidden />
           <RailName>Add provider</RailName>

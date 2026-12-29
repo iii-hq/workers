@@ -315,6 +315,8 @@ pub async fn register_console_config(
 
 mod date_time;
 pub use date_time::register_date_time;
+mod model_picker;
+pub use model_picker::register_model_picker;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {

@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp } from '@iii-workers/icons'
 import { type RefObject, useEffect, useRef } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import { acrossTo, downTo, type Spot, withinEdges } from './picker-line'
 
@@ -91,7 +92,8 @@ export function PickerLine({
         ref={svgRef}
         aria-hidden
         data-picker-line
-        className="group/line pointer-events-none absolute inset-0 size-full fill-none stroke-ink/60 stroke-[1.25] forced-colors:stroke-[CanvasText]"
+        className="group/line pointer-events-none absolute inset-0 size-full fill-none stroke-current text-ink/60"
+        strokeWidth={1.25}
       >
         <path className={LINE} data-off="" />
         <path className={LINE} data-off="" />
@@ -100,7 +102,7 @@ export function PickerLine({
           data-off=""
         />
       </svg>
-      <button
+      <Pressable
         ref={stubRef}
         type="button"
         hidden
@@ -122,14 +124,14 @@ export function PickerLine({
           aria-hidden
           className="size-4 group-data-[away=above]/stub:hidden"
         />
-      </button>
+      </Pressable>
     </>
   )
 }
 
 const LINE = cn(
   'data-off:opacity-0',
-  'group-data-glides/line:transition-[d] group-data-glides/line:duration-200 group-data-glides/line:ease-out motion-reduce:transition-none!',
+  'group-data-glides/line:transition-all group-data-glides/line:duration-200 group-data-glides/line:ease-out motion-reduce:transition-none!',
 )
 
 interface Lines {

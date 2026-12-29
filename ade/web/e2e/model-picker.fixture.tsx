@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ComposerEffortColumn } from '../src/components/chat/model-picker/ComposerEffortColumn'
+import { ComposerPickerFooter } from '../src/components/chat/model-picker/ComposerPickerFooter'
 import { describeComposerEffort } from '../src/components/chat/model-picker/describeComposerEffort'
 import { providerInstanceEntry } from '../src/components/chat/model-picker/lib/instances'
 import type { ModelPick } from '../src/components/chat/model-picker/lib/picker-props'
@@ -13,6 +14,10 @@ import { ProviderModelPicker } from '../src/components/chat/model-picker/Provide
 import type { ModelEsque } from '../src/components/chat/model-picker/providerIconUtils'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
+import {
+  PickerLookContext,
+  parsePickerLook,
+} from '../src/lib/model-picker-look'
 import { ConsolePicker } from './console-picker.fixture'
 import '../src/index.css'
 
@@ -164,6 +169,7 @@ function Fixture() {
           ? {}
           : {
               effortColumn: <ComposerEffortColumn traits={traits} />,
+              footer: <ComposerPickerFooter traits={traits} />,
             })}
       />
     </main>
@@ -175,7 +181,10 @@ const at = new URLSearchParams(window.location.search).get('at')
 createRoot(document.getElementById('root') as HTMLElement).render(
   <QueryClientProvider client={new QueryClient()}>
     <TooltipProvider>
-      {at ? <ConsolePicker at={at} /> : <Fixture />}
+      {/* `look` draws one whatever is chosen. */}
+      <PickerLookContext value={parsePickerLook(query.get('look'))}>
+        {at ? <ConsolePicker at={at} /> : <Fixture />}
+      </PickerLookContext>
     </TooltipProvider>
   </QueryClientProvider>,
 )

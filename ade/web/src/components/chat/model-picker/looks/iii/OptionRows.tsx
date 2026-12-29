@@ -13,7 +13,13 @@ import {
   Workflow,
   Zap,
 } from '@iii-workers/icons'
-import { createContext, type KeyboardEvent, use, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  use,
+  useRef,
+  useState,
+} from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,18 +29,13 @@ import {
 } from '@/components/shadcn/dropdown-menu'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
-import type { ColumnControl, SelectDescriptor } from './effort-controls'
-import { selectableProviderOptionChoices } from './lib/model-options'
-import type { ProviderOptionDescriptor } from './lib/types'
-import { RowTooltip } from './RowTooltip'
-import type { TraitsSelection } from './traits'
-
-/** What the column needs from its picker: the model it serves. */
-export const DockedPickerContext = createContext<{
-  modelLabel: string
-  /** Nothing can be changed now. */
-  disabled: boolean
-}>({ modelLabel: '', disabled: false })
+import { DockedPickerContext } from '../../docked-context'
+import type { ColumnControl, SelectDescriptor } from '../../effort-controls'
+import { selectableProviderOptionChoices } from '../../lib/model-options'
+import type { ProviderOptionDescriptor } from '../../lib/types'
+import { RowTooltip } from '../../RowTooltip'
+import type { TraitsSelection } from '../../traits'
+import type { PickerLook } from '../look'
 
 export const COLUMN_ROW =
   'flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm text-ink/75 outline-none hover:text-ink focus-visible:bg-ink/8 focus-visible:text-ink disabled:cursor-not-allowed disabled:text-ink-disabled pointer-coarse:min-h-11'
@@ -104,30 +105,35 @@ function valuesOf(
   }))
 }
 
-/** One option of the model besides its levels. */
-export function OptionRow(props: {
-  control: ColumnControl
-  traits: TraitsSelection
-  /** Holds the column's tab stop when the model has no levels. */
-  tabStop: boolean
-}) {
-  const values = valuesOf(props.control, props.traits)
-  if (values)
-    return (
-      <OptionValuesRow
-        descriptor={props.control.descriptor}
-        values={values}
-        tabStop={props.tabStop}
-      />
-    )
-  return props.control.kind === 'select' ? (
-    <OptionMenuRow
-      descriptor={props.control.descriptor}
-      traits={props.traits}
-      tabStop={props.tabStop}
-    />
-  ) : null
-}
+/** At the foot, so that they stay where they are beside a model with fewer levels. */
+export const Options: PickerLook['Options'] = ({
+  controls,
+  traits,
+  tabStop,
+}) => (
+  <div className="mt-auto flex flex-col pt-2">
+    {controls.map((control, index) => {
+      const row = { traits, tabStop: tabStop && index === 0 }
+      const values = valuesOf(control, traits)
+      if (values)
+        return (
+          <OptionValuesRow
+            key={control.descriptor.id}
+            descriptor={control.descriptor}
+            values={values}
+            tabStop={row.tabStop}
+          />
+        )
+      return control.kind === 'select' ? (
+        <OptionMenuRow
+          key={control.descriptor.id}
+          descriptor={control.descriptor}
+          {...row}
+        />
+      ) : null
+    })}
+  </div>
+)
 
 /** Left and Right move between the values, and Left from the first goes on out. */
 function moveBetweenValues(event: KeyboardEvent<HTMLElement>) {
@@ -199,6 +205,15 @@ function OptionValuesRow({
   )
 }
 
+function MenuRow(props: ComponentProps<typeof Pressable>) {
+  return (
+    <Pressable
+      {...props}
+      className={cn(COLUMN_ROW, 'data-popup-open:text-ink')}
+    />
+  )
+}
+
 /**
  * One select besides reasoning, such as an agent's session mode. It names the current choice and
  * opens the rest beside the column, so any number of options leaves the levels in place.
@@ -238,12 +253,11 @@ function OptionMenuRow(props: {
       {/* No hover opening: an opened menu takes focus, which would steal typing from search. */}
       <DropdownMenuTrigger
         render={
-          <Pressable
+          <MenuRow
             ref={triggerRef}
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
             aria-label={`${descriptor.label}: ${current}`}
-            className={cn(COLUMN_ROW, 'data-popup-open:text-ink')}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowRight') return
               event.preventDefault()

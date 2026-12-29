@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS, type HarnessEntry } from '@/lib/harnesses'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
+import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { ModelPickerContent } from './ModelPickerContent'
+import { BOTH } from './looks/hands'
 import type { ModelEsque } from './providerIconUtils'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -66,6 +68,7 @@ const entries = [
 const optionsOf = (list = entries) =>
   new Map(list.map((entry) => [entry.instanceId, entry.models]))
 
+let look: PickerLookId = 'iii'
 let root: Root
 let host: HTMLDivElement
 const onPick = vi.fn()
@@ -78,7 +81,8 @@ const searchRef = createRef<HTMLInputElement>()
 const open = (over: Partial<ModelPickerContentProps> = {}) =>
   act(async () =>
     root.render(
-      <TooltipProvider>
+      <PickerLookContext value={look}>
+       <TooltipProvider>
         <ModelPickerContent
           activeInstanceId="iii"
           model="openai::luna"
@@ -94,7 +98,8 @@ const open = (over: Partial<ModelPickerContentProps> = {}) =>
           docked
           {...over}
         />
-      </TooltipProvider>,
+       </TooltipProvider>
+      </PickerLookContext>,
     ),
   )
 const rows = () =>
@@ -147,6 +152,11 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+})
+
+describe.each(BOTH)('in the look %s', (drawn) => {
+beforeEach(() => {
+  look = drawn
 })
 
 describe('the tabs', () => {
@@ -296,6 +306,8 @@ describe('the rows', () => {
         favorite('iii', 'm::900'),
       ],
     })
+    // It opens on the starred ones.
+    await tab('iii')
     const top = [
       'm::900',
       'm::40',
@@ -339,7 +351,7 @@ describe('search and keys', () => {
     await open()
     await type('codex')
     expect(rows()).toEqual(['codex::astra', 'codex::sol'])
-    // The harnesses stay, so that nothing moves; none of them is open now.
+    // None is open: it goes over all of them.
     expect(
       host.querySelector('[data-model-picker-sidebar] [aria-pressed="true"]'),
     ).toBeNull()
@@ -407,4 +419,5 @@ describe('search and keys', () => {
     expect(heard).toHaveBeenCalledTimes(2)
     document.removeEventListener('keydown', heard)
   })
+})
 })

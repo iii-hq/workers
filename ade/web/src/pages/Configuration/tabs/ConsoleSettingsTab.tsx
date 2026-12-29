@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
+import { ModelPickerRow } from './ModelPickerRow'
 import { HarnessesSection } from './HarnessesSection'
 import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -341,6 +342,7 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <ModelPickerRow />
         </SettingsList>
       </SettingsSection>
 
