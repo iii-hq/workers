@@ -2886,7 +2886,8 @@ when the session's next turn ends. Every stop of such a turn holds what waits th
 also `harness::stop` and a parent's, and whether or not the sender set
 `hold_on_restart`: a stop that starts the next message has not stopped the agent. So
 does an agent that somebody stops in its own terminal, when its worker reports
-`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on.
+`stopped_by: "person"`, or that ends its turn because the person said no to what it
+asked, `completed` or `cancelled`; with `switch`, `agent` or nothing the queue goes on.
 What the harness's own worker queued always goes on, work its agent already runs. Words
 said aloud (`options.voice.returnable`) are given back instead, as when something waits
 for a tap: a "yes" from before the stop must not go out with what is typed later. The

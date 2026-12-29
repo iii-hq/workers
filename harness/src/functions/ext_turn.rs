@@ -2077,9 +2077,9 @@ pub struct TurnReportRequest {
     /// For `completed`; absent means `completed`.
     #[serde(default)]
     pub status: Option<ReportStatus>,
-    /// For a `cancelled` end that `harness::stop` did not ask for: after `person` what
-    /// waits is held. After `switch` and `agent` the queue goes on, and so it does when
-    /// this is absent, as for a worker from before it.
+    /// For an end that `harness::stop` did not ask for, `cancelled` or `completed`: after
+    /// `person` what waits is held. After `switch` and `agent` the queue goes on, and so
+    /// it does when this is absent, as for a worker from before it.
     #[serde(default)]
     pub stopped_by: Option<StoppedBy>,
     #[serde(default)]
@@ -2240,7 +2240,8 @@ pub async fn report(
                     "the turn record of session {session_id} changed during its report"
                 )));
             }
-            if status == TurnStatus::Cancelled
+            // Also after a turn that ended as any other because of the person's no.
+            if status != TurnStatus::Failed
                 && !record.stopping
                 && matches!(req.stopped_by, Some(StoppedBy::Person | StoppedBy::Other))
             {

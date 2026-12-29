@@ -384,6 +384,23 @@ async fn an_agent_stopped_outside_iii_holds_the_queue() {
     }
 }
 
+// Prevents: the next message going out right after the person's no, because the agent
+// ended its turn for it as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ended_at_the_persons_no_holds_the_queue() {
+    for (by, goes_on) in [(None, true), (Some("agent"), true), (Some("person"), false)] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        write(&stack, "running", "k0").await;
+        write(&stack, "first", "k1").await;
+
+        ended(&stack, json!({ "status": "completed", "stopped_by": by })).await;
+
+        assert_eq!(given(&stack).len(), if goes_on { 2 } else { 1 }, "{by:?}");
+        assert_eq!(held(&stack).await, usize::from(!goes_on), "{by:?}");
+    }
+}
+
 // Prevents: an agent whose own work shows no turn any more, because its worker's
 // notice of it was held and nobody knows to release it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

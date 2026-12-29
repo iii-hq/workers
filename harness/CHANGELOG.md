@@ -201,6 +201,9 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
+- **What waits is held after the person's no.** Some agents end their turn as completed when the
+  person refuses what they asked for. When the worker reports `stopped_by: "person"` then, the
+  next waiting message no longer goes out right after the no.
 - **After a restart in the middle of a reply, the answer to a waiting message stands below it.**
   The interrupted step runs again and writes where its half-finished reply stood. It took the
   messages that waited along, so its answer to them stood above them and the chat looked
