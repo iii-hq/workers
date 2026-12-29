@@ -418,11 +418,11 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_come_from_the_options() {
+    fn antigravity_offers_steering_after_the_probe_finds_a_supported_version() {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": true, "said": true})
         );
 
         let none = describe(&entry(), None);
@@ -465,22 +465,13 @@ mod tests {
     fn steer_is_declared_for_a_v2_entry_until_its_agent_refuses_v2() {
         let v2 = AgentEntry {
             protocol: 2,
-            ..entry()
+            ..codex_through_npx()
         };
+        let mut cache = AgentCache::new(&v2.fingerprint());
         assert_eq!(describe(&v2, None)["capabilities"]["steer"], true);
-        assert_eq!(
-            describe(&v2, Some(&probed()))["capabilities"]["steer"],
-            true
-        );
-        let refused = AgentCache {
-            v2_refused: true,
-            ..probed()
-        };
-        assert_eq!(
-            describe(&v2, Some(&refused))["capabilities"]["steer"],
-            false
-        );
-        assert_eq!(describe(&entry(), None)["capabilities"]["steer"], false);
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], true);
+        cache.v2_refused = true;
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], false);
     }
 
     #[test]
