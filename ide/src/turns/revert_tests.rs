@@ -288,6 +288,7 @@ async fn an_undo_without_trees_never_writes_through_a_new_link() {
         work.write("deep/f.txt", "old\n");
         let alias = work.dir.path().join("alias");
         symlink(&work.root, &alias).unwrap();
+        undo_tests::links_settle(work.dir.path()).await;
         let root = alias.to_string_lossy().into_owned();
         work.log.on_turn_started("s", "t").await.unwrap();
         if trees {
@@ -1054,7 +1055,7 @@ async fn behind_a_link_from_about_the_start_nothing_is_touched() {
     let undone = work.undo(None).await;
     assert_eq!(undone.failed, 1, "{undone:?}");
     let why = undone.results[0].error.as_deref().unwrap();
-    assert!(why.contains("shared is a link now"), "{why}");
+    assert!(why.contains("shared was a link before"), "{why}");
     let text = fs::read_to_string(work.outside("theirs.txt")).unwrap();
     assert_eq!(text, "changed\n");
 }

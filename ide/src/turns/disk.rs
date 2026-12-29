@@ -75,9 +75,16 @@ pub async fn link_made_at(path: &Path) -> Option<u64> {
 /// What is at `path` itself: whether it is a link, and its revision, a link's of where it
 /// leads. A file can hold the same as a link, and is something else.
 pub async fn held(path: &str) -> Option<(bool, String)> {
-    let (is_link, body) = match tokio::fs::read_link(path).await {
+    let path = path.to_string();
+    let held = tokio::task::spawn_blocking(move || held_now(&path)).await;
+    held.ok().flatten()
+}
+
+/// [`held`], for a thread that may wait.
+pub fn held_now(path: &str) -> Option<(bool, String)> {
+    let (is_link, body) = match std::fs::read_link(path) {
         Ok(to) => (true, link_body(&to)),
-        Err(_) => (false, tokio::fs::read(path).await.ok()?),
+        Err(_) => (false, std::fs::read(path).ok()?),
     };
     Some((is_link, content_revision(&body)))
 }

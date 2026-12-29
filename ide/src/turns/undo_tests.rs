@@ -155,6 +155,39 @@ impl Turn {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
+    /// A command moves `from` to `to`, in the place of what is there.
+    fn moves(&self, from: &str, to: &str) {
+        std::fs::rename(self.root.join(from), self.root.join(to)).unwrap();
+    }
+
+    /// A command writes something more into `rel`.
+    fn adds(&self, rel: &str) {
+        let file = std::fs::File::options()
+            .append(true)
+            .open(self.root.join(rel));
+        std::io::Write::write_all(&mut file.unwrap(), b"more\n").unwrap();
+    }
+
+    async fn start(&self) -> Start {
+        self.log.load("s").await.unwrap().turns[0].start()
+    }
+
+    /// `rel` has the time of `ms` before the turn, however long its start took.
+    async fn saved(&self, rel: &str, ms: u64) {
+        let at = std::time::Duration::from_millis(self.start().await.begun - ms);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(self.root.join(rel));
+        let then = std::time::UNIX_EPOCH + at;
+        file.unwrap().set_modified(then).unwrap();
+    }
+
+    /// Undoes the turn: `rel` stays as it is, with `text`, and the answer says so.
+    async fn leaves(&self, rel: &str, text: &str, case: &str) {
+        assert_eq!(self.undo(rel).await, "unavailable", "{case}");
+        assert_eq!(self.read(rel).as_deref(), Some(text), "{case}");
+    }
+
     /// Ends the turn and undoes it: what was done about `rel`.
     async fn undo(&self, rel: &str) -> String {
         self.log.on_post_turn(self.hook(None)).await;
@@ -183,13 +216,17 @@ fn is_old(file: &Path, ms: u64) {
 /// can be behind, and before that.
 const SAVED: [u64; 3] = [10, 1_000, 2_500];
 
-/// A turn, and beside its folder a file somebody saved `ms` before it.
+const PRECIOUS: &str = "../precious.txt";
+
+/// A turn in a repository, and beside its folder a file somebody saved `ms` before it.
 async fn beside(ms: u64) -> Turn {
-    Turn::starts(0, |root| {
-        std::fs::write(root.join("../precious.txt"), "precious\n").unwrap();
-        is_old(&root.join("../precious.txt"), ms);
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        std::fs::write(root.join(PRECIOUS), "precious\n").unwrap();
     })
-    .await
+    .await;
+    turn.saved(PRECIOUS, ms).await;
+    turn
 }
 
 /// `rel` holds `old\n` before a turn in the folder that `prepare` makes. Changed by a
@@ -808,11 +845,12 @@ fn only_a_file_that_is_known_to_be_new_is_removed() {
 // place, or as a copy that kept the time, of which the original is gone.
 #[tokio::test]
 async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
-    for (ms, from, copied) in SAVED.into_iter().flat_map(|ms| {
+    const IGNORED: &str = "ignored/precious.txt";
+    for (ms, from, is_copy) in SAVED.into_iter().flat_map(|ms| {
         [
-            (ms, "../precious.txt", false),
-            (ms, "ignored/precious.txt", false),
-            (ms, "../precious.txt", true),
+            (ms, PRECIOUS, false),
+            (ms, IGNORED, false),
+            (ms, PRECIOUS, true),
         ]
     }) {
         let turn = Turn::starts(0, |root| {
@@ -820,91 +858,153 @@ async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
             std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
             std::fs::create_dir(root.join("ignored")).unwrap();
             std::fs::write(root.join(from), "precious\n").unwrap();
-            is_old(&root.join(from), ms);
         })
         .await;
+        turn.saved(from, ms).await;
         turn.tool("made.txt", "made\n").await;
-        let (from, to) = (turn.root.join(from), turn.root.join("made.txt"));
-        if copied {
-            let written = std::fs::metadata(&from).unwrap().modified().unwrap();
-            std::fs::copy(&from, &to).unwrap();
-            let copy = std::fs::File::options().write(true).open(&to).unwrap();
-            copy.set_modified(written).unwrap();
-            std::fs::remove_file(&from).unwrap();
+        if is_copy {
+            std::fs::copy(turn.root.join(from), turn.root.join("made.txt")).unwrap();
+            turn.saved("made.txt", ms).await;
+            std::fs::remove_file(turn.root.join(from)).unwrap();
         } else {
-            std::fs::rename(&from, &to).unwrap();
+            turn.moves(from, "made.txt");
         }
         turn.seen("made.txt", "modified").await;
-        let case = format!("{ms} ms, {}, {copied}", from.display());
-        assert_eq!(turn.undo("made.txt").await, "unavailable", "{case}");
-        let text = turn.read("made.txt");
-        assert_eq!(text.as_deref(), Some("precious\n"), "{case}");
+        let case = format!("{ms} ms, {from}, {is_copy}");
+        turn.leaves("made.txt", "precious\n", &case).await;
     }
 }
 
-// Prevents: the same when the command also wrote into it: only its birth is old then.
+// Prevents: the same when the command also wrote into it, and only its birth is old.
 #[tokio::test]
 async fn a_file_from_before_the_turn_that_was_moved_here_and_added_to_stays() {
-    for ms in SAVED {
-        let turn = beside(ms).await;
-        turn.tool("made.txt", "made\n").await;
-        let precious = turn.root.join("../precious.txt");
-        let knows_birth = std::fs::metadata(&precious).unwrap().created().is_ok();
-        if !knows_birth {
-            eprintln!("no birth is known here; skipping");
-            return;
-        }
-        std::fs::rename(precious, turn.root.join("made.txt")).unwrap();
-        let mut file = std::fs::File::options()
-            .append(true)
-            .open(turn.root.join("made.txt"))
-            .unwrap();
-        std::io::Write::write_all(&mut file, b"more\n").unwrap();
-        drop(file);
-        turn.seen("made.txt", "modified").await;
-        assert_eq!(turn.undo("made.txt").await, "unavailable", "{ms} ms");
-        let text = turn.read("made.txt");
-        assert_eq!(text.as_deref(), Some("precious\nmore\n"), "{ms} ms");
-    }
+    let turn = beside(3_600_000).await;
+    turn.tool("made.txt", "made\n").await;
+    turn.moves(PRECIOUS, "made.txt");
+    turn.adds("made.txt");
+    turn.seen("made.txt", "modified").await;
+    turn.leaves("made.txt", "precious\nmore\n", "").await;
 }
 
-// Prevents: the watch's word that such a file came, while it could still be told, lost
-// once it is replaced.
+// Prevents: that such a file came forgotten once it is written again and has new times:
+// by a command, and by a tool, which has the old text.
 #[tokio::test]
-async fn a_file_from_shortly_before_the_turn_that_was_seen_and_replaced_stays() {
-    for ms in SAVED {
-        let turn = beside(ms).await;
-        let precious = turn.root.join("../precious.txt");
-        std::fs::rename(precious, turn.root.join("here.txt")).unwrap();
+async fn a_file_that_was_seen_here_from_before_the_turn_stays_whatever_came_later() {
+    for (ms, is_made) in SAVED.into_iter().flat_map(|ms| [(ms, false), (ms, true)]) {
+        let came = async || {
+            let turn = beside(ms).await;
+            if is_made {
+                turn.tool("here.txt", "made\n").await;
+            }
+            turn.moves(PRECIOUS, "here.txt");
+            turn
+        };
+        let case = format!("{ms} ms, {is_made}");
+        let turn = came().await;
         turn.seen("here.txt", "created").await;
         turn.replace("here.txt", "new\n");
         turn.seen("here.txt", "modified").await;
-        assert_eq!(turn.undo("here.txt").await, "unavailable", "{ms} ms");
-        assert_eq!(turn.read("here.txt").as_deref(), Some("new\n"), "{ms} ms");
+        turn.leaves("here.txt", "new\n", &case).await;
+
+        // The watch had not seen it yet, and the tool made the first one too.
+        if !is_made {
+            continue;
+        }
+        let turn = came().await;
+        turn.tool("here.txt", "a tool's\n").await;
+        if ms > 2_000 {
+            assert_eq!(turn.undo("here.txt").await, "restored", "{case}");
+            let text = turn.read("here.txt");
+            assert_eq!(text.as_deref(), Some("precious\n"), "{case}");
+        } else {
+            turn.leaves("here.txt", "a tool's\n", &case).await;
+        }
     }
 }
 
-// Prevents: what a tool's look found of such a file forgotten, and the file removed; or
-// taken for the text from before the turn when the time doesn't prove that.
+// Prevents: what a tool's look found of such a file forgotten where a command had made
+// one before; or taken for the text from before the turn when the time doesn't prove it.
 #[tokio::test]
 async fn a_tools_look_at_a_file_from_shortly_before_the_turn_counts() {
     for ms in SAVED {
         let turn = beside(ms).await;
         turn.command("here.txt", "created", "a command's\n").await;
         turn.seen("here.txt", "created").await;
-        let precious = turn.root.join("../precious.txt");
-        std::fs::rename(precious, turn.root.join("here.txt")).unwrap();
+        turn.moves(PRECIOUS, "here.txt");
         turn.tool("here.txt", "a tool's\n").await;
-        let done = turn.undo("here.txt").await;
-        let text = turn.read("here.txt");
-        let expected = match ms > 2_000 {
-            true => ("restored", "precious\n"),
-            false => ("unavailable", "a tool's\n"),
-        };
-        assert_eq!(
-            (done.as_str(), text.as_deref().unwrap()),
-            expected,
-            "{ms} ms"
-        );
+        if ms > 2_000 {
+            assert_eq!(turn.undo("here.txt").await, "restored", "{ms} ms");
+            let text = turn.read("here.txt");
+            assert_eq!(text.as_deref(), Some("precious\n"), "{ms} ms");
+        } else {
+            turn.leaves("here.txt", "a tool's\n", &format!("{ms} ms"))
+                .await;
+        }
     }
+}
+
+// Prevents: the only copy of a file overwritten by the old text of the one that it was
+// moved over, because something was added to it since.
+#[tokio::test]
+async fn a_file_that_was_moved_over_one_of_the_project_and_added_to_stays() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        turn.moves(PRECIOUS, "notes.md");
+        turn.seen("notes.md", "modified").await;
+        turn.adds("notes.md");
+        turn.seen("notes.md", "modified").await;
+        turn.leaves("notes.md", "precious\nmore\n", &format!("{ms} ms"))
+            .await;
+    }
+    // Both of the project: the other one is back, so each has its text again.
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        std::fs::write(root.join("other.md"), "other\n").unwrap();
+        an_hour_old(&root.join("other.md"));
+    })
+    .await;
+    turn.moves("other.md", "notes.md");
+    turn.seen("other.md", "deleted").await;
+    turn.seen("notes.md", "modified").await;
+    turn.adds("notes.md");
+    turn.seen("notes.md", "modified").await;
+    assert_eq!(turn.undo("notes.md").await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("other.md").as_deref(), Some("other\n"));
+}
+
+// Prevents: a file of the project that stays changed because the watch told of it late,
+// when it still was as before the turn.
+#[tokio::test]
+async fn a_file_that_was_seen_as_it_was_gets_its_text_back() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        turn.saved("notes.md", ms).await;
+        turn.seen("notes.md", "modified").await;
+        turn.adds("notes.md");
+        turn.seen("notes.md", "modified").await;
+        assert_eq!(turn.undo("notes.md").await, "restored", "{ms} ms");
+        let text = turn.read("notes.md");
+        assert_eq!(text.as_deref(), Some("old\n"), "{ms} ms");
+    }
+}
+
+// Prevents: what somebody saves while the first snapshot is still being taken, which can
+// be seconds in a large folder, removed as the turn's.
+#[tokio::test]
+async fn a_file_saved_before_the_agents_first_step_stays() {
+    let turn = beside(0).await;
+    let noted = turn.log.load("s").await.unwrap().turns[0].ready_at;
+    assert!(noted.is_some_and(|at| at >= turn.start().await.begun));
+    let took_long = |record: &mut SessionRecord| {
+        let turn = &mut record.turns[0];
+        turn.ready_at = Some(turn.start().begun + 60_000);
+    };
+    turn.log.update("s", took_long).await.unwrap();
+    turn.tool("made.txt", "made\n").await;
+    // It has the time of now, and is no older in any other way.
+    turn.replace(PRECIOUS, "precious\n");
+    turn.moves(PRECIOUS, "made.txt");
+    turn.seen("made.txt", "modified").await;
+    turn.leaves("made.txt", "precious\n", "").await;
 }
