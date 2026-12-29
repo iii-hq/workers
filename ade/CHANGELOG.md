@@ -4,14 +4,6 @@
 
 ### Changed
 
-- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
-  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
-  above the words. The same after a reload and in a fork.
-- **The agent reads your files' names in your sentence.** "Make [shop.png] look like [bikes.png]"
-  reaches it with both names in place, and the second `image.png` is `image-2.png`. The console
-  writes `@attachment(id="…")` there, as the iii app does, for every agent that says it reads it
-  (`attachment_mentions`); for others a file goes between the words where its chip stands. Before,
-  the names were left out and the pictures went after the text in the order you added them.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
@@ -27,6 +19,15 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
+  above the words. The same after a reload and in a fork.
+- **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
+  [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
+  the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
+  iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
+  between the words. Before, the pictures came last, without a name, in the order you added them, and
+  with two screenshots the agent often took the wrong one.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
