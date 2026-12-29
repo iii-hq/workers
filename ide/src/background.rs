@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify};
 
 use crate::exec::error::ExecError;
-use crate::jobs::{self, JobHandle, JobStatus, StoppedBy};
+use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
 
 pub const LIST_FN: &str = "shell::background::list";
 pub const READ_FN: &str = "shell::background::read";
@@ -222,6 +222,11 @@ struct Live {
     stop_requested_at_ms: Option<u64>,
     /// The signal that ended the process, which has no exit code then.
     exit_signal: Option<i32>,
+    /// The job ended for the agent, and what its command left in the process
+    /// group runs on ([`Background::left_running`]).
+    left_running: bool,
+    /// When that ended.
+    left_ended_at_ms: Option<u64>,
     pending: Pending,
     /// The last notice went out.
     told: bool,
@@ -314,11 +319,31 @@ impl Background {
         });
     }
 
-    /// The job's record is final. `note` is what the worker adds to its
-    /// output: why it killed the job.
+    /// The job's record is final, and what its command left in the process group
+    /// runs on (`npm run dev &`). The agent's job is its command, whose end it
+    /// waits for; the person's is what runs, and stays theirs to stop.
+    pub fn leaves_running(&self) {
+        self.live().left_running = true;
+    }
+
+    /// Whether something of a job that ended for the agent still runs.
+    pub fn left_running(&self) -> bool {
+        self.live().left_running
+    }
+
+    /// When what the job left running ended, if it left something.
+    pub fn left_ended_at_ms(&self) -> Option<u64> {
+        self.live().left_ended_at_ms
+    }
+
+    /// The job's record is final and nothing of it runs. `note` is what the
+    /// worker adds to its output: why it killed the job.
     pub fn ended(&self, exit_signal: Option<i32>, note: Option<&str>) {
         self.change(|live| {
             live.exit_signal = exit_signal;
+            if std::mem::take(&mut live.left_running) {
+                live.left_ended_at_ms = Some(jobs::now_ms());
+            }
             if let Some(note) = note {
                 let line = if live.output.ends_a_line() { "" } else { "\n" };
                 live.output.push(format!("{line}{note}\n").as_bytes());
@@ -336,9 +361,14 @@ impl Background {
 
     /// The job as the person sees it. Called with the job's lock held.
     fn view(&self, handle: &JobHandle) -> BackgroundJob {
+        let ended_at_ms = handle.ended_at_ms();
         let live = self.live();
         let record = &handle.record;
-        let state = state_of(handle, live.stop_requested_at_ms.is_some());
+        let state = state_of(
+            record,
+            ended_at_ms.is_some(),
+            live.stop_requested_at_ms.is_some(),
+        );
         BackgroundJob {
             id: self.id.clone(),
             session_id: self.owner.session_id.clone(),
@@ -353,7 +383,7 @@ impl Background {
                 .then_some(record.stopped_by)
                 .flatten(),
             started_at_ms: record.started_at_ms,
-            ended_at_ms: handle.finalized.then_some(record.finished_at_ms).flatten(),
+            ended_at_ms,
             stop_requested_at_ms: live.stop_requested_at_ms,
             last_line: live.output.last_line(),
             bytes: live.output.end,
@@ -363,13 +393,15 @@ impl Background {
 }
 
 /// Whether the job runs, by the record and by what is still to come:
-/// `shell::kill` writes the end before the process is gone.
-fn state_of(handle: &JobHandle, stop_requested: bool) -> State {
-    match (&handle.record.status, handle.finalized) {
-        (JobStatus::Killed, true) => State::Stopped,
-        (_, true) => State::Exited,
-        (JobStatus::Running, false) if !stop_requested => State::Running,
-        (_, false) => State::Stopping,
+/// `shell::kill` writes the end before the process is gone, and a command's end
+/// is not that of what it left running.
+fn state_of(record: &JobRecord, ended: bool, stop_requested: bool) -> State {
+    let killed = record.status == JobStatus::Killed;
+    match ended {
+        true if killed || record.stopped_by.is_some() => State::Stopped,
+        true => State::Exited,
+        false if killed || stop_requested => State::Stopping,
+        false => State::Running,
     }
 }
 
@@ -712,8 +744,8 @@ pub async fn read(req: ReadRequest) -> Result<ReadAnswer, ExecError> {
 pub async fn stop(req: StopRequest) -> Result<StopAnswer, ExecError> {
     let (handle, background) = find(&req.session_ids, &req.id).await?;
     let mut h = handle.lock().await;
-    if h.finalized {
-        let state = state_of(&h, true).as_str();
+    if h.ended_at_ms().is_some() {
+        let state = background.view(&h).state.as_str();
         return Err(ExecError::new(
             "S210",
             format!("background job {} already ended ({state})", req.id),
@@ -726,7 +758,7 @@ pub async fn stop(req: StopRequest) -> Result<StopAnswer, ExecError> {
             via,
         })
     };
-    if h.record.status != JobStatus::Running || h.record.stopped_by.is_some() {
+    if h.record.status == JobStatus::Killed || h.record.stopped_by.is_some() {
         return answer(Via::Pending);
     }
     let Some(pid) = h.host_pid else {

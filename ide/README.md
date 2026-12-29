@@ -194,7 +194,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. `description` says what the job is, for the person who sees it in the Chat ("Dev server"). |
 | `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed, aged out past `job_retention_secs`, or was lost when the worker restarted (job records live only in its memory) — returns an `S211` ("no such job") error that says so. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
-| `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
+| `shell::kill` | Terminate a running background job by `job_id`, or what a finished job of a harness session left running in its process group (its `status` stays what it was). Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
 | `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
 | `shell::background::list`, `::read`, `::stop` | *(harness-internal — not agent-callable)* The background jobs of `session_ids` for the person's Chat, which reads them through the harness's `iii::background::*`: see [Background jobs in the Chat](#background-jobs-in-the-chat-shellbackground). |
 | `shell::config-status` | *(operator/automation only — not agent-callable)* Report the last hot-reload outcome: `last_outcome` (`applied`/`rejected`), `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or non-zero count means a stored config was refused and shell is enforcing an older policy than the central store. Takes no arguments. |
@@ -647,7 +647,7 @@ leaves argv out because a command line can hold a secret, and these carry it.
 |---|---|
 | `shell::background::list { session_ids }` | `{ jobs, now_ms }`: every job of those sessions still kept, running or not. |
 | `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept; `truncated` says that what was asked for is gone. |
-| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. What the command left running in the group (`npm run dev &`) is stopped too. `via` is `pending` for a stop already on its way, for a sandbox job, which has no process here to signal, and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
+| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which has no process here to signal, and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
 | `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
 
 A job is `{ id, session_id, tool_call_id?, command, description?, state,
@@ -658,6 +658,15 @@ last_line?, bytes, rev }`. `state` is `running`, `stopping`, `exited` (with
 caller of `shell::exec_bg` said the job is, for the person ("Dev server"). A
 job another session owns is `S211`, as one that never was. Jobs live in this
 worker's memory: the harness marks as lost those a restart took.
+
+For the agent a job is its command. When the command ends, the job does, at most
+10 s later if something it started still holds the output: `shell::status` says
+so, `shell::on-job-finished` is called, its slot is free and the host cap is over.
+For the person it is what runs. While anything runs in the job's process group
+(`npm run dev &`, with its output here or in a file), the job here is `running`,
+its output goes on, and Stop, `shell::kill` and the stop of the conversation end
+it. If the person did, `shell::status` tells the agent. A worker that stops leaves
+it running, and no longer knows it.
 
 ### Live change feed (`shell::on-changed`)
 

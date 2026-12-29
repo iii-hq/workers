@@ -625,6 +625,104 @@ async fn what_the_command_left_running_is_stopped_too() {
     }
 }
 
+/// The job once it ended for the agent, whatever it left running.
+#[cfg(unix)]
+async fn ended_for_the_agent(job: &Started) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let handle = jobs::get(&job.job_id).await.unwrap();
+        if handle.lock().await.finalized {
+            return job.status().await;
+        }
+        assert!(Instant::now() < deadline, "the agent waits on");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `npm run dev & npm test`: the agent waits for the command and hears of its
+/// end, whether or not the server holds the output. What runs on is the person's
+/// to see and to stop.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_job_left_running_when_it_ended_is_still_the_person_s() {
+    let _alone = alone().await;
+    for server in ["sleep 60", "sleep 60 >/dev/null 2>&1"] {
+        for by in ["user", "agent", "conversation"] {
+            let job = start(cfg(0), &format!("{server} & echo $!; exit 3")).await;
+            let status = ended_for_the_agent(&job).await;
+            assert_eq!(
+                (&status["job"]["status"], &status["job"]["exit_code"]),
+                (&json!("failed"), &json!(3)),
+                "{server}: {by}"
+            );
+            let child: i32 = job.read(None).await.text.trim().parse().unwrap();
+            // Its record waits for what it left, however long ago it ended.
+            let handle = jobs::get(&job.job_id).await.unwrap();
+            handle.lock().await.record.finished_at_ms = Some(1);
+            jobs::remove_old(1).await;
+            let item = job.item().await;
+            assert_eq!(item["state"], "running", "{server}: {by}");
+            assert!(item.get("ended_at_ms").is_none(), "{item}");
+            match by {
+                "user" => assert_eq!(job.stop().await.unwrap().via, Via::Signal),
+                "agent" => {
+                    let job_id = job.job_id.clone();
+                    let kill = crate::functions::kill::handle(KillRequest { job_id });
+                    let answer = kill.await.unwrap();
+                    assert!(answer.killed);
+                    assert_eq!(answer.status, JobStatus::Failed);
+                }
+                _ => {
+                    let session_ids = vec![job.session.clone()];
+                    let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+                    let answer = crate::functions::kill::handle_session(request).await;
+                    assert_eq!(answer.killed, std::slice::from_ref(&job.job_id));
+                }
+            }
+            let item = job.ended().await;
+            gone(child).await;
+            let who = if by == "agent" { by } else { "user" };
+            assert_eq!(
+                (&item["state"], &item["stopped_by"]),
+                (&json!("stopped"), &json!(who)),
+                "{server}: {by}"
+            );
+            assert!(item["ended_at_ms"].as_u64().unwrap() > 1);
+            assert_eq!(job.stop().await.unwrap_err().code, "S210");
+            // The agent's job ended by itself all the same, and it can read why
+            // its server is gone.
+            let status = job.status().await;
+            assert_eq!(status["job"]["status"], "failed");
+            let note = (by != "agent").then_some(jobs::LEFT_STOPPED_BY_USER_NOTE);
+            assert_eq!(status["note"].as_str(), note);
+        }
+    }
+}
+
+/// The output of what a job left running goes on: a pipe closed on it would end
+/// it at its next write.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_job_left_running_writes_on_and_ends_by_itself() {
+    let _alone = alone().await;
+    let left = "(sleep 2.5; echo later; sleep 0.2; echo last) & echo up";
+    let job = start(cfg(0), left).await;
+    let status = ended_for_the_agent(&job).await;
+    assert_eq!(job.item().await["last_line"], "up");
+    let item = job.ended().await;
+    assert_eq!(
+        (&item["state"], &item["exit_code"], &item["last_line"]),
+        (&json!("exited"), &json!(0), &json!("last"))
+    );
+    assert_eq!(job.read(None).await.text, "up\nlater\nlast\n");
+    // What the agent was told stands.
+    assert_eq!(job.status().await, status);
+    let states: Vec<_> = job.notices().await;
+    let states: Vec<_> = states.iter().map(|(_, n)| &n["state"]).collect();
+    assert_eq!(states.last().unwrap().as_str(), Some("exited"));
+    assert_eq!(states.iter().filter(|s| **s == "exited").count(), 1);
+}
+
 /// A daemon left the job's group: no signal reaches it, and nobody says one
 /// did. The command ended, and the job does as soon as someone asks.
 #[cfg(target_os = "linux")]

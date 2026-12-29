@@ -202,6 +202,30 @@ pub(crate) fn has_exited(pid: u32) -> bool {
     }
 }
 
+/// How `pid` ended, without reaping it, as [`has_exited`].
+#[cfg(unix)]
+pub(crate) fn exit_status(pid: u32) -> Option<std::process::ExitStatus> {
+    // SAFETY: as in `stop_signal`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let known = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0
+            && info.si_pid() != 0;
+        // As `wait()` packs them.
+        let status = match info.si_code {
+            libc::CLD_EXITED => (info.si_status() & 0xff) << 8,
+            libc::CLD_DUMPED => info.si_status() | 0x80,
+            _ => info.si_status(),
+        };
+        known.then(|| std::os::unix::process::ExitStatusExt::from_raw(status))
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn exit_status(_pid: u32) -> Option<std::process::ExitStatus> {
+    None
+}
+
 /// Whether anything runs in the process group `pid` leads, or led: what a
 /// command started goes on without it. One that ended and that nobody reaped
 /// yet does not run.

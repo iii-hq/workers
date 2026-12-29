@@ -20,7 +20,7 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
         .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
     let mut h = handle.lock().await;
-    if h.record.status != JobStatus::Running {
+    if !h.runs() {
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
@@ -78,6 +78,7 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
         }
         h.killed(Some(by));
         let status = h.record.status.clone();
+        let left = status != JobStatus::Killed;
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
@@ -88,7 +89,8 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
             job_id: req.job_id,
             killed: true,
             status,
-            reason: None,
+            reason: left
+                .then(|| "its command had already ended; what it left running is killed".into()),
         });
     }
 

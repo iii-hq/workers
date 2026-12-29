@@ -8,7 +8,10 @@
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
   any byte offset while it runs, how it ended, and a stop that ends its whole
-  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). `shell::exec_bg`
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). What a finished
+  command left running in that group (`npm run dev &`) stays there to see and to
+  stop, and `shell::kill` and `harness::stop` end it too; the agent hears of its
+  command's end as before. `shell::exec_bg`
   takes an optional `description` ("Dev server"). A job's record and its
   `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
   `agent`, `timeout`), and, when the person did, a `note` that it did not fail
