@@ -775,10 +775,11 @@ impl Backend for S3Backend {
             .content_type
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.unwrap_or_default();
-        // `aws:kms` and `aws:kms:dsse`.
-        let kms_key = resp
+        // S3's own keys take no right; those of KMS do, and so may a kind
+        // that is not known here.
+        let may_need_key = resp
             .server_side_encryption
-            .is_some_and(|kind| kind.as_str().starts_with("aws:kms"));
+            .is_some_and(|kind| kind != aws_sdk_s3::types::ServerSideEncryption::Aes256);
         let size = match resp.content_length {
             Some(n) if n >= 0 => n as u64,
             _ => 0,
@@ -792,7 +793,7 @@ impl Backend for S3Backend {
             etag,
             last_modified,
             size,
-            kms_key,
+            may_need_key,
         })
     }
 
@@ -2255,9 +2256,10 @@ mod tests {
 
     #[tokio::test]
     async fn head_tells_an_object_encrypted_with_a_key_of_kms() {
-        for (kind, kms_key) in [
+        for (kind, may_need_key) in [
             ("aws:kms", true),
             ("aws:kms:dsse", true),
+            ("aws:new", true),
             ("AES256", false),
             ("", false),
         ] {
@@ -2271,7 +2273,7 @@ mod tests {
                 key: "a.jpg".into(),
                 ..HeadReq::default()
             });
-            assert_eq!(head.await.unwrap().kms_key, kms_key, "{kind}");
+            assert_eq!(head.await.unwrap().may_need_key, may_need_key, "{kind}");
         }
     }
 

@@ -533,7 +533,7 @@ impl Backend for GcsBackend {
             etag: object.etag,
             last_modified,
             size,
-            kms_key: object.kms_key_name.is_some(),
+            may_need_key: object.kms_key_name.is_some(),
         })
     }
 
@@ -1239,10 +1239,10 @@ mod tests {
 
     #[tokio::test]
     async fn head_tells_an_object_encrypted_with_a_key_of_kms() {
-        for kms_key in [true, false] {
+        for may_need_key in [true, false] {
             let provider = FakeProvider::start(move |_, _| {
                 let mut object = object_json("a.jpg", 1);
-                if kms_key {
+                if may_need_key {
                     object["kmsKeyName"] = "projects/p/locations/l/keyRings/r/cryptoKeys/k".into();
                 }
                 reply(200, &[], object.to_string())
@@ -1253,7 +1253,7 @@ mod tests {
                 key: "a.jpg".into(),
                 ..HeadReq::default()
             });
-            assert_eq!(head.await.unwrap().kms_key, kms_key);
+            assert_eq!(head.await.unwrap().may_need_key, may_need_key);
         }
     }
 

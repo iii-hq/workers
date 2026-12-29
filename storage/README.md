@@ -711,7 +711,9 @@ or 1280, and never more than the picture's own.
 - The object is asked for (a HEAD) before a kept one is answered, so who can no
   longer read it gets nothing. A HEAD does not take the right to decrypt: of an
   object encrypted with a key of AWS KMS or Google Cloud KMS one byte is read as
-  well, each time.
+  well, each time, and so it is in a bucket another worker serves, which does not
+  say how its objects are encrypted. The same goes for one that is being made for
+  another call.
 
 ## Object events
 

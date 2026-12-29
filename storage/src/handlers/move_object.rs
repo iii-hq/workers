@@ -239,7 +239,7 @@ mod tests {
             etag: etag.into(),
             last_modified: Utc::now(),
             size: 3,
-            kms_key: false,
+            may_need_key: false,
         }
     }
 

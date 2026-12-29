@@ -505,7 +505,7 @@ impl Backend for WorkerBackend {
             last_modified: reply.last_modified,
             size: reply.size,
             // The provider contract does not say.
-            kms_key: false,
+            may_need_key: true,
         })
     }
 

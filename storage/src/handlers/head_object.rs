@@ -102,7 +102,7 @@ mod tests {
             etag: "\"abc123\"".into(),
             last_modified: now,
             size: 42,
-            kms_key: false,
+            may_need_key: false,
         })));
         let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"img.png"})))
             .await
@@ -153,7 +153,7 @@ mod tests {
             etag: String::new(),
             last_modified: Utc::now(),
             size: 1,
-            kms_key: false,
+            may_need_key: false,
         })));
         super::handle(
             &st,

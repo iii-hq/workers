@@ -200,25 +200,65 @@ async fn a_kept_one_is_not_read_again_until_the_object_changes() {
 /// A HEAD answers without the right on the key: the bytes do not come.
 #[tokio::test]
 async fn a_kept_one_of_an_encrypted_object_takes_the_right_on_its_key() {
-    for kms_key in [true, false] {
+    for may_need_key in [true, false] {
         let shelf = shelf();
-        let encrypted = &shelf.objects.kms_key;
-        encrypted.store(kms_key, std::sync::atomic::Ordering::SeqCst);
+        let encrypted = &shelf.objects.may_need_key;
+        encrypted.store(may_need_key, std::sync::atomic::Ordering::SeqCst);
         shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
         let first = get(&shelf, "a.jpg").await.unwrap();
         assert_eq!(shelf.objects.gets(), 1);
         // One more read, and nothing is made again.
         assert_eq!(get(&shelf, "a.jpg").await.unwrap(), first);
-        assert_eq!(shelf.objects.gets(), 1 + usize::from(kms_key));
+        assert_eq!(shelf.objects.gets(), 1 + usize::from(may_need_key));
         let refused = BackendError::AuthFailed("kms:Decrypt".into());
         *shelf.objects.fail_get.lock().unwrap() = Some(refused);
         let answer = get(&shelf, "a.jpg").await;
-        if kms_key {
+        if may_need_key {
             assert_eq!(code(&answer.unwrap_err()), "PROVIDER_AUTH_FAILED");
         } else {
             assert_eq!(answer.unwrap(), first, "no key, no read");
         }
     }
+}
+
+/// The one who asks for what another is making must be able to open it too.
+#[tokio::test]
+async fn one_being_made_of_an_encrypted_object_takes_the_right_on_its_key() {
+    let first = shelf();
+    let key_allowed = |allowed: bool| {
+        let objects = Arc::new(MemoryBackend::default());
+        let encrypted = &objects.may_need_key;
+        encrypted.store(true, std::sync::atomic::Ordering::SeqCst);
+        objects.add_bytes_at("a.jpg", jpeg(400, 200), 0);
+        if !allowed {
+            let refused = BackendError::AuthFailed("kms:Decrypt".into());
+            *objects.fail_get.lock().unwrap() = Some(refused);
+        }
+        let backend: Arc<dyn Backend> = Arc::new(Memory(objects.clone()));
+        let mut state = AppState::new(HashMap::from([("shelf".to_string(), backend)]));
+        state.thumbnails = first.state.thumbnails.clone();
+        (state, objects)
+    };
+    let request = || json!({ "bucket": "shelf", "key": "a.jpg", "edge": 320 });
+    let ((one, making), (two, sharing), (three, refused)) =
+        (key_allowed(true), key_allowed(true), key_allowed(false));
+    let hold = Hold::default();
+    *making.hold_get.lock().unwrap() = Some(hold.clone());
+    let mut made = Box::pin(ask(&one, request()));
+    tokio::select! {
+        _ = &mut made => unreachable!("it waits for the bytes"),
+        () = hold.reached() => {}
+    }
+    let mut shared = Box::pin(ask(&two, request()));
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut shared);
+    early.await.unwrap_err();
+    let late = tokio::time::timeout(Duration::from_secs(5), ask(&three, request()));
+    let error = late.await.expect("it waits for nobody").unwrap_err();
+    assert_eq!(code(&error), "PROVIDER_AUTH_FAILED");
+    hold.release();
+    assert_eq!(made.await.unwrap(), shared.await.unwrap());
+    // Its own read answered the first one.
+    assert_eq!((making.gets(), sharing.gets(), refused.gets()), (1, 1, 1));
 }
 
 /// The name of a bucket may come to mean another account's, whose object looks

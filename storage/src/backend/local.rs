@@ -1190,7 +1190,7 @@ impl Backend for LocalBackend {
             etag: metadata.etag,
             last_modified: metadata.last_modified,
             size: metadata.size,
-            kms_key: false,
+            may_need_key: false,
         })
     }
 

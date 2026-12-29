@@ -117,9 +117,8 @@ impl Thumbnails {
     }
 
     /// The thumbnail of `key` with its longest side at most `edge`. Asks the
-    /// bucket for the object first, so a kept one is only for who can still
-    /// read it. A HEAD takes the right to read the object, but not the one on
-    /// the key it is encrypted with: there, one byte is read too.
+    /// bucket for the object first, so what another call read is only for who
+    /// can read it too.
     pub async fn get(
         self: &Arc<Self>,
         backend: Arc<dyn Backend>,
@@ -163,43 +162,53 @@ impl Thumbnails {
         }
         let (cache, name) = (self.cache.clone(), of.name.clone());
         let kept = tokio::task::spawn_blocking(move || cache.get(&name)).await;
-        if let Ok(Some(kept)) = kept {
-            if head.kms_key {
-                piece(&*backend, &of, 0, 1).await?;
+        let (progress, own) = match kept {
+            Ok(Some(kept)) => {
+                let done = Progress::Done(Ok(Arc::new(kept)));
+                (watch::channel(done).1, false)
             }
-            return Ok(Arc::new(kept));
+            _ => self.make_once(&backend, &of),
+        };
+        // A HEAD does not ask for the right on the key an object is encrypted
+        // with. Who makes the thumbnail reads all of it, the others one byte.
+        if !own && head.may_need_key {
+            piece(&*backend, &of, 0, 1).await?;
         }
-        self.make_once(backend, of).await
+        self.wait(&of, progress).await
     }
 
-    /// Make it, or wait for the one who is making it already.
-    async fn make_once(self: &Arc<Self>, backend: Arc<dyn Backend>, of: Of) -> Outcome {
+    /// Begin to make it, unless somebody did. Answers how far it is, and
+    /// whether this call began it.
+    fn make_once(
+        self: &Arc<Self>,
+        backend: &Arc<dyn Backend>,
+        of: &Of,
+    ) -> (watch::Receiver<Progress>, bool) {
+        let mut making = self.making.lock().expect("thumbnails poisoned");
+        if let Some(progress) = making.get(&of.name) {
+            return (progress.clone(), false);
+        }
+        let (tell, progress) = watch::channel(Progress::Begun);
+        making.insert(of.name.clone(), progress.clone());
+        let (thumbnails, backend, of) = (self.clone(), backend.clone(), of.clone());
+        // Of its own, so it ends for the others when the first caller is gone
+        // or tired of waiting.
+        tokio::spawn(async move {
+            // A provider's client that panics must not leave it "being made"
+            // for good.
+            let made = AssertUnwindSafe(thumbnails.make(backend, &of, &tell))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err(of.unsupported(UNREADABLE.into())));
+            let mut making = thumbnails.making.lock().expect("thumbnails poisoned");
+            making.remove(&of.name);
+            let _ = tell.send(Progress::Done(made));
+        });
+        (progress, true)
+    }
+
+    async fn wait(&self, of: &Of, mut progress: watch::Receiver<Progress>) -> Outcome {
         let asked = Instant::now();
-        let mut progress = {
-            let mut making = self.making.lock().expect("thumbnails poisoned");
-            match making.get(&of.name) {
-                Some(progress) => progress.clone(),
-                None => {
-                    let (tell, progress) = watch::channel(Progress::Begun);
-                    making.insert(of.name.clone(), progress.clone());
-                    let (thumbnails, of) = (self.clone(), of.clone());
-                    // Of its own, so it ends for the others when the first
-                    // caller is gone or tired of waiting.
-                    tokio::spawn(async move {
-                        // A provider's client that panics must not leave it
-                        // "being made" for good.
-                        let made = AssertUnwindSafe(thumbnails.make(backend, &of, &tell))
-                            .catch_unwind()
-                            .await
-                            .unwrap_or_else(|_| Err(of.unsupported(UNREADABLE.into())));
-                        let mut making = thumbnails.making.lock().expect("thumbnails poisoned");
-                        making.remove(&of.name);
-                        let _ = tell.send(Progress::Done(made));
-                    });
-                    progress
-                }
-            }
-        };
         loop {
             let until = match &*progress.borrow_and_update() {
                 Progress::Done(made) => return made.clone(),
@@ -212,7 +221,7 @@ impl Thumbnails {
                 None => news.await,
                 Some(until) => match tokio::time::timeout_at(until, news).await {
                     Ok(news) => news,
-                    Err(_) => return Err(self.too_long(&of)),
+                    Err(_) => return Err(self.too_long(of)),
                 },
             };
             if news.is_err() {

@@ -613,9 +613,10 @@ pub struct HeadResp {
     pub etag: String,
     pub last_modified: DateTime<Utc>,
     pub size: u64,
-    /// Encrypted with a key of the provider's key service. Its bytes take a
-    /// right on that key, which no HEAD asks for.
-    pub kms_key: bool,
+    /// Its bytes may take a right this HEAD did not ask for: the one on the
+    /// key of a key service they are encrypted with. So it is when nobody
+    /// says how they are.
+    pub may_need_key: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1149,7 +1150,7 @@ pub mod mock {
         /// What a read answers instead.
         pub fail_get: Mutex<Option<BackendError>>,
         /// Whether its objects are encrypted with a key of a key service.
-        pub kms_key: std::sync::atomic::AtomicBool,
+        pub may_need_key: std::sync::atomic::AtomicBool,
         /// Which bucket it is ([`Backend::source`]).
         pub source: Mutex<String>,
         /// How many reads there were.
@@ -1320,7 +1321,10 @@ pub mod mock {
                 etag: summary.etag,
                 last_modified: summary.last_modified,
                 size: summary.size,
-                kms_key: self.0.kms_key.load(std::sync::atomic::Ordering::SeqCst),
+                may_need_key: self
+                    .0
+                    .may_need_key
+                    .load(std::sync::atomic::Ordering::SeqCst),
             })
         }
 
@@ -1527,7 +1531,7 @@ mod backend_tests {
             etag: "\"abc123\"".to_string(),
             last_modified: Utc::now(),
             size: 42,
-            kms_key: false,
+            may_need_key: false,
         };
         m.responses.lock().unwrap().head = Some(Ok(canned.clone()));
         let resp = m
