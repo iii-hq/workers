@@ -190,10 +190,11 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
 // session::snooze / session::unsnooze — set or remove a ROOT conversation's
-// metadata.snoozed = { at, until? } (epoch ms), as archive does: write lock, updated_at kept,
-// the only writers of the key, a child is session/invalid_request. until lies after now;
+// metadata.snoozed = { at, until?, woke_at? } (epoch ms), as archive does: write lock, updated_at kept,
+// the only functions that write the key, a child is session/invalid_request. until lies after now;
 // omitted: no end. An archived conversation is refused. unsnooze's since (epoch ms) leaves a
-// snooze alone that began later. No event when the time comes: compare until with now.
+// snooze alone that began later. Once until has come and somebody observes it, session::on-meta-updated
+// is called once more with snoozed.woke_at set (after a restart too); who asks compares until with now.
 { session_id, until? } -> { meta }
 { session_id, since? } -> { meta, changed: boolean }
 
