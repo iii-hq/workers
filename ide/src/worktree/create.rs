@@ -272,16 +272,18 @@ async fn holder(repo: At<'_>, branch: &str) -> Result<Option<PathBuf>, FsError> 
     Ok(all.into_iter().find(has).map(|wt| wt.path))
 }
 
-/// Whether the worktree at `folder` has another branch than `branch`: then
-/// somebody else made it, in another worker perhaps. `a/b` and `a-b` want the
-/// same folder.
-fn is_anothers(all: &[Listed], folder: &Path, branch: &str) -> bool {
+/// Whether git lists the worktree at `folder` with `branch`. With another one,
+/// or none, somebody else may have made it, in another worker perhaps: `a/b`
+/// and `a-b` want the same folder.
+fn is_ours(all: &[Listed], folder: &Path, branch: &str) -> bool {
     let there = all.iter().find(|wt| wt.path == folder);
-    there.is_some_and(|wt| wt.branch.as_deref().is_some_and(|b| b != branch))
+    there.is_some_and(|wt| wt.branch.as_deref() == Some(branch))
 }
 
 /// The commit the new `branch` was made at, when nothing has moved it since: the
-/// only one in its reflog. `None` also where git keeps no reflogs.
+/// only one in its reflog. `None` also where git keeps no reflogs: nobody can
+/// tell then whether it was moved, and a branch that stays is better than one
+/// deleted by guess.
 async fn made_at(repo: At<'_>, branch: &str) -> Result<Option<String>, FsError> {
     let full = format!("refs/heads/{branch}");
     let args = ["rev-list", "--walk-reflogs", &full, "--"];
@@ -326,13 +328,24 @@ async fn add(
     let branch_taken = taken(&format!("a branch named '{branch}'"));
     let folder_taken = taken(&format!("'{path}'"));
     if out.code.is_none() {
-        // Stopped half-way, so git could not take its own folder back.
+        // Stopped half-way, so git could not take its own folder back. While git
+        // lists it as ours, no other git makes one there. Anything else stays:
+        // nothing is deleted by guess.
         if listed(repo)
             .await
-            .is_ok_and(|all| !is_anothers(&all, folder, branch))
+            .is_ok_and(|all| is_ours(&all, folder, branch))
         {
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+        }
+        if folder.symlink_metadata().is_ok() {
+            let detail = out.stderr.trim();
+            return Err(FsError::new(
+                "S216",
+                format!(
+                    "git worktree add failed: {detail}, but {path} is there; look into it before you remove it by hand"
+                ),
+            ));
         }
     } else if !branch_taken && !folder_taken {
         match holder(repo, branch).await {
