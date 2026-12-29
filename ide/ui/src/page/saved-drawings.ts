@@ -46,32 +46,19 @@ export function parsed(source: string, type: 'text/html' | 'image/svg+xml'): Doc
 /** An icon is small, has a few parts, and none is used again. */
 const ICON_CHARS = 10_000
 const ICON_PARTS = 200
-const DRAWING = /^data:image\/svg\+xml((?:;[\w=-]+)*),([\s\S]*)$/i
-const STYLE_ADDRESS = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|((?:[^"'()\\\s]|\\[\s\S])*))\s*\)/gi
-
-/** A style as a browser reads it: no comments, and no escapes. */
-const unescaped = (style: string) =>
-  style.replace(/\\(?:([0-9a-f]{1,6})\s?|([\s\S]))/gi, (_, code?: string, char?: string) => {
-    const point = code === undefined ? 0 : Number.parseInt(code, 16)
-    return char ?? (point > 0 && point < 0x110000 ? String.fromCodePoint(point) : '')
-  })
-
-/** The `data:` in it that are neither another kind of file nor, for want of a
-    type, plain text. */
-const drawingsIn = (value: string) =>
-  value
-    .replace(/[\0-\x20]/g, '')
-    .split(/data:/i)
-    .slice(1)
-    .filter((rest) => !TYPED.test(rest) && !/^[;,]/.test(rest)).length
+/** The parameters are only those that change nothing about its bytes: read in
+    another character set, a comment can be a drawing. */
+const DRAWING = /^data:image\/svg\+xml(?:;(?:charset=)?(?:utf-?8|us-ascii))*(;base64)?,([\s\S]*)$/i
+const OTHER_BYTES = /<\?xml[^>]*\sencoding\s*=\s*["'](?!(?:utf-8|us-ascii)["'])/i
 
 /** The parts of the icon at an address, or null for any other drawing. */
 function iconParts(address: string): number | null {
-  const [, how = '', bytes = ''] = DRAWING.exec(address.trim().replace(/[\t\n\r]/g, '')) ?? []
+  const [, isBase64, bytes = ''] = DRAWING.exec(address) ?? []
   if (bytes === '' || bytes.length > 3 * ICON_CHARS) return null
   try {
     const text = decodeURIComponent(bytes)
-    const drawing = parsed(/;base64$/i.test(how) ? atob(text) : text, 'image/svg+xml')
+    const source = isBase64 ? atob(text) : text
+    const drawing = OTHER_BYTES.test(source) ? null : parsed(source, 'image/svg+xml')
     const parts = drawing?.querySelectorAll('*').length ?? 0
     return drawing !== null && parts <= ICON_PARTS && copiesOf(drawing, true) === 0 ? parts : null
   } catch {
@@ -79,31 +66,61 @@ function iconParts(address: string): number | null {
   }
 }
 
+const ESCAPE = /\\(?:([0-9a-f]{1,6})\s?|([\s\S]))/gi
+const unescaped = (text: string) =>
+  text.replace(ESCAPE, (_, code?: string, char?: string) => {
+    const point = code === undefined ? 0 : Number.parseInt(code, 16)
+    return char ?? (point > 0 && point < 0x110000 ? String.fromCodePoint(point) : '')
+  })
+
+/** A comment, a string, a name with the `(` behind it, or any other character:
+    each begins where the last one ends, as in a browser. */
+const STYLE_TOKEN = /\/\*[\s\S]*?(?:\*\/|$)|"((?:[^"\\\n\r\f]|\\[\s\S])*)"?|'((?:[^'\\\n\r\f]|\\[\s\S])*)'?|((?:[\w-]|[^\0-\x7f]|\\[^\n\r\f])+)(\(?)|[\s\S]/g
+/** An address without quotes. */
+const BARE = /\s*(?!["'\s])((?:[^)\\]|\\[\s\S])*)\)?/y
+
+/** Every string and address in a style. */
+function* addressesIn(style: string): Generator<string> {
+  STYLE_TOKEN.lastIndex = 0
+  for (let token = STYLE_TOKEN.exec(style); token !== null; token = STYLE_TOKEN.exec(style)) {
+    const [, double, single, name, opens] = token
+    if (double !== undefined || single !== undefined) yield unescaped(double ?? single)
+    else if (opens && unescaped(name).toLowerCase() === 'url') {
+      const from = STYLE_TOKEN.lastIndex
+      BARE.lastIndex = from
+      const bare = BARE.exec(style)
+      if (bare === null) continue
+      yield unescaped(bare[1])
+      STYLE_TOKEN.lastIndex = BARE.lastIndex
+    }
+  }
+}
+
+/** The addresses in a `srcset`, each with its size behind it. */
+const inSet = (value: string) => value.split(/[\t\n\f\r ]+/).map((word) => word.replace(/^[^d]*,(?=data:)/i, '').replace(/,+$/, ''))
+
 /** What the drawings in the pictures of a page come to that has none of its
     own, or null when one of them is no icon. */
 function iconsIn(elements: Element[]): number | null {
   let sum = 0
-  const add = (addresses: string[], all: number): boolean => {
-    // One that is written in another way is not looked into.
-    if (addresses.length !== all) return false
-    for (const address of addresses) {
-      const parts = iconParts(address)
-      if (parts === null) return false
-      sum += parts
-      if (sum > COPIES) return false
-    }
+  /** Whether what is at this address can be shown at once. */
+  const isFine = (address: string): boolean => {
+    // As a browser takes it: without blanks around it and line breaks in it.
+    const plain = address.replace(/^[\0-\x20]+/, '').replace(/[\t\n\r]/g, '')
+    if (!/^data:/i.test(plain) || TYPED.test(plain.slice(5)) || /^[;,]/.test(plain.slice(5))) return true
+    const parts = iconParts(plain)
+    sum += parts ?? 0
+    return parts !== null && sum <= COPIES
+  }
+  const styleIsFine = (style: string) => {
+    for (const address of addressesIn(style)) if (!isFine(address)) return false
     return true
   }
-  const inStyle = (style: string): boolean => {
-    const bare = style.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
-    const addresses = [...bare.matchAll(STYLE_ADDRESS)].map(([, double, single, plain]) => unescaped(double ?? single ?? plain ?? ''))
-    return add(addresses.filter((address) => drawingsIn(address) > 0), drawingsIn(unescaped(bare)))
-  }
   for (const element of elements) {
-    if (element.localName === 'style' && !inStyle(element.textContent ?? '')) return null
+    if (element.localName === 'style' && !styleIsFine(element.textContent ?? '')) return null
     for (const { localName: name, value } of element.attributes) {
-      if (STYLES.has(name) && !inStyle(value)) return null
-      if (ADDRESSES.has(name) && drawingsIn(value) > 0 && !add([value], drawingsIn(value))) return null
+      if (STYLES.has(name) && !styleIsFine(value)) return null
+      if (ADDRESSES.has(name) && !(name === 'srcset' ? inSet(value) : [value]).every(isFine)) return null
     }
   }
   return sum
@@ -113,6 +130,8 @@ function iconsIn(elements: Element[]): number | null {
     wait. `alone`: an SVG file, and not a page with a drawing in it, whose policy
     keeps out whatever leads elsewhere. */
 export function copiesOf(page: Document, alone: boolean): number | null {
+  // `<?xml-stylesheet ?>` hands its rules to any part.
+  if ([...page.childNodes].some(({ nodeType }) => nodeType === Node.PROCESSING_INSTRUCTION_NODE)) return null
   const elements = [...page.querySelectorAll('*')]
   if (page.getElementsByTagNameNS(SVG, 'svg').length === 0) return iconsIn(elements)
   const styles = new Map<Element, { name: string; style: string }[]>()

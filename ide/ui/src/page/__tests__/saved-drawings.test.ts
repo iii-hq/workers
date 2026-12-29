@@ -239,6 +239,17 @@ describe('a drawing inside a picture of a page', () => {
       `<style>p { background: url("${drawing.replace('svg', 's\\76g')}") }</style>`,
       `<style>p { background: u\\72l("${drawing.replace('data', 'da\\74 a')}") }</style>`,
       `<style>p { background: image-set("${drawing}" 1x) }</style>`,
+      // What looks like a comment, and is none.
+      `<style>p::before{content:"/*"} p{background:url(${drawing})} p::after{content:"*/"}</style>`,
+      `<p style='--a:"/*"; background:url(${drawing})'>x</p>`,
+      `<p style="--a:\\/*;background:url(${drawing})">x</p>`,
+      `<style>i{background:url(data:image/png,/*)} p{background:url(${drawing})}</style>`,
+      `<style>p{background:url("data:image/svg+xml,${encodeURIComponent(svg(`/*${bomb}*/`))}")}</style>`,
+      `<img srcset="${png.slice(10, 36)} 1x,${drawing} 2x">`,
+      // Rules from outside its elements, and bytes that say something else.
+      `<img src="data:image/svg+xml,${encodeURIComponent(`<?xml-stylesheet type="text/css" href="data:text/css,rect{fill:url(%23c)}"?>${svg('<rect/>')}`)}">`,
+      `<img src="data:image/svg+xml;charset=gbk;base64,${btoa(svg('<path/>'))}">`,
+      `<img src="data:image/svg+xml;base64,${btoa(`<?xml version="1.0" encoding="gbk"?>${svg('<path/>')}`)}">`,
     ])
       expect(page(parts), parts.slice(0, 60)).toBe(false)
   })
@@ -246,6 +257,13 @@ describe('a drawing inside a picture of a page', () => {
   it('waits when it is a large one, or one of very many', () => {
     expect(page(`<img src="${address(`<path d="${'M0 0h1'.repeat(20_000)}"/>`)}">`)).toBe(false)
     expect(page(`<img src="${address('<path/>'.repeat(150))}">`.repeat(400))).toBe(false)
+  })
+
+  it('takes no time over a long style', () => {
+    const start = performance.now()
+    for (const style of [`url(${' '.repeat(300_000)}x y)`, '/*'.repeat(150_000), '"'.repeat(300_000), '\\'.repeat(300_000), 'url('.repeat(75_000), 'a'.repeat(300_000)])
+      page(`<style>svg{background:${style}}</style>`)
+    expect(performance.now() - start).toBeLessThan(5_000)
   })
 
   it('does not hold up an icon, other pictures, or a text about them', () => {
@@ -256,6 +274,10 @@ describe('a drawing inside a picture of a page', () => {
       // As Bootstrap writes them.
       `<style>.a { background: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23343a40' d='m2 5 6 6 6-6'/%3e%3c/svg%3e") }</style>`,
       '<style>/* svg data: see below */ p { color: red }</style>',
+      // A table of pandas, whose cells are called `data`.
+      '<style>#T td.data:hover { color: red }</style><table id="T"><tr><th>&nbsp;</th><td class="data" style="--data:1">1</td></tr></table>',
+      '<a href="https://example.com/?a=1&amp;q=data:abc">x</a>',
+      `<img srcset="${icon} 2x">`,
       png,
       '<img alt="a &amp; b" src="data:image/png;base64,AAAA">',
       '<p>how to save an svg</p>',
