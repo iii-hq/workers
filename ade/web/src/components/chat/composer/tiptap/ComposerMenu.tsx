@@ -47,7 +47,7 @@ import { isDraftLoad } from './draft'
 import { MenuFrame } from './MenuFrame'
 import type { MenuContent, MenuItem } from './menu-content'
 import { useHighlight } from './menu-highlight'
-import { insertDraftText } from './paste'
+import { insertDraftText, isPasted } from './paste'
 import { RowInFull, type RowText } from './RowInFull'
 import { type ComposerTrigger, findTrigger } from './trigger'
 import { useHashItems } from './use-hash-items'
@@ -91,6 +91,8 @@ export function ComposerMenu({
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
   // Escape closes the menu until another trigger is typed.
   const dismissed = useRef<number | null>(null)
+  /** The sign the menu is open for. */
+  const followed = useRef<ComposerTrigger | null>(null)
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
   const hasFiles = files.search !== undefined
   const hasPulls = files.searchPullRequests !== undefined
@@ -110,7 +112,14 @@ export function ComposerMenu({
           ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
           : null
       if (next?.from !== dismissed.current) dismissed.current = null
+      // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
+      // into an open menu, the text is searched for.
+      const pasted = transaction && isPasted(transaction)
+      if (pasted && next?.from !== followed.current?.from) {
+        dismissed.current = next?.from ?? null
+      }
       const shown = dismissed.current === null ? next : null
+      followed.current = shown
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
