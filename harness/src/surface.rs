@@ -14,7 +14,7 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, projects, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -189,6 +189,19 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::side_chat::consult::talk::SpokenEntryRequest,
             crate::side_chat::consult::talk::TakeBackResponse,
         >(crate::side_chat::consult::talk::TAKE_BACK_ID),
+        // chat-harnesses Part 9
+        spec::<crate::limits::check::CheckRequest, crate::limits::check::CheckResponse>(
+            crate::limits::check::CHECK_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::GET_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::ForgetResponse>(
+            crate::limits::check::FORGET_ID,
+        ),
+        spec::<crate::limits::check::AlwaysRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::ALWAYS_ID,
+        ),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
@@ -221,6 +234,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<harnesses::HarnessCommandsRequest, harnesses::HarnessCommandsResponse>(
             harnesses::COMMANDS_ID,
         ),
+        spec::<hooks_list::HooksListRequest, hooks_list::HooksListResponse>(hooks_list::ID),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
         spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),
