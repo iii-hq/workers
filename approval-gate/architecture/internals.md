@@ -115,7 +115,8 @@ adapt to).
    an unread mark. With `ask_unmarked_in_full`, an unmarked function that only
    mode `full` allows holds too (`ladder::only_full_allows`). With
    `allow_listing_commands`, a shell command that only lists (`shell_judge::judge`)
-   continues where only an unmatched call or that setting would hold it.
+   continues where no rule matched, before the `policy` is asked, and where that
+   setting would hold it.
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list

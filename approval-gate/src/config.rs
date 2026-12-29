@@ -260,8 +260,8 @@ pub struct WorkerConfig {
     pub ask_unmarked_in_full: bool,
     /// Judge `shell::exec` and `shell::exec_bg` by the command: one that only
     /// lists names, sizes, counts or dates (`ls`, `find`, `du`, `wc`, `stat`),
-    /// inside the chat's folder, runs without a question where no rule, list,
-    /// policy or mark speaks about it. One that shows what is in a file does
+    /// inside the chat's folder, runs without a question where no rule, list or
+    /// mark speaks about it, and the `policy` is not asked about it. One that shows what is in a file does
     /// not, nor one that cannot be taken apart for sure: those are decided as
     /// without this setting. Default false: the gate does not look at the
     /// command.

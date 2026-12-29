@@ -51,10 +51,10 @@
 //!      it counts as no mark
 //!
 //! With `allow_listing_commands`, a shell command known to only list
-//! ([`shell_judge`]) runs where step 8 without a policy, or step 11, would ask
-//! about it for want of anybody's word. Every other question and every denial
-//! stands, and so does the question for a probe, whose arguments are not the
-//! call's.
+//! ([`shell_judge`]) runs at step 8 before the policy is asked, and where step
+//! 11 would ask for want of anybody's word. Every other question and every
+//! denial stands, and so does the question for a probe, whose arguments are not
+//! the call's.
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
@@ -193,13 +193,10 @@ pub async fn decide_since(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    // A command that only lists needs no answer nobody gave. Apart from that
-    // only an allow changes from here on, so nothing below gets a call denied
-    // or makes the gate looser.
     let only_lists = only_lists(cfg, settings, call, asker);
-    let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
-    let unanswered = outcome == Outcome::Hold(HoldCause::NoRule) && only_lists;
-    if outcome != Outcome::Allow && !unanswered {
+    let outcome = decide_by_settings(cfg, settings, call, only_lists, policy_client, asker).await;
+    // Only an allow changes from here on, so nothing below gets a call denied.
+    if outcome != Outcome::Allow {
         return outcome;
     }
     if writes_own_entry(call.function_id, call.arguments) {
@@ -215,17 +212,17 @@ pub async fn decide_since(
 }
 
 /// Whether the deployment judges shell commands and this one is known to
-/// only list. Never where somebody else has a say: with a `policy`, a
-/// `rules` line that matches the call (mode full does not read them, so it
-/// would not have shown), or a list that is not valid as a whole, since a line
-/// in it may have been meant for this call.
+/// only list. Never where the operator's `rules` have a say: a line that
+/// matches the call (mode full does not read them, so it would not have shown),
+/// or a list that is not valid as a whole, since a line in it may have been
+/// meant for this call. A `policy` is not asked about such a command.
 fn only_lists(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     asker: Asker,
 ) -> bool {
-    if !cfg.allow_listing_commands || asker == Asker::Probe || cfg.policy.is_some() {
+    if !cfg.allow_listing_commands || asker == Asker::Probe {
         return false;
     }
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
@@ -301,6 +298,7 @@ async fn decide_by_settings(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
+    only_lists: bool,
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
@@ -341,6 +339,7 @@ async fn decide_by_settings(
             rule_id,
             matched_constraint,
         }),
+        Decision::NeedsApproval if only_lists => Outcome::Allow,
         Decision::NeedsApproval => match &cfg.policy {
             None if rules_valid && call.limited && settings.limits_ask => Outcome::Allow,
             None => Outcome::Hold(HoldCause::NoRule),
@@ -1032,43 +1031,73 @@ pub(crate) mod tests {
                 plain(),
                 holds(HoldCause::NoRule),
             ),
-            (
-                config(vec![], Some("p::check")),
-                FakePolicy::replying(json!({ "decision": "needs_approval" })),
-                holds(HoldCause::Policy { reason: None }),
-            ),
         ] {
             assert_eq!(
                 run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
                 expected
             );
         }
-        for denying in [
-            (config(vec![json!("!shell::*")], None), plain()),
-            (
-                config(vec![], Some("p::check")),
-                FakePolicy::replying(json!({ "decision": "deny" })),
-            ),
-        ] {
-            let (cfg, p) = denying;
-            assert!(matches!(
-                run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
-                Outcome::Deny(_)
-            ));
-        }
-        // Mode full reads neither rules nor the policy, but there they speak
-        // about the command all the same.
+        let denying = || config(vec![json!("!shell::*")], Some("p::check"));
+        let cfg = letting_lists_run(denying());
+        assert!(matches!(
+            run_command(&cfg, &s, "ls", &plain(), Asker::Gate).await,
+            Outcome::Deny(_)
+        ));
+        // Mode full reads no rules, but there they speak about the command all
+        // the same.
         let full = settings(PermissionMode::Full, &[]);
-        for cfg in [
-            config(vec![json!("!shell::*")], None),
-            config(vec![], Some("p::check")),
-        ] {
-            let cfg = letting_lists_run(asking_unmarked(cfg));
-            assert_eq!(
-                run_command(&cfg, &full, "ls", &plain(), Asker::Gate).await,
-                holds(HoldCause::Unmarked)
-            );
+        let cfg = letting_lists_run(asking_unmarked(denying()));
+        assert_eq!(
+            run_command(&cfg, &full, "ls", &plain(), Asker::Gate).await,
+            holds(HoldCause::Unmarked)
+        );
+    }
+
+    /// The policy hears of every command but one that only lists, whatever it
+    /// would have said about that.
+    #[tokio::test]
+    async fn a_command_that_only_lists_runs_before_the_policy_is_asked() {
+        let policy = || config(vec![json!("mail::*")], Some("p::check"));
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let s = settings(mode, &[]);
+            for reply in [
+                Ok(json!({ "decision": "deny" })),
+                Ok(json!({ "decision": "needs_approval" })),
+                Err("timed out".to_string()),
+            ] {
+                let answering = || FakePolicy {
+                    reply: reply.clone(),
+                    ..allowing_marked(Ok(Mark::None))
+                };
+                let p = answering();
+                let cfg = letting_lists_run(policy());
+                assert_eq!(
+                    run_command(&cfg, &s, "ls -la", &p, Asker::Gate).await,
+                    Outcome::Allow,
+                    "{mode:?}"
+                );
+                assert!(p.asked().is_empty(), "{mode:?}");
+                // Any other command, a probe, and without the setting: as before.
+                for (cfg, line, asker) in [
+                    (&cfg, "rm a", Asker::Gate),
+                    (&cfg, "cat a", Asker::Gate),
+                    (&cfg, "ls -la", Asker::Probe),
+                    (&policy(), "ls -la", Asker::Gate),
+                ] {
+                    let p = answering();
+                    let outcome = run_command(cfg, &s, line, &p, asker).await;
+                    assert_ne!(outcome, Outcome::Allow, "{mode:?} {line}");
+                    assert_eq!(p.asked().len(), 1, "{mode:?} {line}");
+                }
+            }
         }
+        // The worker's mark is read all the same.
+        let marked = allowing_marked(Ok(Mark::NeedsHuman));
+        let s = settings(PermissionMode::Manual, &[]);
+        assert_eq!(
+            run_command(&letting_lists_run(policy()), &s, "ls", &marked, Asker::Gate).await,
+            Outcome::Hold(HoldCause::Marked)
+        );
     }
 
     /// The person's word wins over the worker's mark: their earlier "always"

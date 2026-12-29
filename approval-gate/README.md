@@ -123,8 +123,8 @@ implementation):
 11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
     function without a mark → **hold** (below)
 
-With `allow_listing_commands`, a shell command that only lists runs where step 8 without
-a `policy`, or step 11, would ask ([below](#shell-commands-judged-by-the-command)).
+With `allow_listing_commands`, a shell command that only lists runs at step 8 before the
+`policy` is asked, and where step 11 would ask ([below](#shell-commands-judged-by-the-command)).
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -456,9 +456,11 @@ One function, `shell::exec`, covers listing a folder and deleting it. With
   read for sure in it (a variable, `$(…)`, a wildcard outside quotes, a
   redirection into a file, `&`), the whole line asks.
 - **It overrules nobody.** `never`, `always_ask`, a matching line in `rules`, a
-  worker's mark and a session's own limits decide as they do without it, and with a
-  `policy` configured it changes nothing. In mode `full` it matters only
-  together with `ask_unmarked_in_full`.
+  worker's mark and a session's own limits decide as they do without it. In mode
+  `full` it matters only together with `ask_unmarked_in_full`.
+- **It comes before the `policy`,** which is not asked about such a command and
+  so can't deny it either. Leave this setting off where the policy must judge
+  every command.
 - `git` asks: with some options it does more than list. The list lives in
   `src/shell_judge/commands.rs`.
 - **It reads names, not the machine:** which file `ls` is on that machine and
