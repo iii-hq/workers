@@ -182,6 +182,9 @@ impl<'a> Follow<'a> {
         let mut child = git
             .spawn()
             .map_err(|_| Failure::failed("git could not be started"))?;
+        // Git with all it starts ends when this goes, on every way out of here.
+        #[cfg(windows)]
+        let _all = super::windows::Tree::of(&child);
         let pid = child.id();
         if let Some(process) = Process::of(pid)
             && let Err(e) = (self.note)(process)

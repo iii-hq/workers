@@ -90,6 +90,11 @@ pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
         .env("LANGUAGE", "C");
+    // Without it nothing finds a server on Windows, whatever `env.allow` says.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
     Ok(cmd)
 }
 
