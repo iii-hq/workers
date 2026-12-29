@@ -2,11 +2,10 @@ import { Button, Eyebrow, type Host, ShadcnInput, Skeleton } from '@iii-dev/cons
 import { BadgeCheck, ChevronRight, Puzzle } from '@iii-workers/icons'
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { errorText, kitsApi } from './api'
-import type { KitsRoute } from './KitsView'
+import type { KitOverview, KitsRoute } from './KitsView'
 import { BackButton } from './parts'
 import { type Origin, resultsLabel } from './registry'
 import { Release } from './Release'
-import type { KitsListing } from './types'
 
 const reference = /^([a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*)(?:@(\S+(?:\s+\S+)*))?$/
 
@@ -17,10 +16,11 @@ function highlight(text: string, term: string) {
   return <>{text.slice(0, start)}<strong>{text.slice(start, end)}</strong>{text.slice(end)}</>
 }
 
-export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
+export function Catalog({ host, listing, updating, initial, entry, refresh, onRoute }: {
   entry: KitsRoute
   host: Host
-  listing: KitsListing | null
+  listing: KitOverview | null
+  updating: boolean
   initial?: Origin
   refresh: () => void
   onRoute: (route: KitsRoute) => void
@@ -53,8 +53,15 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     return () => { activeEntry.current = null }
   }, [entry])
   const rows = () => Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[data-result]') ?? [])
+  const focused = useRef(false)
   useEffect(() => {
-    if (!detail) (rows().find(row => row.dataset.result === restore.current) ?? field.current)?.focus()
+    if (detail) {
+      focused.current = false
+      return
+    }
+    if (focused.current) return
+    focused.current = true
+    ;(rows().find(row => row.dataset.result === restore.current) ?? field.current)?.focus()
   }, [detail])
 
   useEffect(() => {
@@ -101,7 +108,7 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     p => p.kind === 'install' && p.kit === id && p.to === version && Date.parse(p.expires_at) > Date.now(),
   )
   const review = async (id: string, version?: string) => {
-    if (busy) return
+    if (busy || updating) return
     const origin = { query, page, detail: detail && { id, version }, focus: detail ? id : undefined }
     const existing = pending(id, version)
     if (existing) {
@@ -121,7 +128,7 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     } catch (reason) {
       if (activeEntry.current === entry) setError(`Unable to plan the install: ${errorText(reason)}`)
     } finally {
-      if (activeEntry.current) setBusy(false)
+      setBusy(false)
     }
   }
   const shortcut = () => {
@@ -144,7 +151,7 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     event.stopPropagation()
   }
   if (detail) return <Release host={host} {...detail} installed={installed.get(detail.id)}
-    busy={busy} error={error} clearError={() => setError(null)} pending={version => !!pending(detail.id, version)}
+    busy={busy} updating={updating} error={error} clearError={() => setError(null)} pending={version => !!pending(detail.id, version)}
     backLabel={resultsLabel(query)} back={() => {
       if (busy) return
       restore.current = detail.id
@@ -174,7 +181,7 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
       </header>
       <div className="dir-ui-kit-scroll" ref={list}>
         {direct ? <button type="button" className="dir-lib-row dir-result" data-result="direct" onKeyDown={navigate}
-          disabled={busy} onClick={shortcut}>{busy ? 'Planning…' : same ? 'Open installed kit' : 'Review install'} · {term}</button> : null}
+          disabled={busy || (updating && !same)} onClick={shortcut}>{busy ? 'Planning…' : same ? 'Open installed kit' : 'Review install'} · {term}</button> : null}
         <div role="status" className="dir-ui-kit-fine">{request ? 'Searching the registry…' : kits.length ? `${kits.length} loaded` : ''}</div>
         {groups.map(({label, entries}) => entries.length ? <section key={label} aria-label={label}>
           <Eyebrow as="div">{label} ({entries.length})</Eyebrow>

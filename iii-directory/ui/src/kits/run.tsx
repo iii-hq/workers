@@ -67,15 +67,17 @@ export function RunProgress({
   plan,
   phase,
   onRetry,
+  updating,
   onBack,
 }: {
   plan: Plan
   phase: Extract<RunPhase, { kind: 'running' | 'failed' }>
   onRetry: () => void
+  updating?: boolean
   onBack: () => void
 }) {
   return (
-    <section className="dir-ui-kit-run" aria-live="polite">
+    <section className="dir-ui-kit-run" aria-live="polite" data-unmount-when-left={phase.kind === 'running' ? '' : undefined}>
       <h3 className="dir-ui-kit-run-title">
         {phase.kind === 'running' ? `${verbFor(plan)}…` : `${verbFor(plan)} stopped`}
       </h3>
@@ -87,7 +89,7 @@ export function RunProgress({
             headline="The apply stopped before finishing."
             detail={phase.error}
             action={
-              <Button variant="primary" size="sm" onClick={onRetry}>
+              <Button variant="primary" size="sm" disabled={updating} onClick={onRetry}>
                 <RotateCw aria-hidden />
                 Try again
               </Button>

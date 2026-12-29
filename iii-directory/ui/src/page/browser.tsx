@@ -6,7 +6,7 @@
  * shares (Revert · Save ⌘S, with the error and a retry in the same place).
  *
  * Live updates: the page observes the worker's `directory::*::on-change`
- * function from a tab-scoped handler (see `useOnChange`) — a download or
+ * function from a tab-scoped handler (see `useWorkerLive`) — a download or
  * update landing anywhere refreshes the list, and reloads the open entry
  * when the editor isn't dirty (an unsaved draft is never clobbered; a
  * notice offers the reload instead).
@@ -25,6 +25,7 @@ import {
   CodeEditor,
   ConfirmDialog,
   type Host,
+  type JsonValue,
   MarkdownPreview,
   type PageCommandsApi,
   PageSidebar,
@@ -44,7 +45,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow, usePaneState, useSplitDrag } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState, useSplitDrag, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { ArrowLeft, Check, Copy, Plus, Trash2 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
@@ -68,6 +69,7 @@ export interface BrowserRow {
   key: string
   /** Optional leading glyph (agents: the shared agent mark). */
   icon?: ReactNode
+  iconToken?: string
   title: string
   description: string
   /** Fine-print line (size · modified), shown in the document header. */
@@ -112,6 +114,7 @@ export interface FormContext extends ExtraFieldsContext {
   creating: boolean
   dirty: boolean
   saving: boolean
+  fresh?: boolean
   saved: boolean
   deleting: boolean
   /** Why the last save failed, until the next edit or attempt. */
@@ -194,6 +197,7 @@ export interface BrowserAdapter {
   /** Library empty state (the folder has nothing yet). */
   emptyListTitle: string
   emptyListBody: string
+  listKey: readonly JsonValue[]
   list(host: Host): Promise<BrowserRow[]>
   /** Load one entry's full on-disk content (frontmatter included). */
   load(host: Host, key: string): Promise<string>
@@ -242,29 +246,6 @@ function saveFailure(e: unknown): string {
   return `Unable to save: ${errorMessage(e).replace(/[.\s]+$/, '')}.`
 }
 
-/** Tab-scoped observer of one of the worker's on-change functions. The
- * handler id carries the `iii::` prefix so per-event invocations stay
- * span-suppressed and out of the trace feed; the observer is GC'd with the
- * tab and disposed on unmount. */
-function useOnChange(host: Host, functionId: string, onEvent: () => void) {
-  const onEventRef = useRef(onEvent)
-  onEventRef.current = onEvent
-  useEffect(() => {
-    const slug = functionId.replace(/[^a-z0-9]+/g, '-')
-    // `on` registers the handler tab-scoped as `<id>::<browserId>`; the
-    // observer's target must name that full id (as the session chip does).
-    const handlerId = `iii::iii-directory-ui::${slug}`
-    const offHandler = host.iii.on(handlerId, () => {
-      onEventRef.current()
-    })
-    const unobserve = host.iii.observe(functionId, `${handlerId}::${host.iii.browserId}`)
-    return () => {
-      unobserve()
-      offHandler()
-    }
-  }, [host, functionId])
-}
-
 /** A shadcn tooltip around a trigger element. */
 function Hint({ label, children }: { label: ReactNode; children: React.ReactElement }) {
   return (
@@ -306,8 +287,13 @@ export function CollectionBrowser({
   /** Reports the entry count whenever the list loads (the section tabs). */
   onCount?: (count: number) => void
 }) {
-  const [rows, setRows] = useState<BrowserRow[] | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
+  const { data: rows, error: listError, loading, fresh, refresh: refreshList } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::iii-directory-ui::${adapter.crumbRoot}`,
+    sources: [adapter.onChangeFunction],
+    remember: adapter.listKey,
+    fetch: () => adapter.list(host),
+  })
   const [search, setSearch] = useState('')
   const [collapsedGroups, setCollapsedGroups] = usePaneState<string[]>(`${storageKey}:collapsed`, [])
   const searchRef = useRef<HTMLInputElement | null>(null)
@@ -322,7 +308,7 @@ export function CollectionBrowser({
   )
   const fieldId = useId()
 
-  /* Restore unsaved work from the last unmount (tab switch). A creating
+  /* Restore unsaved work from the last unmount. A creating
      draft is self-contained; a selected-entry draft still needs the disk
      baseline, loaded by the mount effect below. */
   const [storedDraft, setStoredDraft] = usePaneState<StoredDraft | null>(`${storageKey}:draft`, null)
@@ -348,15 +334,16 @@ export function CollectionBrowser({
   const [copied, setCopied] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const flashTimer = useRef<number | undefined>(undefined)
-  const copyTimer = useRef<number | undefined>(undefined)
-  useEffect(
-    () => () => {
-      window.clearTimeout(flashTimer.current)
-      window.clearTimeout(copyTimer.current)
-    },
-    [],
-  )
+  useEffect(() => {
+    if (!savedFlash) return
+    const timer = window.setTimeout(() => setSavedFlash(false), 2000)
+    return () => window.clearTimeout(timer)
+  }, [savedFlash])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1400)
+    return () => window.clearTimeout(timer)
+  }, [copied])
 
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -373,20 +360,6 @@ export function CollectionBrowser({
       : narrow && mode === 'split'
         ? 'edit'
         : mode
-
-  const refreshList = useCallback(() => {
-    adapter
-      .list(host)
-      .then((next) => {
-        setRows(next)
-        setListError(null)
-      })
-      .catch((e) => setListError(errorMessage(e)))
-  }, [host, adapter])
-
-  useEffect(() => {
-    refreshList()
-  }, [refreshList])
 
   const onCountRef = useRef(onCount)
   onCountRef.current = onCount
@@ -420,25 +393,23 @@ export function CollectionBrowser({
   const creatingRef = useRef(creating)
   creatingRef.current = creating
 
-  /* One-shot: fetch the disk baseline under a restored selected-entry draft
-     so dirty tracking and save() have the real `loaded.content` to diff
-     against. The restored draft itself is kept, never overwritten. */
+  // Only restore while this draft still needs its baseline.
   useEffect(() => {
-    if (!restored || restored.creating || !restored.key) return
+    if (!restored?.key || restored.creating || selected !== restored.key || loaded) return
+    let current = true
     const key = restored.key
-    adapter
-      .load(host, key)
-      .then((content) => {
-        if (selectedRef.current !== key) return
-        setLoaded({ key, content })
-      })
-      .catch((e) => {
-        if (selectedRef.current === key) setLoadError(errorMessage(e))
-      })
-  }, [])
+    adapter.load(host, key).then(
+      (content) => {
+        if (current) setLoaded({ key, content })
+      },
+      (e) => {
+        if (current) setLoadError(errorMessage(e))
+      },
+    )
+    return () => { current = false }
+  }, [adapter, host, restored, selected, loaded])
 
-  /* Mirror unsaved work to pane state on every change, so a tab switch
-     (which unmounts this page) can restore it. See `draftAction`. */
+  // A workspace can still be evicted. Keep its draft up to date.
   useEffect(() => {
     const action = draftAction({
       creating,
@@ -533,44 +504,39 @@ export function CollectionBrowser({
 
   const appliedOpenRef = useRef(0)
   useEffect(() => {
-    if (!pendingOpen || pendingOpen.id === appliedOpenRef.current) return
+    if (!fresh || !pendingOpen || pendingOpen.id === appliedOpenRef.current) return
     appliedOpenRef.current = pendingOpen.id
     if (pendingOpen.action === 'create') {
       startCreate()
     } else if (pendingOpen.key) {
       open(pendingOpen.key)
     }
-  }, [pendingOpen, open, startCreate])
+  }, [fresh, pendingOpen, open, startCreate])
 
-  // External change (download / update from anywhere): refresh the list;
-  // reload the open entry only when the editor has no unsaved edits.
-  useOnChange(host, adapter.onChangeFunction, () => {
-    refreshList()
-    const key = selectedRef.current
-    if (!key) return
-    if (dirtyRef.current) {
-      setStaleOnDisk(true)
-      return
-    }
-    adapter
-      .load(host, key)
-      .then((content) => {
-        setLoaded((prev) => (prev && prev.key === key ? { key, content } : prev))
-        setDraft((prev) => (selectedRef.current === key ? content : prev))
-      })
-      .catch(() => {
-        /* entry may have been removed; the refreshed list reflects it */
-      })
-  })
-
-  const flashSaved = () => {
-    setSavedFlash(true)
-    window.clearTimeout(flashTimer.current)
-    flashTimer.current = window.setTimeout(() => setSavedFlash(false), 2000)
-  }
+  // Refresh the open document with its list. An edit can start while the read is in flight.
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
+  useEffect(() => {
+    const before = loadedRef.current
+    if (!fresh || !rows || !before?.key) return
+    let current = true
+    const { key } = before
+    adapter.load(host, key).then((content) => {
+      if (!current || loadedRef.current !== before || selectedRef.current !== key || content === before.content) return
+      if (dirtyRef.current) {
+        setStaleOnDisk(true)
+        return
+      }
+      setLoaded({ key, content })
+      setDraft(content)
+    }).catch(() => {
+      // The entry may have been removed. The list reflects it.
+    })
+    return () => { current = false }
+  }, [adapter, host, fresh, rows])
 
   const save = useCallback(() => {
-    if (readOnly || !loaded || saving || deleting || draft === loaded.content) return
+    if (!fresh || readOnly || !loaded || saving || deleting || draft === loaded.content) return
     const name = readFrontmatterField(draft, adapter.nameKeys ?? ['name'], adapter.defaultNameKey).value.trim()
     if (adapter.nameRequired && !name) {
       setSaveError(`Give this ${adapter.noun} a name first.`)
@@ -607,7 +573,7 @@ export function CollectionBrowser({
           setLoaded({ key: effectiveKey, content: draft })
           setSelected(effectiveKey)
           setStaleOnDisk(false)
-          flashSaved()
+          setSavedFlash(true)
         })
         .catch((e) => {
           if (creatingRef.current) setSaveError(saveFailure(e))
@@ -628,19 +594,19 @@ export function CollectionBrowser({
         setLoaded({ key: effectiveKey, content: draft })
         setSelected(effectiveKey)
         setStaleOnDisk(false)
-        flashSaved()
+        setSavedFlash(true)
       })
       .catch((e) => {
         if (selectedRef.current === key) setSaveError(saveFailure(e))
       })
       .finally(() => setSaving(false))
-  }, [host, adapter, loaded, draft, saving, deleting, creating, readOnly, refreshList])
+  }, [fresh, host, adapter, loaded, draft, saving, deleting, creating, readOnly, refreshList])
 
   // Duplicate: the open file (draft included) as a new entry under
   // `<id>-copy`, `-copy-2`… — whichever is free — then open the copy.
   const duplicate = useCallback(() => {
     const source = loaded?.key
-    if (!adapter.duplicate || !adapter.create || !source || creating || duplicating) return
+    if (!fresh || !adapter.duplicate || !adapter.create || !source || creating || duplicating) return
     const taken = new Set((rows ?? []).map((r) => r.key))
     let id = `${source}-copy`
     for (let n = 2; taken.has(id); n += 1) id = `${source}-copy-${n}`
@@ -659,7 +625,7 @@ export function CollectionBrowser({
         .catch((e) => setActionError(`Unable to duplicate: ${errorMessage(e).replace(/[.\s]+$/, '')}.`))
         .finally(() => setDuplicating(false))
     })
-  }, [adapter, host, loaded, draft, rows, creating, duplicating, guardDirty, refreshList])
+  }, [fresh, adapter, host, loaded, draft, rows, creating, duplicating, guardDirty, refreshList])
 
   const revert = useCallback(() => {
     setDraft(loaded?.content ?? '')
@@ -668,13 +634,12 @@ export function CollectionBrowser({
 
   const removeNow = useCallback(
     (key: string) => {
-      if (!adapter.remove) return Promise.resolve()
+      if (!fresh || !adapter.remove) return Promise.resolve()
       setDeleting(true)
       setSaveError(null)
       return adapter
         .remove(host, key)
         .then(() => {
-          setRows((current) => current?.filter((r) => r.key !== key) ?? null)
           refreshList()
           if (selectedRef.current !== key) return
           setSelected(null)
@@ -685,10 +650,10 @@ export function CollectionBrowser({
         })
         .finally(() => setDeleting(false))
     },
-    [host, adapter, refreshList],
+    [fresh, host, adapter, refreshList],
   )
 
-  const canDelete = !!adapter.remove && !creating && !readOnly && row?.noDelete !== true
+  const canDelete = fresh && !!row && !!adapter.remove && !creating && !readOnly && row?.noDelete !== true
 
   // Deleting asks in the console's ConfirmDialog; its async onConfirm keeps
   // the dialog open (busy) until the file is gone, and shows a failure there
@@ -705,8 +670,6 @@ export function CollectionBrowser({
     void copyText(key).then((ok) => {
       if (!ok) return
       setCopied(true)
-      window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
     })
   }, [loaded, selected])
 
@@ -759,11 +722,11 @@ export function CollectionBrowser({
         title: 'Save',
         shortcut: 'Mod+S',
         firesWhileTyping: true,
-        enabled: () => dirty && !saving && !deleting,
+        enabled: () => fresh && dirty && !saving && !deleting,
         run: save,
       },
     ])
-  }, [commands, active, adapter, startCreate, save, dirty, saving, deleting])
+  }, [commands, active, adapter, startCreate, save, fresh, dirty, saving, deleting])
 
   // ── split divider ───────────────────────────────────────────────────
 
@@ -894,14 +857,15 @@ export function CollectionBrowser({
                 creating,
                 dirty,
                 saving,
+                fresh,
                 saved: savedFlash,
                 deleting,
                 saveError,
                 onSave: save,
                 onCancel: creating ? goBack : undefined,
                 onRemove: canDelete ? remove : undefined,
-                onDuplicate: adapter.duplicate && adapter.create && !creating && !duplicating ? duplicate : undefined,
-                onUseAsBase: adapter.baseKey && adapter.create && !creating ? startFromBase : undefined,
+                onDuplicate: fresh && adapter.duplicate && adapter.create && !creating && !duplicating ? duplicate : undefined,
+                onUseAsBase: fresh && adapter.baseKey && adapter.create && !creating ? startFromBase : undefined,
               })}
         </div>
       </>
@@ -1167,6 +1131,7 @@ export function CollectionBrowser({
     <div
       className={`dir-browser${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
       ref={rootRef}
+      data-unmount-when-left={dragging ? '' : undefined}
       onKeyDown={onRootKeyDown}
     >
       {dialog}
@@ -1201,6 +1166,7 @@ export function CollectionBrowser({
             ) : undefined
           }
         >
+          {!fresh && rows ? <small>{loading ? 'Updating…' : 'Could not refresh.'}</small> : null}
           <Library
             noun={adapter.noun}
             nounPlural={adapter.nounPlural}
@@ -1242,7 +1208,7 @@ export function CollectionBrowser({
             saving={saving}
             saved={savedFlash}
             error={saveError}
-            busy={deleting}
+            busy={deleting || !fresh}
             onRevert={creating ? undefined : revert}
             onSave={save}
           />

@@ -110,7 +110,12 @@ export function PlanHeader({
   badges?: ReactNode
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { if (backLabel) heading.current?.focus() }, [backLabel])
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!backLabel || focused.current) return
+    focused.current = true
+    heading.current?.focus()
+  }, [backLabel])
   const author = plan.author
   return (
     <header className="dir-ui-kit-head">

@@ -25,20 +25,20 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { ArrowUpCircle, Clock, Ellipsis, Plus, Puzzle, RefreshCw, Trash2 } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ago } from '../lib/format'
 import { type BrowserRow, CopyGlyph } from '../page/browser'
 import { Library } from '../page/library'
 import { countLabel } from '../page/library-model'
-import { errorText, kitsApi, type PlanRecord, useKitsChange } from './api'
+import { errorText, KITS_ON_CHANGE, kitsApi, type PlanRecord } from './api'
 import { Catalog } from './Catalog'
 import { type Origin, resultsLabel } from './registry'
 import { InstallReview } from './InstallReview'
 import { KitDetail } from './KitDetail'
 import { RemoveReview } from './RemoveReview'
-import type { KitsListing, Plan, PlanSummary } from './types'
+import type { KitsChange, KitsListing, Plan, PlanSummary } from './types'
 import { UpdateReview } from './UpdateReview'
 
 /** Same drill-in width as the Agents and Skills browser. */
@@ -53,14 +53,31 @@ export type KitsRoute =
   | { view: 'install'; origin?: Origin }
 
 /** What a pending plan would do, in words: "Install 1.2.0", "Update 1.1 → 1.2", "Remove 1.0". */
-function planVerb(p: PlanSummary): string {
+function planVerb(p: Pick<PlanSummary, 'kind' | 'from' | 'to'>): string {
   if (p.kind === 'install') return `Install ${p.to ?? ''}`
   if (p.kind === 'update') return `Update ${p.from ?? ''} → ${p.to ?? ''}`
   return `Remove ${p.from ?? ''}`
 }
 
+// Leave registry URLs, worker settings and error details out of the list.
+function overview({ kits, pending, attention, updates_checked_at, lock_path }: KitsListing) {
+  return {
+    kits: kits.map(({ kit, version, files, workers, update }) => ({
+      kit, version, files, workerCount: Object.keys(workers).length, available: update?.available,
+    })),
+    pending: pending.map(({ plan_id, kind, kit, from, to, counts, warnings, blocking, expires_at }) => ({
+      plan_id, kind, kit, from, to, counts, warnings, blocking, expires_at,
+    })),
+    attention,
+    updates_checked_at,
+    lock_path,
+  }
+}
+
+export type KitOverview = ReturnType<typeof overview>
+
 /** Library rows: plans waiting for a decision first, then installed kits. */
-export function kitRows(listing: KitsListing): BrowserRow[] {
+export function kitRows(listing: KitOverview): BrowserRow[] {
   const pending = listing.pending.map((p): BrowserRow => {
     const flags = [
       p.blocking ? 'blocked' : null,
@@ -86,7 +103,7 @@ export function kitRows(listing: KitsListing): BrowserRow[] {
     }
   })
   const kits = listing.kits.map((k): BrowserRow => {
-    const workers = Object.keys(k.workers).length
+    const workers = k.workerCount
     const facts = [
       k.version,
       countLabel(k.files.agents, { one: 'agent', other: 'agents' }),
@@ -101,7 +118,7 @@ export function kitRows(listing: KitsListing): BrowserRow[] {
       fine: '',
       group: 'installed',
       groupLabel: 'Installed',
-      ...(k.update?.available ? { badge: 'update' } : k.files.edited ? { badge: 'edited' } : {}),
+      ...(k.available ? { badge: 'update' } : k.files.edited ? { badge: 'edited' } : {}),
     }
   })
   return [...pending, ...kits]
@@ -115,7 +132,7 @@ export function KitsView({
   route,
   onRoute,
   onOpenEntry,
-  active,
+  onCounts,
 }: {
   host: Host
   nav: ReactNode
@@ -123,10 +140,25 @@ export function KitsView({
   route: KitsRoute
   onRoute: (route: KitsRoute) => void
   onOpenEntry: (collection: 'agents' | 'skills', key: string) => void
-  active: boolean
+  onCounts?: (count: number, attention: number) => void
 }) {
-  const [listing, setListing] = useState<KitsListing | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
+  const { data: listing, loading, error, fresh, refresh } = useWorkerLive<KitOverview>({
+    iii: host.iii,
+    handlerId: 'iii::iii-directory-ui::kits-on-change::kits-view',
+    sources: [KITS_ON_CHANGE],
+    remember: ['directory::kits::list', 'overview'],
+    fetch: async () => {
+      const result = await kitsApi(host).list()
+      setUpdateError(result.updates_error ?? null)
+      return overview(result)
+    },
+    onEvent: (data, event) => (event as KitsChange | null)?.op === 'progress' ? data : undefined,
+  })
+  useEffect(() => {
+    if (listing) onCounts?.(listing.kits.length, listing.attention)
+  }, [listing, onCounts])
+  const updating = !!listing && !fresh
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
@@ -139,22 +171,6 @@ export function KitsView({
   const { confirm, dialog } = useConfirm()
   const searchRef = useRef<HTMLInputElement | null>(null)
   const api = kitsApi(host)
-
-  const refresh = useCallback(() => {
-    kitsApi(host)
-      .list()
-      .then((l) => {
-        setListing(l)
-        setListError(null)
-      })
-      .catch((e) => setListError(errorText(e)))
-  }, [host])
-  useEffect(() => {
-    if (active) refresh()
-  }, [active, refresh])
-  useKitsChange(host, 'kits-view', (change) => {
-    if (change.op !== 'progress') refresh()
-  })
 
   /** Ask for a plan (install / update / removal), then open it. */
   const planThen = async (key: string, make: () => Promise<{ plan?: Plan; message: string; status: string }>) => {
@@ -211,7 +227,7 @@ export function KitsView({
       />
       <ShadcnDropdownMenuContent align="end" sideOffset={6} className="dir-menu">
         <ShadcnDropdownMenuGroup>
-          <ShadcnDropdownMenuItem disabled={checking} onClick={() => void checkUpdates()}>
+          <ShadcnDropdownMenuItem disabled={updating || checking} onClick={() => void checkUpdates()}>
             <RefreshCw aria-hidden />
             {checking ? 'Checking for updates…' : 'Check for updates'}
           </ShadcnDropdownMenuItem>
@@ -240,12 +256,13 @@ export function KitsView({
             </ShadcnButton>
           }
         >
+          {updating ? <small>{loading ? 'Updating…' : 'Could not refresh.'}</small> : null}
           <Library
             noun="kit"
             onRegistry={install}
             nounPlural="Kits"
             rows={listing ? kitRows(listing) : null}
-            error={listError}
+            error={error && errorText(error)}
             onRetry={refresh}
             selected={selectedKey}
             onOpen={openRow}
@@ -280,6 +297,7 @@ export function KitsView({
           {route.view === 'install' ? (
             <Catalog
               entry={route}
+              updating={updating}
               host={host}
               listing={listing}
               initial={route.origin}
@@ -289,6 +307,7 @@ export function KitsView({
           ) : route.view === 'plan' ? (
             <PlanScreen
               key={route.planId}
+              updating={updating}
               host={host}
               planId={route.planId}
               origin={route.origin}
@@ -316,6 +335,7 @@ export function KitsView({
               host={host}
               kit={route.kit}
               busy={busy}
+              updating={updating}
               backLabel={route.origin && resultsLabel(route.origin.query)}
               onBack={() => onRoute(route.origin ? { view: 'install', origin: route.origin } : { view: 'home' })}
               onReviewUpdate={reviewUpdate}
@@ -323,7 +343,7 @@ export function KitsView({
               onOpenEntry={onOpenEntry}
             />
           ) : (
-            <KitsHome listing={listing} onInstall={() => install()} />
+            <KitsHome listing={listing} updateError={updateError} onInstall={() => install()} />
           )}
         </section>
       ) : null}
@@ -333,7 +353,11 @@ export function KitsView({
 
 /** Nothing open: what kits are, the one way in, and — out of the way — the
  * terminal route and where the lock file lives. */
-function KitsHome({ listing, onInstall }: { listing: KitsListing | null; onInstall: () => void }) {
+function KitsHome({ listing, updateError, onInstall }: {
+  listing: KitOverview | null
+  updateError: string | null
+  onInstall: () => void
+}) {
   return (
     <div className="dir-doc-empty">
       <div className="dir-doc-empty-card">
@@ -348,9 +372,9 @@ function KitsHome({ listing, onInstall }: { listing: KitsListing | null; onInsta
             Install kit
           </ShadcnButton>
         </div>
-        {listing?.updates_error ? (
+        {updateError ? (
           <p className="dir-doc-empty-fine" data-tone="alert">
-            The last update check failed: {listing.updates_error}
+            The last update check failed: {updateError}
           </p>
         ) : listing?.updates_checked_at ? (
           <p className="dir-doc-empty-fine">Updates checked {ago(listing.updates_checked_at)}</p>
@@ -376,14 +400,15 @@ function KitsHome({ listing, onInstall }: { listing: KitsListing | null; onInsta
 /** A mono value with a copy button (copy ⇄ copied cross-fade). */
 function CopyLine({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(timer.current), [])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1400)
+    return () => window.clearTimeout(timer)
+  }, [copied])
   const copy = () =>
     void copyText(value).then((ok) => {
       if (!ok) return
       setCopied(true)
-      window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => setCopied(false), 1400)
     })
   return (
     <div className="dir-dev-line">
@@ -406,6 +431,7 @@ function CopyLine({ value, label }: { value: string; label: string }) {
 function PlanScreen({
   host,
   planId,
+  updating,
   origin,
   onLater,
   onBack,
@@ -417,6 +443,7 @@ function PlanScreen({
 }: {
   host: Host
   planId: string
+  updating: boolean
   origin?: Origin
   onLater: () => void
   onBack: () => void
@@ -426,6 +453,7 @@ function PlanScreen({
   notice: string | null
   onNotice: (planId: string, message: string) => void
 }) {
+  const [checking, setChecking] = useState(true)
   const [record, setRecord] = useState<PlanRecord | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -433,13 +461,18 @@ function PlanScreen({
     kitsApi(host)
       .plan(planId)
       .then((r) => {
-        if (!cancelled) setRecord(r)
+        if (!cancelled) {
+          setChecking(false)
+          setRecord(r)
+          setError(null)
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(errorText(e))
       })
     return () => {
       cancelled = true
+      setChecking(true)
     }
   }, [host, planId])
 
@@ -485,6 +518,7 @@ function PlanScreen({
   }
   const common = {
     host,
+    updating: updating || checking,
     record,
     onBack,
     onLater,

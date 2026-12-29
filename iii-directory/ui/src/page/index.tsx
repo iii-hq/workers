@@ -22,10 +22,9 @@ import { formatBytes } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Library as LibraryIcon } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'
 import { ago } from '../lib/format'
-import { AgentForm, AgentFormSkeleton, TokenIcon } from './agent-fields'
+import { AgentForm, AgentFormSkeleton } from './agent-fields'
 import { type BrowserAdapter, CollectionBrowser } from './browser'
 import { PAGE_TITLE } from './title'
 
@@ -124,6 +123,7 @@ export function skillGroup(id: string): string {
 
 const skillsAdapter: BrowserAdapter = {
   noun: 'skill',
+  listKey: ['directory::skills::list', { include_description: true }],
   nounPlural: 'Skills',
   crumbRoot: 'skills',
   nameKeys: ['name', 'title'],
@@ -177,6 +177,7 @@ const skillsAdapter: BrowserAdapter = {
 
 export const agentsAdapter: BrowserAdapter = {
   noun: 'agent',
+  listKey: ['directory::agents::list'],
   nounPlural: 'Agents',
   crumbRoot: 'agents',
   // The id (file stem) and the display name are different things for an
@@ -221,7 +222,7 @@ export const agentsAdapter: BrowserAdapter = {
       key: a.id,
       // The row glyph is the SAME mark the avatar picker and the console's
       // agent picker render — one identity, one pictogram, always in ink.
-      icon: <TokenIcon token={a.icon || 'agent'} />,
+      iconToken: a.icon || 'agent',
       title: a.name,
       description: a.description,
       fine: agentOrigin(a),
@@ -306,9 +307,11 @@ function SectionTabs({
   focusTick: number
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
+  const focused = useRef(0)
   useEffect(() => {
     const wrap = wrapRef.current
-    if (!focusTick || !wrap || wrap.closest('[hidden]')) return
+    if (!focusTick || focusTick === focused.current || !wrap || wrap.closest('[hidden]')) return
+    focused.current = focusTick
     wrap.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
   }, [focusTick])
   return (
@@ -353,21 +356,10 @@ export function DirectoryPage({
   const [attention, setAttention] = useState(0)
   const [counts, setCounts] = useState<Partial<Record<Collection, number>>>({})
 
-  // The Kits tab follows pending reviews and available updates even while
-  // another section is showing.
-  const refreshAttention = useCallback(() => {
-    kitsApi(host)
-      .list()
-      .then((l) => {
-        setAttention(l.attention)
-        setCounts((c) => ({ ...c, kits: l.kits.length }))
-      })
-      .catch(() => undefined)
-  }, [host])
-  useEffect(refreshAttention, [refreshAttention])
-  useKitsChange(host, 'badge', (change) => {
-    if (change.op !== 'progress') refreshAttention()
-  })
+  const onKits = useCallback((count: number, attention: number) => {
+    setAttention(attention)
+    setCounts((c) => (c.kits === count ? c : { ...c, kits: count }))
+  }, [])
 
   // Panel context can open a palette entry, start a section's creation
   // flow, or open a kit / kit plan. `panelContext.id` is monotonic, so a
@@ -464,7 +456,7 @@ export function DirectoryPage({
           route={kitsRoute}
           onRoute={setKitsRoute}
           onOpenEntry={openEntry}
-          active={collection === 'kits'}
+          onCounts={onKits}
         />
       </div>
     </PageShell>

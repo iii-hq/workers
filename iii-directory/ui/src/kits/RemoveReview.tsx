@@ -11,7 +11,7 @@ import { type Choices, decisionsPayload, effectiveDecision, primaryLabel } from 
 import { FileStateChip, PlanHeader, WarningList } from './parts'
 import { RunDone, RunProgress, useApplyRun } from './run'
 
-export function RemoveReview({ host, record, onBack, onDiscard, onReplanned, notice }: ReviewProps) {
+export function RemoveReview({ host, record, updating, onBack, onDiscard, onReplanned, notice }: ReviewProps) {
   const plan = record.plan
   const [choices, setChoices] = useState<Choices>({})
   const [removeWorkers, setRemoveWorkers] = useState<string[]>([])
@@ -24,7 +24,7 @@ export function RemoveReview({ host, record, onBack, onDiscard, onReplanned, not
       <div className="dir-ui-kit-screen">
         <PlanHeader title={title} plan={plan} />
         <div className="dir-ui-kit-scroll">
-          <RunProgress plan={plan} phase={phase} onRetry={apply} onBack={reset} />
+          <RunProgress plan={plan} phase={phase} updating={updating} onRetry={apply} onBack={reset} />
         </div>
       </div>
     )
@@ -124,14 +124,14 @@ export function RemoveReview({ host, record, onBack, onDiscard, onReplanned, not
         ) : null}
       </div>
       <footer className="dir-ui-kit-foot">
-        <Button variant="ghost" size="sm" onClick={onDiscard}>
+        <Button variant="ghost" size="sm" disabled={updating} onClick={onDiscard}>
           Discard plan
         </Button>
         <span className="dir-ui-kit-foot-gap" />
         <Button variant="ghost" size="sm" onClick={onBack}>
           Cancel
         </Button>
-        <Button variant="primary" size="sm" className="dir-ui-kit-danger" onClick={apply}>
+        <Button variant="primary" size="sm" className="dir-ui-kit-danger" disabled={updating} onClick={apply}>
           {primaryLabel(plan, choices, removeWorkers)}
         </Button>
       </footer>

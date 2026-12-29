@@ -140,7 +140,7 @@ describe('AgentForm creation', () => {
 
   it('keeps Back, Next and one Create action on the foot; Next and Create wait for a usable name', () => {
     expect(createSource).toContain('const nameOk = nameTyped && !nameUnusable')
-    expect(createSource).toContain('const canCreate = nameOk && !saving')
+    expect(createSource).toContain('const canCreate = nameOk && !saving && fresh')
     expect(createSource).toContain('disabled={!nameOk || saving} onClick={() => goTo(stepIndex + 1)}')
     expect(createSource).toContain('disabled={!canCreate} onClick={onSave}')
     expect(createSource).toContain("saving ? 'Creating…' : saveError ? 'Try again' : 'Create agent'")
