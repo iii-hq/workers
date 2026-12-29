@@ -3154,7 +3154,11 @@ export function useConversations(
         readTranscriptsAgain(exactIds.filter((id) => !read.has(id)))
         /** The cursor counts once all it stands for was taken in. */
         const askedAt = Date.now()
-        const settleAll = (count: number, cursor: string | null) => {
+        const settleAll = (
+          count: number,
+          cursor: string | null,
+          isListNew = true,
+        ) => {
           let left = count
           const settled = () => {
             if (directoryRefreshGenerationRef.current !== refreshGeneration)
@@ -3163,7 +3167,8 @@ export function useConversations(
             if (left > 0) return
             changesCursorRef.current = cursor
             changesAskedAtRef.current = askedAt
-            draftBreakRef.current?.listed()
+            // Else the drafts it holds are still those from before.
+            if (isListNew) draftBreakRef.current?.listed()
           }
           if (count === 0) settled()
           return settled
@@ -3360,7 +3365,7 @@ export function useConversations(
           ) {
             return
           }
-          const onSettled = settleAll(exactIds.length, cursor)
+          const onSettled = settleAll(exactIds.length, cursor, listed)
           for (const sessionId of exactIds) {
             const requireWatched =
               (watchCountsRef.current.get(sessionId) ?? 0) > 0

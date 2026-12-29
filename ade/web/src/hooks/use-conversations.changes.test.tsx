@@ -426,6 +426,19 @@ describe('back after a lost connection', () => {
     expect(call.mock.calls[0][1].since).toBe(since)
   })
 
+  it('compares the draft of a chat that opens while the list could not be read', async () => {
+    listWaits = () => Promise.reject(new Error('offline'))
+    await away(() => {
+      process = 'p2'
+      // Written on another device meanwhile.
+      change('c1', { draft: 'buy seeds' })
+    })
+    expect(asked()).toContain('session::list')
+    expect(api.getDraftText('c1')).toBeUndefined()
+    await act(async () => void api.watchConversation('c1'))
+    expect(api.getDraftText('c1')).toBe('buy seeds')
+  })
+
   it('reads the parent of many new sub-agents once at most', async () => {
     const agents = (parent: string) => {
       for (let n = 0; n < 20; n++)
