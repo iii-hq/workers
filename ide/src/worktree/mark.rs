@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
@@ -95,22 +96,27 @@ async fn try_write(worktree: At<'_>, mark: &Mark) -> Result<(), FsError> {
     let admin = admin_dir(worktree).await?;
     let file = admin.join(FILE);
     let text = serde_json::to_vec(mark).map_err(|e| FsError::new("S216", e.to_string()))?;
-    fs::write(&file, text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))?;
+    write_new(&file, &text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))?;
     reserve(&admin);
     Ok(())
+}
+
+/// Only where nothing is yet, not even a link: that could lead anywhere. Whole
+/// or not at all.
+fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = fs::File::create_new(file)?.write_all(bytes);
+    written.inspect_err(|_| {
+        let _ = fs::remove_file(file);
+    })
 }
 
 /// Some space on the worktree's own disk, beside its mark. Its removal has to
 /// write two small files first, and gives this up for them when the disk is
 /// full: that is when a removal is wanted most.
 pub fn reserve(admin: &Path) {
-    let file = admin.join(RESERVE);
-    if file.exists() {
-        return;
-    }
     // 16 KiB that no disk can press together.
     let bytes = (0..1024).flat_map(|_| uuid::Uuid::new_v4().into_bytes());
-    let _ = fs::write(file, bytes.collect::<Vec<u8>>());
+    let _ = write_new(&admin.join(RESERVE), &bytes.collect::<Vec<u8>>());
 }
 
 /// Whether there was a reserve to give up.
