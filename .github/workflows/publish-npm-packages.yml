@@ -188,6 +188,8 @@ jobs:
       # npm tells nobody that a stage waits, and nothing newer is staged until it is approved or rejected.
       - name: Ask for an approval a day late
         if: env.DRY_RUN != 'true' && env.STAGES_UNKNOWN != 'true' && steps.plan.outputs.name != ''
+        # An issue that can't be written stops no release.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.plan.outputs.name }}

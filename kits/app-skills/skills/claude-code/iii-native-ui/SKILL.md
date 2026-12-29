@@ -19,7 +19,8 @@ A worker can ship a small app that the iii app (iPhone, iPad, Mac, Android) draw
 
 The app is TSX written with the SDK `@iii-dev/native-ui` (Solid signals, `createList`, components such as `Page`,
 `List`, `ListRow`, `TextField`, `Button`), a package on npm. A worker **inside the repository
-`github.com/iii-hq/workers`** links the SDK there and follows its `docs/sops/native-ui.md` instead (the Rust crate `iii-native-ui` and `build.rs`).
+`github.com/iii-hq/workers`** links the SDK there and follows its `docs/sops/native-ui.md` instead (the Rust crate
+`iii-native-ui` and `build.rs`).
 
 Every command works in bash (3.2 or later) and zsh, on Linux and macOS. Copy each block whole and change only the
 lines at its top that say so; values go in single quotes (a `'` inside is written `'\''`).
@@ -162,13 +163,13 @@ one: `pnpm --dir native-ui update @iii-dev/native-ui --latest`, then build and t
 **`copy: ...`**: an older version of this skill copied the SDK into this worker, and a copy has only the components of
 its day. Go on with it when they are enough. Else tell the user, and with their yes (edits made in the copy are lost):
 set `"@iii-dev/native-ui": "latest"` in `native-ui/package.json` and give its `catalog:` versions the ones of step 3,
-remove `vendor/native-ui` and `pnpm-workspace.yaml`, and run the block again.
+remove `vendor/native-ui` and `pnpm-workspace.yaml` (keep what the user added to it), and run the block again.
 
 ## 3. Write the app
 
 Before writing, install the SDK (write `native-ui/package.json`, then `pnpm --dir <the worker folder> install`) and read
-`native-ui/node_modules/@iii-dev/native-ui/README.md`, which is of the version the app gets: its **Components** (every component and its props), **Lists**,
-**The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`, `iii.storage`…) and **Pitfalls**. The files
+`native-ui/node_modules/@iii-dev/native-ui/README.md`, which is of the version the app gets: its **Components** (every
+component and its props), **Lists**, **The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`, `iii.storage`…) and **Pitfalls**. The files
 below are a complete app: a list of notes, a field and a button. Write them with your file tools, then replace every
 `demo-notes` with the worker's namespace and the rest with what the user asked for.
 
