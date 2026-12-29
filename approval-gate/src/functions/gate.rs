@@ -38,7 +38,7 @@ use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
+    AllowedBy, HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
     PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
 
@@ -83,9 +83,9 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //    default never widens beyond what the deployment configured.
     let cfg = deps.config().await;
 
-    // With a policy configured, a redelivered step for a call already held
-    // holds again before the ladder can ask the policy a second time. Without
-    // one the ladder re-runs, as it always has, so a call a person has since
+    // With a policy or functions to ask first configured, a redelivered step for a call already held
+    // holds again before the ladder can ask them a second time. Without
+    // any the ladder re-runs, as it always has, so a call a person has since
     // allowed (mode `full`, an inline rule) goes through. A call a person
     // approved walks the ladder, so a deny still denies, and `hold` lets it
     // through. A failed read denies: the call may be waiting for a person
@@ -101,7 +101,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         limited: input.limited,
     };
     let mut asker = Asker::Gate;
-    if cfg.policy.is_some() {
+    if cfg.policy.is_some() || !cfg.ask_first.is_empty() {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
             let reason = denial_reason(&call, denial);
             retire_held(deps, &input.session_id, &call.id, &reason).await;
@@ -156,6 +156,9 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     .await;
     match outcome {
         Outcome::Allow => Ok(HookOutput::Continue),
+        Outcome::AllowedBy(allowed_by) => Ok(HookOutput::Allowed {
+            annotations: AllowedBy { allowed_by },
+        }),
         Outcome::Deny(denial) => {
             let floor = matches!(
                 denial,

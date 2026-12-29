@@ -375,11 +375,25 @@ pub struct HookInput {
     pub result: Option<HookResult>,
 }
 
+/// Kept in the `origin` of the call's result entry.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AllowedBy {
+    /// The function of `ask_first` that let the call run without the person.
+    pub allowed_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "lowercase")]
 pub enum HookOutput {
     Continue,
-    Deny { reason: String },
+    /// `continue`, with what the harness keeps beside the call's result.
+    #[serde(rename = "continue")]
+    Allowed {
+        annotations: AllowedBy,
+    },
+    Deny {
+        reason: String,
+    },
     Hold,
 }
 

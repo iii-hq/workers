@@ -34,4 +34,12 @@ describe('approvalNote', () => {
     }
     expect(approvalNote(undefined)).toBeUndefined()
   })
+
+  it('names the function that let a call run without the person', () => {
+    const note = approvalNote({ turn_id: 't', allowed_by: 'receipts::check' })
+    expect(note && approvalText(note)).toBe(
+      'Allowed by \u2068receipts::check\u2069',
+    )
+    expect(approvalNote({ allowed_by: 7 })).toBeUndefined()
+  })
 })

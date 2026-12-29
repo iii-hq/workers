@@ -264,6 +264,9 @@ export interface ThoughtMessage extends BaseMessage {
 export interface ApprovalNote {
   decision: 'allow' | 'deny'
   by?: string
+  /** The function of the gate's `ask_first` that let the call run
+   * (`origin.allowed_by`): nobody was asked. */
+  allowedBy?: string
 }
 
 export interface FunctionCallMessage extends BaseMessage {

@@ -45,12 +45,18 @@
 //!      grant lifts the mark, unless it is `each_time`; `needs_no_human` lifts
 //!      every mark: the person's word over the worker's
 //!
+//! Before a person is asked, the functions of `ask_first` are
+//! ([`crate::ask_first`]): any of them may deny. Their allow counts only for a
+//! call no rule matched while no policy is configured (step 8), and that call
+//! still goes through steps 9 and 10. A probe does not ask them.
+//!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
 
 use serde_json::Value;
 
+use crate::ask_first::{self, Verdict};
 use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
@@ -73,6 +79,8 @@ pub struct CallView<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Allow,
+    /// This one call, by a function of `ask_first`.
+    AllowedBy(String),
     Deny(Denial),
     Hold(HoldCause),
 }
@@ -178,12 +186,50 @@ pub async fn decide_since(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    // Only an allow changes from here on, so nothing below gets a call denied
-    // or makes the gate looser.
-    let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
+    let mut outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
+    // Only for a call nothing decided on: the policy, the floor and rules
+    // nobody can read want the person, whatever a function says.
+    let open = outcome == Outcome::Hold(HoldCause::NoRule) && cfg.rules_if_valid().is_some();
+    let mut allowed_by = None;
+    let mut answered = false;
+    if let (true, Outcome::Hold(cause)) = (asker == Asker::Gate, &outcome) {
+        answered = true;
+        match ask_first::ask(started, cfg, settings.mode, call, cause, policy_client).await {
+            Verdict::Deny(denial) => return Outcome::Deny(denial),
+            Verdict::Allow(function_id) if open => {
+                allowed_by = Some(function_id);
+                outcome = Outcome::Allow;
+            }
+            Verdict::Allow(_) | Verdict::Ask => return outcome,
+        }
+    }
+    // Only an allow changes from here on, so nothing below makes the gate
+    // looser.
     if outcome != Outcome::Allow {
         return outcome;
     }
+    let outcome = decide_allowed(started, cfg, settings, call, policy_client).await;
+    match &outcome {
+        // Asked above already.
+        Outcome::Hold(cause) if asker == Asker::Gate && !answered => {
+            match ask_first::ask(started, cfg, settings.mode, call, cause, policy_client).await {
+                Verdict::Deny(denial) => Outcome::Deny(denial),
+                Verdict::Allow(_) | Verdict::Ask => outcome,
+            }
+        }
+        Outcome::Allow => allowed_by.map_or(outcome, Outcome::AllowedBy),
+        _ => outcome,
+    }
+}
+
+/// Steps 9 and 10, for a call everything else allows.
+async fn decide_allowed(
+    started: tokio::time::Instant,
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+) -> Outcome {
     if writes_own_entry(call.function_id, call.arguments) {
         return Outcome::Hold(HoldCause::OwnEntry);
     }
