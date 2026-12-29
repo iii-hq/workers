@@ -27,14 +27,13 @@ const QUIET_MS = 1_500
 /** A step that is not over by then hangs. */
 const STEP_MS = 30_000
 const EXCHANGES = 150
+/** How many files the agent reads in the open chat, 20 kB each. */
+const FILES = 20
 /** How often the answer in the other chat grows. */
 const STREAMED = 40
 const LAST = 'The late answer is complete.'
-/**
- * How long the engine is away. After a second the page loads anew when it is
- * back; a shorter drop heals by itself, or not, depending on the SDK's timing.
- */
-const GONE_MS = 2_500
+/** How long the engine stays away once the page has noticed. */
+const GONE_MS = 1_500
 /** A port where nobody answers. */
 const NOBODY = 1
 
@@ -54,12 +53,14 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
   /** To a chat that was left a moment ago. */
   back: { kilobytes: 300, pages: 1 },
   /**
-   * Mostly the console once more: the page loads anew. With room for the chat
-   * that was open, which a reload may bring back or not.
+   * Mostly the console once more where the page loads anew. With room for the
+   * chat that was open, which a reload may bring back or not.
    */
   reconnect: { kilobytes: 1_150, pages: 1 },
   /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
+  /** An agent reads 20 files in the open chat. */
+  working: { kilobytes: 2_000, pages: 0 },
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -111,6 +112,46 @@ function longChat(title: string) {
       },
     ]
   }).flat()
+}
+
+/** An agent reads files one after another and says so. */
+function filesRead() {
+  const reply = { role: 'assistant', model: 'made-up', provider: 'made-up' }
+  const at = 1_000_000
+  return [
+    ...Array.from({ length: FILES }, (_, n) => {
+      const file = `/work/plan-${n}.txt`
+      const results = [
+        { path: file, success: true, content: `a row of ${n}\n`.repeat(1_500) },
+      ]
+      const call = { id: `read-${n}`, function_id: 'coder::read-file' }
+      return [
+        {
+          ...reply,
+          stop_reason: 'function_call',
+          content: [
+            { type: 'function_call', ...call, arguments: { paths: [file] } },
+          ],
+          timestamp: at + n * 2,
+        },
+        {
+          role: 'function_result',
+          function_call_id: call.id,
+          function_id: call.function_id,
+          is_error: false,
+          details: { results },
+          content: [{ type: 'text', text: JSON.stringify({ results }) }],
+          timestamp: at + n * 2 + 1,
+        },
+      ]
+    }).flat(),
+    {
+      ...reply,
+      stop_reason: 'end',
+      content: [{ type: 'text', text: 'All of them are read.' }],
+      timestamp: at + FILES * 2,
+    },
+  ]
 }
 
 interface Cost {
@@ -278,12 +319,14 @@ test('a chat sends no more than it has to', async ({ browser }) => {
       await shown(page, `about Garden`)
     })
     costs.reconnect = await line.cost('reconnect', async () => {
-      const loaded = page.waitForEvent('load')
+      const overlay = page.locator('[data-engine-overlay]')
       door.state.engineTo = NOBODY
       door.takeOver(stack.adePort)
+      await expect(overlay).toHaveAttribute('data-engine-overlay', 'lost')
       await sleep(GONE_MS)
       door.state.engineTo = null
-      await loaded
+      // The page loads anew or stays: both are fine, the bytes count.
+      await expect(overlay).toHaveCount(0, { timeout: STEP_MS })
       await listed(page, 'Garden')
     })
     costs.elsewhere = await line.cost('elsewhere', async () => {
@@ -312,8 +355,17 @@ test('a chat sends no more than it has to', async ({ browser }) => {
       }
     })
     // The page was connected meanwhile, and the answer is there to be read.
-    await open(page, 'Cellar')
-    await shown(page, LAST)
+    await line.cost('the other chat', async () => {
+      await open(page, 'Cellar')
+      await shown(page, LAST)
+    })
+    costs.working = await line.cost('working', async () => {
+      await worker.call({
+        function_id: 'session::append-many',
+        payload: { session_id: 'cellar', messages: filesRead() },
+      })
+      await shown(page, 'All of them are read.')
+    })
   } finally {
     report(costs)
     await context.close()
