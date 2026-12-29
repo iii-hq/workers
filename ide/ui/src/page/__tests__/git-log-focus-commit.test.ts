@@ -40,11 +40,6 @@ vi.mock('../ContextMenu', async (original) => ({
   ...(await original<typeof import('../ContextMenu')>()),
   useContextMenu: () => ({ open: () => {}, element: null, isOpen: false }),
 }))
-vi.mock('../use-worktree-ops', async (original) => ({
-  ...(await original<typeof import('../use-worktree-ops')>()),
-  useWorktreeEpoch: () => 0,
-  useWorktreeOps: () => ({ list: null, noteSeq: 0, note: null, noteIsMine: false, busy: false }),
-}))
 // The IDE's folder is `ide/` in its repository.
 const snapshot: RefsSnapshot = { refs: [], head: 'h', shallow: false, prefix: 'ide/', truncated: false, signature: 's' }
 vi.mock('../use-git-log', async (original) => ({
@@ -70,7 +65,7 @@ describe('a commit another page names', () => {
     ({
       host: {},
       root: '/repo',
-      ops: { list: null, noteSeq: 0, note: null, busy: false, worktrees: [], removing: null },
+      ops: { epoch: 0, list: null, noteSeq: 0, note: null, busy: false, worktrees: [], removing: null },
       active: true,
       paneKey: 'p',
       focusBranch: null,

@@ -270,6 +270,10 @@
   are consumed in walk order — the same input truncates at the same place
   every time — and the walk is name-sorted.
 
+- **The IDE loads when opened.** Chat cards, the branch picker, commands
+  and palette results stay available from the start. Show Diff with Working
+  Tree shows the last list of changed files while Git reads it again.
+
 ### Fixed
 
 - **A `worker:` written as a bare path, and a reserved `environment` name, get

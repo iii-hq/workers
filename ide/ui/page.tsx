@@ -7,7 +7,7 @@
  *
  * `setup(host)` composes the worker's two console contributions:
  *
- * - src/page/             — the shell explorer (page `ide`): file tree +
+ * - src/page/             — loaded on first open (page `ide`): file tree +
  *                           git + search sidebar beside the shared Monaco
  *                           editor / FileDiff pane
  * - src/function-call/    — how shell::* function calls render in
@@ -18,15 +18,27 @@
  */
 
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { SquareTerminal } from '@iii-workers/icons'
 import { createShellCallRenderer } from './src/function-call'
 import { createAgentRunRenderer } from './src/function-call/AgentRunView'
 import { createFileChangesRenderer } from './src/function-call/FileChangesView'
 import { createScaffoldRenderer } from './src/function-call/ScaffoldView'
-import { ShellExplorerPage } from './src/page'
 import { createBranchPicker } from './src/page/BranchPicker'
+import { publishWorktree, watchGit } from './src/page/git-watch'
 import { registerShellPalette } from './src/page/palette'
+import { useShellReviewSummaryBridge } from './src/page/review-summary-store'
 import { ShellTurnSummary } from './src/page/ShellTurnSummary'
 import { createTerminalOutputRouter } from './src/page/terminal-output-router'
+import { registerWorktreesPage, useWorktreeOps } from './src/page/use-worktree-ops'
+import { useHead } from './src/page/worktree-head'
+
+// The composer and the IDE must use the same observers, worktree lock and review store.
+function pageServices() {
+  return { publishWorktree, watchGit, registerWorktreesPage, useWorktreeOps, useHead, useShellReviewSummaryBridge }
+}
+
+export type PageServices = ReturnType<typeof pageServices>
 
 export default function setup(host: Host) {
   // The output subscription belongs to the loaded UI asset, not to a React
@@ -36,11 +48,18 @@ export default function setup(host: Host) {
   // panel without duplicating the browser output subscription.
   const terminalRouter = createTerminalOutputRouter(host)
 
+  const services = pageServices()
+  const Page = pageFromModule<typeof import('./page-body')>(host, 'ide/page-body.js', {
+    title: 'IDE',
+    icon: <SquareTerminal />,
+    headerClassName: 'shui-page-header',
+  })
+
   host.pages.register({
     id: 'ide',
     title: 'IDE',
     configurationId: 'ide',
-    render: (props: PageRenderProps) => <ShellExplorerPage host={host} terminalRouter={terminalRouter} {...props} />,
+    render: (props: PageRenderProps) => <Page {...props} terminalRouter={terminalRouter} services={services} />,
   })
 
   // File mutations own a prominent chat artifact; register them before the

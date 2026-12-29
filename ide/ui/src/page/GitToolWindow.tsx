@@ -21,7 +21,8 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { GitLogTab } from './GitLogTab'
 import { GitWorktreesTab } from './GitWorktreesTab'
 import type { CommitDetails, CommitFile } from './git-log-window'
-import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
+import { usePageServices } from './page-services'
+import type { WorktreesPage } from './use-worktree-ops'
 import { DeleteBranchDialog, RemoveManyDialog, RemoveWorktreeDialog, WARNING } from './WorktreeForms'
 
 export type GitTab = 'log' | 'worktrees'
@@ -73,6 +74,7 @@ function GitToolWindowView({
   // Worktrees tab shows them: read from the first time it does.
   const [marks, setMarks] = useState(tab === 'worktrees')
   if (tab === 'worktrees' && !marks) setMarks(true)
+  const { useWorktreeOps } = usePageServices()
   const ops = useWorktreeOps(host, root, page, open, 'view', marks)
   const target = ops.list?.defaultBranch ?? null
   const windowRef = useRef<HTMLDivElement>(null)

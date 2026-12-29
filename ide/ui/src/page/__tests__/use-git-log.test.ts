@@ -9,6 +9,11 @@ vi.mock('react', async (original) => ({
   ...(await import('./bare-hooks')).hooks,
 }))
 
+vi.mock('../page-services', async () => {
+  const { watchGit } = await import('../git-watch')
+  return { usePageServices: () => ({ watchGit }) }
+})
+
 // What the mocked reads saw since the test began: the refs' listing a read
 // finds, how many ran, and the author filter of each first page of the log.
 const { git, fresh } = vi.hoisted(() => {
