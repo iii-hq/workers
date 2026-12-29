@@ -84,8 +84,13 @@ import {
   takesProfiles,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
-import { getMentionViewState } from '@/lib/mentions/views'
+import {
+  getMentionViewState,
+  mentionDeleted,
+  mentionRenamed,
+} from '@/lib/mentions/views'
 import {
   chatFields,
   type NewChatStart,
@@ -1375,6 +1380,7 @@ function conversationFromMeta(
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
+    serverTitled: Boolean(meta.title),
     titleManual: md.title_manual === true,
     ...conversationProjectFields(meta.description, md),
     kind: isConversationKind(meta.kind) ? meta.kind : 'user',
@@ -1484,11 +1490,16 @@ export function applyConversationMetadataEvent(
       conversation.started === true && !conversation.legacySkillMigration,
     )
   const movedTo = movedWorkingDir(conversation.workingDir, md)
+  // Without a title it goes by its id, as when it is read (`conversationFromMeta`).
+  const titleCleared = !event.title && conversation.serverTitled === true
   const next: Conversation = {
     ...conversation,
     ...(movedTo ? { workingDir: movedTo } : {}),
-    title: event.title || conversation.title,
-    titleManual: md.title_manual === true || conversation.titleManual,
+    title:
+      event.title || (titleCleared ? event.session_id : conversation.title),
+    serverTitled: Boolean(event.title),
+    titleManual:
+      md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(event.description, md),
     harness: moved ? event.harness : conversation.harness,
     model:
@@ -1781,6 +1792,7 @@ export function mergeConversationMeta(
   if (metadataIsStale) {
     Object.assign(merged, {
       title: existing.title,
+      serverTitled: existing.serverTitled,
       titleManual: existing.titleManual,
       description: existing.description,
       descriptionBy: existing.descriptionBy,
@@ -2568,6 +2580,14 @@ export function useConversationOpener(input: {
   }, [])
 }
 
+/** A held chat's title is newer here than where its mentions read it: a rename
+ * reaches them with the next render only. */
+function tellMentionsOfDelete(held: readonly Conversation[], id: string) {
+  const chat = held.find((conversation) => conversation.id === id)
+  const label = chat && chatMentionViews([chat]).get(id)?.label
+  mentionDeleted('session', id, label)
+}
+
 export function useConversations(
   catalogKeysForValidation?: readonly string[],
   catalogReady?: boolean,
@@ -3268,6 +3288,8 @@ export function useConversations(
                 return {
                   ...conversation,
                   draft: false,
+                  serverTitled:
+                    Boolean(event.title) || conversation.serverTitled,
                   serverMetaUpdatedAt: Math.max(
                     conversation.serverMetaUpdatedAt ?? -Infinity,
                     event.created_at,
@@ -3287,6 +3309,7 @@ export function useConversations(
             const stub: Conversation = {
               id: event.session_id,
               title: event.title || event.session_id,
+              serverTitled: Boolean(event.title),
               model: null,
               messages: [],
               status: event.status,
@@ -3313,6 +3336,12 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
+          mentionRenamed(
+            'session',
+            event.session_id,
+            chatLabel(event.title),
+            event.timestamp,
+          )
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           const current = conversationsRef.current.find(
@@ -3454,6 +3483,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          tellMentionsOfDelete(conversationsRef.current, event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -3966,6 +3996,8 @@ export function useConversations(
 
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
+      // A chat picked before that is still being read must not come back.
+      pendingSelectIdRef.current = null
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
@@ -4340,6 +4372,9 @@ export function useConversations(
       )
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
+      // First, while their titles are still known.
+      for (const deletedId of deletedIds)
+        tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
