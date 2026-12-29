@@ -58,7 +58,7 @@ async fn a_child_works_in_the_worktree_made_from_its_parents_commit() {
     let answer = crate::subagent::spawned_result(&child);
     assert_eq!(answer.details["worktree"]["branch"], "agent-1");
     assert_eq!(answer.details["worktree"]["folder"], FOLDER);
-    let text = ContentBlock::join_text(&answer.content);
+    let text = crate::types::ContentBlock::join_text(&answer.content);
     assert!(text.contains(FOLDER) && text.contains("agent-1"), "{text}");
     assert!(text.contains("uncommitted changes are not in it"), "{text}");
     assert!(text.contains("A hook failed."), "{text}");
