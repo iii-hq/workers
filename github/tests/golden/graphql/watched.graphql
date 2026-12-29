@@ -10,7 +10,7 @@ fragment Watched on PullRequest {
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
     checkSuites(last: 50) { nodes {
-      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url workflow { name } }
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { name } }
     } }
   } } }
 }

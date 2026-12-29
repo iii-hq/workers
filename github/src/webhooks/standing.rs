@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::normalize::make_event;
+use super::notifications::outcome;
 use super::types::{Category, CiEntity, PrEvent, Snapshot, Watch};
 
 pub const CONFLICTING: &str = "pull_request:conflicting";
@@ -112,7 +113,8 @@ fn run_of(kind: &str, entity: &str, ci: &CiEntity) -> u64 {
 /// One commit can have several runs of a workflow, as when a draft becomes ready
 /// for review. A job counts in the newest of those that the same thing started,
 /// and what was cancelled in a run that a newer one replaced does not count:
-/// it is seldom repeated under the same name.
+/// it is seldom repeated under the same name. What was skipped replaces nothing:
+/// a new label can start a run whose jobs all pass it by.
 fn checks(snapshot: &Snapshot) -> Checks {
     let of_head = || {
         snapshot
@@ -127,7 +129,9 @@ fn checks(snapshot: &Snapshot) -> Checks {
     let mut workflows = BTreeMap::new();
     let mut last = BTreeMap::new();
     for (kind, _, run, ci) in of_head() {
-        if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger) {
+        if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger)
+            && outcome(ci) != "skipped"
+        {
             let workflow = (name.as_str(), trigger.as_str());
             workflows.insert(run, workflow);
             let last = last.entry(workflow).or_insert(run);
@@ -136,9 +140,9 @@ fn checks(snapshot: &Snapshot) -> Checks {
     }
     let mut newest = BTreeMap::new();
     for (kind, entity, run, ci) in of_head() {
-        let workflow = workflows.get(&run);
+        let workflow = workflows.get(&run).filter(|_| outcome(ci) != "skipped");
         let replaced = workflow.is_some_and(|workflow| last[workflow] > run);
-        if replaced && super::notifications::outcome(ci) == "cancelled" {
+        if replaced && outcome(ci) == "cancelled" {
             continue;
         }
         // Two workflows can have a job of one name; a job that ran again keeps
@@ -166,7 +170,7 @@ fn checks(snapshot: &Snapshot) -> Checks {
         Checks::Passed
     };
     for (_, ci) in newest.values() {
-        match super::notifications::outcome(ci) {
+        match outcome(ci) {
             "success" | "skipped" | "neutral" => {}
             "failure" | "error" | "timed_out" | "startup_failure" | "cancelled" => {
                 return Checks::Failed;
@@ -363,6 +367,32 @@ mod tests {
             let jobs = [(9, "test", PASSED), (10, "test", conclusion)];
             assert_eq!(commit(&[first, second(conclusion)], &jobs), all);
         }
+    }
+
+    // Prevents: "all passed" because somebody added a label, whose run passes the
+    // job by that has failed or still goes on.
+    #[test]
+    fn what_was_skipped_replaces_nothing() {
+        let skipped = Some("skipped");
+        for (conclusion, all) in [(FAILED, Checks::Failed), (None, Checks::Open)] {
+            let first = (9, "CI", "pull_request", conclusion);
+            let jobs = [(9, "test", conclusion), (10, "test", skipped)];
+            assert_eq!(
+                commit(&[first, (10, "CI", "pull_request", skipped)], &jobs),
+                all
+            );
+            // Another job of that run did pass.
+            let mut jobs = jobs.to_vec();
+            jobs.push((10, "label", PASSED));
+            assert_eq!(
+                commit(&[first, (10, "CI", "pull_request", PASSED)], &jobs),
+                all
+            );
+        }
+        // Alone it is no obstacle, as before.
+        let runs = [(9, "CI", "pull_request", PASSED)];
+        let jobs = [(9, "test", PASSED), (9, "deploy", skipped)];
+        assert_eq!(commit(&runs, &jobs), Checks::Passed);
     }
 
     // Prevents: "all passed" while a run that nothing replaced has failed.
