@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::*;
-use crate::cli::worker::tests_support::{notices, record_calls, wait_until_it_runs, worker};
+use crate::cli::worker::tests_support::{notices, record_calls, worker};
 
 const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
 
@@ -40,6 +40,19 @@ fn it_stays_where_the_harness_does_not_say_that_the_folder_is_its_own() {
         from_turn(&mut s, &turn);
         assert_eq!(s.goes_to, None);
     }
+}
+
+/// A process another test forks meanwhile may hold the file open for writing a
+/// moment, and a call then fails without having run.
+fn wait_until_it_runs(bin: &Path) {
+    let runs = || std::process::Command::new(bin).status().is_ok();
+    for _ in 0..100 {
+        if runs() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the fake {} never ran", bin.display());
 }
 
 struct Yard {
