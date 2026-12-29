@@ -225,7 +225,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         snooze::FUNCTION_ID,
-        "Put a root conversation to sleep until `until` (epoch ms, after now), or, without it, until session::unsnooze: set metadata.snoozed under the session's write lock without bumping updated_at. Asleep already: the new time counts. Its sub-agents and side chats sleep with it, and an archived one is refused. Nothing fires when the time comes; session::list compares it with now. Calls session::on-meta-updated.",
+        "Put a root conversation to sleep until `until` (epoch ms, after now), or, without it, until session::unsnooze: set metadata.snoozed under the session's write lock without bumping updated_at. Asleep already: the new time counts. Its sub-agents and side chats sleep with it, and an archived one is refused. session::list compares it with now. Calls session::on-meta-updated, and once more when the time has come, with metadata.snoozed.woke_at.",
         false,
         |d, r| async move { snooze::handle(&d, r).await },
     );

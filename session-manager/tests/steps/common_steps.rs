@@ -190,3 +190,11 @@ async fn clock_is_at(world: &mut SessionWorld, ms: i64) {
 async fn clock_advances(world: &mut SessionWorld, ms: i64) {
     world.clock.advance(ms);
 }
+
+#[when("the worker looks for snoozes that are over")]
+async fn looks_for_wakes(world: &mut SessionWorld) {
+    let deps = &world.deps;
+    session_manager::wakes::look(&deps.service, &world.emitter)
+        .await
+        .expect("the snoozes are read");
+}

@@ -2,9 +2,10 @@
 Feature: session::snooze and session::unsnooze
 
   A conversation is asleep while its root session has metadata.snoozed and
-  its `until` lies ahead. Only session::snooze and session::unsnooze write
-  it, under the session's write lock and without bumping updated_at. Nothing
-  fires when the time comes: reading compares it with now.
+  its `until` lies ahead. No function but session::snooze and
+  session::unsnooze writes it, under the session's write lock and without
+  bumping updated_at. Reading compares it with now; the worker notes the end
+  as `woke_at` and tells whoever observes session::on-meta-updated.
 
   Background:
     Given a session created with:
@@ -64,6 +65,32 @@ Feature: session::snooze and session::unsnooze
       { "snoozed": "exclude" }
       """
     Then the response field "sessions" has length 4
+
+  # Prevents: an observer that never learns of a wake, one told of it twice,
+  # and the list being sorted anew by it.
+  Scenario: the end of a snooze is told of once
+    Given I call "session::snooze" with:
+      """
+      { "session_id": "s_001", "until": 1060000 }
+      """
+    And I call "session::snooze" with:
+      """
+      { "session_id": "s_003" }
+      """
+    And an observer "b1" of "session::on-meta-updated" delivering to "ui::meta"
+    When the worker looks for snoozes that are over
+    Then function "ui::meta" received 0 "session::on-meta-updated" deliveries
+    When the clock advances by 60000 ms
+    And the worker looks for snoozes that are over
+    And the worker looks for snoozes that are over
+    Then function "ui::meta" received 1 "session::on-meta-updated" delivery
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.metadata.snoozed.until" is 1060000
+    And the response field "meta.metadata.snoozed.woke_at" is 1060000
+    And the response field "meta.updated_at" is 1000000
 
   Scenario: the first to wake is listed first, one without a time last
     Given I call "session::snooze" with:
