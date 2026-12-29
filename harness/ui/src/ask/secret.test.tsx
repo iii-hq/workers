@@ -1304,6 +1304,20 @@ describe('a key the person kept out of the message', () => {
     expect(card.field().value).toBe('mine')
   })
 
+  // Prevents: a program's output that picks which of the person's keys stands ready.
+  it('is not filled in on a card for a command that failed, and the chat keeps it', async () => {
+    const at = world({ for_call: 'call-1' })
+    const card = await open(at)
+    const asked = vi.fn((each: Event) => (each as CustomEvent).detail.fill?.({ NPM_TOKEN: KEY }))
+    card.section.addEventListener(SECRET_CARD_EVENT, asked)
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.field().value).toBe('')
+    await card.type(MARKER)
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields[0].value).toBe(MARKER)
+    expect(asked).not.toHaveBeenCalled()
+  })
+
   it('leaves a field empty that the person emptied', async () => {
     const { card } = await openLate(world(), { NPM_TOKEN: MARKER })
     await card.type('')

@@ -1351,7 +1351,8 @@ message box meet in the page, over two DOM events:
   "open", fill }` while it can take values, `{ sessionId, names, state: "saved" }`
   once they are saved. `names` are its hidden fields. `fill(values)` puts a value
   into a field the person hasn't touched, also in the place of one it put there
-  before. Nothing leaves the card before Save.
+  before. Nothing leaves the card before Save. A card that the person opened for
+  a failed command doesn't ask: there they type or paste the value themselves.
 - `iii:kept-keys`, on the chat's pane: the message box may hold a key it didn't
   before, and an open card asks again.
 

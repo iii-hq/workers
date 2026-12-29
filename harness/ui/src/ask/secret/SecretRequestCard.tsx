@@ -434,12 +434,14 @@ function PendingSecretRequestForm(props: {
       },
     }),
   )
-  const takesValues = blocked === null
+  // On a card for a command that failed, a program's output chose the names. It
+  // must not choose which of the person's keys stands ready for it.
+  const takesKept = blocked === null && !item.forFailedCall
   useEffect(() => {
-    if (!takesValues) return
+    if (!takesKept) return
     askChat()
     return onKeptKeys(formRef.current, () => askChat())
-  }, [takesValues])
+  }, [takesKept])
   useSecretRequestPasteTarget(formRef, (value) =>
     fill(
       inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim()),
@@ -513,7 +515,7 @@ function PendingSecretRequestForm(props: {
       }
       switch (result.kind) {
         case 'saved':
-          tellChat(formRef.current, { sessionId, names, state: 'saved' })
+          if (takesKept) tellChat(formRef.current, { sessionId, names, state: 'saved' })
           props.onSaved(result.note)
           return { done: true }
         case 'over':
