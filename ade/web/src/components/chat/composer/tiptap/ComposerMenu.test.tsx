@@ -959,3 +959,37 @@ it('sends a number with a full stop behind it', async () => {
   await press('Enter')
   expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #12.')
 })
+
+// Prevents: a menu that counts as open after the person has typed past it.
+it.each(['/rev why', '$rev why', ':rev why', '@sh why', '#12 why'])(
+  'sends %j when it went on before the menu was drawn',
+  async (text) => {
+    answers = { [SKILLS]: () => skills('review') }
+    const search = pulls(pull(12, 'Fix the login'))
+    await render(undefined, undefined, {
+      searchPullRequests: search,
+      searchFiles: async () => [file('sh.ts')],
+      functionEntries: [{ id: 'shell::exec', description: '' }],
+    } as Partial<Props>)
+    // One act: React draws nothing in between, not even before Enter.
+    await act(async () => {
+      editor().view.focus()
+      for (const char of text) {
+        editor().view.dispatch(editor().state.tr.insertText(char))
+      }
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await settle()
+    expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
+    // And the next message goes with Enter too.
+    await type('plain words')
+    await press('Enter')
+    expect(onSubmit.mock.lastCall?.[0].text).toBe('plain words')
+  },
+)
