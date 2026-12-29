@@ -2535,7 +2535,7 @@ impl Sessions {
             let _opening = tab.opening.lock().await;
             if let Some(session) = self.get(id) {
                 session.touch();
-                return session.start_work().await;
+                return Ok(session.start_work().await);
             }
             if tab.attached {
                 return Err(format!(
@@ -2543,11 +2543,10 @@ impl Sessions {
                 ));
             }
         }
-        tokio::spawn(self.clone().reopen(tab))
+        let session = tokio::spawn(self.clone().reopen(tab))
             .await
-            .map_err(|_| "could not reopen the tab".to_string())??
-            .start_work()
-            .await
+            .map_err(|_| "could not reopen the tab".to_string())??;
+        Ok(session.start_work().await)
     }
 
     /// Open the page for `tab` in its profile's browser (launching it if
@@ -3554,7 +3553,7 @@ impl Sessions {
     /// acquisitions just bump the count. On a CDP start failure the count is
     /// rolled back so it stays honest.
     pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
-        let _starting = session.start_work().await?;
+        let _starting = session.start_work().await;
         let cast = session.cast.lock().await;
         let prev = session
             .screencast_consumers
@@ -3984,7 +3983,7 @@ impl Sessions {
         if let Some(refusal) = self.stream_refusal(session) {
             return Err(format!("webrtc live view unavailable: {refusal}"));
         }
-        let _starting = session.start_work().await?;
+        let _starting = session.start_work().await;
         let shared = session.shared_browser().ok_or("no shared browser")?;
         let host = self.live_host(&shared).await?;
         let cfg = self.config.load_full();

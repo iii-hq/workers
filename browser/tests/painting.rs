@@ -262,3 +262,28 @@ async fn a_recording_restores_a_resting_page_and_keeps_it_drawing() {
     rest(&tab).await;
     sessions.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_page_stuck_in_a_script_still_takes_calls_after_a_rest() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _told) = worker(&scratch, |cfg| cfg.inactive_after_ms = 0);
+    let tab = open(&sessions, None, serve_site()).await;
+    rest(&tab).await;
+    tab.page
+        .evaluate_expression(
+            "void setTimeout(() => { const end = Date.now() + 15000; while (Date.now() < end); }, 0)",
+        )
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(200)).await;
+    let call = timeout(Duration::from_secs(8), sessions.begin_call(&tab.id))
+        .await
+        .expect("the page's script doesn't hold up the call");
+    assert!(call.is_ok(), "a stuck page can still be called");
+    assert!(!minimized(&tab).await, "and its window is back");
+    drop(call);
+    sessions.stop_all().await;
+}

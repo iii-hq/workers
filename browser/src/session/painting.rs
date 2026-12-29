@@ -71,8 +71,11 @@ impl Session {
             self.rest(&sessions).await;
             // A download or sound can start without anyone calling the tab.
             while self.painting.minimized.lock().await.is_some() {
-                if sessions.held(&self) && self.resume_painting().await.is_ok() {
-                    break;
+                if sessions.held(&self) {
+                    self.resume_painting().await;
+                    if self.painting.minimized.lock().await.is_none() {
+                        break;
+                    }
                 }
                 changed.notified().await;
             }
@@ -143,31 +146,39 @@ impl Session {
             .map_err(|e| format!("could not change the browser window: {e}"))
     }
 
-    pub(super) async fn start_work(self: &Arc<Self>) -> Result<ActiveSession, String> {
+    pub(super) async fn start_work(self: &Arc<Self>) -> ActiveSession {
         self.painting.working.fetch_add(1, Ordering::AcqRel);
         let work = ActiveSession(self.clone());
-        self.resume_painting().await?;
-        Ok(work)
+        self.resume_painting().await;
+        work
     }
 
-    async fn resume_painting(&self) -> Result<(), String> {
+    /// Never fails the call that needs the page: a page that is stuck in a
+    /// script doesn't paint, and calls are how one gets out of that.
+    async fn resume_painting(&self) {
         let mut minimized = self.painting.minimized.lock().await;
-        if let Some(id) = *minimized {
-            // On timeout or cancellation leave the marker for the next caller.
-            timeout(WAKE_LIMIT, async {
-                self.window_state(id, WindowState::Normal).await?;
-                self.emulate_focus(false).await?;
-                // A navigation can destroy the first context.
-                if self.wait_for_paint().await.is_err() {
-                    self.wait_for_paint().await?;
-                }
-                Ok::<_, String>(())
-            })
-            .await
-            .map_err(|_| "the browser window did not resume painting in time")??;
-            *minimized = None;
+        let Some(id) = *minimized else {
+            return;
+        };
+        let restored = timeout(WAKE_LIMIT, self.window_state(id, WindowState::Normal)).await;
+        if !matches!(restored, Ok(Ok(()))) {
+            // The next caller tries again.
+            tracing::debug!(session_id = %self.id, ?restored, "the window stays minimized");
+            return;
         }
-        Ok(())
+        *minimized = None;
+        let painted = timeout(WAKE_LIMIT, async {
+            self.emulate_focus(false).await?;
+            // A navigation can destroy the first context.
+            if self.wait_for_paint().await.is_err() {
+                self.wait_for_paint().await?;
+            }
+            Ok::<_, String>(())
+        })
+        .await;
+        if !matches!(painted, Ok(Ok(()))) {
+            tracing::debug!(session_id = %self.id, ?painted, "going on without a fresh picture");
+        }
     }
 
     async fn wait_for_paint(&self) -> Result<(), String> {
