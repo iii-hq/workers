@@ -81,6 +81,32 @@ async fn refused_it_goes_first_after_the_turn() {
     assert!(queued(&stack).await.iter().all(|row| !row.held));
 }
 
+// Prevents: somebody else's message that counts as the person's once they sent it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_message_keeps_their_stamp() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    let theirs = QueuedMessage {
+        written_at: None,
+        ..queued(&stack).await.remove(1)
+    };
+    crate::state::enqueue_message(&stack.deps.iii, &theirs, 1000)
+        .await
+        .unwrap();
+
+    for key in ["k1", "k2"] {
+        assert_eq!(send_now(&stack, key).await, Sent::Next, "{key}");
+    }
+
+    let rows = queued(&stack).await;
+    let stamp = |key: &str| {
+        let row = rows.iter().find(|row| row.entry_id == key).unwrap();
+        row.written_at
+    };
+    assert!(stamp("e_idem_k1").is_some());
+    assert_eq!(stamp("e_idem_k2"), None);
+}
+
 // Prevents: a command typed into the running turn as if it were words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_goes_first_after_the_turn() {

@@ -188,11 +188,13 @@ async fn into_running(
     }
     // It waits for the end of the turn, and keeps nothing else from joining that. Words said
     // aloud wait as they did: they are given back when something else is to be waited for.
+    // As at any release, only the person's own keeps a stamp, and what stands alone.
+    let stamped = row.written_at.is_some() || row.alone.is_some();
     let next = QueuedMessage {
         held: false,
         held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
         after_turn: row.alone.is_none() && row.voice.is_none(),
-        written_at: Some(asked_at),
+        written_at: stamped.then_some(asked_at),
         ..row.clone()
     };
     enqueue_message(&deps.iii, &next, timeout).await?;
