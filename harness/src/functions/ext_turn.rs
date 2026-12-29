@@ -2292,9 +2292,15 @@ async fn confirmed(
         // what the chat has.
         let origin = given.origin.as_ref();
         append_user(deps, session_id, &given.message, &entry_id, origin).await?;
-        let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-        if let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) {
-            crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+        // Moved just now, it is looked at again, or the move would bring it back.
+        loop {
+            let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+            let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
+                break;
+            };
+            if crate::state::swap_queued(&deps.iii, &row, None, timeout).await? {
+                break;
+            }
         }
         crate::steered::taken(deps, session_id, turn_id, &entry_id, true).await;
     }
