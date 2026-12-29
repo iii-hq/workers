@@ -38,8 +38,13 @@ export interface KeptMessagesOptions {
   clearDraft: (conversationId: string) => void
   /** Answers whether the draft is saved, files and all. */
   saveDraft: (conversationId: string, onWords?: () => void) => Promise<boolean>
-  /** `unsure`: it may have arrived. */
-  tell: (conversationId: string, copy: Copy, unsure: boolean) => void
+  /** `unsure`: it may have arrived. `lostFiles`: names of files that are gone. */
+  tell: (
+    conversationId: string,
+    copy: Copy,
+    unsure: boolean,
+    lostFiles: readonly string[],
+  ) => void
 }
 
 /**
@@ -145,7 +150,7 @@ async function settle(
   const copy = { id, text, attachments }
   const missing = missingFromDraft(copy, now, message.wordsSaved)
   if (missing) putBack(conversationId, missing)
-  tell(conversationId, copy, arrived === undefined)
+  tell(conversationId, copy, arrived === undefined, message.lostFiles ?? [])
   void cameBack(conversationId, message, (onWords) =>
     saveDraft(conversationId, onWords),
   )

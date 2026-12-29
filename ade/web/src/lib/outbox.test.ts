@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   forgetChat,
   forgetEdit,
@@ -43,11 +43,33 @@ const left = (change: Partial<KeptMessage>): KeptMessage => ({
   ...change,
 })
 
+const quick = new Map<string, string>()
 beforeEach(() => {
   rows.clear()
+  quick.clear()
+  vi.stubGlobal(
+    'localStorage',
+    new Proxy(
+      {
+        setItem: (key: string, value: string) => void quick.set(key, value),
+        getItem: (key: string) => quick.get(key) ?? null,
+        removeItem: (key: string) => void quick.delete(key),
+      },
+      {
+        ownKeys: () => [...quick.keys()],
+        getOwnPropertyDescriptor: () => ({
+          enumerable: true,
+          configurable: true,
+        }),
+      },
+    ),
+  )
   setOutboxStoreForTests(store)
 })
-afterEach(() => setOutboxStoreForTests(null))
+afterEach(() => {
+  setOutboxStoreForTests(null)
+  vi.unstubAllGlobals()
+})
 
 it('keeps a message until the harness has it, and says whether it was asked', async () => {
   const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
@@ -136,4 +158,29 @@ it('keeps the last words of an edit, apart from what was sent', async () => {
 it('a chat takes its own message, also when it still counts as new', async () => {
   rows.set('e_1', left({ newChat: true }))
   expect(await takeOverMessages('s-1')).toHaveLength(1)
+})
+
+// Prevents: words that are nowhere because the page went away in the moment of the send,
+// before the database had them.
+it('has the words at once, until the database has the message', async () => {
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  const kept = keepMessage({ ...plums, attachments: [plan] })
+  expect(quick.size).toBe(1)
+  const [[key, words]] = quick
+  await settled()
+  expect(quick.size).toBe(0)
+  kept.done()
+  await settled()
+  // As a page that is gone left them.
+  quick.set(key, words.replace(/"tab":"[^"]*"/, '"tab":"gone"'))
+  const [message] = await takeOverMessages('s-1')
+  expect(message).toMatchObject({
+    text: 'And the plums',
+    attachments: [],
+    lostFiles: ['plan.pdf'],
+    state: 'preparing',
+  })
+  expect(quick.size).toBe(0)
+  await message.done()
+  expect(await takeOverMessages('s-1')).toEqual([])
 })

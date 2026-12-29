@@ -28,6 +28,8 @@ export interface KeptMessage {
   /** Its words are in the saved draft, whatever became of them there: only files can be
    *  missing. */
   wordsSaved?: boolean
+  /** Names of files that the page took with it: only the words were written in time. */
+  lostFiles?: string[]
   tab: string
   at: number
 }
@@ -160,6 +162,55 @@ async function livingTabs(): Promise<ReadonlySet<string>> {
   )
 }
 
+/** The words alone, written at once: a page that goes away in the moment of the send does not
+ *  wait for the database. They go when that has the message. */
+const FIRST = 'iii-console-outbox:'
+const firstWords = {
+  write(message: KeptMessage): void {
+    const { attachments, ...rest } = message
+    const words = { ...rest, lostFiles: attachments.map((a) => a.name) }
+    try {
+      localStorage.setItem(`${FIRST}${message.id}`, JSON.stringify(words))
+    } catch {
+      // Full, or not allowed: the database has to be quick enough.
+    }
+  },
+  forget(id: string): void {
+    try {
+      localStorage.removeItem(`${FIRST}${id}`)
+    } catch {
+      // As above.
+    }
+  },
+  all(): KeptMessage[] {
+    try {
+      return Object.keys(localStorage)
+        .filter((key) => key.startsWith(FIRST))
+        .map((key) => JSON.parse(localStorage.getItem(key) ?? 'null'))
+        .filter((message) => typeof message?.text === 'string')
+        .map((message) => ({ ...message, attachments: [] }))
+    } catch {
+      return []
+    }
+  },
+}
+
+/** Puts words that never got into the database there, as their page would have. */
+async function catchUp(at: OutboxStore): Promise<void> {
+  if (firstWords.all().length === 0) return
+  const move = async () => {
+    const there = new Set((await at.all()).map((message) => message.id))
+    const living = testStore ? new Set<string>() : await livingTabs()
+    for (const message of firstWords.all()) {
+      if (message.tab === tab || living.has(message.tab)) continue
+      if (!there.has(message.id)) await at.put(message)
+      firstWords.forget(message.id)
+    }
+  }
+  // One tab at a time, or a slower one would put it back after another took it over.
+  await (testStore ? move() : navigator.locks.request(`${FIRST}move`, move))
+}
+
 export interface Kept {
   /** Nothing said yet that it is `done`. */
   readonly open: boolean
@@ -197,9 +248,11 @@ export function keepMessage(
   if (!at) return nothingKept
   const { id } = message
   const state = message.attachments.length > 0 ? 'preparing' : 'out'
-  let steps = saysItLives().then(() =>
-    at.put({ ...message, state, tab, at: Date.now() }),
-  )
+  const copy: KeptMessage = { ...message, state, tab, at: Date.now() }
+  firstWords.write(copy)
+  let steps = saysItLives()
+    .then(() => at.put(copy))
+    .then(() => firstWords.forget(id))
   let over = false
   const then = (step: () => Promise<void>) => {
     if (over) return
@@ -226,6 +279,7 @@ export function keepMessage(
     },
     inDraft: () => then(() => at.patch(id, { wordsSaved: true })),
     done: () => {
+      firstWords.forget(id)
       then(() => at.remove(id))
       over = true
     },
@@ -375,6 +429,7 @@ async function takeOver(
 ): Promise<Left[]> {
   const at = store()
   if (!at) return []
+  await catchUp(at)
   const left = (await at.all()).filter((message) => message.tab !== tab)
   const old = left.filter((message) => Date.now() - message.at > MAX_AGE_MS)
   await Promise.all(old.map((message) => at.remove(message.id)))

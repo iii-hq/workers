@@ -42,7 +42,8 @@ const options: KeptMessagesOptions = {
     steps.push(saves ? 'saved' : 'not saved')
     return saves
   },
-  tell: (_id, _copy, unsure) => steps.push(unsure ? 'may be sent' : 'not sent'),
+  tell: (_id, _copy, unsure, lost) =>
+    steps.push([unsure ? 'may be sent' : 'not sent', ...lost].join(': ')),
 }
 const plan = { id: 'local', name: 'plan.pdf', size: 3, type: 'application/pdf' }
 const message = (
@@ -141,6 +142,12 @@ it('a file in the draft stands for one of the copy, not for two', async () => {
   draft = { text: 'Mine', attachments: [{ ...plan, id: 'stored' }] }
   await open()
   expect(steps[0]).toBe('back: |twin')
+})
+
+it('one whose files the page took with it names them', async () => {
+  left.messages = [{ ...message('preparing'), lostFiles: ['plan.pdf'] }]
+  await open()
+  expect(steps[1]).toBe('not sent: plan.pdf')
 })
 
 it('a short one is not taken for a word of the draft', async () => {

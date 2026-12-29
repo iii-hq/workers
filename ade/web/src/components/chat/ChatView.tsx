@@ -4261,16 +4261,21 @@ export function ChatView({
       refillComposers(id)
     },
     saveDraft: saveDraftWhole,
-    tell: (id, copy, unsure) => {
+    tell: (id, copy, unsure, lostFiles) => {
       if (unsure) rememberUnsure(copy)
       // A chat with nothing in it has no place for a notice.
       if (isNewChat) return
       onAppendMessage(
         id,
         makeSystemNotice(
-          unsure
-            ? 'The page was closed while your message was being sent. It is back in the composer, but it may have arrived: look before you send it again.'
-            : 'The page was closed before your message was sent. It is back in the composer.',
+          [
+            unsure
+              ? 'The page was closed while your message was being sent. It is back in the composer, but it may have arrived: look before you send it again.'
+              : 'The page was closed before your message was sent. It is back in the composer.',
+            ...(lostFiles.length > 0
+              ? [`Attach again: ${lostFiles.join(', ')}.`]
+              : []),
+          ].join(' '),
           'warn',
         ),
       )
