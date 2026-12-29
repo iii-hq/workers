@@ -32,8 +32,10 @@ use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
-use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
-use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
+use crate::definition::{
+    self, AgentWork, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work,
+};
+use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_gone, target_is_there};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
@@ -1285,6 +1287,21 @@ impl Keeper {
         Ok(())
     }
 
+    /// The schedule's own chat, when somebody deleted it after a run.
+    async fn deleted_chat(&self, entry: &Entry) -> Option<String> {
+        let (definition, log) = (entry.definition(), entry.log());
+        let Work::Agent {
+            agent: AgentWork {
+                session_id: None, ..
+            },
+        } = &definition.target
+        else {
+            return None;
+        };
+        let chat = chat_of(&definition, log.chat_from.as_deref())?;
+        (log.went_to(&chat) && is_gone(self.bus.as_ref(), &chat).await).then_some(chat)
+    }
+
     /// Writes down that the run starts, before it does. A claim State may
     /// have written without saying so is tried again under the same id.
     async fn claim(
@@ -1300,6 +1317,7 @@ impl Keeper {
         let mut run = Run::new(new_id(), RunStatus::Running, at);
         run.late = matches!(cause, Cause::Late(_));
         let gap_id = new_id();
+        let deleted_chat = self.deleted_chat(entry).await;
         // Known before it is written: whoever makes up for lost time
         // meanwhile must not take it for a run nobody waits for.
         lock(&entry.alive).insert(run.id.clone());
@@ -1311,9 +1329,15 @@ impl Keeper {
             let held = self.as_stored(entry).await;
             let started_at = Some(now_ms());
             let decide = |definition: &Definition, log: &Log| {
+                let chat = chat_of(definition, log.chat_from.as_deref());
+                let with_new_chat = (deleted_chat.is_some() && chat == deleted_chat).then(|| Log {
+                    chat_from: Some(run.id.clone()),
+                    ..log.clone()
+                });
+                let log = with_new_chat.as_ref().unwrap_or(log);
                 let run = Run {
                     started_at,
-                    session_id: chat_of(definition),
+                    session_id: chat_of(definition, log.chat_from.as_deref()),
                     ..run.clone()
                 };
                 // Also the one an earlier try wrote: the last fire of a
@@ -1399,6 +1423,7 @@ impl Keeper {
                 definition: &definition,
                 authority,
                 run_id: &run.id,
+                chat: run.session_id.as_deref(),
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
             }
             .run(self.bus.as_ref())

@@ -204,19 +204,22 @@ fn the_next_run_is_after_what_was_dealt_with() {
 /// apart.
 #[test]
 fn the_chat_a_schedule_makes_is_not_one_that_was_chosen() {
-    let agent = |more: Value| {
+    let agent_after = |more: Value, log: Value| {
         let mut agent = json!({ "prompt": "Look at the failed runs", "model": "m" });
         for (key, value) in more.as_object().unwrap() {
             agent[key] = value.clone();
         }
         let target = json!({ "target": { "agent": agent } });
-        row(&of("0 0 9 * * *", target, json!({})))["target"]["agent"].clone()
+        row(&of("0 0 9 * * *", target, log))["target"]["agent"].clone()
     };
+    let agent = |more: Value| agent_after(more, json!({}));
     assert_eq!(agent(json!({})), json!({ "model": "m", "chat": "cron-s1" }));
     assert_eq!(
         agent(json!({ "session_id": "s-7" })),
         json!({ "model": "m", "chat": "s-7", "session_id": "s-7" })
     );
+    let made_anew = agent_after(json!({}), json!({ "chat_from": "r2" }));
+    assert_eq!(made_anew, json!({ "model": "m", "chat": "cron-s1-r2" }));
 }
 
 /// The five times it shows are not the five it could clash at.

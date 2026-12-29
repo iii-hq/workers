@@ -89,21 +89,31 @@ pub struct Firing<'a> {
     /// asked for by hand came with.
     pub authority: Option<&'a Authority>,
     pub run_id: &'a str,
+    /// The chat it goes to, when it starts an agent.
+    pub chat: Option<&'a str>,
     /// Epoch ms.
     pub scheduled_at: i64,
 }
 
-/// The chat of a schedule that starts an agent: the one it names, or its own.
-pub fn chat_of(definition: &Definition) -> Option<String> {
+/// The chat of a schedule that starts an agent: the one it names, or its own,
+/// which the run `chat_from` made anew if one was deleted.
+pub fn chat_of(definition: &Definition, chat_from: Option<&str>) -> Option<String> {
     match &definition.target {
-        Work::Agent { agent } => Some(
-            agent
-                .session_id
-                .clone()
-                .unwrap_or_else(|| format!("cron-{}", definition.id)),
-        ),
+        Work::Agent { agent } => {
+            Some(agent.session_id.clone().unwrap_or_else(|| match chat_from {
+                Some(run) => format!("cron-{}-{run}", definition.id),
+                None => format!("cron-{}", definition.id),
+            }))
+        }
         Work::Function(_) => None,
     }
+}
+
+/// Whether a chat was deleted. `false` when nobody can say.
+pub async fn is_gone(bus: &dyn Bus, session_id: &str) -> bool {
+    let request = json!({ "session_id": session_id });
+    let call = Outgoing::new(SESSION_GET_FN, request, STATUS_TIMEOUT);
+    bus.call(call).await.is_ok_and(|chat| chat.is_null())
 }
 
 impl Firing<'_> {
@@ -194,7 +204,7 @@ impl Firing<'_> {
     async fn wake(&self, bus: &dyn Bus, agent: &AgentWork) -> Outcome {
         let deadline = Instant::now() + self.timeout();
         let within = |most: Duration| most.min(deadline.duration_since(Instant::now()));
-        let Some(session_id) = chat_of(self.definition) else {
+        let Some(session_id) = self.chat.map(str::to_string) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         // Without an `idempotency_key`: the harness takes a send with one for a
@@ -252,6 +262,7 @@ impl Firing<'_> {
                 if let Some(outcome) = status.as_ref().and_then(ended) {
                     return outcome;
                 }
+                // Its turn went with it: nothing is left that could end.
                 if status.is_some_and(|s| s.is_null()) && is_gone(bus, &session_id).await {
                     return Outcome::Failed("its chat was deleted".to_string());
                 }
@@ -273,14 +284,6 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
     bus.call(Outgoing::new(HARNESS_STATUS_FN, request, patience))
         .await
         .ok()
-}
-
-/// Whether a chat `harness::status` knows nothing of was deleted: its turn went
-/// with it, and nothing is left that could end.
-async fn is_gone(bus: &dyn Bus, session_id: &str) -> bool {
-    let request = json!({ "session_id": session_id });
-    let call = Outgoing::new(SESSION_GET_FN, request, STATUS_TIMEOUT);
-    bus.call(call).await.is_ok_and(|chat| chat.is_null())
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
@@ -476,6 +479,7 @@ mod tests {
             definition,
             authority: None,
             run_id: "r1",
+            chat: chat_of(definition, None).as_deref(),
             scheduled_at: 1000,
         }
         .run(harness)
