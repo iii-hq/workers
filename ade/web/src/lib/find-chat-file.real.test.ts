@@ -62,6 +62,9 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
       'other/deep/down/cider.md',
       'other/.env',
       'plain/lost.ts',
+      'helper/.git',
+      'helper/src/both.ts',
+      'helper/docs/found.md',
       'shut/here.ts',
     ]) {
       mkdirSync(path.dirname(at(file)), { recursive: true })
@@ -124,12 +127,19 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
   }, 40_000)
 
   /** What a link opens in a chat in `repo`, after work in these folders. */
-  const find = (link: string, worked: string[] = [], chat = 'repo') =>
-    findChatFile(link, at(chat), call, async () => ({
-      folders: worked.map(at),
-      former: [],
-      complete: true,
-    }))
+  const find = (
+    link: string,
+    worked: string[] = [],
+    chat = 'repo',
+    subAgents: string[] = [],
+  ) =>
+    findChatFile(
+      link,
+      at(chat),
+      call,
+      async () => ({ folders: worked.map(at), former: [], complete: true }),
+      async () => ({ folders: subAgents.map(at), complete: true }),
+    )
 
   it('takes the path as written, and the one file that ends in it', async () => {
     expect(await find('src/both.ts', ['other'])).toBe(at('repo/src/both.ts'))
@@ -171,6 +181,17 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
     })
     // Nobody was anywhere else: nothing beyond the chat's folder is searched.
     expect(await find('both.ts', [], 'repo/web')).toBe(at('repo/web/both.ts'))
+  })
+
+  it('finds what only a sub-agent has, and prefers any other', async () => {
+    const helped = (link: string, chat = 'repo') =>
+      find(link, [], chat, ['gone', 'helper'])
+    const found = at('helper/docs/found.md')
+    for (const link of ['docs/found.md', './docs/found.md', 'found.md'])
+      expect(await helped(link)).toBe(found)
+    expect(await helped('both.ts')).toBe(at('repo/src/both.ts'))
+    expect(await helped('both.ts', 'repo/web')).toBe(at('repo/src/both.ts'))
+    expect(await helped('./found.md')).toBe(`${at('repo')}/./found.md`)
   })
 
   it('knows a worktree inside the folder where the agent was', async () => {

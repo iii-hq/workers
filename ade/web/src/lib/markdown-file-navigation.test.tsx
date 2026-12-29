@@ -15,9 +15,10 @@ import { SeveralFilesError } from './find-chat-file'
 import { Markdown } from './markdown'
 import { onPaletteOpenRequest } from './palette/open-request'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
+import type { SubAgentFolders } from './sub-agent-folders'
 import { registerExtPage } from './ui-slots'
 
-const { findChatFile, fetchCallArguments } = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({
   findChatFile:
     vi.fn<
       (
@@ -25,15 +26,23 @@ const { findChatFile, fetchCallArguments } = vi.hoisted(() => ({
         folder: string,
         invoke?: undefined,
         worked?: () => Promise<AgentFolders>,
+        subAgents?: () => Promise<SubAgentFolders>,
       ) => Promise<string>
     >(),
+  subAgentFolders: vi.fn(),
   fetchCallArguments: vi.fn(),
 }))
+const { findChatFile, fetchCallArguments, subAgentFolders } = mocks
 vi.mock('./find-chat-file', async (original) => ({
   ...(await original<typeof import('./find-chat-file')>()),
-  findChatFile,
+  findChatFile: mocks.findChatFile,
 }))
-vi.mock('./sessions/api', () => ({ fetchCallArguments }))
+vi.mock('./sessions/api', () => ({
+  fetchCallArguments: mocks.fetchCallArguments,
+}))
+vi.mock('./sub-agent-folders', () => ({
+  subAgentFolders: mocks.subAgentFolders,
+}))
 
 let container: HTMLDivElement
 let root: Root
@@ -473,7 +482,7 @@ describe('chat file navigation', () => {
         unloaded: true,
         createdAt: 0,
       },
-      { id: 'e2', role: 'assistant', content: 'See `gate.ts`', createdAt: 0 },
+      { id: 'e2', role: 'assistant', content: 'See `gate.ts`', createdAt: 7 },
     ]
     await render(
       <ChatFileNavigation
@@ -493,6 +502,10 @@ describe('chat file navigation', () => {
       complete: true,
     })
     expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
+    // Its sub-agents are asked for only when the lookup wants them.
+    expect(subAgentFolders).not.toHaveBeenCalled()
+    await findChatFile.mock.lastCall?.[4]?.()
+    expect(subAgentFolders).toHaveBeenCalledExactlyOnceWith('chat', 7)
   })
 
   describe('when several files fit', () => {

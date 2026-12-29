@@ -421,14 +421,91 @@ describe('findChatFile', () => {
     )
   })
 
-  it('looks nowhere else for a path that says exactly where', async () => {
-    const call = worker(['/repo/src/gate.ts'])
-    expect(await findChatFile('./gate.ts', '/repo', call)).toBe(
+  it('takes `./` to say where in a folder, and never searches for it', async () => {
+    const away = worker(['/repo/src/gate.ts'])
+    expect(await findChatFile('./gate.ts', '/repo', away)).toBe(
       '/repo/./gate.ts',
     )
-    expect(await findChatFile('../gate.ts', '/repo', call)).toBe(
-      '/repo/../gate.ts',
+    expect(await find('./gate.ts', ['/repo/gate.ts', '/new/gate.ts'])).toBe(
+      '/repo/gate.ts',
     )
+    const other = ['/new/gate.ts', '/new/src/gate.ts', '/repo/src/gate.ts']
+    expect(await find('./gate.ts', other, '/new')).toBe('/new/gate.ts')
+    const call = worker(['/repo/gate.ts'])
+    for (const path of ['../gate.ts', './../gate.ts'])
+      expect(await findChatFile(path, '/repo/web', call)).toBe(
+        `/repo/web/${path}`,
+      )
     expect(call).not.toHaveBeenCalled()
+  })
+
+  describe('a sub-agent’s folder', () => {
+    const findWith = (
+      path: string,
+      files: string[],
+      subAgents: string[],
+      { folder = '/repo', worked = all(), complete = true } = {},
+    ) =>
+      orChoice(
+        findChatFile(path, folder, worker(files), worked, async () => ({
+          folders: subAgents,
+          complete,
+        })),
+      )
+
+    it('is where a file is that only the sub-agent has', async () => {
+      const files = ['/wt/.git', '/wt/docs/notes.md', '/repo/a.ts']
+      expect(await findWith('docs/notes.md', files, ['/wt'])).toBe(files[1])
+      expect(await findWith('./docs/notes.md', files, ['/wt'])).toBe(files[1])
+      // Its folder is gone.
+      expect(await findWith('docs/notes.md', files, ['/wt/web'])).toBe(
+        '/repo/docs/notes.md',
+      )
+      // It stood in a package of its worktree.
+      const inWeb = [...files, '/wt/web/x.ts']
+      expect(await findWith('notes.md', inWeb, ['/wt/web'])).toBe(files[1])
+    })
+
+    it('never wins over a file anywhere else', async () => {
+      const wt = ['/wt/.git', '/wt/a.ts', '/wt/web/b.ts']
+      // In the chat's folder, as written or below.
+      const here = [...wt, '/repo/a.ts', '/repo/web/b.ts']
+      expect(await findWith('a.ts', here, ['/wt'])).toBe('/repo/a.ts')
+      expect(await findWith('b.ts', here, ['/wt'])).toBe('/repo/web/b.ts')
+      // In the rest of the chat's own checkout, where no command went.
+      const checkout = [...wt, '/repo/.git', '/repo/a.ts', '/repo/web/c.ts']
+      for (const path of ['a.ts', './a.ts'])
+        expect(
+          await findWith(path, checkout, ['/wt'], { folder: '/repo/web' }),
+        ).toBe('/repo/a.ts')
+      // Where the chat's own agent went.
+      const went = [...wt, '/new/a.ts']
+      expect(
+        await findWith('a.ts', went, ['/wt'], { worked: all('/new') }),
+      ).toBe('/new/a.ts')
+    })
+
+    it('leaves the choice to the person when two sub-agents have one', async () => {
+      const files = ['/one/.git', '/one/n.md', '/two/.git', '/two/n.md']
+      expect(await findWith('n.md', files, ['/two', '/one'])).toEqual([
+        '/two/n.md',
+        '/one/n.md',
+      ])
+      const more = { complete: false }
+      expect(await findWith('n.md', files.slice(0, 2), ['/one'], more)).toEqual(
+        ['/one/n.md'],
+      )
+    })
+
+    it('is asked for only when the chat’s folder has none', async () => {
+      const subAgents = vi.fn().mockRejectedValue(new Error('away'))
+      const disk = worker(['/repo/src/b.ts'])
+      const click = (path: string) =>
+        findChatFile(path, '/repo', disk, all(), subAgents)
+      expect(await click('b.ts')).toBe('/repo/src/b.ts')
+      expect(subAgents).not.toHaveBeenCalled()
+      expect(await click('c.ts')).toBe('/repo/c.ts')
+      expect(subAgents).toHaveBeenCalledOnce()
+    })
   })
 })

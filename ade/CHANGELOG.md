@@ -23,7 +23,8 @@
 - **A file link with a short path opens the file it means.** When an agent writes `gate.ts`, or a path
   from its package or the repository's root, and nothing is there in the chat's folder, the one file
   that ends in it is looked for. If several fit, a menu at the link lets you choose.
-  The folders the agent worked in before (a command's `cwd`, `cd` and `git -C`) count too.
+  The folders the agent worked in before (a command's `cwd`, `cd` and `git -C`) count too, and when
+  nothing fits there, those of its sub-agents.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

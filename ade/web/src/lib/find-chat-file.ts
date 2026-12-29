@@ -10,6 +10,7 @@ import { type CallFn, callOr } from './attachments/shared'
 import { errText } from './errors'
 import { SEARCH_FUNCTION_ID } from './file-search'
 import { workspaceScope } from './fs-scope'
+import type { SubAgentFolders } from './sub-agent-folders'
 
 /** What a menu shows at a glance. */
 const SHOWN = 8
@@ -66,7 +67,9 @@ function placesIn(folder: string, path: string): string[] {
 
 /**
  * `path` is the relative path as written, `folder` the one it is meant in,
- * `worked` the folders the agent worked in, the latest first.
+ * `worked` the folders the agent worked in, the latest first, and `subAgents`
+ * those of its sub-agents. They count only when nothing fits anywhere else: a
+ * sub-agent's worktree has the files of the checkout it came from.
  * Resolves to an absolute path; to the path as written when there is no better
  * answer, so the IDE can say what is wrong with it. Rejects with a
  * `SeveralFilesError` when several files could be meant.
@@ -76,11 +79,16 @@ export async function findChatFile(
   folder: string,
   invoke?: CallFn,
   worked?: () => Promise<AgentFolders>,
+  subAgents?: () => Promise<SubAgentFolders>,
 ): Promise<string> {
   const root = folder.replace(/\/+$/, '')
   const written = `${root}/${path}`
-  // `./a.ts` and `../a.ts` say exactly where.
-  if (/^\.{1,2}\//.test(path)) return written
+  if (/^(?:\.\/)?\.\.\//.test(path)) return written
+  // `./a.ts` says where in a folder, only not in which.
+  const exactly = path.startsWith('./')
+  const name = exactly ? path.slice(2) : path
+  const places = (where: string) =>
+    exactly ? [`${where}/${name}`] : placesIn(where, name)
   const call = callOr(invoke)
   const look = async (places: string[]) => {
     const { results = [] } = (await call('coder::read-file', {
@@ -94,11 +102,15 @@ export async function findChatFile(
     }))
   }
   const search = async (where: string) => {
+    if (exactly) {
+      const [at] = await look([`${where}/${name}`])
+      return { files: at.there ? [at.real] : [], cut: false }
+    }
     const { path_matches = [], truncated } = (await call(SEARCH_FUNCTION_ID, {
       query: '',
       path: '.',
       fs_scope: workspaceScope(where),
-      include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
+      include_globs: [`**/${name.replace(/[*?[\]{}]/g, '\\$&')}`],
       search_content: false,
       search_paths: true,
       respect_gitignore: true,
@@ -121,7 +133,7 @@ export async function findChatFile(
     const where = self?.real ?? folder
     if (self === null) return { where, unclear: true }
     if (self.missing) return { where }
-    const first = (await look(placesIn(where, path))).find((at) => !at.missing)
+    const first = (await look(places(where))).find((at) => !at.missing)
     const hit = first?.there ? first.real : undefined
     const names = where.split('/').slice(1)
     const above = names.map((_, i) => `/${names.slice(0, i + 1).join('/')}`)
@@ -134,6 +146,41 @@ export async function findChatFile(
       ?.place.slice(0, -'/.git'.length)
     return { where, hit, unclear: gits === null || (first && !hit), top }
   }
+  const inside = (folder: string, of: string) =>
+    `${folder}/`.startsWith(`${of}/`)
+  const searchAll = (folders: string[]) =>
+    Promise.all(
+      [...new Set(folders)].map((folder) =>
+        search(folder).catch(() => ({ files: [], cut: true })),
+      ),
+    )
+  type Looked = Awaited<ReturnType<typeof lookWhereItWorked>>
+  /** Each file once: from where the agent stood, then from the rest of those
+      checkouts, then from the chat's folder. In each, the path just as it was
+      written comes first. */
+  const inOrder = (files: string[], looked: Looked[], chats?: Looked) => {
+    const order = [
+      ...looked.flatMap(({ where }) => (inside(home, where) ? [] : where)),
+      ...looked.flatMap(({ top }) =>
+        top === undefined || inside(home, top) ? [] : top,
+      ),
+    ]
+    const tops = [...looked, ...(chats ? [chats] : [])]
+    const exact = tops.flatMap(({ hit, top }) => [
+      ...(hit ? [hit] : []),
+      ...(top ? places(top) : []),
+    ])
+    const place = (file: string) => {
+      const at = order.findIndex((folder) => inside(file, folder))
+      return at < 0 ? order.length : at
+    }
+    return [...new Set(files)].sort(
+      (a, b) =>
+        place(a) - place(b) ||
+        Number(exact.includes(b)) - Number(exact.includes(a)) ||
+        a.localeCompare(b, 'en', { numeric: true }),
+    )
+  }
   let found: string[] = []
   let home = root
   let cut = false
@@ -142,7 +189,7 @@ export async function findChatFile(
   // Whatever isn't clear is for the IDE to say, about the path as written. The
   // worker answers alike for a file that isn't there and one it protects.
   try {
-    const looks = await look([...placesIn(root, path), root])
+    const looks = await look([...places(root), root])
     home = looks.pop()?.real ?? root
     const own = looks.find((at) => !at.missing)
     if (own) return own.there ? own.place : written
@@ -162,8 +209,6 @@ export async function findChatFile(
     // Another checkout is worth a walk, also one inside the chat's folder, where
     // Git ignores it. Of the chat's own it is the folder the agent was in, or
     // all when the chat's folder has none. `/tmp` or a home folder isn't.
-    const inside = (folder: string, of: string) =>
-      `${folder}/`.startsWith(`${of}/`)
     const outside = looked.flatMap(({ where, top }) => {
       if (top !== undefined && !inside(home, top)) return top
       // A search that was cut off can leave out where the agent was last.
@@ -172,50 +217,42 @@ export async function findChatFile(
       if (top === undefined) return []
       return inFolder.files.length === 0 || !inside(home, where) ? where : []
     })
+    const others = (inFolder.files.length === 0 &&
+      (await subAgents?.().catch(() => undefined))) || {
+      folders: [],
+      complete: true,
+    }
     // Before a file from elsewhere opens alone: the chat's own checkout may have
     // one too.
-    let chats = { unclear: false } as Awaited<
-      ReturnType<typeof lookWhereItWorked>
-    >
+    let chats = { unclear: false } as Looked
     if (
       inFolder.files.length === 0 &&
-      (outside.length > 0 || looked.some((at) => at.hit))
+      (outside.length > 0 ||
+        others.folders.length > 0 ||
+        looked.some((at) => at.hit))
     )
       chats = await lookWhereItWorked(home)
     if (chats.top !== undefined && chats.top !== home) outside.push(chats.top)
-    const others = await Promise.all(
-      [...new Set(outside)].map((folder) =>
-        search(folder).catch(() => ({ files: [], cut: true })),
-      ),
-    )
-    const hits = looked.flatMap(({ hit }) => hit ?? [])
-    const all = [hits, inFolder.files, ...others.map((at) => at.files)].flat()
-    found = [...new Set(all)]
-    cut = inFolder.cut || others.some((at) => at.cut)
+    const searched = await searchAll(outside)
+    const hits = [...looked, chats].flatMap(({ hit }) => hit ?? [])
+    const all = [hits, inFolder.files, ...searched.map((at) => at.files)].flat()
+    found = inOrder(all, looked, chats)
+    cut = inFolder.cut || searched.some((at) => at.cut)
     const unclear =
       !complete || cut || chats.unclear || looked.some((at) => at.unclear)
     // One in the chat's folder is enough, unless even that isn't searched whole.
     doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
-    // Where it stood, then the rest of those checkouts, then the chat's folder. In
-    // each, the path just as it was written comes first.
-    const order = [
-      ...looked.flatMap(({ where }) => (inside(home, where) ? [] : where)),
-      ...looked.flatMap(({ top }) =>
-        top === undefined || inside(home, top) ? [] : top,
-      ),
-    ]
-    const tops = [...looked, chats].flatMap(({ top }) => top ?? [])
-    const exact = [...hits, ...tops.flatMap((top) => placesIn(top, path))]
-    const place = (file: string) => {
-      const at = order.findIndex((folder) => inside(file, folder))
-      return at < 0 ? order.length : at
+    if (found.length === 0 && others.folders.length > 0) {
+      const theirs = await Promise.all(others.folders.map(lookWhereItWorked))
+      const trees = await searchAll(theirs.flatMap(({ top }) => top ?? []))
+      const files = [
+        ...theirs.flatMap(({ hit }) => hit ?? []),
+        ...trees.flatMap((at) => at.files),
+      ]
+      found = inOrder(files, theirs)
+      cut = trees.some((at) => at.cut)
+      doubt ||= !others.complete || cut || theirs.some((at) => at.unclear)
     }
-    found.sort(
-      (a, b) =>
-        place(a) - place(b) ||
-        Number(exact.includes(b)) - Number(exact.includes(a)) ||
-        a.localeCompare(b, 'en', { numeric: true }),
-    )
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written

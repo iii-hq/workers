@@ -14,6 +14,7 @@ import type { FileMentionRef } from './file-mention-token'
 import { findChatFile, SeveralFilesError } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
 import { fetchCallArguments } from './sessions/api'
+import { subAgentFolders } from './sub-agent-folders'
 import { getExtPage } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
@@ -245,11 +246,15 @@ export function ChatFileNavigation({
         agentFolders(messages ?? [], messageId, async (entryIds) =>
           chatId ? fetchCallArguments(chatId, entryIds) : new Map(),
         )
+      const at =
+        messages?.find((message) => message.id === messageId)?.createdAt ??
+        Number.POSITIVE_INFINITY
       const found = await findChatFile(
         ref.path,
         directory.path,
         undefined,
         worked,
+        chatId ? () => subAgentFolders(chatId, at) : undefined,
       ).catch((error) => {
         // Another link was clicked meanwhile: no menu of this one any more.
         if (sequence !== requestSeq.current || intent !== latestFileIntent)
