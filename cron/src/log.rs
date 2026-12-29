@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::definition::Definition;
+
 /// Runs kept, the newest first.
 pub const KEPT_RUNS: usize = 200;
 /// Hours kept, for a schedule that counts by the hour: a week.
@@ -125,6 +127,23 @@ pub struct Waiting {
     pub before: Option<i64>,
     /// How many wait, `at` included.
     pub passed: u64,
+    /// Since when the fires of the schedule counted then, and by which times: a
+    /// later resume, of which these tell, ended the wait ([`Self::is_over`]).
+    #[serde(default)]
+    pub armed_at: i64,
+    #[serde(default)]
+    pub times_revision: u64,
+}
+
+impl Waiting {
+    /// Whether the schedule was paused since. Read from the schedule itself, so
+    /// it holds however the pause was written, and after a restart: other
+    /// times, which keep the run it owes, have a revision of their own.
+    pub fn is_over(&self, definition: &Definition) -> bool {
+        let resumed =
+            definition.armed_at > self.armed_at && definition.times_revision == self.times_revision;
+        !definition.enabled || resumed
+    }
 }
 
 /// One fire, or a stretch of fires nothing ran.
@@ -646,7 +665,11 @@ pub fn cut(error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chrono::DateTime;
+    use serde_json::json;
+
     use super::*;
+    use crate::definition::Wanted;
 
     const HOUR: i64 = HOUR_MS;
 
@@ -664,6 +687,38 @@ mod tests {
             error: status.went_wrong().then(|| "broken".to_string()),
             ..run(id, at)
         }
+    }
+
+    #[test]
+    fn a_wait_is_over_with_a_pause_and_not_with_other_times() {
+        let agent = json!({ "agent": { "prompt": "Look", "model": "small" } });
+        let wanted = |expression: &str| Wanted {
+            name: Some("Look".to_string()),
+            expression: Some(expression.to_string()),
+            target: Some(serde_json::from_value(agent.clone()).unwrap()),
+            ..Wanted::default()
+        };
+        let at = |second: i64| DateTime::from_timestamp(second, 0).unwrap();
+        let made = Definition::draft("s1".into(), wanted("0 0 9 * * *"), "Acme".into(), at(1));
+        let made = made.unwrap_or_else(|refusal| panic!("{refusal:?}"));
+        let waiting = Waiting {
+            armed_at: made.armed_at,
+            times_revision: made.times_revision,
+            ..begins(1500)
+        };
+        let change = |definition: &Definition, wanted: Wanted, second: i64| {
+            let changed = definition.changed(wanted, 0, at(second));
+            changed.unwrap_or_else(|refusal| panic!("{refusal:?}"))
+        };
+        let on = |enabled: bool| Wanted {
+            enabled: Some(enabled),
+            ..Wanted::default()
+        };
+        assert!(!waiting.is_over(&made));
+        let paused = change(&made, on(false), 2);
+        assert!(waiting.is_over(&paused));
+        assert!(waiting.is_over(&change(&paused, on(true), 3)));
+        assert!(!waiting.is_over(&change(&made, wanted("0 0 10 * * *"), 2)));
     }
 
     /// What says that a limit is lifted stays when a failure comes after it.
@@ -769,6 +824,8 @@ mod tests {
             at,
             before: None,
             passed: 0,
+            armed_at: 0,
+            times_revision: 0,
         }
     }
 

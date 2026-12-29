@@ -295,8 +295,6 @@ struct Entry {
     waits: Mutex<Clock>,
     /// Held by a look at whether it still has to, until its run is claimed.
     looking: tokio::sync::Mutex<()>,
-    /// A pause ended its wait, and State has not taken that in.
-    unowed: AtomicBool,
     /// Runs this process started and has not written the end of.
     alive: Mutex<HashSet<String>>,
     /// The one of them whose chat the harness carries on.
@@ -341,7 +339,6 @@ impl Entry {
             timer: Mutex::default(),
             waits: Mutex::default(),
             looking: tokio::sync::Mutex::default(),
-            unowed: AtomicBool::new(false),
             alive: Mutex::default(),
             carried: Mutex::default(),
             no_further: AtomicBool::new(false),
@@ -382,12 +379,21 @@ impl Entry {
         // the schedule before, and are told as such.
         let log = self.log();
         let definition = self.definition();
+        let log = match current(&definition, &log) {
+            Cow::Owned(log) => Arc::new(log),
+            Cow::Borrowed(_) => log.clone(),
+        };
         Kept {
             definition,
             log,
             carried: lock(&self.carried).clone(),
         }
         .put_right()
+    }
+
+    /// What it waits for, unless a pause ended that.
+    fn waiting(&self) -> Option<Waiting> {
+        current(&self.definition(), &self.log()).waiting.clone()
     }
 
     /// Takes the log State has. After a crash it may have come back to one of
@@ -557,19 +563,22 @@ fn clock_limits() -> (i64, i64) {
 }
 
 /// The log without a skip that counts for nothing any more: the schedule was
-/// given other times, or that one passed while it was paused.
+/// given other times, or that one passed while it was paused. And without a
+/// wait that a pause ended.
 fn current<'a>(definition: &Definition, log: &'a Log) -> Cow<'a, Log> {
-    match &log.skip {
-        Some(skip)
-            if skip.times_revision != definition.times_revision
-                || skip.at <= definition.armed_at =>
-        {
-            let mut log = log.clone();
-            log.skip = None;
-            Cow::Owned(log)
-        }
-        _ => Cow::Borrowed(log),
+    let mut log = Cow::Borrowed(log);
+    if log.skip.as_ref().is_some_and(|skip| {
+        skip.times_revision != definition.times_revision || skip.at <= definition.armed_at
+    }) {
+        log.to_mut().skip = None;
     }
+    let waiting = log.waiting.as_ref();
+    if waiting.is_some_and(|waiting| waiting.is_over(definition))
+        && let Some(ended) = log.waited_in_vain()
+    {
+        log = Cow::Owned(ended);
+    }
+    log
 }
 
 /// A scheduled time on its way to be claimed, until dropped.
@@ -1015,11 +1024,11 @@ impl Keeper {
             if entry.is_deleted() {
                 return Ok(false);
             }
-            let (log, stored) =
+            let (known, stored) =
                 Entry::read(&entry.log, |held| (held.value.clone(), held.stored.clone()));
             let definition = entry.definition();
             let durable = durable(&definition);
-            let log = current(&definition, &log);
+            let log = current(&definition, &known);
             let Some(next) = change(&definition, &log) else {
                 return Ok(false);
             };
@@ -1033,11 +1042,11 @@ impl Keeper {
                 self.note_durable(swap.durable);
             }
             if swap.stored(&value) {
-                let known = log.runs.first().map(|run| run.id.clone());
+                let last = known.runs.first().map(|run| &run.id);
                 let news = next.runs.iter();
-                let news = news.take_while(|run| Some(&run.id) != known.as_ref());
+                let news = news.take_while(|run| Some(&run.id) != last);
                 let passed: Vec<Run> = news.filter(|run| !run.status.started()).cloned().collect();
-                let waits = next.waiting != log.waiting;
+                let waits = next.waiting != known.waiting;
                 Entry::write(&entry.log, next, value);
                 for run in passed.iter().rev() {
                     self.ran(entry, run);
@@ -1430,10 +1439,6 @@ impl Keeper {
                     ..run.clone()
                 };
                 if matches!(cause, Cause::Owed) {
-                    // A pause ended that wait, which State has not taken in.
-                    if !log.holds(&run.id) && entry.unowed.load(Ordering::SeqCst) {
-                        return log.waited_in_vain();
-                    }
                     return waits::owed(definition, log, &run);
                 }
                 // Also the one an earlier try wrote: the last fire of a
@@ -1765,20 +1770,25 @@ impl Keeper {
                 continue;
             }
             let from_now = !next.enabled || next.armed_at != before.armed_at;
-            // Neither a pause nor what comes after one owes a run.
-            let owes_nothing = !next.enabled || !before.enabled;
             let stops = before.enabled && !next.enabled || what == "paused";
             let resumes = !before.enabled && next.enabled;
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
             }
-            if owes_nothing {
-                let written = self
-                    .write_log_under(&no_claim, &entry, on_disk, |_, log| log.waited_in_vain())
+            if entry.log().waiting.is_some() {
+                // Not written: whoever reads it next finds the same.
+                let _ = self
+                    .write_log_under(&no_claim, &entry, on_disk, |definition, log| {
+                        let mut log = log.clone();
+                        // Other times keep the run it owes.
+                        if let Some(waiting) = &mut log.waiting {
+                            waiting.armed_at = definition.armed_at;
+                            waiting.times_revision = definition.times_revision;
+                        }
+                        Some(log)
+                    })
                     .await;
-                // Not written: the next look does it, also after a resume.
-                entry.unowed.store(written.is_err(), Ordering::SeqCst);
             }
             self.keep_time(&entry);
             self.keep_waiting(&entry, true);

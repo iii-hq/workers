@@ -782,20 +782,30 @@ async fn an_answer_about_another_target_counts_for_nothing() {
     keeper.shutdown();
 }
 
-/// Prevents: a run owed from before a pause, when State was away both at the
-/// pause and at the resume.
+/// Prevents: a run owed from before a pause, when its end could not be written
+/// at the pause, nor at the resume, nor before the worker stopped.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wait_that_a_pause_could_not_end_is_ended_by_the_next_look() {
-    let world = with_limits(used_up(in_an_hour()));
-    let (keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
-    let entry = keeper.entry(&id).ok().unwrap();
-    entry.unowed.store(true, Ordering::SeqCst);
-    lifted(&world);
-    until("the wait is over", || waiting(&keeper, &id).is_none()).await;
-    a_while().await;
-    assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
-    assert!(!entry.unowed.load(Ordering::SeqCst));
-    keeper.shutdown();
+async fn a_pause_ends_the_wait_also_when_only_the_schedule_could_be_written() {
+    for restarted in [false, true] {
+        let world = with_limits(used_up(in_an_hour()));
+        let (mut keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
+        world.refuses_runs.store(true, Ordering::SeqCst);
+        keeper.pause(&id).await.ok().unwrap();
+        keeper.resume(&id, None).await.ok().unwrap();
+        let stored = || !world.record(&runs_of(&id), &id)["waiting"].is_null();
+        assert!(stored(), "State still has it");
+        assert_eq!(waiting(&keeper, &id), None, "and it counts no more");
+        if restarted {
+            keeper.kill();
+            keeper = start(&world).await;
+        }
+        lifted(&world);
+        world.refuses_runs.store(false, Ordering::SeqCst);
+        until("that is written down", || !stored()).await;
+        a_while().await;
+        assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
+        keeper.shutdown();
+    }
 }
 
 /// A new chat starts on the model its profile names by now, not on the one the

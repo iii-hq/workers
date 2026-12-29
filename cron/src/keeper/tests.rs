@@ -44,6 +44,8 @@ struct World {
     says: Mutex<Value>,
     /// An older State: a deleted key stays, with a `null`.
     keeps_nulls: AtomicBool,
+    /// The runs of a schedule cannot be written, the schedule can.
+    refuses_runs: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
     /// They answer, and the engine does not list them yet.
@@ -70,6 +72,7 @@ impl World {
             on_the_way: tokio::sync::Mutex::default(),
             says: Mutex::new(json!({ "durable": true })),
             keeps_nulls: AtomicBool::new(false),
+            refuses_runs: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
             unlisted: AtomicBool::new(false),
@@ -248,6 +251,11 @@ impl Bus for Wire {
                 tokio::time::sleep(Duration::from_millis(2)).await;
                 if id == "cron::state::compare-and-set" && call.payload["scope"] == SCHEDULES {
                     drop(world.on_the_way.lock().await);
+                }
+                let of_runs =
+                    id == "cron::state::compare-and-set" && call.payload["scope"] != SCHEDULES;
+                if of_runs && world.refuses_runs.load(Ordering::SeqCst) {
+                    return Err(remote("internal", "the disk is full"));
                 }
                 let state = *lock(&world.state);
                 return match state {
