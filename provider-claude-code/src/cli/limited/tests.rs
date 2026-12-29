@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::cli::hooks::{Abort, GATE, LIMITED};
+use crate::cli::iii_hooks::CHAT;
 use crate::cli::skip::tests::{
     UUID, eventually, failed, fake_worker, fake_worker_on, file, lines, turn, work,
 };
@@ -81,7 +82,7 @@ fn its_settings_say_so_to_the_gate_alone() {
     let settings = whole(true);
     let pre = &settings["hooks"]["PreToolUse"];
     assert_eq!(pre[1]["matcher"], "*");
-    let gate = "'/bin/w' hook --socket '/s/hook.sock' --gate --limited";
+    let gate = "III_GATE_WAITS=1 '/bin/w' hook --socket '/s/hook.sock' --gate --limited";
     assert_eq!(pre[1]["hooks"][0]["command"], gate);
     assert_eq!(pre[1]["hooks"][0]["onFailure"], "block");
     let question = "'/bin/w' hook --socket '/s/hook.sock'";
@@ -223,8 +224,20 @@ async fn a_session_the_worker_lost_asks_where_it_had_limits() {
     assert_eq!(gate(&w, command("ls")).await, None);
     assert_eq!(decision(&gate(&w, limited("ls")).await), "ask");
     w.world().sessions.clear();
-    assert_eq!(gate(&w, command("ls")).await, None);
-    let call = limited("iii call home::look");
+    let of_c9 = |mut event: Value| {
+        event[CHAT] = json!("c9");
+        event
+    };
+    // Whether a hook of iii has to agree there comes first, then the limits.
+    let mut nobodys = limited("ls");
+    nobodys["session_id"] = Value::Null;
+    for unknown in [command("ls"), limited("ls"), nobodys.clone()] {
+        assert_eq!(decision(&gate(&w, unknown.clone()).await), "deny");
+        assert_eq!(decision(&gate(&w, of_c9(unknown)).await), "deny");
+    }
+    w.known.set("c9", false);
+    assert_eq!(gate(&w, of_c9(command("ls"))).await, None);
+    let call = of_c9(limited("iii call home::look"));
     assert_eq!(decision(&gate(&w, call.clone()).await), "ask");
     // Nor when the file of the removed rules names the session: none of them
     // covers the call.
@@ -234,11 +247,9 @@ async fn a_session_the_worker_lost_asks_where_it_had_limits() {
     let file = crate::cli::rules::gate_file(&w.config.hook_socket());
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, removed.to_string()).unwrap();
-    assert_eq!(gate(&w, command("ls")).await, None);
+    assert_eq!(gate(&w, of_c9(command("ls"))).await, None);
     assert_eq!(decision(&gate(&w, call).await), "ask");
-    let mut nobodys = limited("ls");
-    nobodys["session_id"] = Value::Null;
-    assert_eq!(decision(&gate(&w, nobodys).await), "ask");
+    assert_eq!(decision(&gate(&w, of_c9(nobodys)).await), "ask");
     w.stop();
 }
 

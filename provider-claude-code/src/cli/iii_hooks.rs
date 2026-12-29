@@ -1,0 +1,386 @@
+//! iii's hooks for Claude Code's tool calls. Claude Code asks the PreToolUse
+//! gate (`hooks.rs`) before a tool call runs; the worker asks the harness there
+//! (`harness::hook::report`), which asks whoever observes
+//! `harness::hook::on-pre-call` for Claude Code's chats.
+//!
+//! A hook refuses a call, and does nothing else: Claude Code's own rules, mode
+//! and cards decide on every call no hook refuses. A hook that wants the call
+//! changed refuses it.
+//!
+//! Claude Code runs a call whose hook gave no answer. So what the harness last
+//! said of each chat is kept ([`Known`]), also in a file the hook command
+//! reads by itself. While nobody can ask, a call goes on only where the
+//! harness said that no hook has to agree; in any other of iii's chats it is
+//! refused, also in one the harness has not answered for yet.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iii_sdk::runtime::IIIConnectionState;
+use serde_json::{Value, json};
+
+use crate::cli::chat::{CallError, tool_function_id};
+use crate::cli::hooks::Abort;
+use crate::cli::worker::Worker;
+
+const REPORT_FN: &str = "harness::hook::report";
+/// A function every harness has that runs other agents' chats, and registers
+/// after [`REPORT_FN`]: while the engine lists it, the harness is there.
+const LATER_FN: &str = "harness::ask::open";
+
+/// Seconds Claude Code gives a gate that waits for hooks.
+pub const WAITING_GATE_TIMEOUT_S: u64 = 60;
+/// How long the hook command waits for the worker once it asks the hooks.
+/// Over the harness's own limit (50 s), inside Claude Code's.
+pub const HOOKS_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 56 });
+/// How long the worker waits for the harness: that leaves the time to ask what
+/// the limits of the conversation say (`limited.rs`).
+const REPORT_TIMEOUT: Duration = Duration::from_secs(52);
+/// How much sooner the harness has to answer: a hook that is still thinking
+/// then has failed, and the harness says what that means.
+const ANSWER_MARGIN: Duration = Duration::from_millis(400);
+/// [`REPORT_TIMEOUT`] of a session started before the gate could wait, whose
+/// settings are read once: its hook has five seconds in all, and the hook
+/// command stops waiting after three.
+const SHORT_REPORT_TIMEOUT: Duration = Duration::from_millis(2_200);
+
+/// How long a harness that is there gets for the rest of its functions: after
+/// a lost connection they come back in any order.
+const REST: Duration = Duration::from_millis(250);
+/// How long the engine may take to say whether it has a function.
+const LISTED_MS: u64 = 1_000;
+/// How often a waiting gate looks whether the engine is still there.
+const CONNECTED_EVERY: Duration = Duration::from_millis(250);
+
+/// The key a gate's event carries when its command can wait for hooks.
+pub const WAITS: &str = "iii_waits";
+/// The key with the iii session id its session was started with.
+pub const CHAT: &str = "iii_chat";
+
+const UNREACHABLE: &str = "iii's hooks could not be asked about this call, and one of them must \
+agree to it. Try again in a moment.";
+const UNKNOWN: &str = "iii's hooks could not be asked about this call, and it is not known yet \
+whether one of them must agree to it. Try again in a moment.";
+
+/// Where [`Known`] is kept for the hook command.
+pub fn known_file(socket: &Path) -> PathBuf {
+    socket.with_extension("hooks.json")
+}
+
+/// Of each chat, by its iii session id: whether a hook of iii has to agree to
+/// its calls, one that refuses when it fails, as the harness last said. A chat
+/// that is missing is one the harness has not answered for.
+pub struct Known {
+    file: PathBuf,
+    chats: Mutex<BTreeMap<String, bool>>,
+    /// The file misses the last change: the next call writes it again.
+    unwritten: AtomicBool,
+}
+
+impl Known {
+    /// As an earlier worker left it. Of a file that cannot be read nothing is
+    /// known.
+    pub fn load(socket: &Path) -> Self {
+        let file = known_file(socket);
+        let kept = read(&file);
+        let unwritten = AtomicBool::new(kept.is_err());
+        let chats = Mutex::new(kept.unwrap_or_default());
+        Self {
+            file,
+            chats,
+            unwritten,
+        }
+    }
+
+    /// Why a call of `chat` is refused while nobody can ask.
+    fn refuses(&self, chat: &str) -> Option<&'static str> {
+        let chats = self.chats.lock().unwrap_or_else(|p| p.into_inner());
+        unasked(&chats, chat)
+    }
+
+    /// Keep what the harness said of `chat`. Written before the call goes on,
+    /// and only when it changes.
+    pub(crate) fn set(&self, chat: &str, must_agree: bool) {
+        let mut chats = self.chats.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = chats.insert(chat.to_string(), must_agree) != Some(must_agree);
+        if changed || self.unwritten.load(Ordering::SeqCst) {
+            self.write(&chats);
+        }
+    }
+
+    /// Drop the chats that `stays` does not name: gone, with every session of
+    /// theirs.
+    pub fn retain(&self, stays: impl Fn(&str) -> bool) {
+        let mut chats = self.chats.lock().unwrap_or_else(|p| p.into_inner());
+        let before = chats.len();
+        chats.retain(|chat, _| stays(chat));
+        if chats.len() != before {
+            self.write(&chats);
+        }
+    }
+
+    fn write(&self, chats: &BTreeMap<String, bool>) {
+        let text = serde_json::to_vec(chats).unwrap_or_default();
+        let written = crate::cli::rules::write_atomic_private(&self.file, &text);
+        if let Err(error) = &written {
+            tracing::warn!(%error, "what the harness said of the chats' hooks could not be kept for the hook command");
+        }
+        self.unwritten.store(written.is_err(), Ordering::SeqCst);
+    }
+}
+
+fn unasked(chats: &BTreeMap<String, bool>, chat: &str) -> Option<&'static str> {
+    match chats.get(chat) {
+        Some(false) => None,
+        Some(true) => Some(UNREACHABLE),
+        None => Some(UNKNOWN),
+    }
+}
+
+/// The chats in `file`; none when there is no file.
+fn read(file: &Path) -> std::io::Result<BTreeMap<String, bool>> {
+    match std::fs::read(file) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The hook command's own answer to the PreToolUse `event` of `chat` while the
+/// worker gives none. Only the worker's settings have this gate, so a session
+/// that does not say its chat is one of iii's too, on the file they all shared
+/// before: nothing is known of it.
+pub fn offline(file: &Path, chat: Option<&str>, event: &Value) -> Option<Value> {
+    if !asks_about(event) {
+        return None;
+    }
+    unasked(&read(file).unwrap_or_default(), chat.unwrap_or_default()).map(refusal)
+}
+
+/// Whether hooks are asked about the event's tool. Claude's question to the
+/// person is no call to check, as iii's own is none.
+fn asks_about(event: &Value) -> bool {
+    event["tool_name"]
+        .as_str()
+        .is_some_and(|tool| tool != "AskUserQuestion")
+}
+
+fn refusal(reason: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        },
+    })
+}
+
+pub fn refuses(answer: &Value) -> bool {
+    answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+}
+
+/// Why iii's hooks refuse the call, from the harness's answer.
+fn refused(answer: &Value) -> Option<String> {
+    (answer["decision"] == "deny").then(|| {
+        let reason = answer["reason"].as_str().filter(|r| !r.trim().is_empty());
+        reason.unwrap_or("Refused by a hook of iii.").to_string()
+    })
+}
+
+/// What a hook can do in a Claude Code chat, for the harness's list. Nothing
+/// while Claude Code's hooks do not reach this worker (`on`).
+pub fn reach(on: bool) -> Value {
+    if on {
+        json!({ "pre_call": { "can": ["deny"] } })
+    } else {
+        json!({})
+    }
+}
+
+impl Worker {
+    /// The gate's whole answer for the PreToolUse `event` of the conversation
+    /// `id`: the worker's own (a Stop, a removed rule), then iii's hooks. A
+    /// refusal of either stands; a call that has to be asked for is still
+    /// shown to the hooks, for the person may allow it.
+    pub async fn gate_with_hooks(
+        self: &Arc<Self>,
+        id: &str,
+        event: &Value,
+        abort: Abort,
+    ) -> Option<Value> {
+        let own = self.gate(id, event);
+        if !asks_about(event) || own.as_ref().is_some_and(refuses) {
+            return own;
+        }
+        let refused = tokio::select! {
+            refused = self.ask_iii_hooks(id, event, &abort) => refused,
+            // Claude Code took the call back.
+            () = abort.wait() => return None,
+        };
+        // Once more: the hooks took their time, and a Stop may have come. It
+        // ends the turn; after a hook's refusal Claude goes on.
+        let own = self.gate(id, event);
+        match refused {
+            Some(reason) if !own.as_ref().is_some_and(refuses) => Some(refusal(&reason)),
+            _ => own,
+        }
+    }
+
+    /// The conversation a gate's `event` is of: the one it says itself
+    /// ([`CHAT`]), if this worker follows it. Its session may have another id by
+    /// now (`/clear`, `/resume` in the terminal), which could be another
+    /// conversation's, or be taken for a copy on its way in the same folder.
+    pub fn conversation_of_gate(self: &Arc<Self>, event: &Value) -> Option<String> {
+        let chat = event[CHAT].as_str()?;
+        let (main, copy) = self.with(chat, |s| (s.parent.is_none(), s.copy_pending))?;
+        if main && copy {
+            // Its first event names the copy's session.
+            let claude = event["session_id"].as_str().unwrap_or_default();
+            self.conversation_of_claude(claude, event["cwd"].as_str());
+        }
+        main.then(|| chat.to_string())
+    }
+
+    /// The gate's answer for an event of no conversation this worker knows:
+    /// nobody can ask the hooks for it. As the hook command's own
+    /// ([`offline`]), also for a session that does not say its chat.
+    pub fn gate_unknown(&self, event: &Value) -> Option<Value> {
+        if !asks_about(event) {
+            return None;
+        }
+        let chat = event[CHAT].as_str().unwrap_or_default();
+        self.known.refuses(chat).map(refusal)
+    }
+
+    /// Why the call is refused, if a hook refuses it, or nobody can be asked
+    /// and the harness has not said that none has to agree.
+    async fn ask_iii_hooks(
+        self: &Arc<Self>,
+        id: &str,
+        event: &Value,
+        abort: &Abort,
+    ) -> Option<String> {
+        let tool = event["tool_name"].as_str().unwrap_or_default();
+        let call_id = event["tool_use_id"]
+            .as_str()
+            .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str());
+        let mut request = json!({
+            "session_id": id,
+            "moment": "call_starting",
+            "call": {
+                "id": call_id.unwrap_or_default(),
+                "function_id": tool_function_id(tool),
+                "arguments": event["tool_input"],
+            },
+        });
+        if let Some(agent) = event["agent_id"].as_str() {
+            request["subagent"] = json!({ "id": agent });
+            if let Some(name) = event["agent_type"].as_str() {
+                request["subagent"]["name"] = json!(name);
+            }
+        }
+        let timeout = if event[WAITS] == true {
+            abort.wait_longer();
+            REPORT_TIMEOUT
+        } else {
+            SHORT_REPORT_TIMEOUT
+        };
+        // The engine first: the SDK keeps a call it was given for later, and
+        // the hooks would be asked about one long decided.
+        let answer = tokio::select! {
+            biased;
+            () = self.engine_away() => Err(anyhow::anyhow!("the engine is away")),
+            answer = tokio::time::timeout(timeout, self.report(request, Instant::now() + timeout)) => {
+                answer.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in time")))
+            }
+        };
+        match answer {
+            Ok(Some(answer)) => {
+                self.known.set(id, answer["must_answer"] == true);
+                refused(&answer)
+            }
+            // It knows no hooks for other agents' chats. Not kept: the next
+            // one may.
+            Ok(None) => None,
+            Err(error) => {
+                let why = self.known.refuses(id);
+                tracing::warn!(session = %id, %tool, %error, refused = why.is_some(), "iii's hooks could not be asked about a call");
+                why.map(str::to_string)
+            }
+        }
+    }
+
+    /// What the harness says of the call in `request`; `None` from a harness
+    /// that runs and is older than the question. The engine says "not found"
+    /// of a harness that is stopped, or still starting, just as well.
+    async fn report(&self, request: Value, until: Instant) -> anyhow::Result<Option<Value>> {
+        // Each time with what is left: the harness has to answer before the
+        // worker stops waiting, or its answer is lost.
+        let ask = || {
+            let left = until.saturating_duration_since(Instant::now());
+            let mut request = request.clone();
+            request["wait_ms"] = json!(left.saturating_sub(ANSWER_MARGIN).as_millis() as u64);
+            self.call(REPORT_FN, request, left.as_millis() as u64)
+        };
+        let error = match ask().await {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(error) => error,
+        };
+        if !error
+            .downcast_ref::<CallError>()
+            .is_some_and(CallError::not_found)
+        {
+            return Err(error);
+        }
+        if self.harness_listed().await.is_err() {
+            return Err(error);
+        }
+        tokio::time::sleep(REST).await;
+        match ask().await {
+            Ok(answer) => Ok(Some(answer)),
+            Err(error)
+                if error
+                    .downcast_ref::<CallError>()
+                    .is_some_and(CallError::not_found) =>
+            {
+                // Gone in between? Then it says nothing of its age.
+                self.harness_listed().await?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the engine has this namespace's harness now; another one's says
+    /// nothing of it.
+    async fn harness_listed(&self) -> anyhow::Result<Value> {
+        let namespace = self.iii.namespace().unwrap_or_else(|| "default".into());
+        let listed = json!({ "function_id": LATER_FN, "namespace": namespace });
+        self.call("engine::functions::info", listed, LISTED_MS)
+            .await
+    }
+
+    /// Resolves while the engine is not connected. The SDK keeps a call until
+    /// its timeout then, and every chat's tool calls would wait for it.
+    async fn engine_away(&self) {
+        #[cfg(test)]
+        if self
+            .calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            return std::future::pending().await;
+        }
+        while self.iii.get_connection_state() == IIIConnectionState::Connected {
+            tokio::time::sleep(CONNECTED_EVERY).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "iii_hooks/tests.rs"]
+mod tests;

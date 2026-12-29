@@ -1,0 +1,118 @@
+// iii's `on-pre-call` hooks in a Claude Code conversation, over everything the
+// call crosses: Claude Code's own PreToolUse hook, the worker's gate, the
+// engine, the harness and the hook's worker.
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import { startStack, until } from './stack.mjs'
+
+const REASON = 'Run the tests before you push.'
+const CHAT = 's_hooks'
+
+let stack
+let failed = false
+/** What the hook that names `claude-code` was asked. */
+const asked = []
+/** What the hook that names no harness was asked. */
+const others = []
+/** Runs while the first one thinks. */
+let meanwhile = async () => {}
+
+const ran = (file) => existsSync(path.join(stack.project, file))
+const chat = async () => JSON.stringify(await stack.call('session::messages', { session_id: CHAT }))
+
+async function send(message) {
+  const options = { metadata: { fs_scope: { root: stack.project } } }
+  return stack.call('harness::send', { session_id: CHAT, harness: 'claude-code', message, options }, 60_000)
+}
+
+/** Sends `message` and waits for its turn to end. */
+async function turn(message) {
+  const { turn_id } = await send(message)
+  return until(`the turn of "${message}"`, async () => {
+    const status = await stack.call('harness::status', { session_id: CHAT, verbose: true })
+    return status.turn_id === turn_id && status.status !== 'running' && status
+  }, 90)
+}
+
+/** A step of one conversation: the ones after a failed step say nothing. */
+const step = (name, run) =>
+  test(name, async (t) => {
+    if (failed) return t.skip('an earlier step failed')
+    failed = true
+    await run()
+    failed = false
+  })
+
+before(async () => {
+  assert.ok(process.env.E2E_BIN, 'E2E_BIN names the folder with iii and the workers (run-tests.sh sets it)')
+  stack = await startStack(process.env.E2E_BIN)
+  stack.iii.registerFunction('rules::check', async (input) => {
+    asked.push(input)
+    await meanwhile()
+    return input.call.arguments.command.includes('pushed') ? { decision: 'deny', reason: REASON } : { decision: 'continue' }
+  })
+  stack.iii.registerFunction('rules::iii-only', async (input) => {
+    others.push(input)
+    return { decision: 'deny', reason: 'never here' }
+  })
+  const point = 'harness::hook::on-pre-call'
+  stack.iii.observe({ function_id: point, args: { harnesses: ['claude-code'], timeout_ms: 20_000 } }, 'rules::check')
+  stack.iii.observe({ function_id: point }, 'rules::iii-only')
+  await until('both hooks', async () => {
+    const { hooks } = await stack.call('harness::hooks::list', {})
+    return hooks.find((hook) => hook.point === 'pre_call').observers.length >= 2
+  })
+})
+
+after(async () => {
+  if (failed && stack) console.log(`the logs are in ${stack.logs}`)
+  await stack?.stop({ keep: failed })
+})
+
+step('the harness says that a hook can refuse there', async () => {
+  const entry = await until('Claude Code', async () => {
+    const { harnesses } = await stack.call('harness::harnesses::list', {})
+    return harnesses.find((harness) => harness.id === 'claude-code' && harness.state === 'ready')
+  })
+  assert.deepEqual(entry.hooks, { pre_call: { can: ['deny'] } })
+})
+
+step('a call no hook refuses runs', async () => {
+  await turn('RUN touch allowed')
+  assert.ok(ran('allowed'), await chat())
+  const [input] = asked
+  assert.equal(input.harness, 'claude-code')
+  assert.equal(input.session_id, CHAT)
+  assert.equal(input.call.function_id, 'claude-code::Bash')
+  assert.equal(input.call.arguments.command, 'touch allowed')
+})
+
+step('a refused call does not run, and Claude and the person read why', async () => {
+  const before = asked.length
+  const { status } = await turn('RUN touch pushed')
+  assert.ok(asked.length > before)
+  assert.ok(!ran('pushed'))
+  assert.equal(status, 'completed')
+  assert.ok(stack.api.requests.some((request) => request.includes(REASON)))
+  assert.ok((await chat()).includes(REASON))
+})
+
+step('a hook that names no harness is not asked', async () => {
+  assert.deepEqual(others, [])
+})
+
+// The first call loses its answer as the harness goes. For the second one the
+// engine says "function not found", as it would of a harness that is too old to
+// be asked: that one must not pass for it.
+step('with the harness stopped, no call a hook must agree to runs', async () => {
+  const before = asked.length
+  meanwhile = async () => stack.kill('harness')
+  await send('RUN touch while-away THEN touch still-away')
+  await until('the hook is asked', () => asked.length > before)
+  const refusals = () => Math.max(...stack.api.requests.map((request) => request.split('could not be asked').length - 1))
+  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 90)
+  assert.ok(!ran('while-away') && !ran('still-away'))
+  assert.equal(asked.length, before + 1)
+})

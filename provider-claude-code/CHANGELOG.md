@@ -21,6 +21,19 @@
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
   Claude Code through its prompt hook, beside the message, which is typed as the person
   wrote it. The description declares `said`, while the hooks are on.
+- **iii's hooks count in Claude Code conversations.** An observer of
+  `harness::hook::on-pre-call` whose args name `claude-code` under `harnesses`
+  is asked before a tool call runs, in every permission mode and for sub-agents'
+  calls too, and may refuse it with a reason Claude reads. No hook approves a
+  call, and one that wants it changed refuses it here. A hook that fails
+  refuses the call unless it says `on_error: "fail_open"`. While the harness or
+  this worker is away, a call goes on only where the harness has said that no
+  hook has to agree. A conversation's limits are asked after the hooks. Needs
+  a harness with `harness::hook::report`: update it first, or together with this
+  worker. With an older one, calls go on while it runs, and are refused while
+  it, this worker or the engine is away. The PreToolUse
+  gate now has 60 seconds instead of 5; a running session gets them when it next
+  starts.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made

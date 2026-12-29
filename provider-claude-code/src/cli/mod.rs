@@ -23,6 +23,7 @@ pub mod ended;
 pub mod folder;
 pub mod held;
 pub mod hooks;
+pub mod iii_hooks;
 pub mod in_use;
 pub mod inbox;
 mod js;
