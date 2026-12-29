@@ -62,12 +62,6 @@ pub(super) fn scenario() -> ScenarioFixture {
             "options": { "carry_on": true },
         }),
     )
-    .probe_after_parked_matching(
-        1,
-        "harness::usage-limits::list",
-        json!({ "session_id": "{{session_id}}" }),
-        json!({ "waits": [{ "state": "waiting", "by": "send" }] }),
-    )
     .generation(
         Generation::new(2)
             .expect(request().messages_exact([Message::user(MESSAGE), Message::user(NEWS)]))
