@@ -58,7 +58,7 @@ their first line. They are under the MIT License above.
 web/src/lib/logos/trackers.ts takes the logos of GitLab and Jira from the same
 commit; Jira's is drawn in its blue.
 web/src/pages/Items/detail/references/github.ts and gitlab.ts, and their tests,
-are its rules for `#123`, `@name` and commits (commit 02c339af55b,
+are its rules for `#123`, `@name` and commits (commit 4afcb06d739,
 packages/source-control-github and packages/source-control-gitlab,
 src/shared/referenceAutolinks.ts).
 
