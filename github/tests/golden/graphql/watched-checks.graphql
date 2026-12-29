@@ -9,7 +9,7 @@ fragment Watched on PullRequest {
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
     checkSuites(last: 50) { nodes {
-      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { name } }
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
     } }
   } } }
 }
@@ -20,6 +20,7 @@ fragment Contexts on StatusCheckRollupContextConnection {
     ... on CheckRun {
       databaseId name status conclusion startedAt completedAt url detailsUrl
       pendingDeploymentRequest { waitTimer currentUserCanApprove }
+      checkSuite { app { databaseId } }
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }

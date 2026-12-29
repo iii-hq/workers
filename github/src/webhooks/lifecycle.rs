@@ -599,7 +599,7 @@ impl Service {
         // installed. Do not let an unrelated CI read block terminal cleanup.
         let terminal = snapshot.merged
             || (w.spec.stop_on == StopOn::Closed && snapshot.state.as_deref() == Some("closed"));
-        let snapshot = if !terminal && w.spec.events.contains(&Category::Ci) {
+        let mut snapshot = if !terminal && w.spec.events.contains(&Category::Ci) {
             self.reconcile_ci(&w.spec.repo, snapshot).await?
         } else {
             snapshot
@@ -607,6 +607,11 @@ impl Service {
         let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
+            for (key, now) in &mut snapshot.ci {
+                if let Some(old) = w.snapshot.ci.get_mut(key) {
+                    normalize::share_source(old, now);
+                }
+            }
             let changed = w.snapshot != snapshot || w.status == WatchState::Preparing;
             let first = w.snapshot.head_sha.is_none();
             w.snapshot = snapshot;

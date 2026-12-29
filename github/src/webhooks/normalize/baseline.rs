@@ -150,6 +150,7 @@ fn apply_baseline(snapshot: &mut Snapshot, checks: &[Value], statuses: &[Value])
                     .or_else(|| text(row, "created_at"))
                     .unwrap_or_default(),
                 trigger: None,
+                source: super::source(row),
             };
             let key = format!("{kind}:{entity}");
             if baseline
@@ -181,7 +182,7 @@ mod tests {
             ..Default::default()
         };
         apply_baseline(&mut snapshot, &[
-            json!({"id":1,"name":"tests","head_sha":"head","status":"completed","conclusion":"success"}),
+            json!({"id":1,"name":"tests","head_sha":"head","status":"completed","conclusion":"success","app":{"id":5}}),
             json!({"id":2,"name":"lint","head_sha":"head","status":"in_progress"}),
             json!({"id":3,"head_sha":"other","status":"completed"})
         ], &[
@@ -190,6 +191,7 @@ mod tests {
         ]).unwrap();
         assert_eq!(snapshot.ci.len(), 3);
         assert_eq!(snapshot.ci["check_run:1"].name.as_deref(), Some("tests"));
+        assert_eq!(snapshot.ci["check_run:1"].source, Some(5));
         assert_eq!(snapshot.ci["check_run:2"].status, "in_progress");
         assert_eq!(snapshot.ci["status:external"].status, "success");
     }

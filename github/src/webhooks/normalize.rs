@@ -182,7 +182,7 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             .unwrap_or("")
             .to_owned();
         let key = format!("{}:{entity}", inbox.event);
-        let ci = CiEntity {
+        let mut ci = CiEntity {
             name: text(item, "name").or_else(|| text(item, "context")),
             html_url: text(item, "html_url")
                 .or_else(|| text(item, "details_url"))
@@ -195,15 +195,18 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             trigger: (inbox.event == "workflow_run")
                 .then(|| text(item, "event"))
                 .flatten(),
+            source: source(item),
         };
-        if let Some(old) = w.snapshot.ci.get(&key)
-            && (old.attempt > ci.attempt
+        if let Some(old) = w.snapshot.ci.get_mut(&key) {
+            share_source(old, &mut ci);
+            if old.attempt > ci.attempt
                 || (old.attempt == ci.attempt
                     && (old.updated_at > ci.updated_at
                         || (old.status == "completed" && ci.status != "completed")))
-                || old == &ci)
-        {
-            return None;
+                || *old == ci
+            {
+                return None;
+            }
         }
         w.snapshot.ci.insert(key, ci);
     } else if cat == Category::Comments || cat == Category::Reviews {
@@ -288,6 +291,17 @@ pub fn make_event(
         final_event,
         detail: EventDetail::default(),
     }
+}
+/// Gives both the source that one of them has: an older version did not store it,
+/// and GitHub can keep it back. That alone is no news.
+pub(super) fn share_source(old: &mut CiEntity, now: &mut CiEntity) {
+    now.source = now.source.or(old.source);
+    old.source = now.source;
+}
+/// The app of a check, or the workflow of a run.
+fn source(item: &Value) -> Option<u64> {
+    let id = item["app"]["id"].as_u64();
+    id.or_else(|| item["workflow_id"].as_u64())
 }
 fn text(item: &Value, field: &str) -> Option<String> {
     item.get(field).and_then(Value::as_str).map(str::to_owned)

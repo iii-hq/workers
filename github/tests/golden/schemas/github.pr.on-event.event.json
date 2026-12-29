@@ -69,6 +69,15 @@
         "sha": {
           "type": "string"
         },
+        "source": {
+          "description": "The number of the app that reports the check, or of the workflow this is a run of: two of them can have one name.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "status": {
           "type": "string"
         },

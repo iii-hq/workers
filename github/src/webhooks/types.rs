@@ -266,6 +266,10 @@ pub struct CiEntity {
     /// What started the workflow run, such as `pull_request` or `push`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// The number of the app that reports the check, or of the workflow this is a
+    /// run of: two of them can have one name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Health {

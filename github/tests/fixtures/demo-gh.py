@@ -525,7 +525,9 @@ class Graph:
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         # `link`: another service has its own, and so has what a job reports as a check.
                         'detailsUrl': c.get('link') or f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
-                        'checkSuite': {'workflowRun': None if c.get('service') else {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})
+                        # Every job is of GitHub's own app for Actions.
+                        'checkSuite': {'app': {'databaseId': c['run'] if c.get('service') else 15368},
+                                       'workflowRun': None if c.get('service') else {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'databaseId': 1, 'name': 'CI'}}}})
         return out
 
     def job(self, repo, number):

@@ -34,7 +34,7 @@ const WATCHED: &str = "fragment Watched on PullRequest {
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
     checkSuites(last: 50) { nodes {
-      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { name } }
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
     } }
   } } }
 }
@@ -45,6 +45,7 @@ fragment Contexts on StatusCheckRollupContextConnection {
     ... on CheckRun {
       databaseId name status conclusion startedAt completedAt url detailsUrl
       pendingDeploymentRequest { waitTimer currentUserCanApprove }
+      checkSuite { app { databaseId } }
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
@@ -475,6 +476,7 @@ fn check(context: &Value, head: &Value) -> Option<(String, &'static str, Value)>
         "id": id, "name": context["name"], "head_sha": head, "status": status,
         "conclusion": lower(&context["conclusion"]), "html_url": url,
         "started_at": context["startedAt"], "completed_at": context["completedAt"],
+        "app": { "id": context["checkSuite"]["app"]["databaseId"] },
     } });
     Some((format!("check_run:{id}"), "check_run", body))
 }
@@ -492,7 +494,8 @@ fn workflow_run(suite: &Value, head: &Value) -> Option<(String, &'static str, Va
         _ => ("requested", &suite["createdAt"]),
     };
     let body = json!({ "action": action, "workflow_run": {
-        "id": id, "name": run["workflow"]["name"], "head_sha": head, "status": status,
+        "id": id, "workflow_id": run["workflow"]["databaseId"], "name": run["workflow"]["name"],
+        "head_sha": head, "status": status,
         "conclusion": lower(&suite["conclusion"]), "run_attempt": run["runAttempt"],
         "html_url": run["url"], "updated_at": at, "event": run["event"],
     } });

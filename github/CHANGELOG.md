@@ -24,6 +24,9 @@
 - **`github::pr::review` takes `on` in a comment** in place of `path` and `line`.
   With neither, the comment is refused with `invalid_comment`, and an `on`
   without its `version` with `version_needed`.
+- **Two checks of one name no longer hide each other** in the lists and in what
+  is said of a pull request, when they are of two apps, or of two workflows of one
+  name. Until now only the later one counted, so one that failed could look green.
 
 ### Added
 

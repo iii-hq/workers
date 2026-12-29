@@ -15,7 +15,7 @@ fragment PullParts on PullRequest {
     statusContextCountsByState { state count }
     nodes {
       __typename
-      ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } }
+      ... on CheckRun { name status conclusion startedAt checkSuite { app { databaseId } workflowRun { event workflow { databaseId name } } } }
       ... on StatusContext { context state createdAt }
     }
   } } } } }

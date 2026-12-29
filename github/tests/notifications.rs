@@ -48,6 +48,7 @@ fn ci(kind: &str, state: &str, conclusion: Option<&str>, name: &str) -> PrEvent 
             attempt: 1,
             updated_at: "2026-09-24T12:00:00Z".into(),
             trigger: None,
+            source: None,
         },
     );
     event
@@ -172,6 +173,44 @@ fn newest_check_attempt_wins_over_old_failed_run_and_future_pending_run_blocks()
     latest.updated_at = "2026-09-24T12:02:00Z".into();
     event.snapshot.ci.insert("check_run:44".into(), latest);
     assert!(!selected_passed(&event.snapshot, &p));
+}
+
+// Prevents: "passed" for a selected name because the check of another app, or the job
+// of another workflow, that has it passed later.
+#[test]
+fn a_selected_name_has_passed_when_every_check_of_it_has() {
+    let mut p = policy();
+    p.success_checks.insert("check_run:tests".into());
+    let mut snapshot = ci("check_run", "completed", Some("failure"), "tests").snapshot;
+    let mut later = snapshot.ci["check_run:42"].clone();
+    later.conclusion = Some("success".into());
+    later.updated_at = "2026-09-24T12:01:00Z".into();
+    snapshot.ci.insert("check_run:43".into(), later);
+    let with = |first: Option<u64>, second: Option<u64>| {
+        let mut snapshot = snapshot.clone();
+        snapshot.ci.get_mut("check_run:42").unwrap().source = first;
+        snapshot.ci.get_mut("check_run:43").unwrap().source = second;
+        selected_passed(&snapshot, &p)
+    };
+    assert!(!with(Some(5), Some(6)));
+    assert!(with(Some(5), Some(5)));
+    assert!(with(None, Some(5)), "stored by an older version");
+    // The jobs of Actions have one app: the workflow of their run tells them apart.
+    let of_workflows = |first: u64, second: u64| {
+        let mut snapshot = snapshot.clone();
+        for (job, run, workflow) in [(42, 9, first), (43, 10, second)] {
+            let url = format!("https://github.com/owner/repo/actions/runs/{run}");
+            let job = snapshot.ci.get_mut(&format!("check_run:{job}")).unwrap();
+            job.html_url = Some(format!("{url}/job/1"));
+            job.source = Some(1);
+            let mut of_run = job.clone();
+            (of_run.html_url, of_run.source) = (Some(url), Some(workflow));
+            snapshot.ci.insert(format!("workflow_run:{run}"), of_run);
+        }
+        selected_passed(&snapshot, &p)
+    };
+    assert!(!of_workflows(1, 2));
+    assert!(of_workflows(1, 1));
 }
 
 #[test]

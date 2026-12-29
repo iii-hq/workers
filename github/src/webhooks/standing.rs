@@ -221,6 +221,16 @@ fn run_of(kind: &str, entity: &str, ci: &CiEntity) -> u64 {
     id.and_then(|id| id.parse().ok()).unwrap_or(0)
 }
 
+/// Whose a check is, by a number: the workflow of its run, or the app of one that
+/// Actions did not make. `None`: not known.
+pub(super) fn whose(snapshot: &Snapshot, key: &str, ci: &CiEntity) -> Option<u64> {
+    let (kind, entity) = key.split_once(':').unwrap_or((key, key));
+    match run_of(kind, entity, ci) {
+        0 => ci.source,
+        run => snapshot.ci.get(&format!("workflow_run:{run}"))?.source,
+    }
+}
+
 /// Every check of the newest commit, each in its newest run.
 ///
 /// One commit can have several runs of a workflow, as when a draft becomes ready
@@ -235,13 +245,24 @@ fn checks(snapshot: &Snapshot) -> Checks {
             (kind, entity, run_of(kind, entity, ci), ci)
         })
     };
+    // What an older version stored has no source: its name stands for it.
+    let mut sources = BTreeMap::new();
+    for (kind, _, _, ci) in of_head() {
+        if let (Some(name), Some(source)) = (&ci.name, ci.source) {
+            sources.insert((kind, name.as_str()), source);
+        }
+    }
+    let source_of = |kind: &str, ci: &CiEntity| {
+        let by_name = || sources.get(&(kind, ci.name.as_deref()?)).copied();
+        ci.source.or_else(by_name).unwrap_or(0)
+    };
     let mut workflows = BTreeMap::new();
     let mut last = BTreeMap::new();
     for (kind, _, run, ci) in of_head() {
         if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger)
             && outcome(ci) != "skipped"
         {
-            let workflow = (name.as_str(), trigger.as_str());
+            let workflow = (name.as_str(), trigger.as_str(), source_of(kind, ci));
             workflows.insert(run, workflow);
             let last = last.entry(workflow).or_insert(run);
             *last = run.max(*last);
@@ -254,18 +275,20 @@ fn checks(snapshot: &Snapshot) -> Checks {
         if replaced && outcome(ci) == "cancelled" {
             continue;
         }
-        // Two workflows can have a job of one name; a job that ran again keeps
-        // its run. The name in a status delivery is the repository's.
+        // Two workflows can have a job of one name, and two apps a check; a job
+        // that ran again keeps its run. The name in a status delivery is the
+        // repository's.
         let name = match (kind, workflow) {
-            ("status", _) => (kind, entity, "", ""),
-            (_, Some((workflow, trigger))) => {
+            ("status", _) => (kind, entity, "", "", 0),
+            (_, Some((workflow, trigger, source))) => {
                 let name = ci.name.as_deref().unwrap_or(entity);
-                (kind, name, *workflow, *trigger)
+                (kind, name, *workflow, *trigger, *source)
             }
             _ => {
                 let url = ci.html_url.as_deref().unwrap_or("");
                 let run = url.split_once("/job/").map_or("", |(run, _)| run);
-                (kind, ci.name.as_deref().unwrap_or(entity), run, "")
+                let name = ci.name.as_deref().unwrap_or(entity);
+                (kind, name, run, "", source_of(kind, ci))
             }
         };
         let (old_run, old) = newest.entry(name).or_insert((run, ci));
@@ -403,6 +426,7 @@ mod tests {
                 attempt: 1,
                 updated_at: format!("2026-01-01T00:00:0{}Z", key.len()),
                 trigger: None,
+                source: None,
             };
             w.snapshot.ci.insert(format!("check_run:{key}"), ci);
             kinds(w)
@@ -478,6 +502,12 @@ mod tests {
         runs: &[(u64, &str, &str, Option<&str>)],
         jobs: &[(u64, &str, Option<&str>)],
     ) -> Checks {
+        checks(&watched(runs, jobs).snapshot)
+    }
+    fn watched(
+        runs: &[(u64, &str, &str, Option<&str>)],
+        jobs: &[(u64, &str, Option<&str>)],
+    ) -> Watch {
         let mut w = watch();
         let entity = |name: &str, url: String, conclusion: Option<&str>, trigger: Option<&str>| {
             let status = conclusion.map_or("in_progress", |_| "completed");
@@ -490,6 +520,7 @@ mod tests {
                 attempt: 1,
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 trigger: trigger.map(str::to_owned),
+                source: None,
             }
         };
         for (id, name, trigger, conclusion) in runs {
@@ -500,7 +531,7 @@ mod tests {
             let job = entity(name, format!("{run}/job/{at}"), *conclusion, None);
             w.snapshot.ci.insert(format!("check_run:{at}"), job);
         }
-        checks(&w.snapshot)
+        w
     }
     const PASSED: Option<&str> = Some("success");
     const FAILED: Option<&str> = Some("failure");
@@ -580,5 +611,47 @@ mod tests {
         ];
         let jobs = [(9, "lint", FAILED), (10, "test", PASSED)];
         assert_eq!(commit(&runs, &jobs), Checks::Failed);
+    }
+
+    // Prevents: "all passed" because a workflow with the name of the one that failed
+    // has passed.
+    #[test]
+    fn two_workflows_of_one_name_are_told_apart() {
+        let runs = [
+            (9, "CI", "pull_request", FAILED),
+            (10, "CI", "pull_request", PASSED),
+        ];
+        let jobs = [(9, "test", FAILED), (10, "test", PASSED)];
+        let with = |first: Option<u64>, second: Option<u64>| {
+            let mut w = watched(&runs, &jobs);
+            for (run, source) in [(9, first), (10, second)] {
+                let run = w.snapshot.ci.get_mut(&format!("workflow_run:{run}"));
+                run.unwrap().source = source;
+            }
+            checks(&w.snapshot)
+        };
+        assert_eq!(with(Some(1), Some(2)), Checks::Failed);
+        assert_eq!(with(Some(1), Some(1)), Checks::Passed);
+        // The first was stored by a version that did not know its workflow.
+        assert_eq!(with(None, Some(1)), Checks::Passed);
+    }
+
+    // Prevents: the same with the checks of two apps.
+    #[test]
+    fn two_apps_with_a_check_of_one_name_are_told_apart() {
+        let with = |first: Option<u64>, second: Option<u64>| {
+            let mut w = watch();
+            for (id, conclusion, source) in [(1, "failure", first), (2, "success", second)] {
+                let ci = json!({ "name": "build", "sha": "a", "status": "completed", "attempt": 1,
+                    "conclusion": conclusion, "updated_at": format!("2026-01-01T00:00:0{id}Z"),
+                    "source": source });
+                let ci = serde_json::from_value(ci).unwrap();
+                w.snapshot.ci.insert(format!("check_run:{id}"), ci);
+            }
+            checks(&w.snapshot)
+        };
+        assert_eq!(with(Some(5), Some(6)), Checks::Failed);
+        assert_eq!(with(Some(5), Some(5)), Checks::Passed);
+        assert_eq!(with(None, Some(5)), Checks::Passed);
     }
 }

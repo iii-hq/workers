@@ -111,6 +111,10 @@ It reads the head commit's checks and the review threads, and returns one
 | `blocked` | An item in `needs` waits for a person. |
 | `clean` | Nothing is left. Only `clean` means done: a green check does not mean a clean review. |
 
+The checks here and in `github::pr::checks` are those of `gh pr checks`, which
+shows only the one that started last when two apps, or two workflows of one name,
+have a check of the same name: one that failed can be missing.
+
 `needs` lists what a person must look at, in this order: each cancelled check;
 `CodeRabbit did not review` when the `CodeRabbit` check was skipped; each
 unresolved thread that is a person's, a bot's that the caller answered, or a
@@ -286,7 +290,8 @@ in its newest run, and is not told while the login may not read one of them. Whe
 the same trigger ran a workflow twice for one commit, as after a draft became
 ready for review, each job counts in the newer run. What was cancelled in the
 older one does not count; what failed there and was not repeated does. Two
-apps whose checks have the same name count as one.
+checks of one name both count when they are of two apps or of two workflows,
+also when the workflows have one name.
 
 A check that the branch requires and that never reported is in no list of the
 commit's checks. So without webhooks, when all that reported have passed and

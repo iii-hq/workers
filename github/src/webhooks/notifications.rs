@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::standing::is_standing;
+use super::standing::{is_standing, whose};
 use super::types::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -269,27 +269,39 @@ fn selector(key: &str, ci: &CiEntity) -> String {
     )
 }
 /// Explicit membership prevents a single early green check from completing discovery.
+/// Of one name each app's and each workflow's newest check counts. One that is not
+/// known to be of any goes with another of its name.
 pub fn selected_passed(snapshot: &Snapshot, policy: &NotificationPolicy) -> bool {
     if policy.success_checks.is_empty() {
         return false;
     }
-    let mut latest = BTreeMap::<String, (&str, &CiEntity)>::new();
+    let mut selected = Vec::new();
+    let mut known = BTreeMap::new();
     for (key, ci) in &snapshot.ci {
         if snapshot.head_sha.as_deref() != Some(ci.sha.as_str()) {
             continue;
         }
-        let name = selector(key, ci);
-        if !policy.success_checks.contains(&name) {
+        let Some(name) = policy.success_checks.get(&selector(key, ci)) else {
             continue;
+        };
+        let whose = whose(snapshot, key, ci);
+        if let Some(whose) = whose {
+            known.insert(name, whose);
         }
-        let replace = latest.get(&name).is_none_or(|(old_key, old)| {
-            (&ci.updated_at, ci.attempt, key.as_str()) > (&old.updated_at, old.attempt, *old_key)
+        selected.push((name, whose, key.as_str(), ci));
+    }
+    let mut latest = BTreeMap::<_, (&str, &CiEntity)>::new();
+    for (name, whose, key, ci) in selected {
+        let one = (name, whose.or_else(|| known.get(name).copied()));
+        let replace = latest.get(&one).is_none_or(|(old_key, old)| {
+            (&ci.updated_at, ci.attempt, key) > (&old.updated_at, old.attempt, *old_key)
         });
         if replace {
-            latest.insert(name, (key, ci));
+            latest.insert(one, (key, ci));
         }
     }
-    latest.len() == policy.success_checks.len()
+    let names: BTreeSet<&String> = latest.keys().map(|(name, _)| *name).collect();
+    names.len() == policy.success_checks.len()
         && latest.values().all(|(_, ci)| outcome(ci) == "success")
 }
 fn truncate(value: &mut Option<String>, limit: usize) -> bool {
