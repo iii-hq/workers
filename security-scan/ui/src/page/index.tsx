@@ -20,7 +20,7 @@ import {
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { MessageSquare, RefreshCw, ShieldCheck, TriangleAlert } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, useEffect, useMemo, useRef, useState } from 'react'
 import { ScanRequestForm } from './ScanRequestForm'
 import { buildStatusOptions } from './security-dashboard.js'
 import { SecurityRunDetail } from './SecurityRunDetail'
@@ -456,7 +456,7 @@ export function SecurityScanPage({
       />
 
       <PageBody side={panelSide} className="security-scan-ui-body">
-        {showSidebar ? (
+        <Activity mode={showSidebar ? 'visible' : 'hidden'}>
           <PageSidebar width={320} className="security-scan-ui-sidebar">
             <div className="security-scan-ui-history-head">
               <div>
@@ -579,7 +579,7 @@ export function SecurityScanPage({
               )}
             </div>
           </PageSidebar>
-        ) : null}
+        </Activity>
 
         {showMain ? (
           <PageMain className="security-scan-ui-main">

@@ -25,7 +25,7 @@ vi.mock('@iii-dev/console-ui', () => {
     PageShell: box,
     PageBody: box,
     PageMain: box,
-    PageSidebar: box,
+    PageSidebar: 'aside',
     PageHeader: ({ actions }: { actions: ReactNode }) => <div>{actions}</div>,
     Button: 'button',
     EmptyState: () => null,
@@ -43,7 +43,11 @@ vi.mock('@iii-dev/console-ui', () => {
   }
 })
 
-vi.mock('./src/page/SecurityRunDetail', () => ({ SecurityRunDetail: () => null }))
+vi.mock('./src/page/SecurityRunDetail', () => ({
+  SecurityRunDetail: ({ onBack }: { onBack: () => void }) => (
+    <button type="button" onClick={onBack}>Back to history</button>
+  ),
+}))
 
 it('keeps the scan draft and waits for current runs before allowing stop on return', async () => {
   const subscriptions = new Set<{ source: string }>()
@@ -144,15 +148,20 @@ it('keeps the scan draft and waits for current runs before allowing stop on retu
     mocks.narrow = true
     await render('visible')
     act(() => container.querySelector<HTMLButtonElement>('[data-run-id="run"]')!.click())
-    expect(container.querySelector('form')).toBeNull()
+    expect(container.querySelector('aside')?.style.display).toBe('none')
     await render('hidden')
     list.mockRejectedValueOnce({ code: 'invocation_failed', message: 'Refused' })
     await render('visible')
     expect(container.querySelector('[data-run-id="run"]')).toBeNull()
-    expect(container.querySelector('form')).toBeTruthy()
+    expect(container.querySelector('aside')?.style.display).toBe('')
+    act(() => type(input(), 'd'.repeat(40)))
     const retry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'retry')!
     await act(async () => retry.click())
-    expect(container.querySelector('form')).toBeNull()
+    expect(container.querySelector('aside')?.style.display).toBe('none')
+    const back = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Back to history')!
+    await act(async () => back.click())
+    expect(container.querySelector('aside')?.style.display).toBe('')
+    expect(input().value).toBe('d'.repeat(40))
   } finally {
     mocks.narrow = false
     act(() => root.unmount())
