@@ -24,7 +24,12 @@ describe('listSessions', () => {
     await listSessions()
     expect(call).toHaveBeenCalledWith(
       'session::list',
-      { limit: 200, order: 'updated_desc', archived: 'exclude', chat_list: true },
+      {
+        limit: 200,
+        order: 'updated_desc',
+        archived: 'exclude',
+        chat_list: true,
+      },
       { timeoutMs: 10_000 },
     )
     expect(sessionListHasMore()).toBe(true)
