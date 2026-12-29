@@ -9,9 +9,10 @@ webhooks:
   queue: github-webhooks
   max_body_bytes: 1048576
   max_pending: 10000
-  # Longest watch lifetime in days (1..=30). Never above 30: each watch holds a
-  # tunnel lease, and tunnel leases last at most 30 days.
-  max_watch_days: 30
+  # Longest watch lifetime in days (1..=90). With webhooks a pull request is never
+  # watched for more than 30: the watch holds a tunnel lease, and those last at most
+  # 30 days.
+  max_watch_days: 90
   # A watch left without an observer that names it is stopped (freeing its tunnel
   # lease and, when it was the last one, the repository hook) only after this
   # many minutes. A one-shot agent observer is disposed when it fires and the

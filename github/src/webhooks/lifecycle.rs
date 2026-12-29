@@ -69,16 +69,21 @@ impl Service {
         if before.as_ref().is_some_and(another) {
             return Err(Failure::Conflict);
         }
-        let max_days = self.cell.read().await.webhooks.max_watch_days;
+        let polls = self.looks_at(spec.topic);
+        let max_days = self.cell.read().await.webhooks.watch_days(!polls);
         let now = Utc::now();
         if spec.expires_at <= now
             || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
         {
+            let never = if polls {
+                String::new()
+            } else {
+                format!("; with webhooks never above {MAX_LEASE_DAYS}, the tunnel lease limit")
+            };
             return Err(Failure::Invalid(format!(
-                "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
+                "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days{never})"
             )));
         }
-        let polls = self.looks_at(spec.topic);
         let ended = before.as_ref().is_some_and(|w| !w.live());
         if let Some(w) = before.as_ref().filter(|w| !w.live()) {
             let now = if w.snapshot.merged {
@@ -978,6 +983,19 @@ impl Service {
                 .collect();
             for name in hookless {
                 ensure_repo(d, &name);
+            }
+            // And it can go on for longer than a lease, which the tunnel refuses.
+            let latest = Utc::now() + chrono::Duration::days(i64::from(MAX_LEASE_DAYS));
+            let longer: Vec<_> = d
+                .watches
+                .values()
+                .filter(|w| w.hooked() && w.spec.expires_at > latest)
+                .map(|w| w.spec.watch_id.clone())
+                .collect();
+            for id in longer {
+                if let Some(w) = d.watches.get_mut(&id) {
+                    w.spec.expires_at = latest;
+                }
             }
             for (name, h) in &mut d.repos {
                 if repo.is_some_and(|r| !r.eq_ignore_ascii_case(name))

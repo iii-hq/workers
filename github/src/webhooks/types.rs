@@ -22,10 +22,11 @@ pub struct WebhookConfig {
     pub queue: String,
     pub max_body_bytes: usize,
     pub max_pending: usize,
-    /// Longest watch lifetime in days (1..=30); new watches must expire within
-    /// it. Capped at 30 because every watch holds a tunnel lease and
-    /// tunnel accepts leases of at most 30 days. Hot-reloaded.
-    #[schemars(range(min = 1, max = 30))]
+    /// Longest watch lifetime in days (1..=90); new watches must expire within
+    /// it. With webhooks a pull request is never watched for more than 30: the
+    /// watch holds a tunnel lease then, and tunnel accepts leases of at most 30
+    /// days. Hot-reloaded.
+    #[schemars(range(min = 1, max = 90))]
     pub max_watch_days: u32,
     /// Minutes a watch may stay without an on-event observer that names it
     /// before it is stopped (0..=1440). One-shot agent observers are disposed
@@ -36,10 +37,23 @@ pub struct WebhookConfig {
 }
 /// Upper bound for `orphan_grace_minutes` (one day).
 pub const MAX_ORPHAN_GRACE_MINUTES: u32 = 1440;
-/// Hard cap for `max_watch_days`: the tunnel lease limit (30 days).
-pub const MAX_WATCH_DAYS: u32 = 30;
+/// Hard cap for `max_watch_days`.
+pub const MAX_WATCH_DAYS: u32 = 90;
+/// The longest that a watch by webhooks lasts: the tunnel lease limit.
+pub const MAX_LEASE_DAYS: u32 = 30;
 pub fn valid_watch_days(days: u32) -> bool {
     (1..=MAX_WATCH_DAYS).contains(&days)
+}
+impl WebhookConfig {
+    /// How many days a new watch can last. `leased`: GitHub calls the worker for
+    /// it, through the tunnel.
+    pub fn watch_days(&self, leased: bool) -> u32 {
+        if leased {
+            self.max_watch_days.min(MAX_LEASE_DAYS)
+        } else {
+            self.max_watch_days
+        }
+    }
 }
 impl Default for WebhookConfig {
     fn default() -> Self {

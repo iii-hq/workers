@@ -889,3 +889,20 @@ async fn a_watch_nobody_ever_observes_ends_after_the_grace() {
         "nobody is there to hear a last event"
     );
 }
+
+// Prevents: a pull request that stays open for more than a month and has to be
+// watched anew, for a tunnel that nothing here uses.
+#[tokio::test]
+async fn without_webhooks_a_watch_can_last_ninety_days() {
+    let mut fake = Fake::started().await;
+    let days = |days: i64| json!({ "expires_at": Utc::now() + chrono::Duration::days(days) });
+    again(&fake, days(89)).await.unwrap();
+    let error = again(&fake, days(91)).await.unwrap_err().to_string();
+    assert!(error.contains("at most 90 days"), "{error}");
+    assert!(!error.contains("tunnel"), "{error}");
+    // GitHub calls the worker instead.
+    fake.s.config.enabled = true;
+    let error = again(&fake, days(31)).await.unwrap_err().to_string();
+    assert!(error.contains("at most 30 days"), "{error}");
+    assert!(error.contains("tunnel lease limit"), "{error}");
+}

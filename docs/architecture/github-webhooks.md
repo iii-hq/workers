@@ -53,7 +53,9 @@ admin rights on the repositories they contribute to. So with
 
 `webhooks.enabled` is read at startup and decides for all watches of the
 process; `via` in every answer names the one in use. Watches carry over when it
-changes. Hooks and tunnel leases from before webhooks were turned off are only
+changes. Without webhooks a watch can last 90 days, with them 30, as long as a
+tunnel lease: one that would go on for longer when webhooks are turned on ends 30
+days after that start, and its `expires_at` says so. Hooks and tunnel leases from before webhooks were turned off are only
 cleaned up while webhooks are on, so end those watches first.
 
 ## Guided setup and readiness

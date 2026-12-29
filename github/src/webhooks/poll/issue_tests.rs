@@ -315,3 +315,23 @@ async fn an_issue_that_moved_is_read_after_the_glance() {
     assert_eq!(whole(), before + 1);
     assert_eq!(fake.kinds(), ["issue_comment:created"]);
 }
+
+// Prevents: an issue that is watched for a month only because of webhooks, which do
+// not bring it.
+#[tokio::test]
+async fn an_issue_can_be_watched_for_ninety_days_either_way() {
+    let mut fake = started("closed").await;
+    for webhooks in [false, true] {
+        fake.s.config.enabled = webhooks;
+        for (days, fits) in [(89, true), (91, false)] {
+            let request = json!({ "watch_id": "i1", "issue_url": URL,
+                "expires_at": Utc::now() + chrono::Duration::days(days) });
+            let request: IssueWatchRequest = serde_json::from_value(request).unwrap();
+            let started = fake.s.start(request.validate().unwrap()).await;
+            assert_eq!(started.is_ok(), fits, "{webhooks}: {days}");
+            if let Err(e) = started {
+                assert!(e.to_string().contains("at most 90 days"), "{e}");
+            }
+        }
+    }
+}

@@ -531,8 +531,40 @@ async fn watch_expiry_follows_configured_max_watch_days() {
     assert!(error.contains("at most 2 days"), "{error}");
     assert!(error.contains("tunnel"));
     assert!(!crate::webhooks::valid_watch_days(0));
-    assert!(!crate::webhooks::valid_watch_days(31));
-    assert!(crate::webhooks::valid_watch_days(30));
+    assert!(!crate::webhooks::valid_watch_days(91));
+    assert!(crate::webhooks::valid_watch_days(90));
+    s.iii.shutdown_async().await;
+}
+
+// Prevents: a watch from before webhooks that the tunnel gives no lease, so that it
+// never hears anything again.
+#[tokio::test]
+async fn a_longer_watch_from_before_webhooks_ends_with_its_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path()).await;
+    tests::seed(&s);
+    let until = Utc::now() + chrono::Duration::days(60);
+    let change = |d: &mut Data| {
+        d.watches.remove("w2");
+        let w = d.watches.get_mut("w1").unwrap();
+        w.spec.expires_at = until;
+        // An issue is looked at with webhooks too, and has no lease.
+        let mut issue = w.clone();
+        issue.spec.watch_id = "i1".into();
+        issue.spec.topic = Topic::Issue;
+        d.watches.insert("i1".into(), issue);
+        Ok(())
+    };
+    s.store().unwrap().change(change).unwrap();
+    let bus = s.bus.as_ref().unwrap();
+    bus.reply("tunnel::acquire", Err(offline()));
+    assert!(s.recover_on_startup().await.is_err());
+    let watches = s.store().unwrap().read().unwrap().watches;
+    let ends = watches["w1"].spec.expires_at;
+    let days = (ends - Utc::now()).num_hours() / 24;
+    assert!(ends < until && (29..=30).contains(&days), "{ends}");
+    assert_eq!(bus.calls()[0].payload["expires_at"], ends.to_rfc3339());
+    assert_eq!(watches["i1"].spec.expires_at, until);
     s.iii.shutdown_async().await;
 }
 

@@ -36,6 +36,7 @@ fn config_defaults_are_the_documented_ones() {
     assert_eq!(c.max_timeout_ms, 120_000);
     assert_eq!(c.max_output_bytes, 1_048_576);
     assert_eq!(c.max_look_points_per_hour, 1_000);
+    assert_eq!(c.webhooks.max_watch_days, 90);
     // With fewer the looks would wait most of the time.
     let of = |most: u64| Config::from_json(&json!({ "max_look_points_per_hour": most }));
     assert_eq!(of(100).unwrap().max_look_points_per_hour, 100);

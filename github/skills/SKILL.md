@@ -262,5 +262,6 @@ A watch is kept alive by the `github::pr::on-event` observers that name it with
   you were away too long: observe, then call `github::pr::watch` again with the
   same `watch_id`. After any other end, such as `no_progress` (nothing but
   comments, ten digests in a row), start it again only if the person wants it.
-- `expires_at` must be within `webhooks.max_watch_days` (1..=30, default 30):
-  a watch holds a tunnel lease, and leases last at most 30 days.
+- `expires_at` must be within `webhooks.max_watch_days` (1..=90, default 90).
+  With webhooks a pull request is never watched for more than 30 days: the watch
+  holds a tunnel lease, and leases last at most that long.

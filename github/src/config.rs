@@ -139,9 +139,7 @@ impl Config {
             anyhow::bail!("max_look_points_per_hour must be at least 100");
         }
         if !crate::webhooks::valid_watch_days(config.webhooks.max_watch_days) {
-            anyhow::bail!(
-                "webhooks.max_watch_days must be 1..=30 (tunnel leases last at most 30 days)"
-            );
+            anyhow::bail!("webhooks.max_watch_days must be 1..=90");
         }
         if config.webhooks.orphan_grace_minutes > crate::webhooks::MAX_ORPHAN_GRACE_MINUTES {
             anyhow::bail!("webhooks.orphan_grace_minutes must be 0..=1440");

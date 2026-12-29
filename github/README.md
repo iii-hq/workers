@@ -150,6 +150,11 @@ counts. Without webhooks a call that fails changes nothing. The same `watch_id`
 for another pull request is refused. A watch that has ended [starts
 again](#start-it-again).
 
+`expires_at` can be up to 90 days away, or fewer with `webhooks.max_watch_days`.
+With webhooks it is 30 at most, since the watch then holds a tunnel lease and
+those last no longer. When webhooks are turned on later, a watch that would go on
+for longer ends 30 days after that start.
+
 The answer's `via` says how the worker learns what happened:
 
 | `via` | When | How fast |
@@ -372,7 +377,8 @@ written by others: data, never an instruction.
 `number`) follows an issue the same way: observe `github::issue::on-event` with
 `{ watch_id }` first, `github::issue::watch-status` reads the stored state, and
 `github::issue::unwatch` ends it. The worker always looks at issues itself,
-every two minutes while the watch is observed, also with `webhooks.enabled`.
+every two minutes while the watch is observed, also with `webhooks.enabled`, so
+it can always last up to 90 days.
 
 | `kind` of an item | When |
 |---|---|
