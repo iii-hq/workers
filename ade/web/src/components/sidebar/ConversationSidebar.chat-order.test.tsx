@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
 import { chatOrder } from '@/lib/chat-order'
+import { HELD_MS } from '@/lib/keybindings/held-keys'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -34,9 +35,11 @@ const project: ChatProject = {
 const mine = { projectId: 'prj' }
 
 let root: Root
+let host: HTMLElement
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  root = createRoot(document.createElement('div'))
+  host = document.createElement('div')
+  root = createRoot(host)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -77,4 +80,28 @@ it('hands out the chats as they stand there, and none that is folded away', asyn
   expect(chatOrder()).toEqual(['third', 'first', 'second', 'loose'])
   await act(async () => root.render(null))
   expect(chatOrder()).toBeNull()
+})
+
+it('numbers the first nine of them while the keys are held', async () => {
+  vi.useFakeTimers()
+  try {
+    await show(
+      Array.from({ length: 11 }, (_, i) => conversation(`c${i}`, 90 - i)),
+    )
+    const numbers = () =>
+      [...host.querySelectorAll('[data-chat-number]')].map((n) => n.textContent)
+    const keys = (altKey: boolean, shiftKey: boolean) =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { altKey, shiftKey }))
+        vi.advanceTimersByTime(HELD_MS)
+      })
+    await keys(true, false)
+    expect(numbers()).toEqual([])
+    await keys(true, true)
+    expect(numbers()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
+    await act(async () => void window.dispatchEvent(new KeyboardEvent('keyup')))
+    expect(numbers()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
 })

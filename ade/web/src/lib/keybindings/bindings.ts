@@ -135,11 +135,18 @@ export function parseBinding(binding: string): ParsedBinding | null {
   return parsed
 }
 
+export type ModifierState = {
+  meta: boolean
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+}
+
 /** `Mod` resolved: the modifier each platform's own menus use. */
 function resolveModifiers(
   parsed: ParsedBinding,
   platform: Platform,
-): { meta: boolean; ctrl: boolean; alt: boolean; shift: boolean } {
+): ModifierState {
   const mac = platform === 'mac'
   return {
     meta: parsed.meta || (parsed.mod && mac),
@@ -147,6 +154,15 @@ function resolveModifiers(
     alt: parsed.alt,
     shift: parsed.shift,
   }
+}
+
+/** The keys that are held for a single chord; null when it doesn't parse. */
+export function modifiersOf(
+  binding: string,
+  platform: Platform,
+): ModifierState | null {
+  const parsed = parseBinding(binding)
+  return parsed && resolveModifiers(parsed, platform)
 }
 
 export type KeyEventLike = Pick<

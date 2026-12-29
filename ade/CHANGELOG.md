@@ -23,7 +23,8 @@
 - **Go through the chats by keyboard.** Ctrl+Shift+] and Ctrl+Shift+[ open the next and the
   previous chat of the list, Alt+Shift+1 to 9 the first nine. On a Mac they are ⌃⌘], ⌃⌘[ and
   ⌃⇧1 to 9, because ⇧⌘] and ⌘1 belong to the browser there. They also work while you type, and
-  the first two are in the palette.
+  the first two are in the palette. Hold Alt+Shift (⌃⇧) for a moment and the numbers stand on the
+  rows.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
