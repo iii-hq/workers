@@ -3,7 +3,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { act, Activity, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { SimulatorsPage } from './index'
+import setup from '../../page'
 
 vi.mock('@iii-dev/console-ui', async () => {
   const { createContext, useContext } = await import('react')
@@ -11,9 +11,9 @@ vi.mock('@iii-dev/console-ui', async () => {
   const Box = ({ children }: Props) => <div>{children}</div>
   const Empty = () => null
   const Tab = createContext({ value: '', onValueChange: (_value: string) => {} })
-  const Button = ({ label, onClick, disabled }: Props) => (
+  const Button = ({ label, onClick, disabled, children }: Props) => (
     <button type="button" onClick={onClick} disabled={disabled}>
-      {label}
+      {label ?? children}
     </button>
   )
   return {
@@ -26,7 +26,7 @@ vi.mock('@iii-dev/console-ui', async () => {
     ListGroupLabel: Box,
     Eyebrow: Box,
     LiveBadge: Empty,
-    StatusDot: Empty,
+    StatusDot: ({ pulse }: { pulse?: boolean }) => (pulse ? <span>Active</span> : null),
     Skeleton: Empty,
     PageHeader: ({ actions }: { actions: ReactNode }) => actions,
     ListItem: ({ trailing, ...props }: Props & { trailing: ReactNode }) => (
@@ -42,7 +42,12 @@ vi.mock('@iii-dev/console-ui', async () => {
     DialogTitle: Empty,
     SettingsList: Empty,
     SettingsField: Empty,
-    StatusPanel: Empty,
+    StatusPanel: ({ detail, action }: { detail: string; action: ReactNode }) => (
+      <div role="alert">
+        {detail}
+        {action}
+      </div>
+    ),
     EmptyState: Empty,
     Button,
     IconButton: Button,
@@ -76,7 +81,7 @@ vi.mock('@iii-dev/console-ui', async () => {
   }
 })
 
-const device = { udid: 'phone', name: 'Phone', runtime: 'iOS-26', state: 'Booted' }
+const device = { udid: 'phone', name: 'Phone', runtime: 'iOS-26', state: 'Booted', recording: true }
 const media = { name: 'phone/screen', kind: 'screenshot', bytes: 100, created_ms: 100 }
 const el = document.createElement('div')
 let root: ReturnType<typeof createRoot>
@@ -106,6 +111,9 @@ it('resumes Media once and waits for both lists before allowing deletion or live
     return {}
   })
   const host = {
+    pages: { register: vi.fn() },
+    configForms: { register: vi.fn() },
+    functionCalls: { register: vi.fn() },
     iii: {
       browserId: 'test',
       call,
@@ -113,11 +121,15 @@ it('resumes Media once and waits for both lists before allowing deletion or live
       observe: ({ function_id }: { function_id: string }) => register(observers, function_id),
     },
   } as unknown as Host
+  setup(host)
+  const registration = vi.mocked(host.pages.register).mock.calls[0][0]
+  expect(registration.resumable).toBe(true)
+  const Page = registration.render
   const render = (mode: 'visible' | 'hidden') =>
     act(async () =>
       root.render(
         <Activity mode={mode}>
-          <SimulatorsPage host={host} />
+          <Page panelSide="left" tabId="test" />
         </Activity>,
       ),
     )
@@ -126,6 +138,8 @@ it('resumes Media once and waits for both lists before allowing deletion or live
   await render('visible')
   expect(devices).toHaveBeenCalledTimes(1)
   expect(marker()).toBeTruthy()
+  expect(el.textContent).toContain('REC')
+  expect(el.textContent).toContain('Active')
   expect(observers.has('ios-simulator::on-frame-event')).toBe(true)
   await act(async () => button('Media')?.click())
   expect(marker()).toBeNull()
@@ -137,7 +151,7 @@ it('resumes Media once and waits for both lists before allowing deletion or live
   devices.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
-        answerDevices = () => resolve({ devices: [device] })
+        answerDevices = () => resolve({ devices: [{ ...device, recording: false }] })
       }),
   )
   files.mockImplementationOnce(
@@ -148,6 +162,8 @@ it('resumes Media once and waits for both lists before allowing deletion or live
   )
   await render('visible')
   expect(el.textContent).toContain('Updating…')
+  expect(el.textContent).not.toContain('REC')
+  expect(el.textContent).not.toContain('Active')
   expect(button('Delete')?.disabled).toBe(true)
   expect(button('Home')).toBeUndefined()
   expect(handlers.size).toBe(2)
@@ -157,4 +173,31 @@ it('resumes Media once and waits for both lists before allowing deletion or live
   await act(async () => answerDevices())
   expect(button('Delete')?.disabled).toBe(false)
   expect(call.mock.calls.filter(([id]) => id.endsWith('::watch'))).toHaveLength(1)
+  expect(el.textContent).not.toContain('REC')
+
+  await render('hidden')
+  devices.mockRejectedValueOnce(Object.assign(new Error('Device read timed out'), { code: 'TIMEOUT' }))
+  files.mockRejectedValueOnce(new Error('Could not fetch media'))
+  await render('visible')
+  expect(el.textContent).toContain('Device read timed out')
+  expect(el.textContent).toContain('Could not fetch media')
+  const retry = [...el.querySelectorAll<HTMLButtonElement>('[role=alert] button')]
+  expect(retry).toHaveLength(2)
+  await act(async () => {
+    for (const action of retry) action.click()
+  })
+  expect(button('Delete')?.disabled).toBe(false)
+  expect(el.querySelector('[role=alert]')).toBeNull()
+
+  await act(async () => root.render(null))
+  devices.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answerDevices = () => resolve({ devices: [device] })
+      }),
+  )
+  await render('visible')
+  expect(button('Phone')).toBeUndefined()
+  await act(async () => answerDevices())
+  expect(button('Phone')).toBeTruthy()
 })

@@ -1,4 +1,5 @@
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -37,7 +38,7 @@ export function MediaPanel({
   onError: (message: string) => void
 }) {
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const { data, loading, error, fresh } = useWorkerLive({
+  const { data, loading, error, fresh, refresh } = useWorkerLive({
     iii: host.iii,
     sources: [
       {
@@ -78,7 +79,15 @@ export function MediaPanel({
   }, [api, item, onError])
 
   const items = data ?? []
-  const failure = error ? <StatusPanel variant="alert" role="alert" headline="Could not list media" detail={error} /> : null
+  const failure = error ? (
+    <StatusPanel
+      variant="alert"
+      role="alert"
+      headline="Could not list media"
+      detail={error}
+      action={<Button onClick={refresh}>Retry</Button>}
+    />
+  ) : null
   if (failure && !items.length) return failure
   if (loading && items.length === 0) {
     return (

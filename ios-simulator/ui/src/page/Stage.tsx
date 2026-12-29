@@ -62,7 +62,7 @@ export function Stage({
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState<Announcement | null>(null)
-  const [recordingSince, setRecordingSince] = useState<number | null>(device.recording ? Date.now() : null)
+  const [recordingSince, setRecordingSince] = useState<number | null>(fresh && device.recording ? Date.now() : null)
   const [now, setNow] = useState(Date.now())
   const { confirm, dialog } = useConfirm()
   const watching = fresh && booted && tab === 'live'
@@ -82,9 +82,9 @@ export function Stage({
 
   // Recording state can change elsewhere (an agent, another tab).
   useEffect(() => {
-    if (!device.recording) setRecordingSince(null)
+    if (!fresh || !device.recording) setRecordingSince(null)
     else setRecordingSince((since) => since ?? Date.now())
-  }, [device.recording])
+  }, [device.recording, fresh])
   useEffect(() => {
     if (recordingSince === null) return
     const t = window.setInterval(() => setNow(Date.now()), 1000)
@@ -118,7 +118,7 @@ export function Stage({
     }
   }
 
-  const recording = recordingSince !== null
+  const recording = fresh && recordingSince !== null
   const screenshot = () => void act('Screenshot', () => api.screenshot(device.udid), 'Screenshot saved')
   const toggleRecording = () =>
     recording

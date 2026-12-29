@@ -8,6 +8,7 @@
  */
 
 import {
+  Button,
   EmptyState,
   Eyebrow,
   type Host,
@@ -64,14 +65,20 @@ export function SimulatorsPage({
   const { ref, narrow } = useContainerNarrow()
 
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const { data, loading, error, live, refresh, fresh } = useWorkerLive({
+  const { data, loading, error, live, refresh, fresh: current } = useWorkerLive({
     iii: host.iii,
     sources: [{ function_id: ON_DEVICE_CHANGED, filters: { 'input.tenant': { $eq: tenant } } }],
-    fetch: () => api.devices(),
+    fetch: async () => ({ api, devices: await api.devices() }),
     handlerId: `iii::ios-simulator-ui::devices::${instance}`,
-    remember: ['ios-simulator::devices::list', { tenant }],
   })
-  const devices = data ?? NO_DEVICES
+  const devices = data?.api === api ? data.devices : NO_DEVICES
+  const fresh = current && data?.api === api
+  const lastApi = useRef(api)
+  useEffect(() => {
+    if (lastApi.current === api) return
+    lastApi.current = api
+    refresh()
+  }, [api, refresh])
 
   useEffect(() => {
     let cancelled = false
@@ -136,11 +143,21 @@ export function SimulatorsPage({
       aria-current={d.udid === selected ? 'true' : undefined}
       leading={<Smartphone size={16} aria-hidden />}
       label={d.name}
-      description={`${runtimeLabel(d.runtime)} · ${d.state}`}
-      trailing={deviceDot(d)}
+      description={fresh ? `${runtimeLabel(d.runtime)} · ${d.state}` : runtimeLabel(d.runtime)}
+      trailing={fresh ? deviceDot(d) : null}
       onClick={() => open(d.udid)}
     />
   )
+
+  const failure = error ? (
+    <StatusPanel
+      variant="alert"
+      role="alert"
+      headline="Could not list simulators"
+      detail={error}
+      action={<Button onClick={refresh}>Retry</Button>}
+    />
+  ) : null
 
   return (
     <PageShell className="ios-ui-shell" ref={ref}>
@@ -203,9 +220,7 @@ export function SimulatorsPage({
               />
             </div>
             <div className="ios-ui-rail-scroll">
-              {error ? (
-                <StatusPanel variant="alert" role="alert" headline="Could not list simulators" detail={error} />
-              ) : null}
+              {failure}
               {loading && devices.length === 0 ? (
                 <div className="ios-ui-skeletons" aria-busy="true">
                   <Skeleton className="ios-ui-skeleton-row" />
@@ -226,13 +241,13 @@ export function SimulatorsPage({
                 />
               ) : (
                 <List>
-                  {booted.length > 0 ? (
+                  {!fresh ? [...booted, ...others].map(row) : booted.length > 0 ? (
                     <ListGroup>
                       <ListGroupLabel>Running</ListGroupLabel>
                       {booted.map(row)}
                     </ListGroup>
                   ) : null}
-                  {others.length > 0 ? (
+                  {fresh && others.length > 0 ? (
                     <ListGroup>
                       <ListGroupLabel>Shut down</ListGroupLabel>
                       {others.map(row)}
@@ -245,6 +260,7 @@ export function SimulatorsPage({
         ) : null}
         {showStage ? (
           <PageMain className="ios-ui-main">
+            {showRail ? null : failure}
             {device ? (
               <Stage
                 key={`${tenant}/${device.udid}`}
