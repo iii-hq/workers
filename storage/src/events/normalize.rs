@@ -34,7 +34,16 @@ pub struct ObjectEventNormalized {
     pub created_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub event_kind: EventKind,
+    /// A delete that took an old version, or one just written over: the key
+    /// may have an object still. Observers are told of it like of any other.
+    pub old_version: bool,
     pub raw_event_id: String,
+}
+
+/// When the provider says it happened. A message may come late, or twice.
+fn happened(at: Option<&Value>) -> Option<DateTime<Utc>> {
+    let at = DateTime::parse_from_rfc3339(at?.as_str()?).ok()?;
+    Some(at.with_timezone(&Utc))
 }
 
 #[derive(Debug, Error)]
@@ -88,10 +97,13 @@ pub fn normalize_s3(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let event_time_str = r.get("eventTime").and_then(|v| v.as_str()).unwrap_or("");
-        let event_time = DateTime::parse_from_rfc3339(event_time_str)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc));
+        let event_time = happened(r.get("eventTime"));
+        // A bucket with versions names the one deleted. A delete that names
+        // none leaves a marker there, which is another event.
+        let old_version = event_name == "ObjectRemoved:Delete"
+            && r.pointer("/s3/object/versionId")
+                .and_then(|v| v.as_str())
+                .is_some_and(|version| !matches!(version, "" | "null"));
         let raw_event_id = r
             .pointer("/responseElements/x-amz-request-id")
             .and_then(|v| v.as_str())
@@ -103,13 +115,10 @@ pub fn normalize_s3(
             size,
             etag,
             content_type: None,
-            created_at: matches!(kind, EventKind::Created)
-                .then_some(event_time)
-                .flatten(),
-            deleted_at: matches!(kind, EventKind::Deleted)
-                .then_some(event_time)
-                .flatten(),
+            created_at: event_time.filter(|_| kind == EventKind::Created),
+            deleted_at: event_time.filter(|_| kind == EventKind::Deleted),
             event_kind: kind,
+            old_version,
             raw_event_id,
         });
     }
@@ -154,7 +163,12 @@ pub fn normalize_gcs(
         .pointer("/data/contentType")
         .and_then(|v| v.as_str())
         .map(String::from);
-    let now = Utc::now();
+    let event_time = happened(event.pointer("/attributes/eventTime"));
+    // The new one comes with an event of its own, before this or after it.
+    let old_version = kind == EventKind::Deleted
+        && event
+            .pointer("/attributes/overwrittenByGeneration")
+            .is_some();
     let raw_event_id = event
         .get("messageId")
         .and_then(|v| v.as_str())
@@ -166,9 +180,10 @@ pub fn normalize_gcs(
         size,
         etag,
         content_type,
-        created_at: matches!(kind, EventKind::Created).then_some(now),
-        deleted_at: matches!(kind, EventKind::Deleted).then_some(now),
+        created_at: event_time.filter(|_| kind == EventKind::Created),
+        deleted_at: event_time.filter(|_| kind == EventKind::Deleted),
         event_kind: kind,
+        old_version,
         raw_event_id,
     })
 }
@@ -209,7 +224,7 @@ pub fn normalize_r2(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let now = Utc::now();
+    let event_time = happened(event.get("eventTime"));
     let raw_event_id = event
         .get("messageId")
         .and_then(|v| v.as_str())
@@ -221,9 +236,10 @@ pub fn normalize_r2(
         size,
         etag,
         content_type: None,
-        created_at: matches!(kind, EventKind::Created).then_some(now),
-        deleted_at: matches!(kind, EventKind::Deleted).then_some(now),
+        created_at: event_time.filter(|_| kind == EventKind::Created),
+        deleted_at: event_time.filter(|_| kind == EventKind::Deleted),
         event_kind: kind,
+        old_version: false,
         raw_event_id,
     })
 }
@@ -312,6 +328,29 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(n.event_kind, EventKind::Deleted));
+    }
+
+    #[test]
+    fn gcs_and_r2_events_carry_the_time_they_happened() {
+        let at = "2023-04-05T06:07:08.123456Z";
+        let expected = at.parse::<DateTime<Utc>>().unwrap();
+        let bucket = |_: &str| Some("a".to_string());
+        let told = |kind: &str| {
+            let event = serde_json::json!({ "attributes": {
+                "eventType": kind, "eventTime": at, "bucketId": "b", "objectId": "k",
+            } });
+            normalize_gcs(&event, &bucket).unwrap()
+        };
+        assert_eq!(told("OBJECT_FINALIZE").created_at, Some(expected));
+        assert_eq!(told("OBJECT_DELETE").deleted_at, Some(expected));
+        let told = |action: &str| {
+            let event = serde_json::json!({
+                "action": action, "bucket": "b", "object": { "key": "k" }, "eventTime": at,
+            });
+            normalize_r2(&event, &bucket).unwrap()
+        };
+        assert_eq!(told("PutObject").created_at, Some(expected));
+        assert_eq!(told("DeleteObject").deleted_at, Some(expected));
     }
 
     #[test]

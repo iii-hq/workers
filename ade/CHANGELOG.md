@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,11 +72,9 @@
 
 ### Fixed
 
-- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
-  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
-  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
-  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
-  another one by then, or after a Stop.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -145,6 +145,11 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
+  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
+  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
+  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
+  another one by then, or after a Stop.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as
