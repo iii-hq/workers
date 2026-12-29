@@ -8,6 +8,7 @@ import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 
@@ -83,6 +84,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  resetKnownChecksForTests()
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -134,6 +136,40 @@ it('draws only the row of the chat whose links changed', () => {
   expect(drawn).toEqual(['chat-a'])
   expect(badges()).toEqual(['+2', '2'])
   expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
+})
+
+it('draws no row again when a count of checks changes, only its badge', () => {
+  const chats = ['a', 'b'].map((id, at) =>
+    chat(id, {
+      sessionMetadata: {
+        linked_items: [
+          {
+            id: `pull_request:github.com/acme/shop#${at + 1}`,
+            kind: 'pull_request',
+            provider: 'github',
+            host: 'github.com',
+            scope: 'acme/shop',
+            key: String(at + 1),
+            url: `https://github.com/acme/shop/pull/${at + 1}`,
+            state: { category: 'open' },
+          },
+        ],
+      },
+    }),
+  )
+  render(chats)
+  drawn.length = 0
+  act(() =>
+    noteChecks(
+      { repo: 'acme/shop', number: 1 },
+      { total: 22, passed: 13, failed: 0, running: 9 },
+    ),
+  )
+  const texts = [...host.querySelectorAll('[data-linked-badge]')].map(
+    (badge) => badge.textContent,
+  )
+  expect(texts.sort()).toEqual(['19/22', '2'])
+  expect(drawn).toEqual([])
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

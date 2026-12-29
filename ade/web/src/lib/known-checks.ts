@@ -4,6 +4,7 @@
  * message): one of them reads, all of them say the same.
  */
 import type { PullRequestRef, PullRequestSource } from './chat-aside'
+import { githubPullRequest, isFinished, type LinkedItem } from './linked-items'
 import {
   type CheckBucket,
   type CheckCounts,
@@ -20,6 +21,11 @@ const known = new Map<
   string,
   { counts: CheckCounts; expires: ReturnType<typeof setTimeout> }
 >()
+/** What was read last, however long ago; null: no checks then. */
+const lastRead = new Map<string, { counts: CheckCounts | null; at: number }>()
+/** The numbers that came with each link last, and when they changed. The first
+    ones can be from any time, so they count as old. */
+const said = new Map<string, { numbers: string; at: number }>()
 const asked = new Map<
   string,
   { at: number; answer: Promise<CheckBucket[] | null> }
@@ -41,7 +47,7 @@ export function noteChecks(
 ): void {
   const key = keyOf(pr)
   const before = known.get(key)
-  if (!counts && !before) return
+  lastRead.set(key, { counts, at: Date.now() })
   clearTimeout(before?.expires)
   known.delete(key)
   if (counts) {
@@ -107,19 +113,73 @@ export interface KnownChecks {
 export function knownChecks(
   prs: readonly Pick<PullRequestRef, 'repo' | 'number'>[],
 ): KnownChecks | null {
-  const counts = { total: 0, passed: 0, failed: 0, running: 0 }
   const keys = new Set(prs.map(keyOf))
-  let read = 0
-  for (const key of keys) {
-    const one = known.get(key)?.counts
-    if (!one) continue
-    read += 1
+  return together([...keys].map((key) => known.get(key)?.counts))
+}
+
+function together(
+  all: readonly (CheckCounts | undefined)[],
+): KnownChecks | null {
+  const counts = { total: 0, passed: 0, failed: 0, running: 0 }
+  const read = all.filter((one) => one !== undefined)
+  for (const one of read) {
     counts.total += one.total
     counts.passed += one.passed
     counts.failed += one.failed
     counts.running += one.running
   }
-  return read > 0 ? { counts, known: read, of: keys.size } : null
+  return read.length > 0 ? { counts, known: read.length, of: all.length } : null
+}
+
+/** The checks of linked items: some are only what somebody read last. */
+export interface ItemChecks extends KnownChecks {
+  /** How many of those running this page saw itself lately. */
+  runningNow: number
+  /** Whether all of it is from an earlier reading, or a part. */
+  last?: 'all' | 'some'
+}
+
+/** Today's harness doesn't say when it read an item. It does so after a turn,
+    so once the numbers change they are newer than what this page read before. */
+function changedAt({ id, linkedAtMs, checks }: LinkedItem): number {
+  // Two chats can have the same pull request, each with numbers of its own.
+  const link = `${id} ${linkedAtMs ?? ''}`
+  const numbers = JSON.stringify(checks ?? null)
+  const last = said.get(link)
+  if (last?.numbers === numbers) return last.at
+  const at = last ? Date.now() : 0
+  said.set(link, { numbers, at })
+  return at
+}
+
+/**
+ * The checks of linked items that are still open, all together, whatever
+ * service they are on. What this page read counts for a while, and then the
+ * newer one of that and of what the item's own service said; null when nobody
+ * knows of any.
+ */
+export function itemChecks(items: readonly LinkedItem[]): ItemChecks | null {
+  const open = new Map(
+    items.filter((item) => !isFinished(item)).map((item) => [item.id, item]),
+  )
+  let runningNow = 0
+  let now = 0
+  const all = [...open.values()].map((item) => {
+    const pr = githubPullRequest(item)
+    const saidAt = item.readAtMs ?? changedAt(item)
+    const seen = pr ? known.get(keyOf(pr))?.counts : undefined
+    if (seen) {
+      now += 1
+      runningNow += seen.running
+      return seen
+    }
+    const read = pr ? lastRead.get(keyOf(pr)) : undefined
+    return read && read.at >= saidAt ? (read.counts ?? undefined) : item.checks
+  })
+  const sum = together(all)
+  if (!sum) return null
+  const last = now === sum.known ? undefined : now > 0 ? 'some' : 'all'
+  return { ...sum, runningNow, last }
 }
 
 export function subscribeKnownChecks(listener: () => void): () => void {
@@ -132,5 +192,7 @@ export function subscribeKnownChecks(listener: () => void): () => void {
 export function resetKnownChecksForTests(): void {
   for (const { expires } of known.values()) clearTimeout(expires)
   known.clear()
+  lastRead.clear()
+  said.clear()
   asked.clear()
 }

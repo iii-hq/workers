@@ -139,6 +139,15 @@ describe('a link in a message', () => {
       }
     })
 
+    it('shows what another service said, and that it is the last known', () => {
+      const id = 'pull_request:gitlab.com/acme/shop#482'
+      const other = item({ id, provider: 'gitlab', checks: counts })
+      expect(links(PULL, [other])[0]).toMatchObject({
+        checks: '9/22',
+        title: 'Fix the till, Open, checks, last known: 9 of 22 running',
+      })
+    })
+
     it.each<[string, LinkedItem[]]>([
       ['is not linked to the chat', []],
       ['is merged', [item({ state: { category: 'merged' } })]],

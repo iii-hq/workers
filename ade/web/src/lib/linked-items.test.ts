@@ -57,6 +57,25 @@ describe('linkedItems', () => {
     }
   })
 
+  it('reads how the checks stand, and no numbers that make no sense', () => {
+    const read = (checks: unknown) =>
+      linkedItems({
+        sessionMetadata: {
+          linked_items: [{ id: 'a', kind: 'pull_request', key: '1', checks }],
+        },
+      })[0].checks
+    const all = { total: 22, passed: 13, failed: 0, running: 9 }
+    expect(read(all)).toEqual(all)
+    for (const wrong of [
+      undefined,
+      'green',
+      { ...all, total: 21 },
+      { ...all, running: -9 },
+      { total: 0, passed: 0, failed: 0, running: 0 },
+    ])
+      expect(read(wrong)).toBeUndefined()
+  })
+
   it('never opens anything but a web page', () => {
     expect(read({ ...pr, url: 'javascript:alert(1)' })[0].url).toBeUndefined()
   })

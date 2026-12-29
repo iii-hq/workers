@@ -1,5 +1,5 @@
 import { StatusDot } from '@/components/ui/StatusDot'
-import type { KnownChecks } from '@/lib/known-checks'
+import type { ItemChecks, KnownChecks } from '@/lib/known-checks'
 import {
   type CheckCounts,
   type ChecksState,
@@ -28,29 +28,43 @@ export function ChecksDot({
 }
 
 /** What the dot and the number say, for a tooltip and a screen reader:
-    "checks: 9 of 22 running, in 2 of 3 pull requests". */
-export function checksWords({ counts, known, of }: KnownChecks): string {
-  const words = `checks: ${checksLabel(counts).replace(/^checks /, '')}`
+    "checks: 9 of 22 running, in 2 of 3 open pull requests". `of` names them. */
+export function checksWords(
+  { counts, known, of, last }: KnownChecks & Pick<Partial<ItemChecks>, 'last'>,
+  noun = 'pull requests',
+): string {
+  const age =
+    last === 'all' ? ', last known' : last ? ', partly last known' : ''
+  const words = `checks${age}: ${checksLabel(counts).replace(/^checks /, '')}`
   if (of === 1) return words
-  return `${words}, in ${known === of ? `all ${of}` : `${known} of ${of}`} pull requests`
+  return `${words}, in ${known === of ? `all ${of}` : `${known} of ${of}`} open ${noun}`
 }
 
 /** The dot with the short form of the counts behind it, or the dot alone.
-    Say `checksWords` beside it: this is for the eye only. */
+    Say `checksWords` beside it: this is for the eye only. It is grey when
+    checks ran at the last reading and nobody knows how they are now. */
 export function ChecksMark({
   counts,
+  runningNow,
   dotOnly = false,
   shortClassName,
 }: {
   counts: CheckCounts
+  /** Of those running, how many were seen lately. */
+  runningNow: number
   dotOnly?: boolean
   /** For a place that hides the number when it gets narrow. */
   shortClassName?: string
 }) {
   const short = dotOnly ? null : checksShort(counts)
+  const state = checksState(counts)
   return (
     <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
-      <ChecksDot state={checksState(counts)} running={counts.running > 0} />
+      <ChecksDot
+        state={state}
+        running={runningNow > 0}
+        old={state === 'pending' && runningNow === 0}
+      />
       {short ? (
         <span className={cn('tabular-nums', shortClassName)}>{short}</span>
       ) : null}

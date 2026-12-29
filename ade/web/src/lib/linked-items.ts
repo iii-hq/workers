@@ -12,6 +12,7 @@ import {
 } from '@/lib/chat-aside'
 import { getIiiClient } from '@/lib/iii-client'
 import { readItemAddress } from '@/lib/item-address'
+import type { CheckCounts } from '@/lib/pull-request-checks'
 import type { Conversation } from '@/types/chat'
 
 export const LINKED_ITEMS_KEY = 'linked_items'
@@ -43,6 +44,11 @@ export interface LinkedItem {
   url?: string
   title?: string
   state?: { category: LinkedItemCategory; name?: string }
+  /** How its checks stood when the item was last read. */
+  checks?: CheckCounts
+  /** When that was, where the engine says it. */
+  readAtMs?: number
+  linkedAtMs?: number
   /** The stack a pull request is part of. */
   stack?: LinkedItemStack
 }
@@ -61,6 +67,22 @@ const text = (value: unknown): string | undefined =>
 
 const count = (value: unknown): number | undefined =>
   Number.isSafeInteger(value) && Number(value) > 0 ? Number(value) : undefined
+
+/** Undefined for one without checks, and for numbers that don't add up. */
+function parseChecks(raw: unknown): CheckCounts | undefined {
+  const { total, passed, failed, running } = (raw ?? {}) as Record<
+    string,
+    unknown
+  >
+  const counts = {
+    total: count(total) ?? 0,
+    passed: count(passed) ?? 0,
+    failed: count(failed) ?? 0,
+    running: count(running) ?? 0,
+  }
+  const sum = counts.passed + counts.failed + counts.running
+  return sum > 0 && sum === counts.total ? counts : undefined
+}
 
 function parseStack(raw: unknown): LinkedItemStack | undefined {
   const { id, size, position } = (raw ?? {}) as Record<string, unknown>
@@ -93,6 +115,9 @@ function parseItem(raw: unknown): LinkedItem | null {
     url: url && /^https?:\/\//i.test(url) ? url : undefined,
     title: text(item.title),
     state: category && { category, name: text(state.name) },
+    checks: parseChecks(item.checks),
+    readAtMs: count(item.read_at_ms),
+    linkedAtMs: count(item.linked_at_ms),
     stack: parseStack(item.stack),
   }
 }

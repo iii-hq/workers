@@ -80,6 +80,7 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChecksOfEach } from '@/hooks/use-checks'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useGhRunner } from '@/hooks/use-gh-runner'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
@@ -789,6 +790,8 @@ export function ChatContextPanel({
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
   )
+  // For the checks in `linkedItemRow`.
+  useChecksOfEach(otherLinked)
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))

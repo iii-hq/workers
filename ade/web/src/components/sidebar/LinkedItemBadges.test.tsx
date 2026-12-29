@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import type { LinkedItem } from '@/lib/linked-items'
 import { conversationBadges } from './conversation-badges'
 import { linkedItemBadges } from './LinkedItemBadges'
@@ -355,6 +356,68 @@ describe('conversationBadges', () => {
 
   it('counts an item named twice once', () => {
     expect(read([pr(1), pr(1)])?.label).toBe('PR #1, state unknown: Change 1')
+  })
+
+  describe('with checks', () => {
+    afterEach(resetKnownChecksForTests)
+    const running = { total: 22, passed: 13, failed: 0, running: 9 }
+    const gitlab = {
+      id: 'pull_request:gitlab.com/acme/shop#12',
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      label: '!12',
+      checks: running,
+    }
+
+    it('has them behind it, whatever service it is on', () => {
+      expect(badges([pr(12, 'open', gitlab)])).toMatchObject([
+        {
+          text: '129/22',
+          label: 'MR !12, open: Change 12, checks, last known: 9 of 22 running',
+        },
+      ])
+      expect(badges([pr(12, 'merged', gitlab)])[0].text).toBe('12')
+      const one = badges([pr(1, 'merged'), pr(12, 'open', gitlab)])[0]
+      expect(one.label).toMatch(/9 of 22 running, of the one still open$/)
+    })
+
+    it('is grey for what ran once, and red as soon as one failed', () => {
+      const dot = (items: LinkedItem[]) => {
+        const box = document.createElement('div')
+        box.innerHTML = html(items)
+        return box.querySelector('.rounded-full')?.className ?? ''
+      }
+      const old = dot([pr(12, 'open', gitlab)])
+      expect(old).not.toContain('pulse')
+      const failed = { total: 5, passed: 4, failed: 1, running: 0 }
+      noteChecks({ repo: 'acme/shop', number: 1 }, failed)
+      const both = [pr(1, 'open'), pr(12, 'open', gitlab)]
+      expect(dot(both)).toBe(dot([pr(1, 'open')]))
+      expect(dot(both)).not.toBe(old)
+      expect(badges(both)[0]).toMatchObject({
+        text: '+21/27',
+        label: expect.stringMatching(
+          /checks, partly last known: 1 failing · 9 running, in all 2 open pull requests$/,
+        ),
+      })
+    })
+
+    it('says in the list that they are the last known', () => {
+      const list = linkedItemBadges([pr(12, 'open', gitlab)]).pullRequestList
+      const box = document.createElement('div')
+      box.innerHTML = renderToStaticMarkup(list)
+      expect(box.textContent).toContain('9/22last known')
+      expect(box.querySelector('.sr-only')?.textContent).toBe(
+        'checks, last known: 9 of 22 running',
+      )
+    })
+
+    it('has the dot alone beside an issue, whose key needs the room', () => {
+      expect(badges([issue('SHOP-7', { checks: running })])[0]).toMatchObject({
+        text: 'SHOP-7',
+        label: expect.stringContaining('9 of 22 running'),
+      })
+    })
   })
 
   it('has a list for the hover card only with a pull request in it', () => {

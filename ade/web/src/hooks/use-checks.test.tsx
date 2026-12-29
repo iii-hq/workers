@@ -10,6 +10,7 @@ import {
   noteChecks,
   resetKnownChecksForTests,
 } from '@/lib/known-checks'
+import type { LinkedItem } from '@/lib/linked-items'
 import { FOLLOWED_AT_MOST, useChecks, useFollowChecks } from './use-checks'
 import { LIVE_CHECKS_MS, SLOW_ROUND } from './use-live-checks'
 
@@ -18,6 +19,19 @@ const pr = (number: number): PullRequestRef => ({
   number,
   url: `https://github.com/o/r/pull/${number}`,
 })
+const item = (url: string): LinkedItem => {
+  const [, repo, key] = /com\/(.*)\/pull\/(.*)$/.exec(url) ?? []
+  return {
+    id: `pull_request:github.com/${repo}#${key}`,
+    kind: 'pull_request',
+    provider: 'github',
+    host: 'github.com',
+    scope: repo,
+    key,
+    label: `#${key}`,
+    url,
+  }
+}
 let running = 2
 const gh = vi.fn<GhRunner>(async () => ({
   exitCode: 8,
@@ -30,10 +44,10 @@ const gh = vi.fn<GhRunner>(async () => ({
 }))
 
 function Badge({ addresses }: { addresses: string[] }) {
-  const checks = useChecks(addresses)
+  const checks = useChecks(addresses.map(item))
   return checks ? (
     <b title={checksWords(checks)}>
-      <ChecksMark counts={checks.counts} />
+      <ChecksMark counts={checks.counts} runningNow={checks.runningNow} />
     </b>
   ) : null
 }
@@ -84,7 +98,7 @@ describe('checks, the same everywhere', () => {
     expect(badges.map((badge) => badge.textContent)).toEqual(['2/3', '2/3'])
     expect(badges.map((badge) => badge.title)).toEqual([
       'checks: 2 of 3 running',
-      'checks: 2 of 3 running, in 1 of 2 pull requests',
+      'checks: 2 of 3 running, in 1 of 2 open pull requests',
     ])
     running = 1
     await pass(LIVE_CHECKS_MS)
@@ -92,7 +106,7 @@ describe('checks, the same everywhere', () => {
     expect(gh).toHaveBeenCalledTimes(2)
   })
 
-  it('says nothing any more once the chat is gone for a while', async () => {
+  it('says that it is only the last known once the chat is gone for a while', async () => {
     const badge = <Badge key="badge" addresses={[pr(1).url]} />
     await act(async () =>
       root.render([<Chat key="chat" open={[pr(1)]} />, badge]),
@@ -101,7 +115,10 @@ describe('checks, the same everywhere', () => {
     expect(box.querySelector('b')).not.toBeNull()
     await act(async () => root.render([badge]))
     await pass(KNOWN_FOR_MS)
-    expect(box.querySelector('b')).toBeNull()
+    expect(box.querySelector('b')?.title).toBe(
+      'checks, last known: 2 of 3 running',
+    )
+    expect(box.querySelector('.rounded-full')?.className).not.toContain('pulse')
   })
 
   it('is drawn to a string as well', () => {
@@ -137,10 +154,10 @@ describe('checks, the same everywhere', () => {
     await pass(LIVE_CHECKS_MS * SLOW_ROUND)
     await show(true)
     await pass(KNOWN_FOR_MS)
-    expect(box.querySelector('b')).toBeNull()
+    expect(box.querySelector('b')?.title).toContain('last known')
     await show(false)
     await pass(LIVE_CHECKS_MS)
-    expect(box.querySelector('b')).not.toBeNull()
+    expect(box.querySelector('b')?.title).toBe('checks: 3 passed')
   })
 
   it('reads the newest few of many, and none out of sight', async () => {

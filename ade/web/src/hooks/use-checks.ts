@@ -10,36 +10,36 @@ import {
   ghSource,
   type PullRequestRef,
   type PullRequestRow,
-  parsePullRequestUrl,
 } from '@/lib/chat-aside'
 import {
-  type KnownChecks,
+  type ItemChecks,
+  itemChecks,
   knownChecks,
   sharedSource,
   subscribeKnownChecks,
 } from '@/lib/known-checks'
+import type { LinkedItem } from '@/lib/linked-items'
 import type { CheckCounts } from '@/lib/pull-request-checks'
 import { onScreen, useLiveChecks } from './use-live-checks'
 
 /**
- * How the checks of the pull requests at `addresses` stand, all together, as
- * far as this page read them lately; null when it didn't. It reads nothing
- * itself: a list of thirty chats would use up the person's GitHub limit.
+ * How the checks of these linked items stand, all together (`itemChecks`). It
+ * reads nothing itself: a list of thirty chats would use up the person's
+ * GitHub limit.
  */
-export function useChecks(addresses: readonly string[]): KnownChecks | null {
-  const joined = addresses.join('\n')
-  const prs = useMemo(
-    () =>
-      joined
-        .split('\n')
-        .flatMap((address) => parsePullRequestUrl(address) ?? []),
-    [joined],
-  )
+export function useChecks(items: readonly LinkedItem[]): ItemChecks | null {
   // As text: the same numbers read again draw nothing again.
-  const read = () => JSON.stringify(knownChecks(prs))
+  const read = () => JSON.stringify(itemChecks(items))
   // Twice: Markdown is drawn to a string too.
   const text = useSyncExternalStore(subscribeKnownChecks, read, read)
   return useMemo(() => JSON.parse(text), [text])
+}
+
+/** Draws again when the checks of one of `items` change, for a list that asks
+    `itemChecks` for each of its rows. */
+export function useChecksOfEach(items: readonly LinkedItem[]): void {
+  const read = () => JSON.stringify(items.map((item) => itemChecks([item])))
+  useSyncExternalStore(subscribeKnownChecks, read, read)
 }
 
 /** How many pull requests one chat keeps reading: one `gh` call each, up to

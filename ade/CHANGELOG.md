@@ -42,6 +42,11 @@
   state. One opens its page; several open their list. Resting on the row names the pull requests,
   and Customize in Settings moves or hides both badges. One-line rows show the issues only. An
   engine that keeps no links shows none.
+- **A chat's row says how the checks stand.** Behind the badge of its pull requests stands a dot and,
+  where there is room, a count: `9/22` while nine of 22 run, `2/22` when two failed. The lists behind
+  the badges, the Context panel and links in a reply show it too, for every service whose worker says
+  it, not only GitHub. The list asks nobody by itself: it shows what was read last and says so when
+  you rest on it, and a grey dot means that checks ran then and nobody has looked since.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

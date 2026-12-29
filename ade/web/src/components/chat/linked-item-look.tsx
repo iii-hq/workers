@@ -7,9 +7,7 @@ import { createContext, type ReactNode, useContext } from 'react'
 import { useChecks } from '@/hooks/use-checks'
 import { readItemAddress } from '@/lib/item-address'
 import {
-  githubPullRequest,
   isDropped,
-  isFinished,
   isPageOf,
   isPullRequest,
   type LinkedItem,
@@ -47,6 +45,8 @@ const COLOR_CLASS = {
 /** What the chat is linked to, for the links in its messages. */
 export const LinkedItemsContext = createContext<readonly LinkedItem[]>([])
 
+const NONE: readonly LinkedItem[] = []
+
 /**
  * What a link to a pull request or an issue shows: its symbol in front, and
  * for one that is linked to the chat the colour of its state, with its title
@@ -60,8 +60,7 @@ export function useItemLink(href: string | undefined): {
 } {
   const items = useContext(LinkedItemsContext)
   const item = href ? items.find((linked) => isPageOf(linked, href)) : undefined
-  const pr = item && !isFinished(item) ? githubPullRequest(item) : null
-  const checks = useChecks(pr ? [pr.url] : [])
+  const checks = useChecks(item ? [item] : NONE)
   if (!href) return { mark: null }
   const kind = item?.kind ?? readItemAddress(href)?.kind
   if (kind !== 'pull_request' && kind !== 'issue') return { mark: null }
@@ -90,7 +89,7 @@ export function useItemLink(href: string | undefined): {
     ),
     checks: checks && (
       <span className="chat-link-checks">
-        <ChecksMark counts={checks.counts} />
+        <ChecksMark counts={checks.counts} runningNow={checks.runningNow} />
       </span>
     ),
     description: words?.join(', ') || undefined,

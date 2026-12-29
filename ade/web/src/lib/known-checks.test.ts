@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  itemChecks,
   KNOWN_FOR_MS,
   knownChecks,
   noteChecks,
@@ -8,6 +9,7 @@ import {
   sharedSource,
   subscribeKnownChecks,
 } from './known-checks'
+import type { LinkedItem, LinkedItemCategory } from './linked-items'
 import type { CheckBucket, CheckCounts } from './pull-request-checks'
 
 const pr = (number: number, repo = 'o/r') => ({ repo, number })
@@ -24,6 +26,117 @@ beforeEach(() => {
 afterEach(() => {
   resetKnownChecksForTests()
   vi.useRealTimers()
+})
+
+describe('the checks of linked items', () => {
+  const item = (
+    host: string,
+    checks?: CheckCounts,
+    category: LinkedItemCategory = 'open',
+  ): LinkedItem => ({
+    id: `pull_request:${host}/o/r#1`,
+    kind: 'pull_request',
+    provider: host.split('.')[0],
+    host,
+    scope: 'o/r',
+    key: '1',
+    label: '#1',
+    url: `https://${host}/o/r/pull/1`,
+    state: { category },
+    checks,
+  })
+
+  const github = item('github.com', counts(9))
+
+  it('are what this page read, else what the service of each said last', () => {
+    const items = [github, item('gitlab.com', counts(0))]
+    expect(itemChecks(items)).toEqual({
+      counts: { total: 44, passed: 35, failed: 0, running: 9 },
+      known: 2,
+      of: 2,
+      runningNow: 0,
+      last: 'all',
+    })
+    noteChecks(pr(1), counts(3))
+    expect(itemChecks(items)).toMatchObject({
+      counts: { running: 3 },
+      runningNow: 3,
+      last: 'some',
+    })
+    expect(itemChecks([github])?.last).toBeUndefined()
+  })
+
+  it('never go back to an older reading', () => {
+    noteChecks(pr(1), counts(0))
+    vi.advanceTimersByTime(KNOWN_FOR_MS)
+    // Not what the item was read with before that: nine running.
+    expect(itemChecks([github])).toMatchObject({
+      counts: { running: 0 },
+      last: 'all',
+    })
+    const later = { ...github, readAtMs: Date.now() + 1 }
+    expect(itemChecks([later])?.counts.running).toBe(9)
+  })
+
+  it('take other numbers that come later for the newer ones', () => {
+    itemChecks([github])
+    vi.advanceTimersByTime(1)
+    noteChecks(pr(1), { total: 22, passed: 20, failed: 2, running: 0 })
+    vi.advanceTimersByTime(KNOWN_FOR_MS)
+    expect(itemChecks([github])?.counts.failed).toBe(2)
+    // The harness read it again after a turn, and doesn't say when.
+    const fixed = { ...github, checks: counts(0) }
+    expect(itemChecks([fixed])).toMatchObject({
+      counts: { failed: 0, passed: 22 },
+      last: 'all',
+    })
+    vi.advanceTimersByTime(1)
+    noteChecks(pr(1), counts(4))
+    expect(itemChecks([fixed])?.counts.running).toBe(4)
+    vi.advanceTimersByTime(KNOWN_FOR_MS)
+    expect(itemChecks([fixed])?.counts.running).toBe(4)
+  })
+
+  it('are green again when they pass a second time', () => {
+    const passed = { ...github, checks: counts(0) }
+    const failed = { total: 22, passed: 20, failed: 2, running: 0 }
+    itemChecks([passed])
+    vi.advanceTimersByTime(1)
+    noteChecks(pr(1), failed)
+    vi.advanceTimersByTime(KNOWN_FOR_MS)
+    expect(itemChecks([{ ...github, checks: failed }])?.counts.failed).toBe(2)
+    vi.advanceTimersByTime(1)
+    expect(itemChecks([passed])?.counts).toEqual(counts(0))
+  })
+
+  it('are not taken from another chat with the same pull request', () => {
+    itemChecks([{ ...github, linkedAtMs: 1 }])
+    noteChecks(pr(1), counts(0))
+    vi.advanceTimersByTime(KNOWN_FOR_MS)
+    // Drawn only now, with numbers of last week.
+    const other = { ...github, linkedAtMs: 2, checks: counts(5) }
+    expect(itemChecks([other])?.counts.running).toBe(0)
+  })
+
+  it('are none once this page read that there are none', () => {
+    const heard = vi.fn()
+    const off = subscribeKnownChecks(heard)
+    noteChecks(pr(1), null)
+    noteChecks(pr(1), null)
+    off()
+    expect(heard).toHaveBeenCalled()
+    expect(itemChecks([github])).toBeNull()
+  })
+
+  it('say nothing of finished items, and count one linked twice once', () => {
+    expect(itemChecks([item('gitlab.com', counts(9), 'merged')])).toBeNull()
+    expect(itemChecks([item('gitlab.com')])).toBeNull()
+    expect(itemChecks([github, github, item('gitlab.com')])).toMatchObject({
+      counts: { total: 22 },
+      known: 1,
+      of: 2,
+    })
+  })
 })
 
 describe('known checks', () => {

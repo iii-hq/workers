@@ -6,11 +6,13 @@
 import { Plus, Unlink } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { itemChecks } from '@/lib/known-checks'
 import {
   foreignHost,
   type LinkedItem,
   linkedItemState,
 } from '@/lib/linked-items'
+import { ChecksMark, checksWords } from './ChecksMark'
 import {
   copyLinkEntry,
   ItemMenu,
@@ -41,12 +43,15 @@ const placeName = (item: LinkedItem) =>
 
 /**
  * What a linked item's row shows, for the panel's own `Row`. `named` is the
- * title the conversation has for it, until its worker says one.
+ * title the conversation has for it, until its worker says one. Its list calls
+ * `useChecksOfEach`, so that the checks are those of now.
  */
 export function linkedItemRow(item: LinkedItem, named?: string) {
   const state = linkedItemState(item)
   const { Icon, color } = linkedItemLook(item)
   const title = item.title ?? named ?? item.scope
+  const checks = itemChecks([item])
+  const words = checks && checksWords(checks)
   return {
     icon: <Icon aria-hidden />,
     color,
@@ -59,7 +64,7 @@ export function linkedItemRow(item: LinkedItem, named?: string) {
       </>
     ),
     title: item.url ?? item.label,
-    ariaLabel: [`${item.label} ${title}`.trim(), state]
+    ariaLabel: [`${item.label} ${title}`.trim(), state, words]
       .filter(Boolean)
       .join(', '),
     description: (
@@ -69,11 +74,24 @@ export function linkedItemRow(item: LinkedItem, named?: string) {
           .join(' · ')}
       </span>
     ),
-    meta: state ? (
-      <span className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint">
-        {state}
-      </span>
-    ) : null,
+    meta:
+      state || checks ? (
+        <>
+          {checks ? (
+            <span title={words ?? undefined} className="mr-1.5 text-meta">
+              <ChecksMark
+                counts={checks.counts}
+                runningNow={checks.runningNow}
+              />
+            </span>
+          ) : null}
+          {state ? (
+            <span className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint">
+              {state}
+            </span>
+          ) : null}
+        </>
+      ) : null,
   }
 }
 

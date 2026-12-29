@@ -54,6 +54,17 @@
   }
 }
 
+/* The count behind a badge. Its dot always stays. */
+[data-row-variant]:not([data-row-variant="card"]) .linked-badge__checks {
+  display: none;
+}
+
+@container conversation-list (max-width: 11rem) {
+  .linked-badge__checks {
+    display: none;
+  }
+}
+
 /* On one line they take it from the title. */
 @container conversation-list (max-width: 15rem) {
   [data-row-variant]:not([data-row-variant="card"]) .thread-row__duration {
