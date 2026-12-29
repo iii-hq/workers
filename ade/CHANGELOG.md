@@ -119,6 +119,8 @@
   movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
