@@ -2,6 +2,7 @@
 use super::tests::{Fake, ask_for_all_passed, check, items, set_checks, waiting};
 use super::*;
 use crate::webhooks::standing::{ALL_PASSED, CONFLICTING, NOT_REPORTED};
+use std::time::Duration;
 
 fn passed(id: u64, name: &str) -> Value {
     check(id, name, Some("SUCCESS"))
@@ -34,6 +35,11 @@ fn complete(fake: &Fake) {
             json!([passed(7, "tests"), passed(8, "lint"), status.clone()]),
         )
     });
+}
+/// `ci/build` as GitHub lists it before it has reported.
+fn expected() -> Value {
+    json!({ "__typename": "StatusContext", "context": "ci/build", "state": "EXPECTED",
+        "targetUrl": null, "createdAt": "2026-01-01T00:00:00Z", "updatedAt": null })
 }
 /// How often the worker asked which checks are required.
 fn asked(fake: &Fake) -> usize {
@@ -71,9 +77,124 @@ async fn a_required_check_that_is_missing_holds_all_passed_back() {
     assert_eq!(look(&fake).await, [NOT_REPORTED]);
     complete(&fake);
     assert_eq!(look(&fake).await, [NOT_REPORTED, ALL_PASSED]);
-    let before = asked(&fake);
     look(&fake).await;
-    assert_eq!(asked(&fake), before, "it was told: nothing left to ask");
+    assert_eq!(asked(&fake), 1, "the answer is kept for later looks");
+}
+
+// Prevents: "all passed" right after a push, before GitHub knows whether it can
+// be merged, or on a draft, a branch that is behind or one with conflicts.
+#[tokio::test]
+async fn a_missing_check_counts_whatever_else_holds_the_merge_back() {
+    for state in ["UNKNOWN", "DRAFT", "BEHIND", "DIRTY"] {
+        let fake = Fake::started().await;
+        ask_for_all_passed(&fake);
+        required(&fake);
+        blocked(&fake);
+        fake.pr(|pr| pr["mergeStateStatus"] = json!(state));
+        let told = look(&fake).await;
+        assert!(!told.iter().any(|kind| kind == ALL_PASSED), "{state}");
+        assert_eq!(asked(&fake), 1, "{state}");
+        complete(&fake);
+        let told = look(&fake).await;
+        assert!(told.iter().any(|kind| kind == ALL_PASSED), "{state}");
+    }
+}
+
+// Prevents: a lost connection taken for "nothing is required".
+#[tokio::test]
+async fn trouble_that_passes_is_no_answer() {
+    for trouble in [
+        "error connecting to api.github.com",
+        "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+    ] {
+        let fake = Fake::started().await;
+        ask_for_all_passed(&fake);
+        blocked(&fake);
+        fake.edit(|state| state["rules"] = json!({ "owner/repo#1": trouble }));
+        assert_eq!(look(&fake).await, NONE, "{trouble}");
+        let nothing = json!({ "refUpdateRule": null, "rules": { "nodes": [] } });
+        fake.edit(|state| state["rules"] = json!({ "owner/repo#1": nothing }));
+        assert_eq!(look(&fake).await, [ALL_PASSED], "{trouble}");
+        assert_eq!(asked(&fake), 2);
+    }
+}
+
+// Prevents: a request at every look, and an answer that is kept for good.
+#[tokio::test]
+async fn the_answer_is_kept_for_a_while_for_one_commit() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    required(&fake);
+    blocked(&fake);
+    look(&fake).await;
+    look(&fake).await;
+    // Nor does the same call for the running watch ask again.
+    fake.watch("w1", 1).await.unwrap();
+    assert_eq!(asked(&fake), 1);
+    let thing: Thing = (Topic::PullRequest, "owner/repo".into(), 1);
+    let about = |head: &str, base: &str| (head.to_owned(), base.to_owned());
+    let now = Instant::now();
+    let kept = fake.s.clock.lock().await.required.clone();
+    assert!(kept.names(&thing, &about("head-1", "main"), now).is_some());
+    let later = now + Duration::from_secs(15 * 60);
+    assert_eq!(kept.names(&thing, &about("head-1", "main"), later), None);
+    fake.pr(|pr| pr["headRefOid"] = json!("head-2"));
+    blocked(&fake);
+    look(&fake).await;
+    assert_eq!(asked(&fake), 2);
+    // Another branch has its own rules.
+    fake.pr(|pr| pr["baseRefName"] = json!("release"));
+    look(&fake).await;
+    assert_eq!(asked(&fake), 3);
+    // Nobody watches it any more.
+    let request = serde_json::from_value(json!({ "watch_id": "w1" })).unwrap();
+    fake.s.unwatch(request).await.unwrap();
+    fake.s.poll(true).await.unwrap();
+    let kept = fake.s.clock.lock().await.required.clone();
+    assert_eq!(
+        kept.names(&thing, &about("head-2", "release"), Instant::now()),
+        None
+    );
+}
+
+// Prevents: silence about a required status because GitHub lists it as expected.
+#[tokio::test]
+async fn a_status_that_is_only_expected_has_not_reported() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    blocked(&fake);
+    let expected = expected();
+    // Another one still runs: that is why it is not over.
+    fake.pr(|pr| set_checks(pr, json!([check(7, "tests", None), expected])));
+    look(&fake).await;
+    later(&fake, 15);
+    assert_eq!(look(&fake).await, NONE);
+    fake.pr(|pr| set_checks(pr, json!([passed(7, "tests"), expected])));
+    assert_eq!(look(&fake).await, [NOT_REPORTED]);
+    let text = items(&fake)[0].detail.clone().unwrap().body.unwrap();
+    assert!(text.ends_with(":\nci/build"), "{text}");
+    complete(&fake);
+    assert_eq!(look(&fake).await, [NOT_REPORTED, ALL_PASSED]);
+}
+
+// Prevents: only some of the missing checks named, and the others never.
+#[tokio::test]
+async fn all_that_are_missing_are_named_or_none_yet() {
+    let fake = Fake::started().await;
+    ask_for_all_passed(&fake);
+    blocked(&fake);
+    fake.pr(|pr| set_checks(pr, json!([expected()])));
+    let trouble = "error connecting to api.github.com";
+    fake.edit(|state| state["rules"] = json!({ "owner/repo#1": trouble }));
+    look(&fake).await;
+    later(&fake, 15);
+    assert_eq!(look(&fake).await, NONE);
+    required(&fake);
+    assert_eq!(look(&fake).await, [NOT_REPORTED]);
+    let text = items(&fake)[0].detail.clone().unwrap().body.unwrap();
+    assert!(text.ends_with(":\nci/build\nlint\ntests"), "{text}");
+    complete(&fake);
+    assert_eq!(look(&fake).await, [NOT_REPORTED, ALL_PASSED]);
 }
 
 // Prevents: a watch that begins with a check missing taking "all passed" for
@@ -90,20 +211,20 @@ async fn a_watch_that_begins_with_one_missing_tells_when_it_is_there() {
     assert_eq!(look(&fake).await, [ALL_PASSED]);
 }
 
-// Prevents: silence where the login may not read the rules, or a review is all
-// that is missing.
+// Prevents: silence where the login may not read the rules, where an older
+// server does not know them, or where a review is all that is missing.
 #[tokio::test]
 async fn without_a_missing_name_all_passed_is_told_as_before() {
-    for readable in [false, true] {
+    let old = json!("gh: Field 'rules' doesn't exist on type 'Ref'");
+    let nothing = json!({ "refUpdateRule": null, "rules": { "nodes": [] } });
+    for rules in [None, Some(old), Some(nothing)] {
         let fake = Fake::started().await;
         ask_for_all_passed(&fake);
-        if readable {
-            let nothing =
-                json!({ "owner/repo#1": { "refUpdateRule": null, "rules": { "nodes": [] } } });
-            fake.edit(|state| state["rules"] = nothing);
+        if let Some(rules) = &rules {
+            fake.edit(|state| state["rules"] = json!({ "owner/repo#1": rules }));
         }
         blocked(&fake);
-        assert_eq!(look(&fake).await, [ALL_PASSED], "{readable}");
+        assert_eq!(look(&fake).await, [ALL_PASSED], "{rules:?}");
         assert_eq!(asked(&fake), 1);
     }
 }

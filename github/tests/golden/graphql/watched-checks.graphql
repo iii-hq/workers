@@ -3,7 +3,7 @@ query($o0: String!, $n0: String!, $p0: Int!) {
   r0: repository(owner: $o0, name: $n0) { pullRequest(number: $p0) { ...Watched } }
 }
 fragment Watched on PullRequest {
-  number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
+  number title url state isDraft merged updatedAt headRefOid baseRefName mergeable mergeStateStatus
   autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid

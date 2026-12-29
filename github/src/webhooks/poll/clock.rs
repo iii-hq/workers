@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::time::Instant;
 
+use super::required::Kept;
 use crate::reads::gh::Rate;
 use crate::webhooks::types::Watch;
 
@@ -25,6 +26,8 @@ pub(super) struct Looked {
 #[derive(Default)]
 pub(in crate::webhooks) struct Clock {
     pub(super) looked: BTreeMap<String, Looked>,
+    /// Which checks were required when somebody last asked.
+    pub(super) required: Kept,
     /// What is left of the hour's points decides how often.
     rate: Option<Rate>,
     refusals: u32,

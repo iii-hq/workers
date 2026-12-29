@@ -28,7 +28,7 @@ pub(super) const TOO_MANY_CHECKS: &str =
 
 /// A run that waits for approval has no checks yet: only its suite shows it.
 const WATCHED: &str = "fragment Watched on PullRequest {
-  number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
+  number title url state isDraft merged updatedAt headRefOid baseRefName mergeable mergeStateStatus
   autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid
@@ -130,7 +130,11 @@ pub(crate) struct Look {
     pub unread_checks: bool,
     /// What the login may not read of it, as `health` says it.
     pub kept_back: Option<String>,
-    /// The checks its base branch requires. `None`: not asked for.
+    /// Statuses that GitHub lists because they are required, and that have not
+    /// reported.
+    pub expected: Vec<String>,
+    /// The checks its base branch requires. `None`: not asked for, or GitHub could
+    /// not answer.
     pub required: Option<Vec<String>>,
     /// `None`: not asked for.
     remarks: Option<Vec<Remark>>,
@@ -297,6 +301,11 @@ impl Look {
         let unread_checks = no_rollup
             || nodes(contexts).any(Value::is_null)
             || later.iter().flatten().any(Value::is_null);
+        let expected = nodes(contexts)
+            .chain(later.iter().flatten())
+            .filter(|c| c["state"] == "EXPECTED")
+            .filter_map(|c| c["context"].as_str().map(str::to_owned))
+            .collect();
         // Right after a push the newest commit can still be the one before.
         let checks = later.filter(|_| commit["oid"] == *head).map(|later| {
             nodes(contexts)
@@ -320,6 +329,7 @@ impl Look {
                 },
                 "mergeable_state": lower(&node["mergeStateStatus"]),
                 "head": { "sha": head },
+                "base": { "ref": node["baseRefName"] },
                 "user": user(&node["author"]),
             }),
             draft: node["isDraft"] == true,
@@ -327,14 +337,20 @@ impl Look {
             too_many_checks,
             unread_checks,
             kept_back: said(kept),
+            expected,
             required: None,
             remarks: node.get("comments").map(|_| remarks(node)),
         }
     }
 
-    /// GitHub does not let it be merged, for a reason it does not name here.
-    pub(super) fn blocked(&self) -> bool {
-        self.pr["mergeable_state"] == "blocked"
+    /// Whether a required check can be missing: GitHub blocks the merge, has not
+    /// worked it out yet, or names another reason first.
+    pub(super) fn may_lack_checks(&self) -> bool {
+        let state = self.pr["mergeable_state"].as_str();
+        matches!(
+            state,
+            Some("blocked" | "unknown" | "behind" | "draft" | "dirty")
+        )
     }
 
     /// Whether it has every check of the newest commit that has reported.

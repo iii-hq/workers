@@ -74,12 +74,14 @@ fn take_in(w: &mut Watch, look: &Look, wanted: bool) -> Result<News> {
     w.error = too_many.or_else(|| look.kept_back.clone());
     w.limits.read();
     look.remember(w);
-    let missing = standing::missing(&w.snapshot, look.required.as_deref().unwrap_or_default());
-    // While the merge is blocked and nobody asked for the required checks, one
-    // can be missing: whoever asks later is told then.
-    let sure = missing.is_empty() && (look.required.is_some() || !look.blocked());
-    let mut standing = standing::news(w, !look.unread_checks && sure);
-    let missing = (wanted && look.has_all_checks()).then_some(missing.as_slice());
+    let required = look.required.as_deref().unwrap_or_default();
+    let missing = standing::missing(&w.snapshot, required, &look.expected);
+    // While nobody knows the required checks, others can be missing too: a later
+    // look that knows them tells it.
+    let known = look.required.is_some() || !look.may_lack_checks();
+    let mut standing = standing::news(w, !look.unread_checks && known && missing.is_empty());
+    let sure = look.has_all_checks() && (known || missing.is_empty());
+    let missing = (wanted && sure).then_some(missing.as_slice());
     standing.extend(standing::not_reported(w, missing, Utc::now()));
     if first {
         // What was there before the watch is its state, not its news.
@@ -180,6 +182,7 @@ impl Service {
         clock
             .looked
             .retain(|id, _| data.watches.get(id).is_some_and(Watch::live));
+        clock.required.forget_unwatched(&data);
         let observed: Vec<&Watch> = data
             .watches
             .iter()
@@ -234,7 +237,8 @@ impl Service {
             answered = true;
             clock.answered(looks.rate);
             let mut looks: Vec<_> = things.into_iter().zip(looks.found).collect();
-            self.ask_required(&cfg, &mut looks, None).await?;
+            let data = self.store()?.read()?;
+            required::ask(&cfg, &data, &mut looks, None, &mut clock.required).await;
             let _guard = self.operations.lock().await;
             for id in self.absorb(&looks, whole, None).await? {
                 clock.saw(&id, now, whole);
@@ -286,11 +290,24 @@ impl Service {
                 return Err(e);
             }
         };
+        let mut before = before.filter(|w| !w.live());
+        if let Some(w) = &mut before
+            && let Some(now) = look.done(w, spec.stop_on)?
+        {
+            return self.already_done(w.clone(), now).await;
+        }
+        // Asked on a copy: a worker that stops here leaves the watch ended, with
+        // what nobody was told.
+        let mut then = self.store()?.read()?;
+        if let Some(before) = &before {
+            again::start_again(&mut then, before.clone(), spec);
+        }
+        let known = self.clock.try_lock().map(|clock| clock.required.clone());
+        let mut known = known.unwrap_or_default();
+        let mut looks = [(thing, Ok(look))];
+        required::ask(&cfg, &then, &mut looks, Some(id), &mut known).await;
         let mut untold = Untold::default();
-        if let Some(mut before) = before.filter(|w| !w.live()) {
-            if let Some(now) = look.done(&mut before, spec.stop_on)? {
-                return self.already_done(before, now).await;
-            }
+        if let Some(before) = before {
             let policy = self.policy(&self.store()?.read()?).await;
             untold = self.store()?.change(|d| {
                 again::start_again(d, before, spec);
@@ -299,8 +316,6 @@ impl Service {
                 Ok(untold)
             })?;
         }
-        let mut looks = [(thing, Ok(look))];
-        self.ask_required(&cfg, &mut looks, Some(id)).await?;
         self.absorb(&looks, true, Some(id)).await?;
         self.store()?.change(|d| {
             // It ends like one whose observer left, unless somebody comes.
@@ -315,6 +330,7 @@ impl Service {
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
             clock.saw(id, Instant::now(), true);
+            clock.required.learn(known);
         }
         let _ = self.publish_pending().await;
         Ok(untold)

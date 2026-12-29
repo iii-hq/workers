@@ -1,18 +1,20 @@
 //! Which checks the base branch requires. One that never reported is in no list
 //! of a commit's checks: a look alone would take the others for all of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
-use super::read::{Found, Look, nodes};
+use super::read::{Found, Look, nodes, string};
 use super::{Thing, take_in, watches_of};
 use crate::config::Config;
 use crate::reads::gh::{Problem, graphql};
 use crate::webhooks::listeners::hears;
 use crate::webhooks::notifications::{NotificationPolicy, effective};
 use crate::webhooks::types::{Category, Data, Watch};
-use crate::webhooks::{Result, Service, standing};
+use crate::webhooks::{Failure, standing};
 
 /// The older branch protection and the rulesets: a branch can have both.
 pub(crate) const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
@@ -24,15 +26,58 @@ pub(crate) const QUERY: &str = "query($owner: String!, $name: String!, $number: 
   } } }
 }";
 
-/// Their names; none when GitHub does not say.
-async fn names(cfg: &Config, repo: &str, number: u64) -> Vec<String> {
+/// How long an answer is kept: a missing check would cost a request at every look.
+const KEPT: Duration = Duration::from_secs(15 * 60);
+
+/// What each pull request required when it was last asked. In memory.
+#[derive(Default, Clone)]
+pub(super) struct Kept(BTreeMap<Thing, Answer>);
+#[derive(Clone)]
+struct Answer {
+    /// The newest commit, and the branch it is to go into.
+    about: (String, String),
+    at: Instant,
+    names: Vec<String>,
+}
+
+impl Kept {
+    /// What is known about this commit and branch, and not too old at `now`.
+    pub(super) fn names(
+        &self,
+        thing: &Thing,
+        about: &(String, String),
+        now: Instant,
+    ) -> Option<Vec<String>> {
+        let answer = self.0.get(thing)?;
+        let counts = answer.about == *about && now.duration_since(answer.at) < KEPT;
+        counts.then(|| answer.names.clone())
+    }
+    /// Takes in what another copy learned.
+    pub(super) fn learn(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+    pub(super) fn forget_unwatched(&mut self, d: &Data) {
+        self.0.retain(|(topic, repo, number), _| {
+            d.watches.values().any(|w| {
+                let spec = &w.spec;
+                w.live() && spec.topic == *topic && spec.repo == *repo && spec.number == *number
+            })
+        });
+    }
+}
+
+/// Their names; none when GitHub will not say. `None`: it could not answer this
+/// time, and the next look asks again.
+async fn names(cfg: &Config, repo: &str, number: u64) -> Option<Vec<String>> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let vars = json!({ "owner": owner, "name": name, "number": number });
     let answer = match graphql(cfg, None, QUERY, vars).await {
         Ok(answer) => answer,
         Err(e) => {
             tracing::warn!(error = %e, "cannot read which checks {repo}#{number} requires");
-            return Vec::new();
+            // An older GitHub server without these fields never says.
+            let unknown = e.to_string().contains("doesn't exist on type");
+            return (unknown || !Failure::read(e).passes()).then(Vec::new);
         }
     };
     let base = &answer.data["repository"]["pullRequest"]["baseRef"];
@@ -43,7 +88,7 @@ async fn names(cfg: &Config, repo: &str, number: u64) -> Vec<String> {
         names.extend(checks.iter().map(|check| check["context"].clone()));
     }
     let names: BTreeSet<&str> = names.iter().filter_map(Value::as_str).collect();
-    names.into_iter().map(str::to_owned).collect()
+    Some(names.into_iter().map(str::to_owned).collect())
 }
 
 /// Whether somebody who hears `w` wants to know when all its checks have passed.
@@ -64,33 +109,41 @@ fn decides(d: &Data, id: &str, look: &Look, default: &NotificationPolicy) -> boo
         return false;
     };
     let mut then = w.clone();
-    take_in(&mut then, look, true).is_ok() && standing::passed_untold(&then)
+    take_in(&mut then, look, true).is_ok() && standing::passed_untold(&then, &look.expected)
 }
 
-impl Service {
-    /// Asks for the required checks of the pull requests where they matter now:
-    /// what reported has passed, and GitHub still blocks the merge.
-    /// `asked`: as for `absorb`.
-    pub(super) async fn ask_required(
-        &self,
-        cfg: &Config,
-        looks: &mut [(Thing, std::result::Result<Found, Problem>)],
-        asked: Option<&str>,
-    ) -> Result<()> {
-        let data = self.store()?.read()?;
-        let default = &cfg.webhooks.notifications;
-        for (thing, look) in looks {
-            let Ok(Found::PullRequest(look)) = look else {
-                continue;
-            };
-            if !look.blocked() || look.unread_checks {
-                continue;
-            }
-            let ids = watches_of(&data, thing, asked);
-            if ids.iter().any(|id| decides(&data, id, look, default)) {
-                look.required = Some(names(cfg, &thing.1, thing.2).await);
-            }
+/// Asks for the required checks of the pull requests where they matter now:
+/// what reported has passed, and GitHub does not say that it can be merged.
+/// `data`: the watches as they will be when `looks` come in. `asked`: as for
+/// `absorb`.
+pub(super) async fn ask(
+    cfg: &Config,
+    data: &Data,
+    looks: &mut [(Thing, std::result::Result<Found, Problem>)],
+    asked: Option<&str>,
+    kept: &mut Kept,
+) {
+    let default = &cfg.webhooks.notifications;
+    for (thing, look) in looks {
+        let Ok(Found::PullRequest(look)) = look else {
+            continue;
+        };
+        if !look.may_lack_checks() || look.unread_checks {
+            continue;
         }
-        Ok(())
+        let ids = watches_of(data, thing, asked);
+        if !ids.iter().any(|id| decides(data, id, look, default)) {
+            continue;
+        }
+        let (head, base) = (&look.pr["head"]["sha"], &look.pr["base"]["ref"]);
+        let about = (string(head), string(base));
+        look.required = kept.names(thing, &about, Instant::now());
+        if look.required.is_none()
+            && let Some(names) = names(cfg, &thing.1, thing.2).await
+        {
+            look.required = Some(names.clone());
+            let at = Instant::now();
+            kept.0.insert(thing.clone(), Answer { about, at, names });
+        }
     }
 }

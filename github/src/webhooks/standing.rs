@@ -99,25 +99,49 @@ pub(crate) fn news(w: &mut Watch, all_read: bool) -> Vec<PrEvent> {
         .collect()
 }
 
-/// Whether every check that has reported passed, and nobody was told so yet.
-pub(super) fn passed_untold(w: &Watch) -> bool {
-    w.live()
-        && w.standing.all_passed != w.snapshot.head_sha
-        && checks(&w.snapshot) == Checks::Passed
+/// `snapshot` without the statuses in `expected`: GitHub lists those, and they
+/// have not reported.
+fn reported(snapshot: &Snapshot, expected: &[String]) -> Snapshot {
+    let expected: BTreeSet<String> = expected.iter().map(|n| n.to_lowercase()).collect();
+    let waits = |key: &str| {
+        let status = key.strip_prefix("status:");
+        status.is_some_and(|name| expected.contains(&name.to_lowercase()))
+    };
+    let mut reported = snapshot.clone();
+    reported.ci.retain(|key, _| !waits(key));
+    reported
 }
 
-/// Which of the `required` checks the newest commit has neither as a check nor
-/// as a status.
-pub(super) fn missing(snapshot: &Snapshot, required: &[String]) -> Vec<String> {
-    let reported: BTreeSet<&str> = of_newest(snapshot)
+/// Whether every check that has reported passed, and nobody was told so yet. With
+/// only statuses that are `expected`, none has reported, and none stands against it.
+pub(super) fn passed_untold(w: &Watch, expected: &[String]) -> bool {
+    let reported = reported(&w.snapshot, expected);
+    let passed = match of_newest(&reported).next() {
+        Some(_) => checks(&reported) == Checks::Passed,
+        None => !expected.is_empty(),
+    };
+    w.live() && w.standing.all_passed != w.snapshot.head_sha && passed
+}
+
+/// Which of the `required` and `expected` checks the newest commit has neither
+/// as a check nor as a status that has reported. GitHub does not mind the case.
+pub(super) fn missing(
+    snapshot: &Snapshot,
+    required: &[String],
+    expected: &[String],
+) -> Vec<String> {
+    let mut known: BTreeSet<String> = of_newest(&reported(snapshot, expected))
         .filter_map(|(key, ci)| match key.split_once(':')? {
             ("check_run", _) => ci.name.as_deref(),
             ("status", context) => Some(context),
             _ => None,
         })
+        .map(str::to_lowercase)
         .collect();
-    let missing = required.iter().filter(|n| !reported.contains(n.as_str()));
-    missing.cloned().collect()
+    let all = required.iter().chain(expected);
+    all.filter(|name| known.insert(name.to_lowercase()))
+        .cloned()
+        .collect()
 }
 
 /// That the newest commit still lacks checks a while after a look first saw it:
@@ -141,9 +165,11 @@ pub(super) fn not_reported(
     if !waits || now - since < TIME_TO_REPORT || w.standing.not_reported.as_ref() == Some(&head) {
         return None;
     }
+    let reported = reported(&w.snapshot, missing);
+    let passed = of_newest(&reported).next().is_none() || checks(&reported) == Checks::Passed;
     let text = if of_newest(&w.snapshot).next().is_none() {
         "No check at all has reported for this commit after 15 minutes.".to_owned()
-    } else if missing.is_empty() {
+    } else if missing.is_empty() || !passed {
         return None;
     } else {
         let names = missing.iter().take(NAMED);
@@ -403,9 +429,10 @@ mod tests {
         let mut required: Vec<String> = (0..22)
             .map(|n| format!("{n:02}{}", "ü".repeat(300)))
             .collect();
-        required.push("test".into());
-        let missing = missing(&w.snapshot, &required);
-        assert_eq!(missing.len(), 22);
+        // GitHub does not mind the case.
+        required.push("TEST".into());
+        let missing = missing(&w.snapshot, &required, &[]);
+        assert_eq!(missing, required[..22]);
         let start = Utc::now();
         let at = |w: &mut Watch, minutes: i64| {
             let told = not_reported(w, Some(&missing), start + Duration::minutes(minutes));
@@ -420,6 +447,20 @@ mod tests {
         assert!(names[..20].iter().all(|name| name.chars().count() == 200));
         let mut w: Watch = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
         assert_eq!(at(&mut w, 40), None);
+    }
+
+    // Prevents: one check named twice, or in letters the rule does not have.
+    #[test]
+    fn a_missing_check_is_named_once_and_as_the_rule_writes_it() {
+        let mut w = watch();
+        let pending = json!({ "name": "ci/build", "sha": "a", "status": "pending",
+            "conclusion": null, "attempt": 1, "updated_at": "" });
+        let pending = serde_json::from_value(pending).unwrap();
+        w.snapshot.ci.insert("status:ci/build".into(), pending);
+        let (rule, listed) = (["CI/Build".to_owned()], ["ci/build".to_owned()]);
+        assert_eq!(missing(&w.snapshot, &rule, &listed), rule);
+        // One that runs has reported.
+        assert_eq!(missing(&w.snapshot, &rule, &[]), NONE);
     }
 
     // Prevents: a watch stored by an older version that cannot be read.

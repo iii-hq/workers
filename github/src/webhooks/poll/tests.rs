@@ -13,7 +13,7 @@ fn pr(number: u64) -> Value {
     json!({
         "number": number, "title": "Add a cache", "url": format!("https://github.com/owner/repo/pull/{number}"),
         "state": "OPEN", "isDraft": false, "merged": false,
-        "updatedAt": "2026-01-01T00:00:00Z", "headRefOid": "head-1",
+        "updatedAt": "2026-01-01T00:00:00Z", "headRefOid": "head-1", "baseRefName": "main",
         "author": { "__typename": "User", "login": "me" },
         "commits": { "nodes": [{ "commit": { "oid": "head-1", "statusCheckRollup": null } }] },
         "comments": { "nodes": [] }, "reviews": { "nodes": [] },
@@ -131,7 +131,11 @@ impl Fake {
     /// Runs `call` until it has asked GitHub and stops it there, as a worker that
     /// ends does.
     pub(super) async fn stopped_while_asking<T>(&self, call: impl Future<Output = T>) {
-        self.edit(|state| state["pause"] = json!(true));
+        self.stopped_at(json!(true), call).await;
+    }
+    /// `pause`: at which request, as the fixture has it.
+    pub(super) async fn stopped_at<T>(&self, pause: Value, call: impl Future<Output = T>) {
+        self.edit(|state| state["pause"] = pause);
         let asked = self.state.with_extension("asked");
         let has_asked = async {
             while !asked.exists() {

@@ -1,5 +1,5 @@
 //! `watch` with the id of a watch that has ended, without webhooks.
-use super::tests::{Fake, again, check, comment, set_checks};
+use super::tests::{Fake, again, ask_for_all_passed, check, comment, set_checks};
 use super::*;
 use crate::webhooks::ends::StoppedBecause;
 use crate::webhooks::notifications::{DigestItem, NotificationPolicy};
@@ -272,6 +272,27 @@ async fn a_worker_that_stops_during_the_look_leaves_the_watch_ended() {
     assert_eq!(answer.status, WatchState::Active);
     assert_eq!(words(&answer.untold), [WORDS]);
     assert!(data(&fake).jobs.is_empty());
+}
+
+// Prevents: news that is taken out of what waits and never named, because the
+// worker stopped while it asked for the required checks.
+#[tokio::test]
+async fn a_worker_that_stops_while_it_asks_what_is_required_loses_no_news() {
+    let fake = expired(false).await;
+    fake.observe("w1");
+    ask_for_all_passed(&fake);
+    fake.pr(|pr| {
+        pr["mergeStateStatus"] = json!("BLOCKED");
+        set_checks(pr, json!([check(7, "tests", Some("SUCCESS"))]));
+    });
+    fake.stopped_at(json!("rules"), again(&fake, json!({})))
+        .await;
+    let status = fake.s.watch_status("w1").await.unwrap();
+    assert_eq!(status.stopped_because, Some(StoppedBecause::Expired));
+    assert_eq!(words(&status.untold), [WORDS]);
+    let answer = again(&fake, json!({})).await.unwrap();
+    assert_eq!(answer.status, WatchState::Active);
+    assert_eq!(words(&answer.untold), [WORDS]);
 }
 
 #[tokio::test]

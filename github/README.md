@@ -157,9 +157,11 @@ Both give the same events for pushes, checks, comments, reviews and the state of
 the pull request. Labels, assignments, title edits and deleted comments come
 only by webhook. Without webhooks:
 
-- One request asks for up to 20 pull requests. As the login's hourly points
-  run low the worker looks less often, and after a refusal it waits 2, 4, 8 and
-  then 15 minutes. `health.last_error` says why the last look failed.
+- One request asks for up to 20 pull requests; which checks a branch requires
+  is one more for each, asked only when it matters and kept for 15 minutes. As
+  the login's hourly points run low the worker looks less often, and after a
+  refusal it waits 2, 4, 8 and then 15 minutes. `health.last_error` says why the
+  last look failed.
 - A pull request is looked at only while an observer listens to its watch. The
   next look after a pause brings what happened meanwhile.
 - One look reads the 50 comments that changed last, the latest 20 reviews with
@@ -288,12 +290,16 @@ apps whose checks have the same name count as one.
 
 A check that the branch requires and that never reported is in no list of the
 commit's checks. So without webhooks, when all that reported have passed and
-GitHub still blocks the merge, the worker asks which ones the branch requires,
-and tells `ci:all_passed` only once each of them is there. When GitHub does not
-say, those that reported decide. What is still missing after 15 minutes comes as
-`ci:not_reported`, with at most 20 names; not while there are conflicts, since
-GitHub starts no checks then. When they report later, `ci:all_passed` still
-comes. With webhooks the checks that reported decide alone.
+GitHub blocks the merge, has not worked it out yet, or calls the pull request a
+draft, behind or in conflict, the worker asks which ones the branch requires,
+and tells `ci:all_passed` only once each of them is there. When the login may
+not read that, or an older GitHub server does not say, those that reported
+decide; after trouble that passes, such as a lost connection, the next look asks
+again. Workflows that a ruleset requires, and rules past the first 100, are not
+covered. What is still missing after 15 minutes comes as `ci:not_reported`, with
+at most 20 names; not while there are conflicts, since GitHub starts no checks
+then. When they report later, `ci:all_passed` still comes. With webhooks the
+checks that reported decide alone.
 
 `all` and `review_assistant` get no event of their own for a conflict, a needed
 rebase or how the checks of a commit came out as a whole; the snapshot has the
