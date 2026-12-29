@@ -215,6 +215,10 @@
   working`), and a listing that failed says "Claude Code couldn't tell whether its conversations
   on Work are busy." with tmux's reason beneath it, small (and as the line's tooltip), never as
   the sentence. A switch that waits for nothing it can name says "Switching to Work shortly."
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
+  reply.
 - **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
