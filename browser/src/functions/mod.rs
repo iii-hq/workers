@@ -765,7 +765,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
-                let next_engine = sx.config.load().engine;
+                let next_engine = sx.next_engine();
                 let sx = &sx;
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);

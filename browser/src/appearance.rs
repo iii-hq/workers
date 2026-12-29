@@ -112,14 +112,19 @@ pub async fn on_wake(session: &Session) -> Result<Appearance, String> {
 }
 
 /// The tab is live now. A change made while it woke found no page to tell. If this
-/// page can't be told of it any more, the tab says again what the page shows.
-pub async fn after_wake(session: &Session, told: Appearance) {
+/// page can't be told of it any more, the tab says again what the page shows, and
+/// is saved with that.
+pub async fn after_wake(sessions: &Sessions, session: &Session, told: Appearance) {
+    let _changing = session.tab.appearance_changes.lock().await;
     if session.tab.appearance() == told || !supported(session.engine()) {
         return;
     }
     if let Err(error) = apply(session).await {
         tracing::warn!(session_id = %session.id, %error, "a change made while the tab woke is taken back");
         session.tab.set_appearance(told);
+        if session.tab.persists() {
+            sessions.persist();
+        }
     }
 }
 
@@ -145,16 +150,17 @@ impl Sessions {
     /// Set a tab's appearance. A sleeping tab stays asleep and has it once it
     /// wakes. The tab is changed before its page: a wake under way either
     /// reads the new value (`after_wake` at the latest) or is already found live
-    /// here.
+    /// here. Of two changes at once the second waits: the first may be taken back.
     pub async fn set_appearance(
         self: &Arc<Self>,
         tab: &Tab,
         appearance: Appearance,
     ) -> Result<(), String> {
+        let _changing = tab.appearance_changes.lock().await;
         let live = self.get(&tab.id);
         engine_check(match &live {
             Some(session) => session.engine(),
-            None => self.config.load().engine,
+            None => self.next_engine(),
         })?;
         let before = tab.set_appearance(appearance);
         let live = self.get(&tab.id);

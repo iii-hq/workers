@@ -557,6 +557,8 @@ pub struct Tab {
     pub proxy: Option<TabProxy>,
     /// Light, dark or the browser's own; see `appearance`.
     pub(crate) appearance: Mutex<Appearance>,
+    /// Held while `appearance` is changed and the page told of it.
+    pub(crate) appearance_changes: tokio::sync::Mutex<()>,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -2232,6 +2234,7 @@ impl Sessions {
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
                 appearance: Mutex::new(record.appearance),
+                appearance_changes: tokio::sync::Mutex::default(),
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2359,6 +2362,7 @@ impl Sessions {
             downloads_dir,
             proxy: request.proxy,
             appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         });
         self.tabs
             .lock()
@@ -2611,7 +2615,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
-        crate::appearance::after_wake(&session, told).await;
+        crate::appearance::after_wake(self, &session, told).await;
         self.emit_updated(tab, true).await;
         Ok(session)
     }
@@ -2644,6 +2648,14 @@ impl Sessions {
             tracing::info!(session_id = %victim.id, "sleeping tab to make room");
             self.sleep_inner(&victim.id.clone(), "idle", false).await;
         }
+    }
+
+    /// The engine a sleeping tab wakes on: that of the browser that runs, else the
+    /// configured one. While one launches, that is the configured one too.
+    pub fn next_engine(&self) -> BrowserEngine {
+        let running = self.browser.try_lock().ok();
+        let running = running.and_then(|slot| slot.as_ref().map(|shared| shared.engine));
+        running.unwrap_or_else(|| self.config.load().engine)
     }
 
     /// The shared browser, launched on first use. `headful` overrides the
@@ -3036,6 +3048,7 @@ impl Sessions {
             downloads_dir: None,
             proxy: None,
             appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -6379,6 +6392,7 @@ mod tests {
             downloads_dir: None,
             proxy: None,
             appearance: Mutex::default(),
+            appearance_changes: tokio::sync::Mutex::default(),
         }
     }
 
