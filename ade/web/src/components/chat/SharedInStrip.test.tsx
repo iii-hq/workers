@@ -108,6 +108,7 @@ async function share(
   { files = [], ...words }: Fields,
   path = 'share',
   into = 'document',
+  arrives: Promise<unknown> = Promise.resolve(),
 ) {
   // Only what the service worker asks of a form.
   const form = {
@@ -121,7 +122,10 @@ async function share(
       method: 'POST',
       mode: 'navigate',
       destination: into,
-      formData: async () => form,
+      formData: async () => {
+        await arrives
+        return form
+      },
     },
     respondWith: (response: Promise<Response>) => {
       answer = response
@@ -375,6 +379,23 @@ describe('sharing into the console', () => {
     expect(page.rows()[0]?.length).toBeLessThanOrEqual(160)
     await page.press('Add to message')
     expect(page.words).toEqual([text])
+  })
+
+  it('does not wait for the slow file of another share', async () => {
+    let arrive = () => {}
+    const slow = share(
+      { files: [picture()] },
+      'share',
+      'document',
+      new Promise<void>((resolve) => {
+        arrive = resolve
+      }),
+    )
+    const quick = await share({ text: 'Look' })
+    expect(quick?.headers.get('location')).toBe(`${scope}?shared`)
+    arrive()
+    await slow
+    expect((await openConsole()).rows()).toHaveLength(2)
   })
 
   it('is not taken into a frame on another page', async () => {

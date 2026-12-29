@@ -109,16 +109,17 @@ const MAX_SHARED_FILES = 50
 const MAX_SHARED_WORDS = 200_000
 const MAX_FILE_NAME = 200
 
-/* One after the other: two at once would both find room for the last one. */
+/* One after the other: two at once would both find room for the last one. Only
+ * once it is all here, or a slow file would hold up the next share. */
 let keeping = Promise.resolve()
-function keepShare(request) {
-  const kept = keeping.then(() => keepOneShare(request))
+async function keepShare(request) {
+  const form = await request.formData()
+  const kept = keeping.then(() => keepOneShare(form))
   keeping = kept.catch(() => {})
   return kept
 }
 
-async function keepOneShare(request) {
-  const form = await request.formData()
+async function keepOneShare(form) {
   const text = (name) => {
     const value = form.get(name)
     return typeof value === 'string' ? value : ''
