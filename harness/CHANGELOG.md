@@ -133,6 +133,16 @@
 
 ### Changed
 
+- **Permission settings and chat projects are changed by a person, in the console.** An agent's
+  call is refused in every chat and every mode, with no card, and the refusal says what to ask
+  the person: the writes of `harness::projects`, `harness::chat-settings::set`,
+  `harness::filesystem::grant`, `configuration::set`, `register`, `ensure` and `migrate` on the
+  entries `approval-gate`, `harness` and `harness-chat` of any namespace, and state writes in the
+  scopes `harness_*` and `approval_*`, which until now only a conversation with limits refused.
+  The same for a call an observer delivers, and for one named in a pipe, a batch, a schedule, a
+  queued message, a bridge or a plain `iii call` in iii's shell. So an agent can no longer set the
+  default model, change the Chat settings, or create, change or delete a chat project when asked
+  to. Reading them stays as it was, and so do the other settings entries.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the

@@ -188,6 +188,18 @@
 
 ### Changed
 
+- **An agent's file calls leave the permission settings and the chat projects
+  alone.** Only a person changes them, in the console. Every `coder::*` and
+  `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
+  an agent, whatever folders its chat was granted: in `config/` the entries
+  `approval-gate`, `harness` and `harness-chat` (by file name or by the `id`
+  inside), and in `data/` the chat projects, the saved folders, `state/`,
+  `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
+  chmod of `config/`, `data/` or the whole project folder is refused as well,
+  and a recursive `sed` that would reach one of them changes nothing. The answer
+  is `C220`/`S220`, opens no card and tells the agent what to ask the person.
+  Other settings files, reads and what a person does in the IDE page stay as
+  they were.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path

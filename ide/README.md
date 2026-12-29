@@ -151,6 +151,13 @@ The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `she
 - `workspace`: `coder::*`, `shell::fs::*` and an exec `cwd` stay inside `root` plus `grants` (`C220`/`S220` for a path in an allowed root but outside the session, `C215`/`S215` otherwise).
 - `configured_roots`: `root` only anchors relative paths and is the default exec `cwd`; `fs.host_roots` is the jail.
 
+**What only a person changes.** With a `fs_scope`, every call that writes a file (`coder::*`, `shell::fs::*`, `shell::turns::revert`) leaves iii's own files in the folder it runs in alone, whatever `root`, `grants` and `boundary` are:
+
+- in `config/`, the permission and Chat settings: the entries `approval-gate`, `harness` and `harness-chat`, by their name alone or after `<namespace>-`. The `id` in a file counts as well as its name, as for the engine;
+- in `data/`: `harness-projects.json`, `harness-folders.json`, `state/`, `session-manager/`, `queue/`, `shell/` and `configuration/`.
+
+A delete, a move or a chmod of a folder that holds one of them is refused too. The answer is `C220`/`S220` without a folder request, so there is no card, and it tells the agent what to ask the person. The other settings files in `config/`, reads, and calls without a `fs_scope` (the IDE page, the console) are as before.
+
 What a host `shell::exec`/`exec_bg` process writes is a separate switch: with `fs.exec_confinement: landlock`, a scoped exec may write only under `root`, `grants`, the root's git dir and `fs.exec_writable`, in either mode. Reads stay open, and setuid binaries do not work in a confined exec. Without Landlock the exec fails closed with `S222`. Unscoped execs (the console terminal, other workers) and sandbox targets are never confined.
 
 ### The session follows a worktree it creates
@@ -247,7 +254,7 @@ out explicitly below:
 | `C215` | Path escapes every allowed root, lexically or through a symlink (jailed mode only). | `S215` |
 | `C216` | Underlying I/O error. | `S216` |
 | `C218` | File exceeds `max_read_bytes`/`max_write_bytes`. | `S218` |
-| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to. | `S220` |
+| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to, or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). | `S220` |
 | `C221` | Optimistic whole-file save conflict: the file no longer matches `expected_revision`; no bytes were written. | n/a |
 | `C230` | Worker templates unavailable: `code.templates.dir` holds no template manifest, or the templates repo cannot be cloned and no cached copy exists. | n/a |
 | `C231` | `coder::scaffold-worker` named a template that does not exist or has no `worker:` block. | n/a |
@@ -720,7 +727,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S216` | Generic shell-internal failure: host spawn error, channel error, or a bad engine response. |
 | `S217` | Invalid regex passed to `grep`/`sed`. |
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
-| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
+| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary), or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 

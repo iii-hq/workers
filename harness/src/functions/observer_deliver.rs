@@ -733,6 +733,9 @@ async fn call_target(
     if let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
     }
+    if let Some(reason) = crate::limits::persons_only(target, &payload) {
+        return (payload, Err(reason));
+    }
     let cfg = deps.cfg().await;
     let turn =
         match crate::state::get_turn(&deps.iii, &binding.owner.session_id, cfg.session_timeout_ms)
@@ -1856,6 +1859,35 @@ mod tests {
         assert_eq!(record_entry_id("sub_1", 2), "e_obsfired_sub_1_2");
         // Redelivery of the same ordinal still dedupes against itself.
         assert_eq!(record_entry_id("sub_1", 2), record_entry_id("sub_1", 2));
+    }
+
+    /// What the event brings into the payload counts as if the agent wrote it.
+    #[tokio::test]
+    async fn a_delivered_call_changes_nothing_that_only_a_person_changes() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut binding = notify_binding("state::on-changed");
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let scope = json!({ "scope": "approval_settings", "key": "s", "value": {} });
+        for (target, payload) in [
+            (
+                "configuration::set",
+                json!({ "id": "default-harness", "value": {} }),
+            ),
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+        ] {
+            let call = call_target(&deps, &binding, target, payload.clone());
+            let delivered = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+            let (shown, outcome) = delivered
+                .await
+                .unwrap_or_else(|_| panic!("{target} went on"));
+            assert_eq!(shown, payload);
+            assert!(outcome.is_err(), "{target}");
+        }
     }
 
     fn notify_binding(function_id: &str) -> Binding {

@@ -10,13 +10,14 @@
 use serde_json::Value;
 
 use super::shell::{self, Reading};
-use super::{allowed_here, never, own_records};
+use super::{allowed_here, never, never_called, persons_own, writes_state};
 use crate::call_card::function_name;
-use crate::functions::observe::{agents_never_call, is_harness_control};
+use crate::functions::observe::is_harness_control;
 use crate::policy::{CompiledPolicy, Verdict};
 
 /// Calls inside calls. The workers refuse a pipe in a pipe.
 const DEEPEST: usize = 4;
+const TOO_DEEP: &str = "Too many calls inside one another.";
 
 const IN_A_SHELL: &str = "A shell command must not call a function with the iii command line: call \
 the function itself.";
@@ -76,7 +77,7 @@ pub(super) fn itself(
         itself,
         inside: Vec::new(),
     };
-    if agents_never_call(id) {
+    if never_called(id) {
         return Err(never(id));
     }
     match policy.verdict(namespace, id) {
@@ -107,8 +108,8 @@ fn at_depth(
         namespace,
         payload,
     } = call;
-    if let Some(reason) = own_records(id, payload) {
-        return Judged::Refused(reason.into());
+    if let Some(reason) = persons_own(id, payload) {
+        return Judged::Refused(reason);
     }
     let mut asks = match itself(policy, id, namespace, always, from_outside) {
         Ok(asks) => asks,
@@ -119,7 +120,7 @@ fn at_depth(
             Inside::Unread(what) => (what.to_string(), Judged::Asks(Asks::default())),
             Inside::Refused(reason) => return Judged::Refused(reason.into()),
             Inside::Call(_) if depth == DEEPEST => {
-                return Judged::Refused("Too many calls inside one another.".into());
+                return Judged::Refused(TOO_DEEP.into());
             }
             Inside::Call(inner) => {
                 let named = function_name(&inner.function_id, &inner.namespace);
@@ -131,9 +132,7 @@ fn at_depth(
                 let judged = match (inner.landing.as_deref(), inner.elsewhere) {
                     (Some(landing), _) if hides(&inner.function_id, landing) => {
                         match is_state(&inner.function_id) {
-                            true => Judged::Refused(format!(
-                                "The scope {named} writes must be written in its own payload."
-                            )),
+                            true => Judged::Refused(unwritten_scope(&named)),
                             false => Judged::Asks(Asks::default()),
                         }
                     }
@@ -165,6 +164,37 @@ fn at_depth(
         true => Judged::Asks(asks),
         false => Judged::Runs,
     }
+}
+
+/// [`persons_own`], of `call` and of what [`inside`] reads of it. What can't be
+/// read is for the policy ([`judged`]), or for approval-gate.
+pub(super) fn persons_only(call: Called, depth: usize) -> Option<String> {
+    if let Some(reason) = persons_own(call.function_id, call.payload) {
+        return Some(reason);
+    }
+    inside(call).into_iter().find_map(|inner| {
+        let Inside::Call(inner) = inner else {
+            return None;
+        };
+        if depth == DEEPEST {
+            return Some(TOO_DEEP.into());
+        }
+        let id = &inner.function_id;
+        let landing = inner.landing.as_deref();
+        if writes_state(id) && landing.is_some_and(|landing| hides(id, landing)) {
+            return Some(unwritten_scope(&function_name(id, &inner.namespace)));
+        }
+        let call = Called {
+            function_id: id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        persons_only(call, depth + 1)
+    })
+}
+
+fn unwritten_scope(named: &str) -> String {
+    format!("The scope {named} writes must be written in its own payload.")
 }
 
 enum Inside {
@@ -262,7 +292,7 @@ fn inside(call: Called) -> Vec<Inside> {
                 Some(Reading::Other) => {
                     let line = shell::written(payload).unwrap_or_default();
                     let mut never = shell::named(&line).into_iter();
-                    match never.any(|id| agents_never_call(&id)) {
+                    match never.any(|id| never_called(&id)) {
                         true => vec![Inside::Refused(IN_A_SHELL)],
                         false => vec![Inside::Unread(A_COMMAND)],
                     }
@@ -302,7 +332,7 @@ fn bare(function_id: &str) -> &str {
 }
 
 fn is_state(function_id: &str) -> bool {
-    super::state_function(function_id).is_some()
+    super::function_of("state::", function_id).is_some()
 }
 
 /// Whether what lands at `landing` changes what these limits read in the

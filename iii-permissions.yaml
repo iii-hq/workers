@@ -5,7 +5,9 @@
 #   '*::list'          → allow any worker's ::list leaf
 #   '!function_id'     → deny (quote required — bare ! is YAML tag syntax)
 #   no match           → needs_approval
-# Harness loads via config `permissions_path` and hot-reloads on save.
+# No worker loads this file when it runs: the policy in force is the
+# `approval-gate` configuration entry. Tests of fp keep the calls it refuses as
+# steps in line with the denies here.
 
 version: 1
 

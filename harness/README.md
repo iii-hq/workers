@@ -1449,7 +1449,13 @@ it does not know.
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
 `include_internal: true`). Agents may call `harness::projects::list` by id;
-the writes are denied to them.
+the writes are denied to them, whatever their policy and approvals say. So are
+`harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
+worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
+of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
+a person changes those, in the console. A call an observer delivers and one
+named inside another (a pipe, a batch, a schedule, a queued message, a bridge,
+a plain `iii call` in iii's shell) are held to the same.
 
 A conversation belongs to a project through `metadata.project_id`; `"none"`
 keeps it out on purpose. `bring_existing` stamps the root conversations whose
@@ -1727,7 +1733,7 @@ message do not replace it; only another that asks does. A client that changes th
 while messages sent under an earlier one may be on their way (a call that sends it with every
 sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's, or
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
-no other sender would ever be past. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
+no other sender would ever be past. No agent sends one (`limits_not_yours`), and in no conversation does an agent write
 the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
 sub-agent gets its parent's: what it is given on top can only narrow it.
 

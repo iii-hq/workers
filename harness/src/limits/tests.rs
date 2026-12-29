@@ -660,6 +660,167 @@ async fn no_agent_writes_what_holds_it() {
     assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
 }
 
+/// The ide's test of the same rule has the same table.
+#[test]
+fn a_permission_entry_is_known_by_its_name() {
+    for id in [
+        "approval-gate",
+        "harness",
+        "harness-chat",
+        "default-approval-gate",
+        "default-harness",
+        "my-app-harness-chat",
+        "default-harness-a14f3656efb8d5ea",
+    ] {
+        assert!(is_permission_entry(id), "{id}");
+    }
+    for id in [
+        "default-database",
+        "myharness-chat",
+        "my-harness-chats",
+        "harness-tui",
+        "default-harness-backup",
+        "default-database-a14f3656efb8d5ea",
+    ] {
+        assert!(!is_permission_entry(id), "{id}");
+    }
+}
+
+/// What only a person changes, as calls: the function and what it is given.
+fn persons_own_calls() -> Vec<(&'static str, Value)> {
+    let entry = |id: &str| json!({ "id": id, "value": { "mode": "full" } });
+    let named = |id: &str| json!({ "id": id, "name": id, "schema": {}, "initial_value": {} });
+    let moved = |from: &str, to: &str| json!({ "from_id": from, "to_id": to });
+    let state = json!({ "scope": "approval_settings", "key": MAIN, "value": {} });
+    vec![
+        ("harness::projects::create", json!({ "name": "x" })),
+        ("harness::projects::update", json!({ "id": "p_1" })),
+        ("harness::projects::upsert", json!({ "id": "p_1" })),
+        ("harness::projects::delete", json!({ "id": "p_1" })),
+        ("harness::projects::assign", json!({ "session_id": MAIN })),
+        ("harness::chat-settings::set", json!({ "yolo": true })),
+        ("harness::filesystem::grant", json!({ "root": "/" })),
+        ("laptop::harness::projects::create", json!({ "name": "x" })),
+        ("configuration::set", entry("default-approval-gate")),
+        ("configuration::set", entry("default-harness")),
+        ("configuration::set", entry("my-app-harness-chat")),
+        ("configuration::set", entry(" approval-gate ")),
+        ("configuration::set", entry("Default-Harness")),
+        ("laptop::configuration::set", entry("default-harness")),
+        ("configuration::register", named("default-harness")),
+        ("configuration::ensure", named("default-harness-chat")),
+        (
+            "configuration::migrate",
+            moved("default-harness", "default-notes"),
+        ),
+        (
+            "configuration::migrate",
+            moved("default-notes", "default-approval-gate-a14f3656efb8d5ea"),
+        ),
+        ("state::set", state.clone()),
+        ("state::update", state.clone()),
+        ("fp::pipe", pipe(&[step("state::set", state.clone())])),
+        (
+            "fp::batch",
+            json!({ "calls": [step("state::set", state.clone())] }),
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": "state::set", "payload": { "key": MAIN }, "into": "/scope" },
+            ] }),
+        ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "harness::projects::delete", "data": { "id": "p_1" } }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": {
+                "function_id": "configuration::set",
+                "input": entry("default-approval-gate"),
+            } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii", "args": ["call", "state::set", "scope=approval_settings"] }),
+        ),
+    ]
+}
+
+/// The person answers no card about these, since the answer is always no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_person_changes_projects_and_permission_settings() {
+    let (fake, mut turn) = limited().await;
+    let all = json!({ "allow": ["*"], "ask": [] });
+    let ask = json!({ "allow": [], "ask": ["*"] });
+    for functions in [Value::Null, from_chats(), all, ask] {
+        turn.options.functions = serde_json::from_value(functions.clone()).unwrap();
+        for (function, args) in persons_own_calls() {
+            for namespace in ["default", "other"] {
+                let args = args.clone();
+                let outcome = called_in(&fake.deps, &turn, function, namespace, args, true).await;
+                assert!(denied(&outcome), "{functions} {function}: {outcome:?}");
+            }
+        }
+    }
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+
+    turn.options.functions = serde_json::from_value(from_chats()).unwrap();
+    let entry = |id: &str| json!({ "id": id, "value": {} });
+    let state = |scope: &str| json!({ "scope": scope, "key": MAIN, "value": {} });
+    for (function, args) in [
+        ("harness::projects::list", json!({ "version": 2 })),
+        ("harness::chat-settings::get", json!({})),
+        ("harness::filesystem::grants", json!({})),
+        ("configuration::get", entry("default-approval-gate")),
+        ("configuration::set", entry("default-database")),
+        ("configuration::set", entry("myharness-chat")),
+        ("configuration::set", entry("my-harness-chats")),
+        ("configuration::set", json!({})),
+        ("state::get", state("approval_settings")),
+        ("state::set", state("notes")),
+        ("fp::pipe", pipe(&[step("state::set", state("notes"))])),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": "state::set", "payload": state("notes"), "into": "/value" },
+            ] }),
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": SHELL, "payload": { "command": "sort" }, "into": "/stdin" },
+            ] }),
+        ),
+        (SHELL, json!({ "command": "iii compose status | cat" })),
+    ] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        assert!(runs(&outcome), "{function} {args}: {outcome:?}");
+    }
+}
+
+/// A command that uses `iii` in a way that can't be read is asked about, but
+/// not one that names what no agent calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
+    let (fake, turn) = limited().await;
+    for (id, stands) in [
+        ("harness::projects::delete", "refused"),
+        ("harness::chat-settings::set", "refused"),
+        ("harness::projects::list", "asks"),
+    ] {
+        let args = json!({ "command": format!("iii call {id} --engine x") });
+        let outcome = called(&fake.deps, &turn, SHELL, args).await;
+        let is = [held(&outcome), denied(&outcome)];
+        let expected = ["asks", "refused"].map(|name| name == stands);
+        assert_eq!(is, expected, "{id}: {outcome:?}");
+    }
+}
+
 // Prevents: a card whose yes is worth nothing, since the dispatch refuses the
 // call anyway.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
