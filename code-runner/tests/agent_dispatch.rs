@@ -80,6 +80,7 @@ const FORBIDDEN: &[&str] = &[
     "home::state::compare-and-set",
     "palette::picked",
     "usage::forget",
+    "usage::export",
     "home::import",
     "home::here",
     "home::on-engine-change",

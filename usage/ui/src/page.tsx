@@ -25,6 +25,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart } from './chart'
+import { ExportDialog } from './export'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
 import { agentName, modelName } from './names'
 import {
@@ -60,6 +61,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   const [failure, setFailure] = useState<{ headline: string; detail: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const [round, setRound] = useState(0)
+  const [exporting, setExporting] = useState(false)
   const { confirm, dialog } = useConfirm()
   const { view, days } = choice
   // Another period's numbers are never shown under this one.
@@ -168,7 +170,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                 {view === 'calls' ? (
                   <CallsView report={report} onThrowAway={() => void throwAway()} />
                 ) : (
-                  <ModelsView report={report} view={view} />
+                  <ModelsView report={report} view={view} onExport={() => setExporting(true)} />
                 )}
                 <p className="usage-ui-note">
                   Days are UTC. ≥ and a striped bar mean at least: something of that time was not counted or not
@@ -182,11 +184,12 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
         </PageMain>
       </PageBody>
       {dialog}
+      {exporting ? <ExportDialog host={host} onClose={() => setExporting(false)} /> : null}
     </PageShell>
   )
 }
 
-function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' }) {
+function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' | 'tokens'; onExport: () => void }) {
   const [chosen, setChosen] = useState<By>('model')
   const { models } = report
   if (!models) {
@@ -246,6 +249,11 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
           </Table>
         </TableViewport>
         {table.length === 0 ? <p className="usage-ui-note">No model was used in this time.</p> : null}
+        <div>
+          <Button size="sm" variant="secondary" onClick={onExport}>
+            Export for an estimate…
+          </Button>
+        </div>
       </section>
     </>
   )

@@ -128,8 +128,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
-        // What was counted is the person's to throw away.
-        || function_id == "usage::forget"
+        // What was counted is the person's to throw away and to hand over.
+        || ["usage::forget", "usage::export"].contains(&function_id)
         || [
             "harness::state::",
             "harness::handoff::",

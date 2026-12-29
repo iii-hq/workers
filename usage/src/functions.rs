@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::engine::Engine;
+use crate::export::{self, ExportRequest};
 use crate::keeper::{Keeper, now_ms};
 use crate::report::{self, ReportRequest, bad_request, day};
 
 pub const REPORT_FN: &str = "usage::report";
 pub const FORGET_FN: &str = "usage::forget";
+pub const EXPORT_FN: &str = "usage::export";
 
 const REPORT_DESCRIPTION: &str = "What was used on this engine from day `from` to day `to` (UTC, the last 30 days when \
      left out): `calls`, how often functions were called, by day, function and group; `models`, the turns, tokens and \
@@ -22,6 +24,10 @@ const REPORT_DESCRIPTION: &str = "What was used on this engine from day `from` t
      least\". `cost_usd` is the price of the provider's API, which nobody paid on a subscription.";
 const FORGET_DESCRIPTION: &str = "Throws away the calls counted from day `from` to day `to`, or all of them with `all: \
      true`. It can't be undone. The tokens and the cost of chats are the harness's and stay.";
+
+const EXPORT_DESCRIPTION: &str = "For a person to hand over, for an estimate: the tokens and the cost of finished weeks, \
+     by provider and model, rounded. It has no calls and no function, and a model that isn't on a list of public ones is \
+     \"other model\". The Usage page of the console shows it and saves it as a file.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ForgetRequest {
@@ -63,6 +69,11 @@ pub fn register(
         let (engine, keeper) = (asks.clone(), reads.clone());
         async move { report::report(engine.as_ref(), &keeper, &asked, now_ms()).await }
     });
+    let asks = engine.clone();
+    let export = RegisterFunction::new_async(move |asked: ExportRequest| {
+        let engine = asks.clone();
+        async move { export::export(engine.as_ref(), &asked, now_ms()).await }
+    });
     let keeper = keeper.clone();
     let forget = RegisterFunction::new_async(move |asked: ForgetRequest| {
         let keeper = keeper.clone();
@@ -80,6 +91,12 @@ pub fn register(
             forget
                 .description(FORGET_DESCRIPTION)
                 .metadata(json!({ "title": "Throw away counted calls" })),
+        ),
+        iii.register_function(
+            EXPORT_FN,
+            export
+                .description(EXPORT_DESCRIPTION)
+                .metadata(json!({ "internal": true })),
         ),
     ]
 }

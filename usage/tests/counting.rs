@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use iii_sdk::errors::Error;
 use iii_usage::days::DAY_MS;
 use iii_usage::engine::{Answer, Engine};
+use iii_usage::export::{ExportRequest, export};
 use iii_usage::functions::{ForgetRequest, Forgotten, forget};
 use iii_usage::keeper::{KEPT_DAYS, Keeper};
 use iii_usage::report::{Report, ReportRequest, report};
@@ -497,4 +498,91 @@ async fn the_models_by_day_come_when_asked_for() {
     );
     assert_eq!(days[1]["complete"], false);
     assert_eq!(days[1]["by_model"][0]["model"], "a::x.gguf");
+}
+
+/// The export says what an estimate needs, and nothing that says more of
+/// somebody.
+#[tokio::test]
+async fn an_export_has_weeks_and_names_from_our_lists() {
+    let usage = Usage::new();
+    let ask = async |by_day: bool| {
+        let asked = ExportRequest {
+            weeks: Some(2),
+            by_day,
+        };
+        export(&Wire(usage.world.clone()), &asked, NOON).await
+    };
+    assert_eq!(code(ask(false).await), "USAGE_UNAVAILABLE");
+    let model = |name: &str, tokens: u64, cost: f64| {
+        json!({ "model": name, "turns": 3, "input_tokens": tokens, "output_tokens": 400,
+            "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": cost })
+    };
+    let total = model("", 0, 0.0);
+    let mut answer = json!({ "complete": false, "totals": total, "providers": [] });
+    usage.world(|world| world.harness = Some(answer.clone()));
+    assert_eq!(
+        code(ask(false).await),
+        "USAGE_UNAVAILABLE",
+        "an older harness"
+    );
+
+    let day = |day: i64| json!({ "day": format!("2026-12-{day}"), "complete": true, "models": [] });
+    let mut days: Vec<_> = (16..=27).map(day).collect();
+    // The 22nd and the 23rd.
+    days[6]["models"] = json!([
+        model("anthropic::claude-opus-5-6", 12_345, 1.004),
+        model("llamacpp::/home/Ana/plans.gguf", 700, 0.0),
+        model("ana-gateway::gpt-99-secret", 800, 0.1),
+    ]);
+    days[7]["models"] = json!([
+        model("anthropic::anthropic/Claude-Opus-5-6-high", 50_000, 2.0),
+        model("llamacpp::ana.gguf", 900, 0.0),
+    ]);
+    answer["days"] = json!(days);
+    usage.world(|world| world.harness = Some(answer));
+
+    let said = json!(ask(false).await.unwrap());
+    let row = |provider: &str, model: &str, input: u64, output: u64, cost: f64| {
+        json!({ "provider": provider, "model": model, "input": input, "cached_input": 0,
+            "cache_write": 0, "output": output, "cost_usd": cost })
+    };
+    assert_eq!(said["format"], "iii-usage/1");
+    let weeks = said["weeks"].as_array().unwrap();
+    assert_eq!(weeks.len(), 2);
+    assert_eq!(weeks[0]["week"], "2026-W51");
+    let began = "the harness began on its third day";
+    assert_eq!(weeks[0]["complete"], false, "{began}");
+    assert_eq!(weeks[0]["days_counted"], 5);
+    assert_eq!(weeks[0]["by_model"], json!([]));
+    assert_eq!(weeks[1]["week"], "2026-W52");
+    assert_eq!(weeks[1]["complete"], true);
+    assert_eq!(weeks[1]["days_counted"], 7);
+    assert_eq!(
+        weeks[1]["by_model"],
+        json!([
+            row("anthropic", "claude-opus-5-6", 62_000, 1_000, 3.0),
+            row("llamacpp", "other model", 2_000, 1_000, 0.0),
+            row("other", "other model", 1_000, 0, 0.1),
+        ])
+    );
+    let busiest = json!({ "input": 51_000, "cached_input": 0, "cache_write": 0, "output": 1_000,
+        "cost_usd": 2.0 });
+    assert_eq!(weeks[1]["busiest_day"], busiest);
+    // Nothing says when somebody worked, whose it is, or what they called a
+    // thing.
+    let text = said.to_string();
+    for word in [
+        "Ana", "ana", "secret", "gguf", "home", "12-22", "12-23", "turns", "calls",
+    ] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    let whose = "The sums of everybody who uses this engine.";
+    assert_eq!(said["notes"][0], whose);
+
+    let said = json!(ask(true).await.unwrap());
+    let days = said["weeks"][1]["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[1]["day"], "2026-12-22");
+    let first = row("anthropic", "claude-opus-5-6", 12_000, 0, 1.0);
+    assert_eq!(days[1]["by_model"][0], first);
 }

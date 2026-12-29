@@ -15,6 +15,7 @@ fn agents_read_what_was_used_and_throw_nothing_away() {
             .collect();
         for rule in [
             "- '!usage::forget'",
+            "- '!usage::export'",
             "- '!usage::state::*'",
             "- usage::report",
         ] {

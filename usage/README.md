@@ -52,6 +52,16 @@ The page **Usage** draws the same numbers: cost, tokens or calls per day for the
 model, by agent or by day; calls by group and function, or by day. It is the place to throw counted calls away, after a question
 that says how many. The browser keeps nothing of it but which view and period you chose.
 
+## An export for an estimate
+
+"How many subscriptions would we need?" can be worked out from what was used so far. On the Usage page, **Export for an
+estimate** shows a file and saves it, and you hand it over yourself: the tokens and the cost of weeks that are over, by
+provider and model. They are the sums of everybody who uses the engine.
+
+It has no calls and no function, and only names from a list: a model that isn't on [the list of public ones](../packages/public-models) is "other model". Tokens are
+rounded to thousands and the cost to cents. Of the days it has the sum of each week's busiest one, without saying which;
+you can put every day in, which shows on which days you worked. It's for the person: the page has it.
+
 ## What the numbers say
 
 - **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it. The

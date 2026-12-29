@@ -65,6 +65,20 @@ export function period(count: number, now: number): { from: string; to: string }
   return { from: label(now - (count - 1) * DAY_MS), to: label(now) }
 }
 
+/** What the page reads of an export; the rest is shown as it is. */
+export interface Exported {
+  weeks: { week: string }[]
+}
+
+/** The weeks and nothing else: the name of a file says whose it is easily. */
+export function fileName({ weeks }: Exported): string {
+  const first = weeks[0]?.week ?? ''
+  const last = weeks[weeks.length - 1]?.week ?? ''
+  const to = last.slice(0, 5) === first.slice(0, 5) ? last.slice(5) : last
+  const safe = first === last ? first : `${first}-${to}`
+  return `iii-usage-${safe.replace(/[^\dW-]/g, '')}.json`
+}
+
 function daysOf({ from, to }: { from: string; to: string }): string[] {
   const days: string[] = []
   for (let ms = Date.parse(from); ms <= Date.parse(to); ms += DAY_MS) {

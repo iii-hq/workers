@@ -815,6 +815,8 @@ rules:
   # usage: agents read the sums, and only a person throws them away. A report
   # names no chat and not who called. The rows as State keeps them are its own.
   - '!usage::forget'
+  # An export is for the person: the page has it.
+  - '!usage::export'
   - '!usage::state::*'
   - usage::report
   # canvas: agents draw and answer; a person deletes, sends the notes and

@@ -253,3 +253,20 @@
 [data-iii-ui='usage'] .usage-ui-group[aria-expanded='true'] > svg {
   transform: rotate(90deg);
 }
+
+/* ── the export ─────────────────────────────────────────────────────── */
+
+[data-iii-ui='usage'] .usage-ui-file {
+  height: 40vh;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  /* Nothing of what is saved is out of sight. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}

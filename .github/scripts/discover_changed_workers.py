@@ -159,6 +159,10 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # usage compiles in which models may be named, and holds its stand-in's answer
+    # against the harness's schema.
+    "packages/public-models/": ("usage",),
+    "harness/tests/golden/schemas/harness.metrics.usage.json": ("usage",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
