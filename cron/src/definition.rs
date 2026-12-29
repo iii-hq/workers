@@ -1035,6 +1035,28 @@ mod tests {
     }
 
     #[test]
+    fn older_editors_keep_fresh_sessions_until_reset_or_a_chat_is_chosen() {
+        let edit = |agent: Value| Wanted {
+            target: Some(serde_json::from_value(json!({"agent": agent})).unwrap()),
+            ..wanted()
+        };
+        let fresh = made(edit(
+            json!({"prompt": "Before", "model": "m", "each_run": "fresh_session"}),
+        ))
+        .unwrap();
+        let changed =
+            |agent| json!(fresh.changed(edit(agent), 0, now()).unwrap().target)["agent"].clone();
+        let plain = json!({"prompt": "After", "model": "m"});
+        assert_eq!(changed(plain.clone())["each_run"], "fresh_session");
+        assert_eq!(
+            changed(json!({"prompt": "After", "model": "m", "each_run": "same_chat"})),
+            plain
+        );
+        let chosen = json!({"prompt": "After", "session_id": "main"});
+        assert_eq!(changed(chosen.clone()), chosen);
+    }
+
+    #[test]
     fn older_editors_keep_only_if_until_it_is_explicitly_removed() {
         let check = json!({ "function_id": "acme::pending", "namespace": "shop", "input": { "id": 9007199254740993_u64 } });
         let target = json!({ "agent": { "prompt": "Look", "model": "m", "only_if": check } });

@@ -224,7 +224,15 @@ describe('what is asked of the worker', () => {
     })
     const { draft, change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
     expect(draft.eachRun).toBe('new_chat')
-    expect(change({ eachRun: 'same_chat' })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+    expect(change({ eachRun: 'same_chat' })?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', each_run: 'same_chat' },
+    })
+  })
+
+  it('sends false when quiet is switched off', () => {
+    const agent = { prompt: 'Do it', model: 'm', quiet: true }
+    const { change } = open({}, agent)
+    expect(change({ quiet: false })?.target).toEqual({ agent: { ...agent, quiet: false } })
   })
 
   it('keeps fresh sessions on edits and drops them for a chosen chat', () => {
@@ -233,7 +241,9 @@ describe('what is asked of the worker', () => {
     expect(draft.eachRun).toBe('fresh_session')
     expect(change({ prompt: 'Check it' })?.target).toEqual({ agent: { ...agent, prompt: 'Check it' } })
     expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
-    expect(change({ eachRun: 'same_chat' })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+    expect(change({ eachRun: 'same_chat' })?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', each_run: 'same_chat' },
+    })
     expect(change({ eachRun: 'new_chat' })?.target).toEqual({ agent: { ...agent, each_run: 'new_chat' } })
     expect(problem({ eachRun: 'fresh_session', prompt: ' /run this' })).toContain('fresh session')
   })

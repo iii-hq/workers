@@ -265,8 +265,8 @@ function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
     ...kept,
     ...condition,
     prompt,
-    ...(draft.eachRun === 'same_chat' ? {} : { each_run: draft.eachRun }),
-    ...(draft.quiet ? { quiet: true } : {}),
+    ...(draft.eachRun !== 'same_chat' || (shown && shown.eachRun !== draft.eachRun) ? { each_run: draft.eachRun } : {}),
+    ...(draft.quiet || shown?.quiet ? { quiet: draft.quiet } : {}),
   }
 }
 
