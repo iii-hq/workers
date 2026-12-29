@@ -98,7 +98,7 @@ async fn create_within(
         None => None,
     };
     let key = key.as_ref();
-    if let Some(before) = key.and_then(Key::note) {
+    if let Some(before) = key.map(Key::note).transpose()?.flatten() {
         if before.name != name {
             return Err(refuse("this key belongs to a repository of another name"));
         }

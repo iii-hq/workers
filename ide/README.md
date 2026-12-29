@@ -489,7 +489,7 @@ A clone's status is `{ id, url, login_removed, path, older_files_later, state, r
 |-------|---------|
 | `name` | Any one line of text. It becomes the title of the README. |
 | `parent` | The folder the new one goes into, as an absolute path without `..`. It is made when it is missing. The same places are allowed as for a clone. |
-| `key` | Any text. A second call with it gives the same answer instead of a second folder. It is remembered for 30 days (`data/shell/created`), and belongs to one name. |
+| `key` | Any text. A second call with it gives the same answer instead of a second folder. It is remembered for 30 days (`data/shell/created`), and belongs to one name. When its note is there but cannot be read, the call refuses with `S216` and names the file. |
 
 It answers `{ path, branch, commit?, commit_failure? }`:
 

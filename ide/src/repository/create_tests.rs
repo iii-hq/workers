@@ -328,6 +328,31 @@ async fn the_same_key_gives_the_same_answer() {
     assert_eq!(fs::read_dir(&created).unwrap().count(), 2);
 }
 
+// Prevents: a second folder for a key whose repository is there already.
+#[tokio::test]
+async fn a_note_that_cannot_be_read_makes_no_second_one() {
+    let w = world();
+    w.person(PERSON);
+    let ask = || with_key(&w, "web", "a click");
+    made(&w, ask()).await;
+    let notes = fs::read_dir(w.data.join("created")).unwrap().flatten();
+    let mut notes = notes.map(|entry| entry.path());
+    let note = notes.find(|note| note.extension().is_some_and(|end| end == "json"));
+    let note = note.unwrap();
+    write(&note, "{ \"name\":");
+    let error = create(ask(), &cfg(), &w.data).await.unwrap_err();
+    assert_eq!(error.code, "S216");
+    let named = note.display().to_string();
+    assert!(error.message.contains(&named), "{}", error.message);
+    assert_eq!(w.in_projects(), ["web"]);
+    // As the message says.
+    fs::remove_file(&note).unwrap();
+    assert_eq!(
+        made(&w, ask()).await.path,
+        w.projects.join("web-2").to_string_lossy()
+    );
+}
+
 #[tokio::test]
 async fn what_breaks_off_leaves_nothing() {
     let w = world();

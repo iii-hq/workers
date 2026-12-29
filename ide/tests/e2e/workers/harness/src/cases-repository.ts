@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -35,8 +35,9 @@ async function until<T>({ sleep }: CaseContext, what: string, found: () => T | u
 }
 
 // The Rust tests clone real repositories with the code behind these functions.
-// This one goes through the engine: the calls, and what an observer receives.
-// Nothing listens on port 9, so it needs no network and always ends the same.
+// These go through the engine: the calls, and what an observer receives.
+// Nothing listens on port 9, so the clone needs no network and always ends the
+// same.
 export const REPOSITORY_CASES: TestCase[] = [
   {
     name: 'repository_clone_tells_its_observers_how_it_ends',
@@ -66,6 +67,22 @@ export const REPOSITORY_CASES: TestCase[] = [
       expectEqual(await call('shell::repository::forget', { id }), { forgotten: true }, 'forget');
       const left = await call('shell::repository::status', {});
       expect(!left.clones.some((s: CloneStatus) => s.id === id), 'and it is forgotten');
+    },
+  },
+  {
+    name: 'repository_create_makes_one_and_knows_its_key_again',
+    async run({ call, expectError }) {
+      const parent = realpathSync(mkdtempSync(join(tmpdir(), 'iii-shell-new-')));
+      const ask = { name: 'Größe & Büro', parent, key: 'e2e' };
+      const made = await call('shell::repository::create', ask);
+      expectEqual(made.path, join(parent, 'grosse-buro'), 'its folder');
+      expectEqual(readFileSync(join(made.path, 'README.md'), 'utf8'), '# Größe & Büro\n', 'README');
+      // Whether git knows a name and address here is the computer's affair.
+      expect((made.commit === undefined) !== (made.commit_failure === undefined), JSON.stringify(made));
+      const again = await call('shell::repository::create', ask);
+      expect(isDeepStrictEqual(again, made), `the same key: ${JSON.stringify(again)}`);
+      expectEqual(readdirSync(parent), ['grosse-buro'], 'and no second folder');
+      await expectError(() => call('shell::repository::create', { ...ask, name: 'other' }), 'S210');
     },
   },
 ];

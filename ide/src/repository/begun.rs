@@ -69,8 +69,23 @@ impl Key {
         note::note_of(&self.dir, &self.id)
     }
 
-    pub fn note(&self) -> Option<Note> {
-        serde_json::from_slice(&fs::read(self.file()).ok()?).ok()
+    /// `None` when nothing was noted yet. What is there and cannot be read is
+    /// no "nothing": the repository of this key can be made already.
+    pub fn note(&self) -> Result<Option<Note>, FsError> {
+        let file = self.file();
+        let read = match fs::read(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            read => read,
+        };
+        let note = read.and_then(|text| Ok(serde_json::from_slice(&text)?));
+        note.map(Some).map_err(|e| {
+            let file = file.display();
+            let message = format!(
+                "a repository was begun with this key, but the note of it cannot be read ({e}). \
+                 Look whether the repository is there; without {file} the key makes a new one."
+            );
+            FsError::new("S216", message)
+        })
     }
 
     /// The lock's file stays: another call can be waiting for it.
