@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LAUNCH_SHORTCUTS, takeLaunchShortcut } from './launch-shortcuts'
 
 const publicFile = (path: string) =>
-  new URL(`../../public/${path}`, import.meta.url)
+  resolve(import.meta.dirname, '../../public', path)
 
 afterEach(() => window.history.replaceState(null, '', '/'))
 
