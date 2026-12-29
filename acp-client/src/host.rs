@@ -44,6 +44,11 @@ pub trait Host: Send + Sync + 'static {
         timeout_ms: u64,
     ) -> Result<Value, String>;
 
+    /// The namespace this worker calls from, the harness's too.
+    fn namespace(&self) -> String {
+        "default".into()
+    }
+
     /// Calls the worker's own event function `function_id`, which observers
     /// watch, without waiting for it. The engine skips it while nothing
     /// observes it; a failure is only logged.
@@ -111,6 +116,10 @@ impl Host for EngineHost {
             })
             .await
             .map_err(|e| e.to_string())
+    }
+
+    fn namespace(&self) -> String {
+        self.iii.namespace().unwrap_or_else(|| "default".into())
     }
 
     async fn wait_observed(&self, function_id: &str, wait: Duration) {

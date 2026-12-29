@@ -64,6 +64,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "said": true,
             "notes": true,
         },
+        // Before a call it asks permission for ([`crate::iii_hooks`]).
+        "hooks": {"pre_call": {"can": ["deny"], "only_when_asked": true}},
     });
     if let Some(detail) = detail {
         answer["detail"] = Value::String(detail);

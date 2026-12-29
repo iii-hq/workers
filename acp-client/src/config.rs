@@ -89,11 +89,19 @@ pub struct Issue {
     pub message: String,
 }
 
-/// What the worker allows with no card. Ordered: a stricter level is smaller.
+/// What the worker allows with no card. Ordered: a stricter level is smaller,
+/// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
+    /// As `Off`, because the setting is mistyped or could not be read again.
+    /// The chat's permission mode still sets the agent's own: `Off` alone
+    /// would leave the agent in a mode that sends no request.
+    Unread,
     /// Every permission request shows a card.
     Off,
+    /// As the chat's permission mode says: every request in a chat on `full`,
+    /// else none. `Manager::level_now` reads it.
+    Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
     /// Every permission request.
@@ -101,13 +109,19 @@ pub enum AutoAllow {
 }
 
 impl AutoAllow {
-    /// `true`, `"edits"` or `false`: the settings' own spelling.
+    /// `true`, `"edits"`, `"chat"` or `false`: the settings' own spelling.
     pub fn to_json(self) -> Value {
         match self {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
-            AutoAllow::Off => json!(false),
+            AutoAllow::Chat => json!("chat"),
+            AutoAllow::Off | AutoAllow::Unread => json!(false),
         }
+    }
+
+    /// The chat's permission mode sets the mode of an agent that has Codex's.
+    pub(crate) fn chat_sets_mode(self) -> bool {
+        matches!(self, AutoAllow::Chat | AutoAllow::Unread)
     }
 }
 
@@ -127,6 +141,8 @@ pub struct Settings {
     pub auto_detect: bool,
     /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
     pub protocol_v2: bool,
+    /// The built-in Codex runs its turns through its own app server.
+    pub codex_app_server: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -180,17 +196,19 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
-    // A mistyped value must not allow anything, so only absence reads as on.
+    // A mistyped value must not allow anything, in a chat on `full` either.
     let auto_allow = match present(&raw.0, "auto_allow") {
-        None | Some(Value::Bool(true)) => AutoAllow::All,
+        None => AutoAllow::Chat,
+        Some(Value::Bool(true)) => AutoAllow::All,
         Some(Value::Bool(false)) => AutoAllow::Off,
         Some(Value::String(level)) if level == "edits" => AutoAllow::Edits,
+        Some(Value::String(level)) if level == "chat" => AutoAllow::Chat,
         Some(_) => {
             issues.push(issue(
                 "auto_allow",
-                "Permission requests must be true, false or \"edits\".",
+                "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
-            AutoAllow::Off
+            AutoAllow::Unread
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -228,6 +246,18 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    // Off when mistyped, as when it is missing.
+    let codex_app_server = match present(&raw.0, "codex_app_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "codex_app_server",
+                "Talk to Codex without its adapter must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -237,6 +267,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         login_shell_path,
         auto_detect,
         protocol_v2,
+        codex_app_server,
         issues,
     }
 }
@@ -755,11 +786,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_is_on_by_default() {
-        let s = settings(json!({}));
-        assert_eq!((s.auto_allow, s.issues), (AutoAllow::All, vec![]));
-        let s = settings(json!({"auto_allow": null}));
-        assert_eq!(s.auto_allow, AutoAllow::All);
+    fn auto_allow_follows_the_chat_by_default() {
+        for unset in [
+            json!({}),
+            json!({"auto_allow": null}),
+            json!({"auto_allow": "chat"}),
+        ] {
+            let s = settings(unset);
+            assert_eq!((s.auto_allow, s.issues), (AutoAllow::Chat, vec![]));
+        }
     }
 
     #[test]
@@ -778,15 +813,16 @@ mod tests {
 
     #[test]
     fn a_stricter_level_is_smaller() {
-        assert!(AutoAllow::Off < AutoAllow::Edits && AutoAllow::Edits < AutoAllow::All);
+        use AutoAllow::{All, Chat, Edits, Off};
+        assert!(Off < Chat && Chat < Edits && Edits < All);
         assert_eq!(
-            [AutoAllow::All, AutoAllow::Edits, AutoAllow::Off].map(AutoAllow::to_json),
-            [json!(true), json!("edits"), json!(false)]
+            [All, Edits, Chat, Off].map(AutoAllow::to_json),
+            [json!(true), json!("edits"), json!("chat"), json!(false)]
         );
     }
 
     #[test]
-    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+    fn a_wrong_auto_allow_is_an_issue_and_allows_nothing() {
         let wrong = [
             json!("true"),
             json!("all"),
@@ -797,12 +833,13 @@ mod tests {
         ];
         for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Unread, "{bad}");
+            assert_eq!(s.auto_allow.to_json(), json!(false), "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(
                     "auto_allow",
-                    "Permission requests must be true, false or \"edits\"."
+                    "Permission requests must be true, false, \"edits\" or \"chat\"."
                 )],
                 "{bad}"
             );
@@ -824,6 +861,19 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn codex_app_server_is_off_by_default_and_when_mistyped() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"codex_app_server": null}), false, 0),
+            (json!({"codex_app_server": true}), true, 0),
+            (json!({"codex_app_server": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.codex_app_server, s.issues.len()), (on, issues), "{raw}");
+        }
     }
 
     #[test]

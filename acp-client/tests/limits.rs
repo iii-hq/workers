@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
+use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
 use acp_client::options::SCOPE;
 use acp_client::runtime::RunTimings;
@@ -28,6 +29,7 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
         asks_in: &["workspace-write", "read-only"],
     }
 }
@@ -457,6 +459,34 @@ async fn limits_run_in_a_mode_that_holds_them() {
     }
 }
 
+// Prevents: a chat on Full, where nothing is asked, that goes past what its
+// client limited.
+#[tokio::test]
+async fn limits_hold_in_a_chat_on_full() {
+    for table in [V1, V2] {
+        let requests = vec![wants("iii call shop::ship id=7"), wants("make")];
+        let lab = lab(table, requests, fast_run()).await;
+        // No `auto_allow`, as a new install has it: the chat's mode counts.
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let full = json!({"settings": {"mode": "full", "always_allow": [], "approved_always": [],
+            "mode_set_at": 1}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", full);
+        lab.says(|command| match command {
+            "make" => Ok(json!({"calls_iii": false})),
+            other => asks(other),
+        });
+        lab.turn("t1", true).await;
+        for n in [1, 2] {
+            lab.card(n).await;
+            lab.pick(n, "Yes, proceed").await;
+            assert_eq!(lab.got(n).await, "allow_once");
+        }
+        assert_eq!(lab.ends("t1").await, "completed");
+        assert_eq!(lab.modes(), ["workspace-write"]);
+    }
+}
+
 // Prevents: a shell the agent left running outside its sandbox, before the
 // limits, used to go round them; and what it asks with no turn running
 // allowed by itself.
@@ -612,4 +642,147 @@ async fn a_rule_of_the_project_counts_where_the_turn_runs() {
     assert_eq!(report["failure"]["code"], "limits_not_held");
     assert_eq!(lab.prompts(), 0);
     assert_eq!(lab.described().await["capabilities"]["limits"], true);
+}
+
+const REPORT: &str = "harness::hook::report";
+
+/// The hooks' answer for each command an agent asks about, in any chat.
+fn hooks_say(lab: &Lab, answer: impl Fn(&str) -> Result<Value, String> + Send + Sync + 'static) {
+    let answer = move |payload: &Value| {
+        assert_eq!(payload["session_id"], "s1");
+        assert_eq!(payload["moment"], "call_starting");
+        answer(payload["call"]["arguments"]["command"].as_str().unwrap())
+    };
+    lab.s.host.answer_with(REPORT, answer);
+}
+
+// Prevents: "allow every request" running what a hook of iii refuses, and a
+// refusal nobody can explain.
+#[tokio::test]
+async fn a_hook_refuses_a_request_before_anything_allows_it() {
+    for table in [V1, V2] {
+        let lab = lab(table, vec![wants("git push"), wants("ls")], fast_run()).await;
+        hooks_say(&lab, |command| {
+            Ok(match command {
+                "git push" => json!({"observed": true, "must_answer": true, "decision": "deny",
+                    "reason": "Run the tests before you push."}),
+                _ => json!({"observed": true, "must_answer": true}),
+            })
+        });
+        lab.turn("t1", false).await;
+        assert_eq!(lab.got(1).await, "cancel");
+        assert_ne!(lab.got(2).await, "cancel");
+        assert_eq!(lab.ends("t1").await, "completed");
+        let refused = "Held may not run “git push” here. Run the tests before you push.";
+        assert!(lab.transcript().contains(refused), "{}", lab.transcript());
+        let call = &lab.calls(REPORT)[0]["call"];
+        assert_eq!(call["function_id"], "agent::execute");
+        assert_eq!(call["id"], "t1");
+    }
+}
+
+// Prevents: a request let through because the harness was stopped, and every
+// request refused by one that is older than hooks for other agents.
+#[tokio::test]
+async fn with_nobody_to_ask_only_an_older_harness_lets_a_request_go_on() {
+    let missing = "remote error (function_not_found): Function harness::hook::report not found in namespace default.";
+    for (error, listed, goes_on) in [
+        (missing, true, true),
+        (missing, false, false),
+        ("invocation timed out", true, false),
+    ] {
+        let lab = lab(V1, vec![wants("ls")], fast_run()).await;
+        hooks_say(&lab, move |_| Err(error.into()));
+        lab.s
+            .host
+            .answer_with("engine::functions::info", move |_| match listed {
+                true => Ok(json!({})),
+                false => Err("remote error (function_not_found): Function gone.".into()),
+            });
+        lab.turn("t1", false).await;
+        let refused = lab.got(1).await == "cancel";
+        assert_eq!(refused, !goes_on, "{error}, listed: {listed}");
+        assert_eq!(lab.ends("t1").await, "completed");
+    }
+}
+
+// Prevents: a refusal, which ends Codex's turn, for every harness that restarts.
+#[tokio::test]
+async fn a_harness_that_comes_back_is_asked() {
+    let run = RunTimings {
+        hooks_restart: Duration::from_secs(5),
+        ..fast_run()
+    };
+    let lab = lab(V1, vec![wants("ls")], run).await;
+    let times = std::sync::atomic::AtomicUsize::new(0);
+    hooks_say(&lab, move |_| {
+        match times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Err("remote error (function_not_found): Function harness::hook::report not found in namespace default.".into()),
+        _ => Ok(json!({"observed": false, "must_answer": false})),
+    }
+    });
+    lab.s.host.answer_with("engine::functions::info", |_| {
+        Err("remote error (function_not_found): Function gone.".into())
+    });
+    lab.turn("t1", false).await;
+    assert_ne!(lab.got(1).await, "cancel");
+    assert_eq!(lab.ends("t1").await, "completed");
+}
+
+// Prevents: "don't ask again for `git`" on a card, after which Codex asks no
+// more and a hook against `git push` hears nothing.
+#[tokio::test]
+async fn where_a_hook_watches_a_card_has_no_always() {
+    for (watched, offered) in [(true, false), (false, true)] {
+        let lab = lab(V1, vec![wants("git status")], fast_run()).await;
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let manual = json!({"settings": {"mode": "manual", "always_allow": [],
+            "approved_always": [], "mode_set_at": 1}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", manual);
+        hooks_say(&lab, move |_| {
+            Ok(json!({"observed": watched, "must_answer": watched}))
+        });
+        lab.turn("t1", false).await;
+        let labels = lab.card(1).await;
+        let always = labels.iter().any(|label| label.contains("don't ask again"));
+        assert_eq!(always, offered, "{labels:?}");
+        lab.pick(1, "No, and tell Codex what to do differently")
+            .await;
+        assert_eq!(lab.ends("t1").await, "completed");
+    }
+}
+
+// Prevents: a request whose every yes holds for more than one call declined
+// with no word on why, or allowed past the hook.
+#[tokio::test]
+async fn where_a_hook_watches_a_yes_for_more_than_once_is_refused_and_said() {
+    let mut access = wants("network");
+    access["options"] = json!([
+        {"optionId": "turn", "name": "Yes, for this answer", "kind": "allow_always"},
+        {"optionId": "session", "name": "Yes, for this conversation", "kind": "allow_always"},
+        {"optionId": "no", "name": "No", "kind": "reject_once"},
+    ]);
+    let lab = lab(V1, vec![access], fast_run()).await;
+    hooks_say(&lab, |_| Ok(json!({"observed": true, "must_answer": true})));
+    lab.turn("t1", false).await;
+    assert_eq!(lab.got(1).await, "no");
+    assert_eq!(lab.ends("t1").await, "completed");
+    let why = "It can only be allowed for more than this once";
+    assert!(lab.transcript().contains(why), "{}", lab.transcript());
+}
+
+// Prevents: a Stop that waits for a hook, and the call it was for running.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_hook() {
+    let lab = lab(V1, vec![wants("ls")], fast_run()).await;
+    hooks_say(&lab, |_| Err(support::HANG.into()));
+    lab.turn("t1", false).await;
+    let asked = || async { !lab.calls(REPORT).is_empty() };
+    eventually("the hook is asked", asked).await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    let stopped = lab.s.host.invoke("acp-held::harness::cancel", stop);
+    stopped.await.unwrap();
+    assert_eq!(lab.got(1).await, Value::Null, "cancelled, no option");
+    assert_eq!(lab.ends("t1").await, "cancelled");
 }

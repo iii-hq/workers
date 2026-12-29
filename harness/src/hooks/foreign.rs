@@ -33,6 +33,11 @@ pub const CHAIN_TIMEOUT: Duration = Duration::from_secs(50);
 pub struct HookReach {
     /// What an observer may answer there besides `continue`.
     pub can: Vec<HookAnswer>,
+    /// The hook is asked only about the calls that the agent asks permission
+    /// for, by its own mode and rules. What it does without asking runs with
+    /// no hook asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_when_asked: bool,
 }
 
 /// What hooks can do in one harness, by point (`pre_call`). A point that is
@@ -51,8 +56,11 @@ pub fn own_reaches() -> HookReaches {
     HookPoint::all()
         .filter(|point| *point != HookPoint::PrePrompt)
         .map(|point| {
-            let can = point.answers().to_vec();
-            (point.input_name().to_string(), HookReach { can })
+            let reach = HookReach {
+                can: point.answers().to_vec(),
+                ..Default::default()
+            };
+            (point.input_name().to_string(), reach)
         })
         .collect()
 }
@@ -69,8 +77,11 @@ pub fn declared_reaches(declared: &Value) -> HookReaches {
             can.is_some_and(|can| can.contains(&json!(HookAnswer::Deny)))
         })
         .map(|point| {
-            let can = vec![HookAnswer::Deny];
-            (point.input_name().to_string(), HookReach { can })
+            let reach = HookReach {
+                can: vec![HookAnswer::Deny],
+                only_when_asked: declared[point.input_name()]["only_when_asked"] == true,
+            };
+            (point.input_name().to_string(), reach)
         })
         .collect()
 }
@@ -278,6 +289,9 @@ mod tests {
             })),
             json!({ "pre_call": { "can": ["deny"] } })
         );
+        // An agent that runs some calls without asking says so.
+        let asking = json!({ "pre_call": { "can": ["deny"], "only_when_asked": true } });
+        assert_eq!(declared(asking.clone()), asking);
         // A "before" that stops nothing, and shapes of another version.
         for nothing in [
             json!({ "pre_call": { "can": [] } }),

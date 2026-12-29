@@ -3052,13 +3052,17 @@ run a changed call or wait for a release. The worker says how long it can wait
 and its `on_error` decides. The input is the one of an iii chat plus `harness`
 and, for a call of the agent's own sub-agent, `subagent { id, name? }`;
 `limited` is set as in an iii chat; `step`, `depth` and `agent_id` are absent,
-and the ids are the transcript's (`claude-code::Bash`).
+and the ids are the transcript's (`claude-code::Bash`, `agent::execute`).
 
 What a hook can do differs by harness, and each says it in its description's
 `hooks`, which `harness::harnesses::list` passes on: `{ "pre_call": { "can":
 ["deny"] } }`. A point that is missing there is never reported by the harness's
 worker. A description that names a `pre` point it cannot refuse at has that
-point left out.
+point left out. `only_when_asked: true` says that the hook is asked only about
+the calls the agent asks permission for, by its own mode and rules, as with
+acp-client's agents: what such an agent runs without asking (Codex in full
+access, in Auto or inside its sandbox) no hook sees. Where a hook has to see every call,
+pick a mode in which the agent asks, or a harness without that mark.
 
 `must_answer` in the answer says that a hook of this chat refuses when it fails.
 While nobody can be asked, the worker then refuses every call of the chat, also

@@ -479,6 +479,7 @@ pub fn fast_run() -> RunTimings {
         quiet: Duration::from_millis(300),
         shutdown: Duration::from_secs(8),
         render_timeout: Duration::from_millis(300),
+        hooks_restart: Duration::from_millis(300),
     }
 }
 
@@ -609,8 +610,8 @@ pub async fn boot_with_options(
         merge(&mut entry["env"], env);
     }
     merge(&mut entry, entry_extra);
-    // Permission requests are allowed by default; tests boot with the cards
-    // on, and the tests of the switch set it in `top`.
+    // The chat's permission mode decides by default; tests boot with the
+    // cards on, and the tests of the switch set it in `top`.
     let mut config = json!({"agents": {"fake": entry}, "auto_allow": false});
     merge(&mut config, top);
     let raw = RawConfig::from_value(&config);
