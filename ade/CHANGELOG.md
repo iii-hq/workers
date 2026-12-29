@@ -97,6 +97,7 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
