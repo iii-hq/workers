@@ -15,14 +15,14 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use iii_chat_protocol::api::{
-    self, CALL, Call, HELLO, HELLO_EVERY_SECS, HOST_HELLO, Hello, Member, Proof, Welcome,
+    self, Answer, CALL, Call, HELLO, HELLO_EVERY_SECS, HOST_HELLO, Hello, Member, Proof, Welcome,
 };
 use iii_chat_protocol::{ChatError, PROTOCOL, Res};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::identity::{self, NOT_A_MEMBER, Team, Verified};
 use crate::now_ms;
@@ -257,7 +257,7 @@ impl Door {
         })
     }
 
-    pub async fn call(&self, call: Call) -> Res<Value> {
+    pub async fn call(&self, call: Call) -> Res<Answer> {
         let connection = connection()?;
         let caller = self
             .seats()
@@ -278,7 +278,7 @@ impl Door {
             ChatError::new("INTERNAL", "The chat server failed. Try again.")
         })??;
         self.tell(pushes).await;
-        Ok(answer)
+        Ok(Answer { answer })
     }
 
     async fn tell(&self, pushes: Vec<Push>) {
@@ -324,6 +324,19 @@ impl Door {
             files,
         })
     }
+}
+
+/// What `identity::on-change` says. The team is read again whatever it was.
+#[derive(Deserialize, JsonSchema)]
+struct TeamChange {
+    /// What happened, such as `member.joined`.
+    #[serde(default, rename = "event")]
+    _event: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Heard {
+    ok: bool,
 }
 
 pub fn register(door: &Arc<Door>) {
@@ -375,11 +388,11 @@ pub fn register(door: &Arc<Door>) {
     let this = door.clone();
     iii.register_function(
         ON_TEAM_CHANGE,
-        RegisterFunction::new_async(move |_: Value| {
+        RegisterFunction::new_async(move |_: TeamChange| {
             let door = this.clone();
             async move {
                 door.refresh().await.map_err(coded)?;
-                Ok::<_, Error>(json!({ "ok": true }))
+                Ok::<_, Error>(Heard { ok: true })
             }
         })
         .description("Internal: somebody joined or left the team.")

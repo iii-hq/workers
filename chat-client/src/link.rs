@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use iii_chat_protocol::api::{CALL, Event, HELLO, HOST_HELLO, Hello, Proof, Welcome, sink};
+use iii_chat_protocol::api::{Answer, CALL, Event, HELLO, HOST_HELLO, Hello, Proof, Welcome, sink};
 use iii_chat_protocol::keys::MachineKeys;
 use iii_chat_protocol::{ChatError, Res};
 use iii_helpers::observability::OtelConfig;
@@ -88,6 +88,18 @@ pub async fn ask(
         ..CallRequest::new(function_id, payload)
     })
     .await
+}
+
+/// What the function called through [`CALL`] answered.
+fn answered(answer: Value) -> Res<Value> {
+    serde_json::from_value::<Answer>(answer)
+        .map(|it| it.answer)
+        .map_err(|_| {
+            ChatError::new(
+                "OTHER_VERSION",
+                "Update chat-client: the team's server answers another way.",
+            )
+        })
 }
 
 /// This machine's token for a team. Never kept: `identity` renews it.
@@ -306,6 +318,7 @@ impl Remote for Link {
                 }
                 answer => answer,
             }
+            .and_then(answered)
         })
     }
 

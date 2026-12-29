@@ -83,6 +83,14 @@ pub struct Done {
 
 const DONE: Done = Done { ok: true };
 
+/// What `identity::on-change` says. The teams are read again whatever it was.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TeamChange {
+    /// What happened, such as `server.joined`.
+    #[serde(default, rename = "event")]
+    _event: String,
+}
+
 /* ── inputs ───────────────────────────────────────────────────────────── */
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1423,9 +1431,9 @@ fn internal(chat: &Arc<Chat>) {
     let state = chat.clone();
     chat.iii.register_function(
         "chat-client::on-team-change",
-        RegisterFunction::new(move |_: Value| {
+        RegisterFunction::new(move |_: TeamChange| {
             state.wake();
-            Ok::<_, Error>(json!({}))
+            Ok::<_, Error>(DONE)
         })
         .description("Internal: this machine joined or left a team.")
         .metadata(json!({ "internal": true })),

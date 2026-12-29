@@ -166,6 +166,13 @@ pub struct Call {
     pub payload: Value,
 }
 
+/// What [`CALL`] answers.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Answer {
+    /// What the function called answered.
+    pub answer: Value,
+}
+
 /// A person of the team, as the `identity` worker has them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Member {
