@@ -126,6 +126,10 @@ export interface DetailContext {
   folds?: readonly Fold[]
 }
 
+/** While one of these runs, the agent waits for the person somewhere else: to
+ *  sign in in its browser, for example. */
+const WAITS_ELSEWHERE: ReadonlySet<string> = new Set(['browser::handoff'])
+
 function showsCall(
   call: FunctionCallMessage,
   detail: ChatDetail,
@@ -134,6 +138,7 @@ function showsCall(
   if (
     call.pendingApproval ||
     QUESTION_IDS.has(call.functionId) ||
+    (call.running && WAITS_ELSEWHERE.has(call.functionId)) ||
     context.awaitingQuestionIds.has(call.id) ||
     context.asked.has(call)
   ) {

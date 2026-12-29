@@ -124,6 +124,20 @@ const drawn = (...args: Parameters<typeof view>) => {
     .join(' ')
 }
 
+it('shows at every level that the agent waits for the person in its browser', () => {
+  const waits = call('waits', {
+    functionId: 'browser::handoff',
+    running: true,
+    output: undefined,
+  })
+  for (const detail of ['hide-successful', 'hide-all', 'zen'] as const) {
+    const at = (last: FunctionCallMessage) =>
+      drawn([ask('ask'), call('c1'), last], detail, { turnActive: true })
+    expect(at(waits)).toContain('waits')
+    expect(at({ ...waits, running: false, output: {} })).not.toContain('waits')
+  }
+})
+
 describe('a finished turn', () => {
   const messages = [
     ask('ask'),
