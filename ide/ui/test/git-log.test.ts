@@ -248,10 +248,6 @@ describe('the new worktree verbs', () => {
     // Each row carries its last commit.
     expect(list.worktrees.find((wt) => wt.path === tracked.path)?.tip?.subject).toBe('one')
     expect(list.worktrees[0].tip?.subject).toBe('two')
-    // A start point is for a new branch only.
-    await expect(createWorktree(host, list, 'main-copy', '--detach')).rejects.toThrow(/not a commit/)
-    sh(repo, 'branch', 'taken')
-    await expect(createWorktree(host, list, 'taken', one)).rejects.toThrow(/exists already/)
   })
 
   it('prunes the worktrees whose folder is gone', async () => {

@@ -236,6 +236,19 @@ impl<'a> ScenarioRunner<'a> {
             }
         };
         stack.set_teardown_budget(teardown_budget);
+        let mut started = Ok(());
+        if self.fixture.shell {
+            started = stack.spawn_shell(self.bins);
+        }
+        if self.fixture.approval_gate {
+            started = started.and_then(|()| stack.spawn_approval_gate(self.bins));
+        }
+        if let Err(error) = started {
+            let error = RunError::setup(RunPhase::Boot, "start the scenario's own workers", error);
+            let early_exit = stack.early_exit();
+            let processes = stack.teardown().await;
+            return Err(self.fail_before_services(error, processes, early_exit));
+        }
 
         let services = match RunServices::start(&stack.ws_url, script).await {
             Ok(services) => services,

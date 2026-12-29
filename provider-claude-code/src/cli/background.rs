@@ -60,6 +60,8 @@ const LOST_GRACE_MS: u64 = 30_000;
 /// its file, and again this often.
 const QUIET_CHECK_MS: u64 = 30_000;
 const WRITER_CHECK_EVERY_MS: u64 = 10_000;
+/// How often a command whose process groups are known is asked for later ones.
+const MORE_GROUPS_EVERY_MS: u64 = 30_000;
 /// No writer twice, this far apart, and no ending: lost.
 const ORPHAN_CONFIRM_MS: u64 = 5_000;
 /// A `[killed]` this close to the deadline, or after, is the timeout's.
@@ -229,6 +231,10 @@ struct Runtime {
     /// No process held the shell's file for writing since then.
     orphan_since: Option<u64>,
     writer_checked_ms: u64,
+    /// Names its process groups, as `shell::servers::list` does, so that a server the
+    /// command opened is found again. Empty until the processes were found.
+    groups: Vec<String>,
+    groups_asked_ms: u64,
     /// A monitor's events are read again after a restart up to this offset:
     /// no notices for them.
     rebuilding_to: Option<u64>,
@@ -398,6 +404,10 @@ impl Item {
         );
         put("last_line", self.last_line.clone().map(Value::from));
         put("stop_error", self.stop_error.clone().map(Value::from));
+        put(
+            "groups",
+            (!self.rt.groups.is_empty()).then(|| json!(self.rt.groups)),
+        );
         if self.kind == Kind::Monitor {
             put("event_count", Some(self.event_count.into()));
         } else {
@@ -1419,6 +1429,8 @@ struct Job {
     /// Whether the task's process is still there: a process that writes
     /// the shell's file, the monitor's own group.
     alive: Option<bgproc::Target>,
+    /// Whose process groups are to be named.
+    unnamed: Option<bgproc::Target>,
 }
 
 struct Chunk {
@@ -1435,6 +1447,7 @@ struct Done {
     found: Option<PathBuf>,
     chunk: Option<Chunk>,
     writer: Option<bool>,
+    groups: Option<Vec<String>>,
 }
 
 /// Opens a task's `.output` without following a link by that name and
@@ -1463,6 +1476,7 @@ fn work(job: Job) -> Done {
         found: None,
         chunk: None,
         writer: None,
+        groups: job.unnamed.as_ref().map(bgproc::group_keys),
     };
     done.writer = job.alive.as_ref().map(|target| match target {
         bgproc::Target::Shell { output } => bgproc::has_writer(output),
@@ -1560,7 +1574,17 @@ impl Item {
                     WRITER_CHECK_EVERY_MS
                 };
         let alive = due.then(|| self.target(claude_session).ok()).flatten();
-        if !read && alive.is_none() {
+        // Once found, they stay its own. It can start another later (`setsid`).
+        let asked = self.rt.groups_asked_ms;
+        let again = match self.rt.groups.is_empty() {
+            true => WRITER_CHECK_EVERY_MS,
+            false => MORE_GROUPS_EVERY_MS,
+        };
+        let unnamed = (self.state == State::Running
+            && (asked == 0 || now.saturating_sub(asked) >= again))
+            .then(|| self.target(claude_session).ok())
+            .flatten();
+        if !read && alive.is_none() && unnamed.is_none() {
             return None;
         }
         Some(Job {
@@ -1580,6 +1604,7 @@ impl Item {
                 CHUNK
             },
             alive,
+            unnamed,
         })
     }
 
@@ -1626,6 +1651,14 @@ impl Item {
                 (false, None) => Some(now),
                 (false, since) => since,
             };
+        }
+        if let Some(groups) = done.groups {
+            self.rt.groups_asked_ms = now;
+            for group in groups {
+                if !self.rt.groups.contains(&group) {
+                    self.rt.groups.push(group);
+                }
+            }
         }
         let Some(chunk) = done.chunk else {
             if done.read {
@@ -2033,9 +2066,12 @@ impl Worker {
             let mut changes: Vec<Change> = Vec::new();
             for d in done {
                 let id = d.id.clone();
-                if let Some(item) = s.background.item_mut(&id)
-                    && item.apply(d, now, base)
-                {
+                let Some(item) = s.background.item_mut(&id) else {
+                    continue;
+                };
+                let known = item.rt.groups.len();
+                // A new group too: a server in it is this command's from now on.
+                if item.apply(d, now, base) || item.rt.groups.len() > known {
                     changes.push((id, "state"));
                 }
             }

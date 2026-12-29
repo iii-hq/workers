@@ -1,5 +1,5 @@
 {
-  "description": "Internal: the background shells and monitors of a claude-code conversation (Claude Code's run_in_background Bash calls, commands moved to the background, and its Monitor tool), chat-harnesses H26: { items: [{ id, kind: shell | monitor, n, tool_call_id, transcript_session_id, subagent_session_id?, command?, ws_url?, description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, null when unknown), stopped_by? (stopped only: user | agent | timeout | null), stop_error?, started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, event_count? (monitors), output_gen? (shells: up when the output starts over; drop what was read), rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every change of an item (apply an on-changed notice only when its rev is above the last applied). session_id is the conversation's, or a sub-agent's (its transcript's items only). Default: what runs and what ended in the last minute; all: true adds every item kept.",
+  "description": "Internal: the background shells and monitors of a claude-code conversation (Claude Code's run_in_background Bash calls, commands moved to the background, and its Monitor tool), chat-harnesses H26: { items: [{ id, kind: shell | monitor, n, tool_call_id, transcript_session_id, subagent_session_id?, command?, ws_url?, description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, null when unknown), stopped_by? (stopped only: user | agent | timeout | null), stop_error?, started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, groups? (names its process groups, as shell::servers::list does), event_count? (monitors), output_gen? (shells: up when the output starts over; drop what was read), rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every change of an item (apply an on-changed notice only when its rev is above the last applied). session_id is the conversation's, or a sub-agent's (its transcript's items only). Default: what runs and what ended in the last minute; all: true adds every item kept.",
   "function_id": "claude-code::background::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -78,6 +78,16 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "groups": {
+            "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found, which does not raise `rev`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },

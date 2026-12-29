@@ -56,6 +56,27 @@ export function isSendEvent(
   )
 }
 
+/** Starts a new chat in the background, whatever the send key. */
+export const BACKGROUND_CHORD = 'Mod+Alt+Enter'
+
+/**
+ * True for an Enter that sends and opens the next new chat. In a chat that is
+ * still new ⌘↵ does it too, unless ⌘↵ is the key the person sends with.
+ */
+export function isBackgroundSendEvent(
+  sendKey: SendKey,
+  event: KeyboardEvent | React.KeyboardEvent,
+  newChat: boolean,
+  platform: Platform = shortcutPlatform(),
+): boolean {
+  return (
+    bindingMatchesEvent(BACKGROUND_CHORD, event, platform) ||
+    (newChat &&
+      sendKey !== 'mod-enter' &&
+      bindingMatchesEvent(SEND_CHORD, event, platform))
+  )
+}
+
 /**
  * True for an Enter that breaks the line under `sendKey`: Shift+Enter when
  * Enter sends, otherwise a bare Enter (and Shift+Enter too while ⌘↵ or ⌥↵

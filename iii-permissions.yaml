@@ -143,6 +143,9 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  - '!shell::list-session-jobs'
+  # A person's Stop on a job. An agent has shell::kill, which doesn't say a person did it.
+  - '!shell::stop-job'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -161,6 +164,14 @@ rules:
   - shell::pty::sessions
   # Interactive PTY lifecycle is driven only by the console UI.
   - '!shell::pty::*'
+  # Which programs listen on a port, and whose they are: read only, no request
+  # to any port, and a chat's call learns no other chat's id.
+  - shell::servers::list
+  # The person's click: it ends any chat's server, and one iii didn't start.
+  # The harness refuses it to agents by itself; this line only says so. An
+  # agent has shell::servers::stop-own, which reaches the servers of its own
+  # chat alone and has no rule here, so each call of it asks.
+  - '!shell::servers::stop'
   # The explorer page's per-pane state (open tabs, folder, terminal layout):
   # developer-local files the console reads and writes on the person's behalf.
   - '!shell::ui-state::*'
@@ -169,6 +180,8 @@ rules:
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
   - '!shell::scm::*'
+  # The console makes a new chat's worktree; an agent runs `git worktree add`.
+  - '!shell::worktree::*'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -1073,10 +1086,14 @@ rules:
   - '!mesh::ui-content'
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
+  - '!*::shell::servers::stop'
   - '!*::shell::scm::*'
+  - '!*::shell::worktree::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::list-session-jobs'
+  - '!*::shell::stop-job'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

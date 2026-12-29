@@ -69,10 +69,31 @@
           "null"
         ]
       },
+      "scripts": {
+        "default": null,
+        "description": "The whole script list, at most 50: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`. Anything else is `bad_setting`.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "skip_permissions": {
         "additionalProperties": true,
         "default": null,
         "description": "Whether the project's Claude Code conversations skip permission prompts, checked as on create: `{mode: \"inherit\" | \"on\" | \"off\"}`. Left out, the stored value stays.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "worktree": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Whether new chats get a git worktree of their own: `{mode: \"inherit\" | \"on\" | \"off\", base?, from_remote?}`. Anything else is `bad_setting`.",
         "type": [
           "object",
           "null"
@@ -138,6 +159,14 @@
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
           },
+          "scripts": {
+            "description": "The project's scripts: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
           "skip_permissions": {
             "additionalProperties": true,
             "default": {
@@ -149,6 +178,14 @@
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
+          },
+          "worktree": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether a new chat in the project gets a git worktree of its own: `{mode: \"inherit\" | \"on\" | \"off\", base?, from_remote?}`. `inherit` follows the Chat setting's `worktrees.new_chats`. The worktree starts from `base` (absent: the repository's default branch). `from_remote` says whether that is fetched first; absent, the Chat setting's `worktrees.from_remote` decides, for `on` as for `inherit`.",
+            "type": "object"
           }
         },
         "required": [

@@ -13,10 +13,24 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
+  their models beside them, and the effort, speed and other options of the current model next to
+  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
+  switch of harness does to the chat before you click, and why something can't be changed. The
+  separate harness button is gone.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **One question to several models.** In a new chat, Shift-click models in the picker, or press
+  Shift+Enter on them. Sending starts a chat for each, in a git worktree of its own from the same
+  commit, and the box is free for the next question. Without a git repository none starts and the
+  message stays. If one is refused, the others go on, and that one keeps the message as its draft.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -38,9 +52,20 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog. The first message makes the
+  worktree beside the repository, on a new branch from the newest commit of the default branch, and
+  the chat works there, in the same subfolder. A line in the chat names the folder and the branch,
+  and says when the remote could not be reached or local commits stayed out. The message shows at
+  once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
+  fails, nothing is sent and the text goes back into the composer. A folder that can have none is
+  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
+  not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
+  the chat says so and waits for another folder. Needs a harness whose chat settings have
+  `worktrees` and an IDE worker with `shell::worktree::create`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -56,8 +81,31 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
+- **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
+  the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
+  too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in
+  the composer's menu. The chat is in the sidebar from the first moment, and a line says when it has
+  started, with Open. One that could not start says why and keeps the message and its files as its
+  draft.
+- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
+  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
+  with its files, and is back in the composer after the reload unless the harness has it already.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -81,6 +129,12 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
+  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
+  message also waits for a mode you just picked, and the last one picked is the one that holds. When
+  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
+  text goes back into the composer and the chat says why; the next message asks again. Without the
+  approval gate nothing changes.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -89,11 +143,9 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

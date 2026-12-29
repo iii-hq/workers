@@ -553,3 +553,16 @@ fn the_kept_revision_mark_stays_ahead_of_the_counter() {
     index.seed(10);
     assert_eq!(index.revision(), 9_000);
 }
+
+// Prevents: the chat a card sits in not told that the card went.
+#[test]
+fn an_item_id_names_its_session() {
+    for id in [
+        ask_item_id("s_1.a", "q_1"),
+        approval_item_id("s_1.a", "c.2"),
+    ] {
+        assert_eq!(session_of(&id), Some("s_1.a"));
+    }
+    assert_eq!(session_of("ny_q_99_s.q"), None);
+    assert_eq!(session_of("a"), None);
+}

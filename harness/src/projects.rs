@@ -92,6 +92,20 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
+    /// Whether a new chat in the project gets a git worktree of its own:
+    /// `{mode: "inherit" | "on" | "off", base?, from_remote?}`. `inherit`
+    /// follows the Chat setting's `worktrees.new_chats`. The worktree starts
+    /// from `base` (absent: the repository's default branch). `from_remote`
+    /// says whether that is fetched first; absent, the Chat setting's
+    /// `worktrees.from_remote` decides, for `on` as for `inherit`.
+    #[serde(default = "crate::project_worktrees::default_worktree")]
+    #[schemars(with = "Map<String, Value>")]
+    pub worktree: Value,
+    /// The project's scripts: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<Map<String, Value>>")]
+    pub scripts: Vec<Value>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -477,6 +491,8 @@ pub struct NewProject {
     /// `{mode: "inherit"}` (the default), `{mode: "on"}` or `{mode: "off"}`
     /// (claude-code-skip-permissions §2).
     pub skip_permissions: Option<Value>,
+    pub worktree: Option<Value>,
+    pub scripts: Option<Vec<Value>>,
 }
 
 /// The fields an update changes; `None` keeps the stored value.
@@ -489,6 +505,8 @@ pub struct ProjectPatch {
     pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
+    pub worktree: Option<Value>,
+    pub scripts: Option<Vec<Value>>,
 }
 
 /// What a write did.
@@ -541,6 +559,15 @@ impl ProjectsStore {
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?
             .unwrap_or_else(crate::skip_permissions::default_project_setting);
+        let worktree = input
+            .worktree
+            .as_ref()
+            .map(crate::project_worktrees::validate_worktree)
+            .transpose()?
+            .unwrap_or_else(crate::project_worktrees::default_worktree);
+        let scripts = crate::project_worktrees::validate_scripts(
+            input.scripts.as_deref().unwrap_or_default(),
+        )?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -556,6 +583,8 @@ impl ProjectsStore {
             accounts: Value::Null,
             autocompact,
             skip_permissions,
+            worktree,
+            scripts,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -599,6 +628,16 @@ impl ProjectsStore {
             .as_ref()
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?;
+        let worktree = patch
+            .worktree
+            .as_ref()
+            .map(crate::project_worktrees::validate_worktree)
+            .transpose()?;
+        let scripts = patch
+            .scripts
+            .as_deref()
+            .map(crate::project_worktrees::validate_scripts)
+            .transpose()?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -641,6 +680,12 @@ impl ProjectsStore {
         }
         if let Some(skip_permissions) = skip_permissions {
             project.skip_permissions = skip_permissions;
+        }
+        if let Some(worktree) = worktree {
+            project.worktree = worktree;
+        }
+        if let Some(scripts) = scripts {
+            project.scripts = scripts;
         }
         if *project == before {
             let project = project.clone();
@@ -702,6 +747,8 @@ mod tests {
             accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            worktree: crate::project_worktrees::default_worktree(),
+            scripts: Vec::new(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -928,6 +975,8 @@ mod tests {
                     account: Some(pinned.clone()),
                     autocompact: None,
                     skip_permissions: None,
+                    worktree: None,
+                    scripts: None,
                 },
                 None,
             )
@@ -944,6 +993,8 @@ mod tests {
                     account: Some(json!({ "mode": "pinned" })),
                     autocompact: None,
                     skip_permissions: None,
+                    worktree: None,
+                    scripts: None,
                 },
                 None,
             )
@@ -1006,6 +1057,8 @@ mod tests {
                     account: None,
                     autocompact: None,
                     skip_permissions: None,
+                    worktree: None,
+                    scripts: None,
                 },
                 None,
             )
@@ -1085,6 +1138,8 @@ mod tests {
             account: None,
             autocompact,
             skip_permissions: None,
+            worktree: None,
+            scripts: None,
         };
         let created = store
             .create(
@@ -1194,6 +1249,8 @@ mod tests {
             account: None,
             autocompact: None,
             skip_permissions,
+            worktree: None,
+            scripts: None,
         };
         let plain = store
             .create(file_str, input("plain", "/w/plain", None), None)
@@ -1358,6 +1415,65 @@ mod tests {
             back_to_default.project.skip_permissions,
             json!({ "mode": "inherit" })
         );
+    }
+
+    /// A record from before reads as inherit without scripts, and an update
+    /// that names neither keeps both.
+    #[tokio::test]
+    async fn the_worktree_default_and_the_scripts_stay_until_they_are_sent() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("harness-projects.json");
+        let file_str = file.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let input = NewProject {
+            name: "acme".into(),
+            color: "teal".into(),
+            folders: vec!["/w/acme".into()],
+            account: None,
+            autocompact: None,
+            skip_permissions: None,
+            worktree: None,
+            scripts: None,
+        };
+        let id = store
+            .create(file_str, input, None)
+            .await
+            .unwrap()
+            .project
+            .id;
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        raw["projects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("worktree");
+        std::fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let old = store.list(file_str).await.unwrap().projects.remove(0);
+        assert_eq!(old.worktree, json!({ "mode": "inherit" }));
+        assert!(old.scripts.is_empty());
+
+        let setup = json!({ "id": "setup", "name": "Setup", "command": "make" });
+        let set = ProjectPatch {
+            worktree: Some(json!({ "mode": "on", "base": "dev" })),
+            scripts: Some(vec![setup.clone()]),
+            ..ProjectPatch::default()
+        };
+        store.update(file_str, &id, set, None).await.unwrap();
+        let rename = ProjectPatch {
+            name: Some("acme-web".into()),
+            ..ProjectPatch::default()
+        };
+        let kept = store.update(file_str, &id, rename, None).await.unwrap();
+        assert_eq!(
+            kept.project.worktree,
+            json!({ "mode": "on", "base": "dev" })
+        );
+        assert_eq!(kept.project.scripts, [setup]);
+        let clear = ProjectPatch {
+            scripts: Some(Vec::new()),
+            ..ProjectPatch::default()
+        };
+        let cleared = store.update(file_str, &id, clear, None).await.unwrap();
+        assert!(cleared.project.scripts.is_empty());
     }
 
     #[tokio::test]

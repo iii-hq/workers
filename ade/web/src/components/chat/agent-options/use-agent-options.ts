@@ -19,7 +19,8 @@ export interface AgentOptionsHandle {
   view: AgentOptionsView
   error: string | null
   refresh(): void
-  pick(id: string, value: string | boolean): void
+  /** `modelValue` is the value as the model's option has it (`modelOption`). */
+  pick(id: string, value: string | boolean, modelValue?: string | boolean): void
   reset(): void
 }
 
@@ -64,6 +65,10 @@ interface Link {
   sessionId: string
   harness: string
   alive: boolean
+  /** The model picked in the composer, whose options are asked for. */
+  model: string | null
+  /** The worker answers for the model asked; else `on-changed` is all it has. */
+  answersForModel: boolean
   /** The rev of the last view taken; null takes any (just opened, or back from a drop). */
   floor: number | null
   /** The worker's last view, shown once no change is out. */
@@ -77,15 +82,36 @@ interface Link {
   answered: number
 }
 
+/**
+ * Whether what was refused can still be tried again. Not once the picked model
+ * lists its options and this one isn't among them: it would stay for good.
+ */
+function canRetry(view: AgentOptionsView | null, id: unknown): boolean {
+  return (
+    id === undefined ||
+    view?.model === undefined ||
+    view.options.some((option) => option.id === id)
+  )
+}
+
 function withValue(
   view: AgentOptionsView,
   id: string,
   value: string | boolean,
+  modelValue: string | boolean | null,
 ): AgentOptionsView {
   return {
     ...view,
     options: view.options.map((option) =>
-      option.id === id ? { ...option, value } : option,
+      option.id !== id
+        ? option
+        : {
+            ...option,
+            value,
+            ...(option.modelOption
+              ? { modelOption: { ...option.modelOption, value: modelValue } }
+              : {}),
+          },
     ),
   }
 }
@@ -99,12 +125,15 @@ function withValue(
 export function useAgentOptions({
   sessionId,
   harness,
+  model = null,
   running,
   ready,
   client,
 }: {
   sessionId: string | null
   harness: string | null
+  /** The model picked in the composer, as a send names it. */
+  model?: string | null
   /** A turn of the chat runs. */
   running: boolean
   /** The agent can take a turn: it was probed, so its options are known. */
@@ -124,9 +153,18 @@ export function useAgentOptions({
   const take = useCallback((link: Link, raw: unknown) => {
     const next = parseAgentOptions(raw)
     if (!next || !link.alive) return
+    if (next.model !== undefined) {
+      link.answersForModel = true
+      // Of the model before: the one picked since is being asked for.
+      if (next.model !== link.model) return
+    }
     if (link.floor !== null && next.rev < link.floor) return
     link.floor = next.rev
     link.confirmed = next
+    setErrors((shown) => {
+      const left = shown.filter(({ id }) => canRetry(next, id))
+      return left.length === shown.length ? shown : left
+    })
     if (link.out === 0) setView(next)
   }, [])
 
@@ -136,6 +174,7 @@ export function useAgentOptions({
       link.client
         .call(`${link.harness}${AGENT_OPTIONS_SUFFIXES.get}`, {
           session_id: link.sessionId,
+          ...(link.model ? { model: link.model } : {}),
         })
         .then(
           (raw) => {
@@ -152,6 +191,17 @@ export function useAgentOptions({
     [take],
   )
 
+  // Another model has other options. Asked each time: whether the worker knows
+  // of models shows only in an answer to one that names a model.
+  const picked = useRef(model)
+  useEffect(() => {
+    picked.current = model
+    const link = linkRef.current
+    if (!link || link.model === model) return
+    link.model = model
+    read(link)
+  }, [model, read])
+
   useEffect(() => {
     setView(null)
     setErrors([])
@@ -166,6 +216,7 @@ export function useAgentOptions({
       const told = refusals
         .filter((r) => r.harness === harness && r.link !== link)
         .filter((r) => !link?.changed.has(r.id))
+        .filter((r) => canRetry(link?.confirmed ?? null, r.id))
         .map((r) => ({ id: r.id, text: errText(r.err) }))
       if (told.length > 0) setErrors((shown) => [...shown, ...told])
     })
@@ -182,6 +233,8 @@ export function useAgentOptions({
         client: c,
         sessionId,
         harness,
+        model: picked.current,
+        answersForModel: false,
         alive: true,
         floor: null,
         confirmed: null,
@@ -197,7 +250,11 @@ export function useAgentOptions({
           const input = (payload as { input?: { session_id?: unknown } } | null)
             ?.input
           // The handler is shared by every chat this tab observes.
-          if (input?.session_id === sessionId) take(current, input)
+          if (input?.session_id !== sessionId) return
+          // It brings the last list seen of the agent. For a worker that
+          // knows of models that is only a sign to ask for this one's.
+          if (!current.answersForModel) take(current, input)
+          if (current.model || current.answersForModel) read(current)
         }),
       )
       const offObserver = c.observe(
@@ -242,6 +299,7 @@ export function useAgentOptions({
       const link = linkRef.current
       if (!link) return
       const { id } = payload
+      const { model } = link
       // A reset replaces what was said of every option.
       const others = (shown: typeof errors) =>
         id === undefined ? [] : shown.filter((e) => e.id !== id)
@@ -260,13 +318,16 @@ export function useAgentOptions({
             await link.client.call(`${link.harness}${functionSuffix}`, {
               session_id: link.sessionId,
               ...payload,
+              ...(model ? { model } : {}),
             }),
           )
           if (link.alive) setErrors(others)
           return refusals
         } catch (err) {
           const text = errText(err)
-          if (link.alive) setErrors((shown) => [...others(shown), { id, text }])
+          // It may arrive after another model was picked, and its list read.
+          const told = canRetry(link.confirmed, id) ? [{ id, text }] : []
+          if (link.alive) setErrors((shown) => [...others(shown), ...told])
           return [...refusals, { harness: link.harness, id, err, link }]
         }
       })
@@ -281,9 +342,11 @@ export function useAgentOptions({
   )
 
   const pick = useCallback(
-    (id: string, value: string | boolean) => {
+    (id: string, value: string | boolean, modelValue?: string | boolean) => {
       if (!linkRef.current) return
-      setView((shown) => shown && withValue(shown, id, value))
+      setView(
+        (shown) => shown && withValue(shown, id, value, modelValue ?? null),
+      )
       change(AGENT_OPTIONS_SUFFIXES.set, { id, value })
     },
     [change],
@@ -303,7 +366,10 @@ export function useAgentOptions({
     const ended = was.current.running && !running
     const gotReady = !was.current.ready && ready
     was.current = { running, ready }
-    if ((ended || gotReady) && !view?.options.length) refresh()
+    // An agent may learn a model's options only in its first turn with it, and
+    // a read of them may have failed while it was away.
+    const asks = linkRef.current?.model || !view?.options.length
+    if ((ended || gotReady) && asks) refresh()
   }, [running, ready, view, refresh])
 
   return useMemo(

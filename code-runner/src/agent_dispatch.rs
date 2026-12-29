@@ -120,6 +120,13 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::open"
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
+        // Ends any chat's running server. Its click is the person's.
+        || function_id == "shell::servers::stop"
+        // What any chat waits for, its cards included, and the person's Stop on it.
+        || function_id == "harness::waiting::list"
+        || function_id == "harness::waiting::stop"
+        || function_id == "shell::list-session-jobs"
+        || function_id == "shell::stop-job"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || KANBAN_PERSONS.contains(&function_id)

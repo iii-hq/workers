@@ -172,19 +172,15 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
                             let provider = input.get("provider").and_then(Value::as_str);
                             let capability = input.get("capability").and_then(Value::as_str);
-                            let matches_provider =
-                                provider.is_none_or(|p| p.is_empty() || p == model.provider);
-                            let matches_capability =
-                                capability.is_none_or(|c| model_supports(&model, c));
-                            let models: Vec<ModelFixtureV1> =
-                                if matches_provider && matches_capability {
-                                    vec![model]
-                                } else {
-                                    vec![]
-                                };
+                            let models: Vec<ModelFixtureV1> = fixture_models(&state)
+                                .into_iter()
+                                .filter(|model| {
+                                    provider.is_none_or(|p| p.is_empty() || p == model.provider)
+                                        && capability.is_none_or(|c| model_supports(model, c))
+                                })
+                                .collect();
                             Ok::<Value, Error>(json!({ "models": models }))
                         }
                     }),
@@ -200,16 +196,15 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
-                            let provider = input.get("provider").and_then(Value::as_str);
+                            let provider = input
+                                .get("provider")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
                             let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
-                            let provider_ok =
-                                provider.is_none_or(|p| p.is_empty() || p == model.provider);
-                            if provider_ok && id == model.id {
-                                Ok::<Value, Error>(json!({ "model": model }))
-                            } else {
-                                Ok(Value::Null)
-                            }
+                            Ok::<Value, Error>(
+                                find_model(&state, provider, id)
+                                    .map_or(Value::Null, |model| json!({ "model": model })),
+                            )
                         }
                     }),
                     "router::models::get",
@@ -224,7 +219,6 @@ impl ScriptedRouter {
                     RegisterFunction::new_async(move |input: Value| {
                         let state = state.clone();
                         async move {
-                            let model = fixture_model(&state);
                             let provider = input
                                 .get("provider")
                                 .and_then(Value::as_str)
@@ -234,9 +228,8 @@ impl ScriptedRouter {
                                 .get("capability")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            let supported = (provider.is_empty() || provider == model.provider)
-                                && id == model.id
-                                && model_supports(&model, capability);
+                            let supported = find_model(&state, provider, id)
+                                .is_some_and(|model| model_supports(&model, capability));
                             Ok::<Value, Error>(json!({ "supported": supported }))
                         }
                     }),
@@ -401,8 +394,21 @@ fn router_surface_from_golden(raw: &str) -> (String, RouterFunctionSurface) {
     (function_id, surface)
 }
 
-fn fixture_model(state: &Arc<Mutex<State>>) -> ModelFixtureV1 {
-    state.lock().expect("router state").script.model.clone()
+/// Every model the script offers, the scenario's own first.
+fn fixture_models(state: &Arc<Mutex<State>>) -> Vec<ModelFixtureV1> {
+    let state = state.lock().expect("router state");
+    let script = &state.script;
+    std::iter::once(&script.model)
+        .chain(&script.other_models)
+        .cloned()
+        .collect()
+}
+
+/// The model `id`; an empty `provider` resolves by id alone.
+fn find_model(state: &Arc<Mutex<State>>, provider: &str, id: &str) -> Option<ModelFixtureV1> {
+    fixture_models(state)
+        .into_iter()
+        .find(|model| (provider.is_empty() || provider == model.provider) && id == model.id)
 }
 
 /// Mirror of `model_supports` (`llm-router/src/catalog/queries.rs:7`):
@@ -840,6 +846,7 @@ mod tests {
                     supports_cache: Some(false),
                     supports_structured_output: Some(false),
                 },
+                other_models: Vec::new(),
                 dispatch: RouterDispatchV1::Ordinal,
                 generations: Vec::new(),
             },
@@ -852,6 +859,22 @@ mod tests {
             gate_notify: Arc::new(tokio::sync::Notify::new()),
             captured: BTreeMap::new(),
         }))
+    }
+
+    #[test]
+    fn offers_the_other_models_of_the_script_too() {
+        let state = state();
+        let second = ModelFixtureV1 {
+            id: "second-model".to_string(),
+            ..fixture_models(&state).remove(0)
+        };
+        state.lock().unwrap().script.other_models.push(second);
+        let ids: Vec<_> = fixture_models(&state).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["fixture-model", "second-model"]);
+        assert!(find_model(&state, "", "second-model").is_some());
+        assert!(find_model(&state, "scripted", "second-model").is_some());
+        assert!(find_model(&state, "other", "second-model").is_none());
+        assert!(find_model(&state, "", "no-model").is_none());
     }
 
     #[tokio::test]

@@ -9,6 +9,30 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A project says whether its new chats get a git worktree, and holds its
+  scripts.** `harness::projects::create|update` take `worktree {mode: "inherit"
+  | "on" | "off", base?, from_remote?}` and `scripts` (at most 50 `{id, name,
+  command, icon?, on_worktree_create?, wait?, on_done?}`), refused with
+  `bad_setting`. Projects that inherit follow `new_chats` of the new Chat
+  setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
+  set`), off by default. A project without a `from_remote` of its own follows
+  that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
+- **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
+  internal, names a chat's sub-agents, commands, observers, timers and the cards
+  that need a person, and says whether the agent goes on by itself afterwards
+  (`waiting`) or the thing only runs along (`running`, a dev server), so that
+  every client shows the same. A command goes by the agent's words or its
+  program's name, never by its command line.
+  `harness::waiting::stop { session_id, id }` ends one of them, and
+  `harness::on-waiting-changed` says when to read the list again.
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
+  from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
+  Only the turn loop sets that, also for a call the person released.
+  `shell::servers::stop`, the person's, is refused to agents, as a call, a
+  binding's target and an observed function.
+- **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
+  the harness puts the calling session on it, over one the model wrote, so a
+  server the command leaves running can be shown with its chat.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

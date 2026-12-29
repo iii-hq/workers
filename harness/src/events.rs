@@ -18,6 +18,7 @@
 //! session with filters on `input.session_id`, and a sub-agent's parent with
 //! `input.parent.session_id` or `input.parent_session_id`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -86,6 +87,9 @@ pub const ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const ON_MESSAGE_QUEUED_FN: &str = "harness::on-message-queued";
 pub const ON_MESSAGE_RETURNED_FN: &str = "harness::on-message-returned";
 pub const ON_OBSERVERS_CHANGED_FN: &str = "harness::on-observers-changed";
+pub const ON_WAITING_CHANGED_FN: &str = "harness::on-waiting-changed";
+/// For reading whose sub-agent a session is.
+const PARENT_TIMEOUT_MS: u64 = 5_000;
 pub const ON_READY_FN: &str = "harness::on-ready";
 pub const ON_COMPACTION_FN: &str = "harness::on-compaction";
 
@@ -184,6 +188,14 @@ pub struct MessageReturnedEvent {
 /// `harness::observers::list`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ObserversChangedEvent {
+    pub session_id: String,
+    pub timestamp: i64,
+}
+
+/// `harness::on-waiting-changed`: a doorbell; consumers refetch
+/// `harness::waiting::list`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingChangedEvent {
     pub session_id: String,
     pub timestamp: i64,
 }
@@ -421,6 +433,13 @@ impl TurnEvents {
              For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<ObserversChangedEvent>(),
         );
+        register_event(
+            iii,
+            ON_WAITING_CHANGED_FN,
+            "What a session waits for may have changed: refetch harness::waiting::list. For UIs \
+             and infrastructure only (filter on input.session_id): agents cannot observe it.",
+            schema_value::<WaitingChangedEvent>(),
+        );
         if capture_mode
             == crate::clients::router::generation_capture::CaptureMode::SyntheticIsolation
         {
@@ -459,7 +478,7 @@ impl TurnEvents {
         );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
-             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
+             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-waiting-changed / on-session-tree-deletion / on-compaction / \
              projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
@@ -510,14 +529,51 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
-        if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
-            return;
-        }
         let payload = serde_json::json!({
             "session_id": session_id,
             "timestamp": now_ms(),
         });
         self.emit(ON_OBSERVERS_CHANGED_FN, payload).await;
+        self.emit_waiting_changed([session_id]).await;
+        self.ring_the_parent(session_id);
+    }
+
+    /// A sub-agent that ended its turn is in its parent's list for as long as it observes
+    /// something, and no turn of it says so there.
+    fn ring_the_parent(&self, session_id: &str) {
+        if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
+            return;
+        }
+        let (events, session_id) = (self.clone(), session_id.to_string());
+        tokio::spawn(async move {
+            let session =
+                crate::clients::session::SessionClient::new(events.iii.clone(), PARENT_TIMEOUT_MS);
+            let metadata = match session.metadata_of(&session_id).await {
+                Ok(metadata) => metadata.unwrap_or_default(),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "could not read whose sub-agent observes something else now");
+                    return;
+                }
+            };
+            let parent = metadata.get("parent_session_id").and_then(Value::as_str);
+            events.emit_waiting_changed(parent).await;
+        });
+    }
+
+    /// Doorbell only: what these sessions wait for may have changed; consumers refetch
+    /// `harness::waiting::list`. A turn rings for the session above it too.
+    pub async fn emit_waiting_changed<'a>(&self, session_ids: impl IntoIterator<Item = &'a str>) {
+        if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
+            return;
+        }
+        // Once each: a card's session is often its own root.
+        for session_id in session_ids.into_iter().collect::<BTreeSet<_>>() {
+            let payload = serde_json::json!({
+                "session_id": session_id,
+                "timestamp": now_ms(),
+            });
+            self.emit(ON_WAITING_CHANGED_FN, payload).await;
+        }
     }
 
     /// An explicit compaction's progress (`crate::compaction::event_payload`).
@@ -552,6 +608,8 @@ impl TurnEvents {
         account: Option<&crate::accounts::TurnAccount>,
     ) {
         tracing::info!(session_id, turn_id, "turn started");
+        self.emit_waiting_changed(with_parents(session_id, parent, display_parent))
+            .await;
         if !self.iii.is_observed(ON_TURN_STARTED_FN) {
             return;
         }
@@ -596,6 +654,8 @@ impl TurnEvents {
             terminal,
             "turn completed"
         );
+        self.emit_waiting_changed(with_parents(session_id, parent, display_parent))
+            .await;
         if !self.iii.is_observed(ON_TURN_COMPLETED_FN) {
             return;
         }
@@ -701,6 +761,16 @@ impl TurnEvents {
             tracing::warn!(function_id, %error, "harness event call failed");
         }
     }
+}
+
+/// A turn's session, and the ones that list it as their sub-agent.
+fn with_parents<'a>(
+    session_id: &'a str,
+    parent: Option<&'a ParentLink>,
+    display_parent: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    let parent = parent.map(|parent| parent.session_id.as_str());
+    [session_id].into_iter().chain(parent).chain(display_parent)
 }
 
 /// Call an event function fire-and-forget, when something observes it.
@@ -913,10 +983,25 @@ mod tests {
             ON_MESSAGE_QUEUED_FN,
             ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
+            ON_WAITING_CHANGED_FN,
             ON_COMPACTION_FN,
         ] {
             assert!(id.starts_with("harness::on-"), "{id}");
         }
+    }
+
+    // Prevents: a parent's list that misses its sub-agent's start or end.
+    #[test]
+    fn a_turn_rings_for_the_sessions_above_it() {
+        let parent = ParentLink {
+            session_id: "above".into(),
+            turn_id: "t".into(),
+            function_call_id: "c".into(),
+        };
+        let rung = |parent, display| with_parents("s", parent, display).collect::<Vec<_>>();
+        assert_eq!(rung(Some(&parent), None), ["s", "above"]);
+        assert_eq!(rung(None, Some("beside")), ["s", "beside"]);
+        assert_eq!(rung(None, None), ["s"]);
     }
 
     #[test]

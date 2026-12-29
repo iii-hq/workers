@@ -86,6 +86,9 @@ pub struct Deps {
     /// The spoken messages whose person stopped speaking; see
     /// [`crate::side_chat::consult::talk`].
     pub settled: crate::side_chat::consult::talk::Settled,
+    /// Which workers say when a chat's commands end, and whose lists named
+    /// them; see [`crate::functions::waiting`].
+    pub ears: crate::functions::waiting::Ears,
 }
 
 impl Deps {
@@ -131,6 +134,7 @@ impl Deps {
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
+            ears: crate::functions::waiting::Ears::default(),
         }
     }
 

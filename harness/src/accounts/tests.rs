@@ -828,6 +828,8 @@ impl Fake {
                     account: Some(account),
                     autocompact: None,
                     skip_permissions: None,
+                    worktree: None,
+                    scripts: None,
                 },
                 None,
             )

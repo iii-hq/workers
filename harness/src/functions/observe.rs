@@ -483,9 +483,10 @@ pub async fn invoke(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
-            // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
-            "shell::exec_bg" => {
+            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
+            // job (`shell::kill-session-jobs`). Both: what the command leaves
+            // running is shown with this chat. The stamp overwrites a forged one.
+            "shell::exec" | "shell::exec_bg" => {
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
@@ -615,11 +616,17 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
+        // What any chat waits for, its cards included, and the person's Stop on it.
+        || function_id == crate::functions::waiting::LIST_ID
+        || function_id == crate::functions::waiting::STOP_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // The person's control, until it can ask in every mode.
+        || function_id == "shell::servers::stop"
+        || function_id == "shell::stop-job"
         || [
             "harness::state::",
             // What a conversation asks the person about, and what the person
@@ -3258,6 +3265,10 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::waiting::list",
+        "harness::waiting::stop",
+        "shell::servers::stop",
+        "shell::stop-job",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
@@ -3890,6 +3901,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),

@@ -218,6 +218,15 @@ fn item_id(prefix: &str, session_id: &str, reference: &str) -> String {
     format!("{prefix}{}_{session_id}.{reference}", session_id.len())
 }
 
+/// The session an [`item_id`] names.
+fn session_of(id: &str) -> Option<&str> {
+    let rest = [ASK_PREFIX, APPROVAL_PREFIX]
+        .iter()
+        .find_map(|prefix| id.strip_prefix(prefix))?;
+    let (length, rest) = rest.split_once('_')?;
+    rest.get(..length.parse().ok()?)
+}
+
 pub(crate) fn ask_item_id(session_id: &str, question_id: &str) -> String {
     item_id(ASK_PREFIX, session_id, question_id)
 }
@@ -953,6 +962,10 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
         }
         deps.events.emit_needs_you(event).await;
+        let chats = [Some(&*event.root_session_id), session_of(&event.item_id)];
+        deps.events
+            .emit_waiting_changed(chats.into_iter().flatten())
+            .await;
     }
     persist_revision(deps).await;
 }

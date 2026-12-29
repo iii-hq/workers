@@ -1441,8 +1441,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1484,6 +1484,17 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
+`worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
+chat in the project gets a git worktree of its own. `base` names the branch
+it starts from (the repository's default branch when absent). `from_remote`
+says whether that branch is fetched first; a project that leaves it out
+follows the Chat settings' `worktrees.from_remote`, with `on` as with
+`inherit`. Its `scripts` are at most 50
+`{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
+as a whole list; one of them can run in each new worktree (`wait` holds the
+agent until it ends) and one when the chat is done. The harness stores both
+and runs neither.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1550,7 +1561,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, worktrees: { new_chats, from_remote } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1572,6 +1583,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`worktrees` is `{ new_chats, from_remote }`: whether new chats get a git
+worktree of their own in the projects that inherit it (`false` until someone
+turns it on), and whether its base branch is fetched first (`true`). It is
+stored in `harness-chat` and always in the answer, like `claude_code`.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -2931,6 +2947,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
+| `harness::on-waiting-changed` | none | `input.session_id` | `{ session_id, timestamp }`: what the session waits for may have changed; read `harness::waiting::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
@@ -3204,6 +3221,46 @@ lists every session a live observer will notify (the chat list's "waiting on an
 observer" mark); new transcript records use the
 custom type `observer_fired`.
 
+`harness::waiting::list { session_id }` (internal) is what a chat waits for, in one
+list for every client: `{ waiting, now_ms, turn_started_ms?, items, unknown? }`. An item is a sub-agent,
+a command, an observer, a timer or a card that needs a person, a sub-agent's card also
+in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
+session_id?, server_id?, can_stop, ask_first?, stop_error? }`. `state` is `waiting` (the agent goes on by itself
+after it; `waiting` at the top says whether there is one), `running` (nobody waits for
+it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
+there). `unknown` names what could not be read, so that a client never takes a failed
+read for "nothing": `subagents`, `commands`, `observers`, or `servers`: which commands are
+servers, and the servers whose command has ended.
+
+The commands come from the workers that run them: `shell::list-session-jobs` for iii's
+own agent (`running`, or `waiting` once an observer is on the job's end, which it then
+stands for) and `<harness>::background::list` for another harness's (`waiting`, because
+its agent goes on when one ends; a monitor is `running`). One that listens on a port in
+`shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
+unless an observer is on its job's end. A server of the chat whose command has ended
+(started with `&`, say), that runs in another process group than its command and so doesn't
+end with it (`timeout 1h npm run dev`), or whose command a page started for the chat, is
+listed by itself (`server:<id>`).
+`title` is the agent's words for the command or the program's name, never the command
+line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
+when the list may have changed; one that comes while you read means read again. For the
+commands the harness observes `shell::on-job-finished` and each harness's
+`background::on-changed`, for the sub-agents another harness's agent runs itself
+`session::on-status-changed`, each once a list of such a chat was read, and
+`shell::servers::on-changed` while a client shows a list that changes with the servers
+(`harness::waiting::on-work-changed`). Whether one still does is asked with a ring every ten
+minutes. Without a shell worker that can name a chat's
+commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
+(internal) ends one item that says `can_stop`, and answers `{ stopped }`: `false` when the
+list doesn't name it any more. If the part it would be in could not be read, the call is
+refused as `unread` instead. One with
+`ask_first` ends something iii did not start as well: the person is asked, and the
+call says `asked: true`, else it is refused (`ask_first`). So does every command while
+`servers` is in `unknown`, because it can be one. An observer or timer stopped this way does not tell
+the agent, which would start it: with nothing left to wait for, the chat ends as
+stopped. A turn that runs is told. `turn_started_ms` is when the running turn began;
+what is younger is that turn's own work.
+
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under
 `observers` (`observer_id`, `function_id`, `args`, `filters`, `created_at`,
@@ -3234,7 +3291,8 @@ The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
 `configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+and `ade::ui::asset` for its console UI. For `harness::waiting::list` it observes
+what is named there.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

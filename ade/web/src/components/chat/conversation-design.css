@@ -872,12 +872,41 @@
   container-type: inline-size;
 }
 
+/* What is in the model's button never runs over the next one: a level that goes
+   is cut first and the name after it, a level that stays the other way round. */
+.composer-desktop-toolbar [data-model-picker-trigger]
+  :is(
+    .composer-model-effort,
+    [data-model-picker-level-stays],
+    [data-composer-control-label]
+  ) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.composer-desktop-toolbar [data-model-picker-trigger] .composer-model-effort {
+  flex-shrink: 1000;
+  overflow-x: clip;
+}
+
+.composer-desktop-toolbar
+  [data-model-picker-name]:has(~ .composer-model-effort) {
+  flex-basis: auto;
+}
+
+/* The model button's tooltip says that the model is unavailable. */
+@container (max-width: 45rem) {
+  .composer-desktop-toolbar [data-model-picker-unavailable] {
+    display: none;
+  }
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
-   least important first, so the model's name is the last to give way. The
+   least important first, so the model's name is among the last to give way. The
    choice stays in each trigger's accessible name. Order: memory, the ACP
    agent's mode and permissions first, then the judge (the judge worker
    folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
+   agent. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
@@ -891,8 +920,33 @@
 }
 
 @container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-composer-secondary-trait] {
+    display: none;
+  }
+
   .composer-fold[data-fold="controls"] .composer-fold-label {
     display: none;
+  }
+
+  /* Beside a level that stays (`persistent`) there would be room for a few
+     letters only: "GP…" says nothing, the model's logo does. The button's
+     tooltip has the whole name. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-level-stays]
+    )
+    [data-model-picker-name],
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays]):has(
+      [data-model-picker-name-logo]
+    )
+    [data-model-picker-trigger-icon] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
   }
 }
 
@@ -901,6 +955,51 @@
      "S.. H", and picking an agent with its own effort shifted the row. */
   .composer-desktop-toolbar .composer-model-effort {
     display: none;
+  }
+
+  /* The model's logo takes the place of the harness's, which the chat's header
+     has too: it says the model however short its name is cut, and stays. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-name-logo]
+    )
+    [data-model-picker-trigger-icon] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+
+  .composer-desktop-toolbar
+    :is([data-model-picker-trigger], :has(> [data-model-picker-trigger])) {
+    min-width: 2rem;
+  }
+
+  /* Beside a level that stays these go before the level is cut. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-level-stays]
+    )
+    ~ [data-model-details-trigger],
+  .composer-desktop-toolbar:has([data-model-picker-level-stays])
+    [data-auto-allowlist] {
+    display: none;
+  }
+
+  /* The details say which account the model runs on. */
+  .composer-desktop-toolbar [data-model-details-trigger]
+    > [data-account-color] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar [data-model-details-trigger] {
+    width: 1.5rem;
+    padding-inline: 0;
+  }
+
+  /* With the details button beside it, which never lies over the name. */
+  .composer-desktop-toolbar
+  :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
+    min-width: 4rem;
   }
 
   .composer-fold[data-fold="agent"]
@@ -915,11 +1014,130 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+/* The details button goes next, the picker names the model too; and the way to
+   Auto's allowlist, which is in Settings. */
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar
+    :is([data-model-details-trigger], [data-auto-allowlist]) {
     display: none;
+  }
+
+  .composer-desktop-toolbar
+    :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
+    min-width: 2rem;
+  }
+}
+
+/* The buttons stand side by side without gaps, so that each has its place. */
+@container (max-width: 24rem) {
+  .composer-desktop-toolbar > div {
+    gap: 0;
+    margin-inline-start: -4px;
+  }
+
+  .composer-desktop-toolbar > :last-child {
+    margin-inline-end: -4px;
+  }
+}
+
+@container (max-width: 20rem) {
+  /* The logo alone needs this much of the button. */
+  .composer-desktop-toolbar [data-model-picker-trigger] {
+    padding-inline: 6px;
+  }
+
+  /* Beside a level that stays its word is worth more than Fast's bolt, which
+     the tooltip has too. */
+  .composer-desktop-toolbar [data-model-picker-level-stays]
+    > :not([data-composer-control-label]) {
+    display: none;
+  }
+
+  /* The name is shown while about five letters of it fit. Without that room it
+     wraps to a second line, and only the first one is seen. */
+  .composer-desktop-toolbar [data-model-picker-trigger]:not(
+      :has([data-model-picker-level-stays])
+    )
+    > :has(> [data-model-picker-trigger-icon]) {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    row-gap: 1.25rem;
+    height: 1.25rem;
+    overflow: hidden;
+  }
+
+  .composer-desktop-toolbar
+    :is(
+      [data-model-picker-trigger-icon]:not(
+        :has(~ [data-model-picker-name-logo])
+      ),
+      [data-model-picker-name-logo]
+    ) {
+    display: flex;
+    align-items: center;
+    height: 1.25rem;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-picker-trigger-icon]
+    ~ [data-model-picker-name] {
+    flex-basis: 2.75rem;
+    max-width: max-content;
+  }
+}
+
+/* On a phone the logo takes the name's place beside a level that stays; with the
+   agent's button in the row that is so earlier. */
+@container (max-width: 26rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+/* The details button goes next: the picker names the model too. */
+@container (max-width: 23rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    ~ [data-model-details-trigger] {
+    display: none;
+  }
+}
+
+@container (max-width: 22rem) {
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name],
+  /* The details button beside it: the picker names the model too. */
+    .composer-mobile-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-level-stays]
+    )
+    ~ [data-model-details-trigger] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-level-stays])
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+
+  /* The narrowest phones: then the level is cut, or it runs over the button. */
+  .composer-mobile-toolbar [data-model-picker-level-stays],
+  .composer-mobile-toolbar
+    [data-model-picker-level-stays]
+    > [data-composer-control-label] {
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
@@ -1041,6 +1259,13 @@
 }
 
 @container (max-width: 480px) {
+  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+     chat's header has it, for any harness but iii. */
+  .composer-mobile-toolbar
+  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
+    display: none;
+  }
+
   .chat-conversation-body[data-welcome] {
     justify-content: flex-start;
     padding-block: 16px;
@@ -1063,6 +1288,12 @@
 /* The phone toolbar never wraps, so on the narrowest panes (fold covers,
    200% zoom) it sheds what has another way in before send can clip: the
    model first (the + menu has it), then the agent. Mic and send stay. */
+@container (max-width: 340px) {
+  .composer-shell .composer-mobile-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .composer-shell .composer-mobile-toolbar .composer-mobile-model {
     display: none;

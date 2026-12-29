@@ -1035,6 +1035,26 @@ async fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
     assert!(sent.get("payload").is_none() && sent.get("description").is_none());
 }
 
+/// The one function that asks whose turn calls it hears it from the turn loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_own_call_names_its_chat_for_stop_own() {
+    let id = "shell::servers::stop-own";
+    let (result, calls, _) = generate(reply_with(json!([{
+        "type": "function_call", "id": "call_stop", "function_id": "agent_call",
+        "arguments": {"function": id, "payload": {"id": "1-2-3"}}
+    }])))
+    .await;
+    assert_eq!(result.expect("the step advances").next_step, Some(2));
+    let (_, metadata) = calls
+        .iter()
+        .find(|(f, _)| *f == format!("metadata of {id}"))
+        .expect("the target runs");
+    assert_eq!(
+        *metadata,
+        json!({"__harness_session": "s", "__harness_own_turn": "s"})
+    );
+}
+
 /// Whether a call may be recorded depends on what follows it: with thinking
 /// interleaved, a call a later thinking block follows keeps its form. Only
 /// the final write records calls, so no streamed revision flips a call to

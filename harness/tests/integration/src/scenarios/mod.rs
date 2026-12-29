@@ -24,6 +24,7 @@ mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
 mod console_set_description;
+mod console_several_models;
 mod console_side_chat;
 mod console_streamed_text;
 mod cross_session_isolation;
@@ -64,6 +65,7 @@ mod todo_deny_removes_tool;
 mod todo_ends_turn;
 mod todo_write_update_status;
 mod truncated_function_call_stream;
+mod waiting_list;
 
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::ScenarioFixture;
@@ -99,6 +101,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
         console_set_description::scenario(),
+        console_several_models::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
         cross_session_isolation::scenario(),
@@ -134,6 +137,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         queued_message_edit_unqueue::scenario(),
         streamed_text::scenario(),
         truncated_function_call_stream::scenario(),
+        waiting_list::scenario(),
         observer_after_spawn_silences_report::scenario(),
         observer_expiry_notice::scenario(),
         timer_observer::scenario(),
@@ -155,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 68);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

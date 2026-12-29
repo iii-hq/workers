@@ -12,6 +12,9 @@ pub struct RouterScriptV1 {
     pub schema_version: SchemaVersion1,
     pub scenario_id: String,
     pub model: ModelFixtureV1,
+    /// More models the router offers beside `model`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_models: Vec<ModelFixtureV1>,
     /// How `router::chat` selects an unused generation. Existing fixtures use
     /// strict ordinal dispatch; concurrent tree fixtures opt into matching the
     /// first unused generation whose request contract passes.

@@ -142,6 +142,8 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 - **`env`** (object of string→string): per-call environment values. Deny-only, like the exec/fs command policy: a key may be set to **any** value **except** an exec-hijacking key — `PATH`, `IFS`, `HOME`, every `LD_*`/`DYLD_*` variant, and other loader/lookup-path and interpreter startup-file keys (`GCONV_PATH`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `NODE_OPTIONS`, …), which are rejected unconditionally. `env.allow` plays **no role** in this gate at all — that list's only job is which vars get *forwarded* from the worker's own environment when `env.inherit` is false (see [Configure](#configure)); it has nothing to do with what a per-call override may set. Supplying a dangerous key rejects the **whole call** with `S210` (the offending key is named); the env is never silently dropped. A per-call value overrides the value that would otherwise be forwarded for that key. So an agent can do `NODE_ENV=test` freely, but can never inject `PATH`, `HOME`, or `LD_PRELOAD`.
 - **`stdin`** (string): written to the program's standard input, which is then closed (EOF). Use it to feed `tee`, `patch`, `cat`, or any stdin filter instead of a shell heredoc. Omit it and stdin is `/dev/null`.
 
+One variable is the worker's own: `III_STARTED_FROM_SESSION`, the iii session id of the chat a command was started from. Everything the command starts inherits it, so a server it leaves running can be shown with its chat. The harness names the session on an agent's `shell::exec` and `shell::exec_bg`; a page names it for a person in [`started_for`](#background-job-completion-shellon-job-finished). Without a chat, and in a terminal, the variable is not there. A call whose `env` names it is refused (`S210`). It is for showing, and gives one right: that chat's agent may stop the server with `shell::servers::stop-own`. That is safe with a variable any program can write, because a program can only write it for itself and for what it starts: a wrong one gives that program away and no other. An `III_SESSION_ID` the worker itself was started with reaches no command and no terminal either.
+
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
 ### Harness session scope (`fs_scope`)
@@ -196,6 +198,11 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
 | `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
 | `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
+| `shell::stop-job` | *(harness-internal — not agent-callable)* A person's Stop on one background job, by `job_id`: as `shell::kill`, and the job then says `stopped_by: "person"`. |
+| `shell::list-session-jobs` | *(harness-internal — not agent-callable)* The running background jobs owned by the given `session_ids`: `{ jobs: [{ job_id, session_id, program, started_at_ms, group? }] }`. `program` is a name, never the command line, which can hold a password. `group` names its process group as `shell::servers::list` does. |
+| `shell::servers::list` | The programs that listen on a port and were started from a chat; `{ all: true }` adds the others. Read only. See [Running servers](#running-servers-shellservers). |
+| `shell::servers::stop` | *(the person's click, not agent-callable)* Stop one server by its `id`: `{ id, asked? }` → `{ state: "stopped" \| "gone" }`. See [Running servers](#running-servers-shellservers). |
+| `shell::servers::stop-own` | An agent's stop, for a server that was started in its own chat: `{ id }` → `{ state: "stopped" \| "gone" }`. See [Running servers](#running-servers-shellservers). |
 | `shell::config-status` | *(operator/automation only — not agent-callable)* Report the last hot-reload outcome: `last_outcome` (`applied`/`rejected`), `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or non-zero count means a stored config was refused and shell is enforcing an older policy than the central store. Takes no arguments. |
 | `shell::fs::ls` | List a directory's entries with structured metadata, sorted by name and paginated: `page` (1-based, default 1), `page_size` (default 500, max 2000); the response carries `total`, `page`, `page_size`, `has_more`. |
 | `shell::fs::stat` | Read one path's metadata (size, mode, symlink flag). |
@@ -209,6 +216,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -327,6 +335,99 @@ last sequence number, replayable frames and bytes, and current output target.
 No credentials: it exists to separate a terminal that shows nothing because
 no output arrived from one whose frames the browser dropped.
 
+## Running servers (`shell::servers::*`)
+
+`shell::servers::list` says which programs on this machine listen on a port and
+which chat they were started from, so that a chat can show its dev servers.
+`shell::servers::on-changed` ([below](#observable-functions)) brings the same
+answer when it changes, but for no observer a server's `session_id` or `job_id`:
+an agent may observe too, and who may know the chats asks
+`shell::servers::list` when the event comes. `{ servers, supported, read_at_ms,
+localhost? }`, sorted by port:
+
+| Field of a server | Meaning |
+|---|---|
+| `id` | Names this program and this port, to stop it. A later program with the same process number has another one. |
+| `port`, `host` | Where it listens. `host` is the widest of its addresses: `0.0.0.0` or `::` is the whole network. A program on IPv4 and IPv6 is one server, on two ports it is two, and two programs on one port are two. Helpers in its process group that got the port from it (gunicorn's workers) are part of it. A helper in a group of its own is a server of its own, since a stop of the first one doesn't reach it; Linux tells only one holder of a shared socket, so there it is listed once the first one has let go of it. |
+| `url` | `http://localhost:<port>`, a guess. The worker sends no request to any port: a stray one has broken programs that were no web servers. |
+| `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. Absent when the system tells only that the port is taken. |
+| `folder`, `started_at_ms` | Its working folder, and when it started. |
+| `session_id` | The chat it was started from; a sub-agent's own. Absent when it was started from none (only with `{ all: true }`), for other chats' when a call comes from a chat, and always in the event. |
+| `from` | `agent`, `terminal` or `script` (a page started it for a person, such as a project's script; `job_id` names it, and once that job has ended, what it left running says `agent`). A terminal of this worker doesn't know its chat yet, so what a person starts in one is only in `{ all: true }`. |
+| `job_id` | The background job it runs in, for `shell::status`. Absent wherever the chat is withheld. |
+| `group` | Names its process group, to compare with another worker's list of commands that has the same key (`iii_processes::group_key`). Absent when the group's first process has ended. |
+| `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, or when the system doesn't let the worker look into it, with the reason in words. An agent is known when iii started it. Of those somebody starts by hand, Claude Code, Codex, OpenCode and Gemini CLI are known by their program's name; any other is a program like the rest, and ends with a server in its group. |
+| `also_ends` | The ports of the other servers in its process group, which end with it, sorted. Counted are all that could be listed, whichever chat they belong to and also without `{ all: true }`. Left out when there are none. |
+| `ask_first` | It, or one that ends with it, was started from no chat, or its process group has a program of another chat, whether that one listens or not: stop it only after a question to the person that names the program and its folder. |
+
+**Whose it is** it says itself: a command of this worker has
+[`III_STARTED_FROM_SESSION`](#per-call-cwd-env-and-stdin-host-target), an ACP
+agent and Claude Code's shells `III_SESSION_ID`, and whatever they start
+inherits it, also when the command that started it has ended. Any program can
+write any chat into it, but only for itself and for what it starts. Not listed, `all` or not: the
+engine, compose and workers, an agent's own process with its helper programs,
+and the port a browser is driven through.
+
+**A program the worker can't look into** has a port and an address on Linux and
+nothing else, not even a `name`, and can't be stopped here. That is another
+user's program, one of its own user that hides itself (`sshd` with a forwarded
+port), and in a container also another user's for a worker that runs as root,
+unless it has `CAP_SYS_PTRACE`. While somebody observes, the worker looks once a
+minute whether it can by now. macOS doesn't tell of other users' ports at all.
+
+**How new it is.** Calls of `shell::servers::list` within a second share one
+reading, and `read_at_ms` says when that was. A stop always reads anew.
+
+**Which `localhost`.** The ports are on the one of the `ide` worker. `localhost`
+in the answer names it: a worker that shares it has the same
+`iii_processes::localhost_key()`, one on another machine or in a container with
+a network of its own has another. Without it that is not known.
+
+**Stopping** asks the server's process group to end (SIGTERM) and ends what
+still runs after 3 seconds, also one that a server started in its place when it
+was asked. The answer is `stopped` once the group is empty. That doesn't say the
+port is free: a helper in a group of its own can still hold it, and is then a
+server of its own in the next reading. Everything is read again first, so an `id`
+of a program that has ended does nothing: `gone`, no error. Two servers that one
+command started in one group end together (`also_ends`). There are two functions,
+so that what a caller may do never depends on its arguments:
+
+- `shell::servers::stop` is the person's click and reaches every server that
+  can be stopped. The harness refuses it to agents, code-runner to scripts, and
+  the worker refuses a call that comes from a chat (`not_for_agents`). Without
+  `asked: true`, one with `ask_first` is refused with `ask_first`. The worker
+  can't prove that a person clicked: a call that doesn't come from a chat counts as
+  the person's, also when a program makes it, and `asked` is its word. On the
+  machine itself that gives nothing new, since a program that runs there as the same
+  user can end these processes without iii.
+- `shell::servers::stop-own` is an agent's and reaches what was started in its
+  own chat, anything else is `not_this_chat`, also when only a program that ends
+  with it names another chat or none. That counts every process in its group,
+  not only those that listen. One whose environment can't be read, often
+  another user's, counts as the chat's when a program that still runs, in the group
+  or at the start of its session, was started by this worker for the chat: nobody
+  gets into a session who wasn't started in it. Otherwise it is `not_this_chat`
+  too. The chat comes from the harness, in
+  the call's metadata, and only on the calls of its own turns. It counts only
+  when the harness itself makes the call: the worker asks the engine
+  (`engine::workers::info`) whether the calling connection is the one that
+  registered `harness::send` in this worker's namespace. A call by another
+  harness's agent, a script, a shell or an observer is refused with `no_chat`,
+  whatever its metadata says, and so is every call on an engine that doesn't say
+  who calls. When the engine doesn't answer the question, it is
+  `caller_unknown`, and nothing is stopped. A listener with a list of exposed
+  functions has to expose `engine::workers::info` to this worker for that. A
+  sub-agent's servers are not its parent's.
+
+Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
+stopped with `shell::servers::stop` ends as `killed` with `stopped_by: "person"` in
+its record and its event, so that its agent doesn't take it for a crash. It names
+the person's control, and is no proof of who used it. One that had
+already ended by itself says nothing of the sort.
+
+Linux and macOS. Where ports can't be read, `supported` is `false` and the list
+is empty.
+
 ## Commit messages (`shell::scm::*`)
 
 The Commit panel's **Generate** button writes a commit message with an LLM.
@@ -364,6 +465,19 @@ Errors carry `{ code, message }`:
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
 | `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
 | `EMPTY_MESSAGE` | The model answered with no text. |
+
+## Worktrees (`shell::worktree::*`)
+
+`shell::worktree::create` makes a git worktree of the repository a folder is in, as `<repo>.<branch>` beside its main checkout. It is a console function: an agent runs `git worktree add` itself, and [its session follows](#the-session-follows-a-worktree-it-creates).
+
+| Field | Meaning |
+|-------|---------|
+| `path` | Any folder in the repository, or in one of its worktrees. |
+| `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
+| `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists. |
+| `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. `false` starts from what is here. |
+
+It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
 
 ## Two surfaces, one contract
 
@@ -452,14 +566,15 @@ directory is overridden.
 
 ## Observable functions
 
-The worker hosts four event functions. Each is private (only this worker
+The worker hosts five event functions. Each is private (only this worker
 calls it) and its handler returns the event it is called with, so its
 observers observe the event. iii delivers each call to the observers that
 want it.
 
 | Function | Called when | Args | Event |
 |---|---|---|---|
-| `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }` |
+| `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }` |
+| `shell::servers::on-changed` | The running servers changed. A new observer gets the answer as it is once it is accepted. While somebody observes, the machine is read every 3 seconds, once for all observers; else it is not read at all. A server leaves when it was missing twice, so that a restart doesn't show. An answer that couldn't be sent is sent in the next round, as it is then. Keep the highest `read_at_ms`: two answers can arrive the other way round. No server has its `session_id` or `job_id` here; ask `shell::servers::list` for them. | `{ all? }` | [`{ servers, supported, read_at_ms, localhost? }`](#running-servers-shellservers) |
 | `shell::on-changed` | A file or directory under the observed directory changes. | `{ path, include_ignored? }` | `{ path, kind, root, dir, ignored }` |
 | `shell::on-git-changed` | The repository `args.path` sits in changes state: HEAD, the index, refs, another worktree, or the repository itself appearing or going (a path in no repository is watched for a `.git`). One call per ~200 ms batch. `.git` is what `shell::on-changed` leaves out. | `{ path }` | `{ path, worktree?, git_dir?, common_dir?, changes: ["head" \| "index" \| "refs" \| "worktrees" \| "repository"] }` |
 | `shell::turns::on-changed` | A session's change history (`shell::turns::list`) is stored again: a turn opened or closed, a change recorded. At most one call per session per ~200 ms. | none; filter on `input.session_id` | `{ session_id }` |
@@ -516,6 +631,13 @@ IDs belong to one worker process. Generate a fresh, globally unique ID for
 every execution, even after an older record has been pruned. This field is
 not an idempotency key: resubmitting an ID does not resume or return its
 original job.
+
+`started_for` is for a page that starts a command for a person, such as a
+project's script: the iii session id of the chat to show it with. The command's
+server is then listed with that chat, and its agent may stop it
+([Running servers](#running-servers-shellservers)). The job isn't the chat's own,
+so stopping the chat leaves it running. A call that already comes from a chat keeps
+that one, and a sandbox job has none.
 
 The function's args accept one field:
 
@@ -722,6 +844,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
+| `S223` | `shell::worktree::create` cannot make a worktree of this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

@@ -111,6 +111,11 @@ pub struct ExecRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
+    /// Internal calling harness session, stamped (overwritten) by the harness
+    /// call chokepoint; omitted from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub session_id: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
@@ -170,6 +175,11 @@ pub struct ExecBgRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,
+    /// For a page that starts a command for a person, such as a project's
+    /// script: the iii session id of the chat to show it with. Ignored when a
+    /// chat makes the call, and on sandbox.
+    #[serde(default)]
+    pub started_for: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
@@ -258,6 +268,18 @@ pub struct KillSessionJobsRequest {
 pub struct KillSessionJobsResponse {
     /// Ids of the jobs this call killed.
     pub killed: Vec<String>,
+}
+
+/// Wire request for `shell::list-session-jobs` (harness-internal).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListSessionJobsRequest {
+    /// Harness sessions whose running background jobs are named.
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListSessionJobsResponse {
+    pub jobs: Vec<crate::jobs::OwnedJob>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -8,7 +8,8 @@ pub struct StackBins {
     pub engine: PathBuf,
     pub harness: PathBuf,
     pub console: Option<PathBuf>,
-    /// queue, iii-directory, session-manager, context-manager, cron, state, database.
+    /// queue, iii-directory, session-manager, context-manager, cron, state,
+    /// database, and ide and approval-gate for the scenarios that name them.
     pub workers: BTreeMap<String, PathBuf>,
 }
 

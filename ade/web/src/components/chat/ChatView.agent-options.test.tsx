@@ -11,19 +11,28 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, ModelOption } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 // The hook has its own tests; here only what a send does with the changes out.
 const hook = vi.hoisted(() => ({
   args: [] as Array<{
     sessionId: string | null
     harness: string | null
+    model?: string | null
     running: boolean
   }>,
   handle: null as AgentOptionsHandle | null,
   changes: null as Promise<void> | null,
+  mode: null as Promise<void> | null,
+}))
+vi.mock('@/hooks/use-approval-settings', () => ({
+  useApprovalSettings: () => ({
+    mode: undefined,
+    loading: true,
+    settled: () => hook.mode,
+  }),
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
@@ -43,6 +52,11 @@ const composer = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
     agentOptions?: AgentOptionsHandle | null
+    modelOptions: ModelOption[]
+    modelOptionChoices?: unknown
+    onModelOptionsChange?: (
+      picks: Array<{ id: string; value: string | boolean }>,
+    ) => void
   },
 }))
 vi.mock('./Composer', async () => {
@@ -85,6 +99,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
+let models: ModelOption[]
+
 function view(
   conversation: Conversation,
   backendId: string,
@@ -98,7 +114,7 @@ function view(
       <ChatView
         conversation={conversation}
         backend={backend as unknown as ChatBackend}
-        modelOptions={[{ id: 'acp-codex/gpt', label: 'GPT' }]}
+        modelOptions={models}
         catalogLoading={false}
         onUpdateModel={noop}
         onUpdateThinkingLevel={noop}
@@ -137,9 +153,11 @@ function withPending(pending: Promise<void> | null) {
 }
 
 beforeEach(() => {
+  models = [{ id: 'acp-codex/gpt', label: 'GPT' }]
   hook.args = []
   hook.handle = null
   hook.changes = null
+  hook.mode = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -158,6 +176,7 @@ beforeEach(() => {
     worktreeAvailable: false,
     memoryAvailable: false,
     approvalGateAvailable: false,
+    hasConversation: () => true,
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
     setDraftText,
@@ -190,6 +209,68 @@ describe("a send and the agent's options", () => {
       'acp-codex/gpt',
       expect.anything(),
     )
+  })
+
+  it('a_send_waits_for_the_permission_mode', async () => {
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const sending = render().onSubmit({ text: 'Go', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(stream).not.toHaveBeenCalled()
+    answer()
+    await sending
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a_permission_mode_that_cannot_be_read_keeps_the_message', async () => {
+    hook.mode = Promise.reject(new Error('the gate is away'))
+    await render().onSubmit({ text: 'Keep me', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_1',
+      expect.objectContaining({
+        tone: 'error',
+        content:
+          "this chat's permission mode could not be read or set, so nothing was sent — the gate is away",
+      }),
+    )
+  })
+
+  it('a_reload_during_the_wait_keeps_the_text', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const leave = () => window.dispatchEvent(new Event('pagehide'))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    // A new chat's message is held with its files, and not kept twice.
+    const fresh = render({ ...chat, draft: true }, { backendId: 'real' })
+    const first = fresh.onSubmit({ text: 'New', attachments: [] })
+    leave()
+    expect(localStorage.getItem('iii-waiting-text:s_1')).toBeNull()
+    answer()
+    await first
+    // Another chat takes its text back when it opens again, once.
+    setDraftText.mockClear()
+    hook.mode = new Promise<void>(() => {})
+    void render().onSubmit({ text: 'Old', attachments: [] })
+    leave()
+    expect(setDraftText).not.toHaveBeenCalled()
+    for (const times of [1, 1]) {
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(view(chat, 'mock')))
+      expect(setDraftText).toHaveBeenCalledTimes(times)
+      expect(setDraftText).toHaveBeenCalledWith('s_1', 'Old')
+      await act(async () => root.unmount())
+    }
   })
 
   it('a_change_that_fails_keeps_the_message', async () => {
@@ -345,6 +426,83 @@ describe("a send and the agent's options", () => {
     expect(queueMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('writes a pick from the picker to the agent, and a send names none', async () => {
+    setChatCapabilitiesForTests({
+      harnesses: true,
+      optionHarnesses: ['acp-codex'],
+    })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'acp-codex',
+          name: 'Codex',
+          capabilities: ALL_HARNESS_CAPABILITIES,
+        },
+      ],
+    })
+    withPending(null)
+    models = [
+      {
+        id: 'acp-codex/gpt',
+        label: 'GPT',
+        optionDescriptors: [
+          { id: 'web', label: 'Web', type: 'boolean' },
+          {
+            id: 'effort',
+            label: 'Reasoning',
+            type: 'select',
+            options: [{ id: 'low', label: 'Low' }],
+          },
+        ],
+      },
+    ]
+    hook.handle?.view.options.push({
+      id: 'web',
+      name: 'Web',
+      description: null,
+      type: 'boolean',
+      permission: false,
+      value: true,
+      values: [],
+    })
+    const show = () =>
+      render(
+        {
+          ...chat,
+          thinkingLevel: 'max',
+          modelOptions: [{ id: 'web', value: false }],
+        },
+        { backendId: 'real' },
+      )
+    // An older worker doesn't say whose options they are: they stay in the pill.
+    expect(
+      show().modelOptions[0].optionDescriptors?.map(({ id }) => id),
+    ).toEqual(['effort'])
+    expect(show().onModelOptionsChange).toBeUndefined()
+    expect(show().agentOptions?.view.options).toHaveLength(1)
+    if (hook.handle) hook.handle.view.model = hook.args.at(-1)?.model ?? ''
+    expect(hook.args.at(-1)?.model).toBe('acp-codex/gpt')
+    const props = show()
+    expect(props.agentOptions?.view.options).toEqual([])
+    expect(props.modelOptionChoices).toBeUndefined()
+    expect(props.modelOptions[0].optionDescriptors?.[0].currentValue).toBe(true)
+    props.onModelOptionsChange?.([{ id: 'web', value: false }])
+    expect(hook.handle?.pick).toHaveBeenCalledWith('web', false, false)
+    await props.onSubmit({ text: 'Go', attachments: [] })
+    expect(stream).toHaveBeenCalledWith(
+      'Go',
+      'acp-codex/gpt',
+      // Nor a level the model does not have: the agent would fail the turn.
+      expect.objectContaining({
+        modelOptions: undefined,
+        thinkingLevel: 'default',
+      }),
+    )
+  })
+
   it('hands the options to the composer', () => {
     withPending(null)
     expect(render().agentOptions).toBe(hook.handle)
@@ -391,6 +549,7 @@ describe("a send and the agent's options", () => {
     expect(harnessOf(chat)).toEqual({
       sessionId: 's_1',
       harness: 'acp-codex',
+      model: 'acp-codex/gpt',
       running: false,
       ready: true,
     })
