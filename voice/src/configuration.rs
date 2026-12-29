@@ -11,7 +11,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::WorkerConfig;
 
@@ -177,6 +177,17 @@ pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
         .map_err(|_| "the settings of voice could not be saved".to_string())
 }
 
+/// One reload at a time, from the read to the swap: whoever swaps later has also
+/// read later, and a slow old answer never replaces newer settings.
+static RELOADING: Mutex<()> = Mutex::const_new(());
+
+/// Read the live configuration and swap it in. Gives what it swapped in.
+pub async fn reload(iii: &IIIClient, cell: &ConfigCell) -> Result<Arc<WorkerConfig>, String> {
+    let _alone = RELOADING.lock().await;
+    apply_config(cell, fetch_config(iii).await?).await;
+    Ok(cell.read().await.clone())
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
     *cell.write().await = Arc::new(cfg);
@@ -253,19 +264,19 @@ fn config_update_filters(id: &str) -> Value {
 /// `voice::on-config-change` is a bus function, so trusting a `new_value` in
 /// the payload would let any caller repoint the transcription endpoint.
 async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<WorkerConfig>> {
-    let cfg = match fetch_config(iii).await {
-        Ok(cfg) => cfg,
+    match reload(iii, cell).await {
+        Ok(cfg) => {
+            tracing::info!("voice configuration reloaded");
+            Some(cfg)
+        }
         Err(e) => {
             tracing::error!(
                 error = %e,
                 "config-change: failed to fetch authoritative configuration; keeping previous config"
             );
-            return None;
+            None
         }
-    };
-    apply_config(cell, cfg).await;
-    tracing::info!("voice configuration reloaded");
-    Some(cell.read().await.clone())
+    }
 }
 
 /// `true` for the one error that is an answer rather than a failure: the entry

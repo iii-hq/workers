@@ -3092,6 +3092,28 @@ async fn a_variable_does_not_slip_by_while_the_settings_change() {
     assert_eq!(cfg.tts.summary.instructions, "One sentence.");
 }
 
+/// The settings change twice, and the answer to the first read comes last.
+#[tokio::test]
+async fn a_slow_old_read_does_not_replace_newer_settings() {
+    const GET: &str = "configuration::get";
+    let world = World::new(json!({ "max_sessions": 1 })).await;
+    let reload = || {
+        let (iii, cfg) = (world.state.iii.clone(), world.state.cfg.clone());
+        tokio::spawn(async move { voice::configuration::reload(&iii, &cfg).await.unwrap() })
+    };
+    world.bus.slows(GET, Duration::from_millis(500));
+    let older = reload();
+    soon("the first read", || !world.bus.asked(GET).is_empty()).await;
+    // Its answer is on the way, with the settings of now.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    world.bus.slows(GET, Duration::ZERO);
+    world.wrote(json!({ "max_sessions": 2 })).await;
+    let newer = reload();
+    assert_eq!(older.await.unwrap().max_sessions, 1);
+    assert_eq!(newer.await.unwrap().max_sessions, 2);
+    assert_eq!(world.state.cfg.read().await.max_sessions, 2);
+}
+
 /// A thread of the engine's calls has 2 MiB, and a debug build carries a future
 /// on the stack at each step to where it is awaited.
 #[tokio::test]
