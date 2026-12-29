@@ -1,5 +1,14 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
-import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
+import {
+  ArrowUpRight,
+  CircleAlert,
+  Flag,
+  ImageIcon,
+  ImageOff,
+  Info,
+  Sparkles,
+  TriangleAlert,
+} from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
@@ -60,6 +69,7 @@ import {
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
 import { fragmentTarget, rehypeHeadingIds } from '@/lib/markdown-fragments'
+import { type NoteKind, remarkNotes } from '@/lib/markdown-notes'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -469,6 +479,39 @@ function LinkTarget({
       {children}
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
+  )
+}
+
+const NOTES = {
+  note: { label: 'Note', Icon: Info, color: 'text-accent-ink' },
+  tip: { label: 'Tip', Icon: Sparkles, color: 'text-ok-strong' },
+  important: { label: 'Important', Icon: Flag, color: 'text-skill' },
+  warning: { label: 'Warning', Icon: TriangleAlert, color: 'text-warn-strong' },
+  caution: { label: 'Caution', Icon: CircleAlert, color: 'text-alert-strong' },
+}
+
+/** One of GitHub's notes: its name in colour, then its text as any other. */
+function Note({ kind, children }: { kind: NoteKind; children: ReactNode }) {
+  const { label, Icon, color } = NOTES[kind]
+  return (
+    // The kind is there for a copy, which has to write the marker again.
+    <div role="note" data-markdown-note={kind} className="relative my-3 pl-4">
+      <span
+        aria-hidden
+        className={cn('absolute inset-y-0 left-0 w-0.5 bg-current', color)}
+      />
+      <p
+        data-markdown-note-title=""
+        className={cn(
+          'mb-1 flex items-center gap-1.5 font-mono text-sm font-medium',
+          color,
+        )}
+      >
+        <Icon aria-hidden className="size-4 shrink-0" />
+        {label}
+      </p>
+      {children}
+    </div>
   )
 }
 
@@ -921,15 +964,19 @@ const components: Components = {
   li: ({ className, ...rest }) => (
     <li className={cn('my-1', className)} {...rest} />
   ),
-  blockquote: ({ className, ...rest }) => (
-    <blockquote
-      className={cn(
-        'chat-prose-quote border-l-2 border-edge pl-4 my-3 text-ink-faint',
-        className,
-      )}
-      {...rest}
-    />
-  ),
+  blockquote: ({ className, node: _, ...rest }) => {
+    const kind = (rest as { 'data-note'?: NoteKind })['data-note']
+    if (kind) return <Note kind={kind}>{rest.children}</Note>
+    return (
+      <blockquote
+        className={cn(
+          'chat-prose-quote border-l-2 border-edge pl-4 my-3 text-ink-faint',
+          className,
+        )}
+        {...rest}
+      />
+    )
+  },
   hr: ({ className, ...rest }) => (
     <hr
       className={cn('my-6 border-0 border-t border-edge', className)}
@@ -1163,7 +1210,7 @@ function remarkListValues() {
   }
 }
 
-const remarkPlugins = [remarkGfm, remarkListValues]
+const remarkPlugins = [remarkGfm, remarkListValues, remarkNotes]
 const rehypePlugins = [rehypeHeadingIds, rehypeFnMention]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */

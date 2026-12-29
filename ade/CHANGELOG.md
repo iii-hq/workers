@@ -34,6 +34,9 @@
 
 ### Added
 
+- GitHub's notes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and
+  `[!CAUTION]`) are drawn as notes with their name and a colour, where a reply or
+  a Markdown file showed a quote that starts with the marker.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
