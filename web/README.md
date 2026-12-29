@@ -512,9 +512,14 @@ then `web::page::watch-status` names them too. After
 Another page, part or text needs another `watch_id`.
 
 Several watches of one page share its looks, and a server that sends an `ETag`
-or `Last-Modified` is asked only whether the page changed. Watches are kept in
-the `state` worker, scope `web-page-watches`, and go on after a restart.
-Without that worker `web::page::watch` fails and `web::fetch` works as ever.
+or `Last-Modified` is asked only whether the page changed.
+
+Watches are kept in the `state` worker and go on after a restart. `web` claims
+its own namespace there (`state::claim-namespace`, scopes `web_page_watches` and
+`web_page_watch_ids`) and reads and writes them through `web::state::*`. That
+needs a `state` of version 0.21.5 or later. Without one, or when it refuses the
+claim, `web::page::watch` fails with `STATE_UNAVAILABLE` and says why, nothing is
+stored anywhere else, and `web::fetch` works as ever.
 `state` is a dependency of `web`: installing `web` through compose installs it
 too.
 

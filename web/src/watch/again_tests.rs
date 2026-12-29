@@ -37,10 +37,10 @@ async fn it_starts_again_and_names_what_nobody_was_told() {
     t.restart().await;
 
     t.shows("<p>three</p>").await;
-    t.watches.bus.store_is_down.store(true, SeqCst);
+    t.watches.bus.state.down.store(true, SeqCst);
     let failed = t.watch(json!({})).await;
     assert!(matches!(failed, Err(Failure::Store(_))), "{failed:?}");
-    t.watches.bus.store_is_down.store(false, SeqCst);
+    t.watches.bus.state.down.store(false, SeqCst);
     let again = t.watch(json!({ "every_minutes": 30 })).await.unwrap();
     assert_eq!(
         (again.status, again.every_minutes),
@@ -83,7 +83,7 @@ async fn an_event_that_reached_nobody_is_named_with_the_id_it_had() {
     t.after(TimeDelta::seconds(30)).await;
     t.watches.bus.leaves.store(true, SeqCst);
     t.after(TimeDelta::seconds(90)).await;
-    let stored = t.watches.bus.stored.lock().unwrap()["w1"]["outbox"].clone();
+    let stored = t.watches.bus.state.watches.lock().unwrap()["w1"]["outbox"].clone();
     assert!(stored.is_object(), "stored, and nobody was there: {stored}");
     t.shows("<p>Few left</p>").await;
     t.round().await;

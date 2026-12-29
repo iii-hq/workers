@@ -11,5 +11,7 @@ description: Outbound HTTP client on the iii bus (web::fetch), and watches that 
 
 dependencies:
   configuration: "latest"
-  # Keeps the watches of web::page::* over a restart. web::fetch works without it.
+  # Keeps the watches of web::page::* over a restart, in this worker's own
+  # namespace: state::claim-namespace, which 0.21.5 and later have. web::fetch
+  # works without it.
   state: "latest"

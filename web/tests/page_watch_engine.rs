@@ -130,6 +130,26 @@ async fn state_answers(url: &str) {
     there.expect("the state worker, built and started beside the tests");
 }
 
+/// What the worker's own namespace of `state` has under this id.
+async fn stored(iii: &IIIClient, scope: &str, id: &str) -> Value {
+    let key = json!({ "scope": scope, "key": id });
+    call(iii, "web::state::get", key).await.unwrap()
+}
+
+/// Remove what a test leaves behind, once its worker has stopped: that one
+/// would store the watch again. Its last write may still arrive.
+async fn forget(iii: &IIIClient, id: &str) {
+    for scope in ["web_page_watches", "web_page_watch_ids"] {
+        let mut removed = false;
+        while !removed {
+            let there = stored(iii, scope, id).await;
+            let removal = json!({ "scope": scope, "key": id, "expected": there, "value": null });
+            let answer = call(iii, "web::state::compare-and-set", removal).await;
+            removed = answer.unwrap()["swapped"] == true;
+        }
+    }
+}
+
 /// Ask until `answered` likes the status.
 async fn until(iii: &IIIClient, id: &str, answered: impl Fn(&Result<Value, Error>) -> bool) {
     let asks = async {
@@ -241,8 +261,7 @@ async fn whoever_named_the_watch_is_told_and_nobody_else_can_make_an_event_up() 
         observer.dispose().await.unwrap();
     }
     worker.stop().await;
-    let key = json!({ "scope": "web-page-watches", "key": id });
-    call(&chat, "state::delete", key).await.unwrap();
+    forget(&chat, &id).await;
     chat.shutdown_async().await;
 }
 
@@ -263,14 +282,13 @@ async fn a_worker_that_starts_again_goes_on_and_tells_what_changed_meanwhile() {
         "expires_at": Utc::now() + TimeDelta::hours(1),
     });
     let started = call(&chat, "web::page::watch", request).await.unwrap();
+    // The first look after the start would have come after 30 seconds.
+    let kept = stored(&chat, "web_page_watches", &id).await;
+    assert_eq!(kept["told"], json!(["Sold out"]));
 
     worker.stop().await;
     until(&chat, &id, Result::is_err).await;
     shows(&site, "<p>On sale</p>").await;
-    // The first look after the start would have come after 30 seconds.
-    let key = json!({ "scope": "web-page-watches", "key": id });
-    let stored = call(&chat, "state::get", key.clone()).await.unwrap();
-    assert_eq!(stored["told"], json!(["Sold out"]));
 
     let worker = Worker::start(&url).await;
     until(&chat, &id, Result::is_ok).await;
@@ -294,6 +312,6 @@ async fn a_worker_that_starts_again_goes_on_and_tells_what_changed_meanwhile() {
         observer.dispose().await.unwrap();
     }
     worker.stop().await;
-    call(&chat, "state::delete", key).await.unwrap();
+    forget(&chat, &id).await;
     chat.shutdown_async().await;
 }

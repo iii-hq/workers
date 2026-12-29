@@ -1,24 +1,25 @@
 //! The rules of docs/sops/events-and-watches.md, with a website on loopback,
 //! an engine made of two lists, and a clock the tests turn.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::fake_state::FakeState;
 use super::observers::Audience;
 use super::rules::TICK;
 use super::service::{Bus, Failure, Watches};
+use super::store::Store;
 use super::types::{ChangeKind, PageEvent, StoppedBecause, Watch, WatchResponse, WatchState};
 use crate::config::WebConfig;
 
-#[derive(Default)]
 struct Fake {
-    stored: Mutex<BTreeMap<String, Value>>,
+    store: Store<Arc<FakeState>>,
+    state: Arc<FakeState>,
     told: Mutex<Vec<PageEvent>>,
     /// The chat observes its watch.
     observed: AtomicBool,
@@ -26,37 +27,28 @@ struct Fake {
     log: AtomicBool,
     /// The observer goes away while the next watch is stored.
     leaves: AtomicBool,
-    store_is_down: AtomicBool,
     engine_is_down: AtomicBool,
 }
 
 impl Bus for Fake {
     async fn load(&self) -> Result<Vec<Watch>, String> {
-        self.up()?;
-        let stored = self.stored.lock().unwrap();
-        Ok(stored
-            .values()
-            .map(|w| serde_json::from_value(w.clone()).unwrap())
-            .collect())
+        self.store.load().await
     }
     async fn save(&self, watch: &Watch) -> Result<(), String> {
-        self.up()?;
-        let (id, value) = (watch.spec.watch_id.clone(), json!(watch));
-        self.stored.lock().unwrap().insert(id, value);
+        self.store.save(watch).await?;
         if self.leaves.swap(false, SeqCst) {
             self.observed.store(false, SeqCst);
         }
         Ok(())
     }
     async fn forget(&self, watch_id: &str) -> Result<(), String> {
-        self.stored.lock().unwrap().remove(watch_id);
-        Ok(())
+        self.store.forget(watch_id).await
     }
     async fn tell(&self, event: &PageEvent) -> Result<(), String> {
         if self.engine_is_down.load(SeqCst) {
             return Err("away".into());
         }
-        let stored = self.stored.lock().unwrap()[&event.watch_id].clone();
+        let stored = self.state.watches.lock().unwrap()[&event.watch_id].clone();
         assert_eq!(stored["outbox"], json!(event), "stored before it is told");
         self.told.lock().unwrap().push(event.clone());
         Ok(())
@@ -73,10 +65,16 @@ impl Bus for Fake {
 }
 
 impl Fake {
-    fn up(&self) -> Result<(), String> {
-        match self.store_is_down.load(SeqCst) {
-            true => Err("no state worker".into()),
-            false => Ok(()),
+    /// A worker whose chat observes its watch.
+    fn on(state: Arc<FakeState>) -> Self {
+        Self {
+            store: Store::new(state.clone()),
+            state,
+            told: Mutex::default(),
+            observed: AtomicBool::new(true),
+            log: AtomicBool::new(false),
+            leaves: AtomicBool::new(false),
+            engine_is_down: AtomicBool::new(false),
         }
     }
 }
@@ -89,8 +87,7 @@ struct Try {
 
 impl Try {
     async fn new() -> Self {
-        let bus = Fake::default();
-        bus.observed.store(true, SeqCst);
+        let bus = Fake::on(Arc::default());
         Self {
             site: MockServer::start().await,
             watches: Watches::new(bus, WebConfig::default().into_shared()),
@@ -166,9 +163,7 @@ impl Try {
 
     /// The worker stops and starts again on what it stored.
     async fn restart(&mut self) {
-        let bus = Fake::default();
-        bus.observed.store(true, SeqCst);
-        *bus.stored.lock().unwrap() = self.watches.bus.stored.lock().unwrap().clone();
+        let bus = Fake::on(self.watches.bus.state.clone());
         self.watches = Watches::new(bus, WebConfig::default().into_shared());
         self.watches.load().await.unwrap();
     }
@@ -432,7 +427,7 @@ async fn a_restart_tells_nothing_twice_and_loses_nothing() {
     t.watches.bus.engine_is_down.store(true, SeqCst);
     t.round().await;
     assert!(t.told().is_empty());
-    let kept = t.watches.bus.stored.lock().unwrap()["w1"]["outbox"].clone();
+    let kept = t.watches.bus.state.watches.lock().unwrap()["w1"]["outbox"].clone();
     t.restart().await;
     t.after(TimeDelta::seconds(5)).await;
     let told = t.told();

@@ -67,7 +67,7 @@ impl std::fmt::Display for Failure {
             ),
             Self::Store(error) => write!(
                 f,
-                "STATE_UNAVAILABLE: watches are kept in the `state` worker, which did not answer: {error}"
+                "STATE_UNAVAILABLE: watches are kept in the `state` worker: {error}"
             ),
         }
     }

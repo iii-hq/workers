@@ -9,6 +9,8 @@ version: 1
 rules:
   # The configuration worker calls it.
   - '!web::on-config-change'
+  # The watches as the state worker keeps them: web::page::* speaks of them.
+  - '!web::state::*'
   # web::page::on-event has no rule: a deny would keep a chat from observing it.
   # It is private, so only this worker calls it.
   # Size and time limits and the address guard hold for every request this worker

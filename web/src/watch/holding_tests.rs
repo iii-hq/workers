@@ -113,14 +113,15 @@ async fn a_slow_website_does_not_bunch_the_looks() {
     assert_eq!(health.next_look_at, Some(after + TimeDelta::seconds(30)));
 }
 
-/// `state::entries` leaves out a value of more than 8,000,000 bytes: the watch
-/// would be lost when the worker starts again.
+/// A message to `state` or from it takes 16 MiB. A write carries a watch twice,
+/// as it was and as it is, and several of the longest don't fit into one.
+// Prevents: long watches that are stored and can't be read back at the start.
 #[tokio::test]
-async fn the_longest_watch_fits_into_state() {
-    let t = Try::new().await;
+async fn the_longest_watches_fit_into_state() {
+    let mut t = Try::new().await;
     t.shows("<p>x</p>").await;
     t.watch(json!({})).await.unwrap();
-    let stored = t.watches.bus.stored.lock().unwrap()["w1"].clone();
+    let stored = t.watches.bus.state.watches.lock().unwrap()["w1"].clone();
     let mut watch: Watch = serde_json::from_value(stored).unwrap();
     // A quotation mark takes two bytes in JSON.
     let page = vec!["\"".repeat(MAX_TEXT_BYTES)];
@@ -130,4 +131,15 @@ async fn the_longest_watch_fits_into_state() {
     let bytes = serde_json::to_vec(&watch).unwrap().len();
     assert!(bytes > 4 * MAX_TEXT_BYTES + 900_000, "{bytes}");
     assert!(bytes < 3_000_000, "{bytes}");
+
+    let ids: Vec<String> = (1..8).map(|n| format!("w{n}")).collect();
+    for id in ids.iter().chain(&ids[..1]) {
+        watch.spec.watch_id.clone_from(id);
+        watch.ids += 1;
+        t.watches.bus.store.save(&watch).await.unwrap();
+    }
+    t.restart().await;
+    for id in &ids {
+        assert!(t.watches.status(id).await.is_ok(), "{id}");
+    }
 }

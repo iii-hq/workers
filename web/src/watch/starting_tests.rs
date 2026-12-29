@@ -48,7 +48,7 @@ async fn it_does_not_start_on_a_page_it_cannot_read() {
             other => panic!("{why}: {other:?}"),
         }
     }
-    assert!(t.watches.bus.stored.lock().unwrap().is_empty());
+    assert!(t.watches.bus.state.watches.lock().unwrap().is_empty());
     assert_eq!(t.watches.status("w1").await.unwrap_err(), Failure::NotFound);
 }
 
@@ -96,13 +96,24 @@ async fn an_id_is_one_page() {
     assert_eq!(other.unwrap_err(), Failure::Conflict);
 }
 
+// Prevents: a watch that seems to run and is gone after a restart.
 #[tokio::test]
 async fn without_the_state_worker_nothing_starts() {
     let t = Try::new().await;
     t.shows("<p>x</p>").await;
-    t.watches.bus.store_is_down.store(true, SeqCst);
-    assert!(matches!(t.watch(json!({})).await, Err(Failure::Store(_))));
-    t.watches.bus.store_is_down.store(false, SeqCst);
+    let state = t.watches.bus.state.clone();
+    for (problem, why) in [
+        (&state.down, "not running, or older than 0.21.5"),
+        (&state.old, "not running, or older than 0.21.5"),
+        (&state.refuses, "no namespace of its own"),
+    ] {
+        problem.store(true, SeqCst);
+        let refused = t.watch(json!({})).await.unwrap_err();
+        assert!(matches!(refused, Failure::Store(_)), "{refused}");
+        assert!(refused.to_string().contains(why), "{refused}");
+        problem.store(false, SeqCst);
+    }
+    assert!(state.watches.lock().unwrap().is_empty());
     t.watch(json!({})).await.unwrap();
 }
 
