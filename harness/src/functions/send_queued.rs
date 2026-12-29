@@ -98,9 +98,10 @@ pub async fn handle(
     }
     drop(claimed);
     let sent = release_one(deps, &row, foreign, asked_at).await?;
-    if !foreign && row.voice.is_none() && matches!(sent, Sent::Joined | Sent::Started) {
+    let written = row.written_at.is_some() && row.voice.is_none();
+    if !foreign && written && matches!(sent, Sent::Joined | Sent::Started) {
         // As any message the person writes: it answers a question that was open. Words said
-        // aloud never do.
+        // aloud never do, nor does what somebody else wrote.
         crate::ask_store::note_message(deps, session_id, sent_at, &text_of(&row)).await;
     }
     Ok(SendQueuedResponse { sent })
