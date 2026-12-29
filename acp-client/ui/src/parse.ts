@@ -112,15 +112,40 @@ function quoteShellArg(arg: string): string {
 /** Claude's title while a Bash input still streams. */
 const STREAMING_TITLE = 'Terminal'
 
+/** A system shell that is handed one script: `/bin/zsh -lc `. */
+const SHELL_RUN = /^(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)?\/bin\/)?(?:ba|z)?sh -l?c +/
+
+/** One shell word: quoted parts and plain characters, with nothing between, and
+    after it only what the shell takes for the end of a word. */
+const SHELL_WORD = /^((?:'[^']*'|"(?:[^"\\$`]|\\[\s\S])*"|\\[^\n]|[A-Za-z0-9_@%+=:,./-])+)[ \t\n]*$/
+const WORD_PART = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g
+
+/**
+ * The script of a command that only starts a shell to run it, as Codex reports
+ * a line that does several things: `/bin/zsh -lc 'cat a && rg b'`. Anything
+ * else about the command, such as an argument after the script, keeps it whole.
+ */
+function withoutShell(command: string): string {
+  const shell = SHELL_RUN.exec(command)
+  const word = shell && SHELL_WORD.exec(command.slice(shell[0].length))?.[1]
+  if (!word) return command
+  const script = word.replace(
+    WORD_PART,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ?? escaped ?? double?.replace(/\\([$`"\\\n])/g, (_all, char: string) => (char === '\n' ? '' : char)) ?? '',
+  )
+  return script.trim() ? script : command
+}
+
 /** The command, under whichever key the agent used. */
 export function commandOf(args: CallArgs): string | undefined {
   const { input } = args
   const named = firstText(input.command, input.CommandLine, input.cmd)
-  if (named !== undefined) return named
+  if (named !== undefined) return withoutShell(named)
   if (input.language === 'shell' && nonBlank(input.code)) return input.code
   const argv = input.command
   if (Array.isArray(argv) && argv.length > 0 && argv.every((part) => typeof part === 'string')) {
-    return argv.map(quoteShellArg).join(' ')
+    return withoutShell(argv.map(quoteShellArg).join(' '))
   }
   if (nonBlank(args.title) && args.kind === 'execute' && args.title !== STREAMING_TITLE) return args.title
   return undefined

@@ -250,13 +250,6 @@ pub const STREAM_RENEW_DESC: &str = "Internal: renew a live-view stream's lease 
 pub const STREAM_STOP_ID: &str = "browser::stream::stop";
 pub const STREAM_STOP_DESC: &str =
     "Internal: end a viewer's live-view stream. Idempotent. Not an agent function.";
-pub const RECORDING_START_ID: &str = "browser::recording::start";
-pub const RECORDING_START_DESC: &str = "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on \
-     if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports \
-     whether it is available.";
-pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
-pub const RECORDING_STOP_DESC: &str = "Stop a session's recording, finalize the file, and return its path, duration, and frame \
-     count. Idempotent: stopping when nothing is recording returns ok=false.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
 pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
@@ -434,12 +427,32 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<stream::StreamStopInput, pick::AckOutput>(STREAM_STOP_ID, STREAM_STOP_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
-            RECORDING_START_ID,
-            RECORDING_START_DESC,
+            recording::RECORDING_START_ID,
+            recording::RECORDING_START_DESC,
         ),
         spec::<recording::RecordingStopInput, recording::RecordingStopOutput>(
-            RECORDING_STOP_ID,
-            RECORDING_STOP_DESC,
+            recording::RECORDING_STOP_ID,
+            recording::RECORDING_STOP_DESC,
+        ),
+        spec::<recording::RecordingListInput, recording::RecordingListOutput>(
+            recording::RECORDING_LIST_ID,
+            recording::RECORDING_LIST_DESC,
+        ),
+        spec::<recording::RecordingGetInput, recording::RecordingGetOutput>(
+            recording::RECORDING_GET_ID,
+            recording::RECORDING_GET_DESC,
+        ),
+        spec::<recording::RecordingReadInput, recording::RecordingReadOutput>(
+            recording::RECORDING_READ_ID,
+            recording::RECORDING_READ_DESC,
+        ),
+        spec::<recording::RecordingDeleteInput, recording::RecordingDeleteOutput>(
+            recording::RECORDING_DELETE_ID,
+            recording::RECORDING_DELETE_DESC,
+        ),
+        spec::<recording::RecordingKeepInput, recording::RecordingKeepOutput>(
+            recording::RECORDING_KEEP_ID,
+            recording::RECORDING_KEEP_DESC,
         ),
         spec::<hint::PickHintInput, hint::PickHintOutput>(PICK_HINT_ID, PICK_HINT_DESC),
         spec::<pick::PickStartInput, pick::AckOutput>(PICK_START_ID, PICK_START_DESC),
@@ -527,8 +540,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
     register_stream(iii, sessions);
-    register_recording_start(iii, sessions);
-    register_recording_stop(iii, sessions);
+    recording::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
     register_pick_resolve(iii, sessions);
@@ -2453,15 +2465,9 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
-                let recording_available = tokio::task::spawn_blocking(doctor::ffmpeg_available)
-                    .await
-                    .unwrap_or(false);
-                if !recording_available {
-                    issues.push(doctor::DoctorIssue {
-                        what: "ffmpeg not found; browser::recording is unavailable".to_string(),
-                        enable_how: "install ffmpeg and put it on PATH".to_string(),
-                    });
-                }
+                let recording_issue = doctor::recording_issue(&cfg).await;
+                let recording_available = recording_issue.is_none();
+                issues.extend(recording_issue);
 
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
@@ -4131,58 +4137,6 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         })
         .description(STREAM_STOP_DESC)
         .metadata(json!({ "internal": true })),
-    );
-}
-
-fn register_recording_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
-    let sx = sessions.clone();
-    iii.register_function(
-        RECORDING_START_ID,
-        RegisterFunction::new_async(move |req: recording::RecordingStartInput| {
-            let sx = sx.clone();
-            async move {
-                let session = get_session(&sx, &req.session_id).await?;
-                let (format, codec) =
-                    recording::resolve_format(req.format.as_deref()).map_err(handler_err)?;
-                sx.start_recording(&session, &req.path, codec)
-                    .await
-                    .map_err(handler_err)?;
-                Ok::<_, Error>(recording::RecordingStartOutput {
-                    ok: true,
-                    path: req.path,
-                    format: format.to_string(),
-                })
-            }
-        })
-        .description(RECORDING_START_DESC),
-    );
-}
-
-fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
-    let sx = sessions.clone();
-    iii.register_function(
-        RECORDING_STOP_ID,
-        RegisterFunction::new_async(move |req: recording::RecordingStopInput| {
-            let sx = sx.clone();
-            async move {
-                let output = match sx.stop_recording(&req.session_id).await {
-                    Some((path, duration_ms, frames)) => recording::RecordingStopOutput {
-                        ok: true,
-                        path: Some(path),
-                        duration_ms,
-                        frames,
-                    },
-                    None => recording::RecordingStopOutput {
-                        ok: false,
-                        path: None,
-                        duration_ms: 0,
-                        frames: 0,
-                    },
-                };
-                Ok::<_, Error>(output)
-            }
-        })
-        .description(RECORDING_STOP_DESC),
     );
 }
 
