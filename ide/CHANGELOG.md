@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A worktree that has to stay gives its space back:
+  `shell::worktree::free`.** Each `node_modules` goes, and each folder a build
+  tool tagged as its cache, where git ignores them. Everything else stays, `.env`
+  and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
+  any more (`unused`), and `list` what came free last (`freed`).
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)

@@ -49,6 +49,8 @@ pub(super) enum Fate {
     Goes(Removed),
     /// Why, as a sentence that starts with "it".
     Stays(String),
+    /// The same, but nobody uses it any more: only what would be lost keeps it.
+    Unused(String),
 }
 
 /// What a removal goes by, besides the worktree itself.
@@ -94,7 +96,9 @@ pub async fn remove(
     };
     match take_away(repo, &repository.all, wt, &marked, &order).await? {
         Fate::Goes(removed) => Ok(removed),
-        Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
+        Fate::Stays(why) | Fate::Unused(why) => {
+            Err(FsError::new("S224", format!("{shown} stays: {why}")))
+        }
     }
 }
 

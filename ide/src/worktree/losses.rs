@@ -135,7 +135,7 @@ pub async fn last_look(
 }
 
 /// Another worktree inside `folder`, which is at `place` now.
-fn inside(all: &[Listed], folder: &Path, place: &Path) -> Option<String> {
+pub fn inside(all: &[Listed], folder: &Path, place: &Path) -> Option<String> {
     let is_in = |other: &&Listed| {
         let path = real(&other.path);
         let within = path.strip_prefix(folder).ok();
@@ -146,7 +146,7 @@ fn inside(all: &[Listed], folder: &Path, place: &Path) -> Option<String> {
 }
 
 /// What git has begun there and not ended.
-fn at_work(admin: &Path) -> Vec<String> {
+pub fn at_work(admin: &Path) -> Vec<String> {
     let mut lost = Vec::new();
     if let Some((_, what)) = UNFINISHED.iter().find(|(file, _)| !gone(&admin.join(file))) {
         lost.push(format!("has a {what} in progress"));
@@ -183,24 +183,9 @@ async fn without_folder(
 }
 
 async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<String>, FsError> {
-    let other = || Ok(vec!["is no longer the folder git made for it".to_string()]);
-    // Not through a link: git would empty the folder behind it.
-    if !worktree.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return other();
+    if let Some(why) = is_another(worktree, admin).await? {
+        return Ok(vec![why]);
     }
-    let own = git(worktree, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
-    if own.line().map(|dir| real(Path::new(dir))) != Some(real(admin)) {
-        return other();
-    }
-    // With a `core.worktree` of its own git looks at another folder, and says
-    // nothing of what is in this one.
-    let looks_at = git(worktree, &["rev-parse", "--show-toplevel"], QUICK).await?;
-    let looks_at = looks_at.stdout.trim_end_matches(['\r', '\n']);
-    if looks_at.is_empty() || real(Path::new(looks_at)) != real(worktree.dir) {
-        let why = "has a core.worktree setting, so git does not look at its files";
-        return Ok(vec![why.to_string()]);
-    }
-
     let mut lost = Vec::new();
     let status = git(worktree, &STATUS, LOOK_LIMIT).await?;
     let mut files = status.all()?.split_terminator('\0');
@@ -244,6 +229,29 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
         lost.extend(submodule_kept(admin));
     }
     Ok(lost)
+}
+
+/// Whether git works on another folder than this one, whatever the reason: then
+/// what it says is not about the files in here.
+pub async fn is_another(worktree: At<'_>, admin: &Path) -> Result<Option<String>, FsError> {
+    let other = || Ok(Some("is no longer the folder git made for it".to_string()));
+    // Not through a link: git would empty the folder behind it.
+    if !worktree.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return other();
+    }
+    let own = git(worktree, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
+    if own.line().map(|dir| real(Path::new(dir))) != Some(real(admin)) {
+        return other();
+    }
+    // With a `core.worktree` of its own git looks at another folder, and says
+    // nothing of what is in this one.
+    let looks_at = git(worktree, &["rev-parse", "--show-toplevel"], QUICK).await?;
+    let looks_at = looks_at.stdout.trim_end_matches(['\r', '\n']);
+    if looks_at.is_empty() || real(Path::new(looks_at)) != real(worktree.dir) {
+        let why = "has a core.worktree setting, so git does not look at its files";
+        return Ok(Some(why.to_string()));
+    }
+    Ok(None)
 }
 
 /// Outlives the submodule's files, and can hold commits.

@@ -64,6 +64,8 @@ async fn unused_worktrees_go_and_the_others_say_why_not() {
     assert!(!clean.exists() && dirty.join("new.txt").exists());
     // One without the mark is not even named.
     assert!(by_hand.join("base.txt").exists());
+    // Nobody uses it any more; the one before was too young to say so.
+    assert!(answer.kept[0].unused && !early.kept[0].unused);
 }
 
 #[tokio::test]

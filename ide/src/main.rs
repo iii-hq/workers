@@ -782,6 +782,26 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     );
     let (st, open) = (state.clone(), terminals.clone());
     iii.register_function(
+        worktree::FREE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::FreeRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::FREE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::free(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: give back the space of what a build makes again in the worktree at \
+             `path`, one that shell::worktree::create made: each `node_modules`, and each folder \
+             a build tool tagged as its cache, where git ignores them. Everything else stays. \
+             With `dry_run` it only says what would go, and less than `at_least_bytes` is left \
+             alone. Returns { path, folders, freed_bytes }. S224: something runs in it, or it is \
+             locked.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
         worktree::REMOVE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::RemoveRequest| {
             let (st, open) = (st.clone(), Some(open.clone()));

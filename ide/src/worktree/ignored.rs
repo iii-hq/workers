@@ -15,26 +15,14 @@ use crate::fs::error::FsError;
 const COMPARED: u64 = 4 << 20;
 /// So many entries are looked at in the folders git names. Usually the first
 /// file decides.
-const ENTRIES: usize = 20_000;
+pub const ENTRIES: usize = 20_000;
 /// The first line of a `CACHEDIR.TAG`, see <https://bford.info/cachedir/>.
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// One of them, as the rest of a sentence that starts with "it". `main` is
 /// the main checkout.
 pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, FsError> {
-    let args = [
-        "ls-files",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--directory",
-        "-z",
-    ];
-    let out = git(worktree, &args, LOOK_LIMIT).await?;
-    // A folder ends with a slash. It is named even when all in it may go, as
-    // in one that only has a `node_modules`.
-    let names = out.all()?.split_terminator('\0');
-    let names: Vec<String> = names.map(|n| n.trim_end_matches('/').into()).collect();
+    let names = names_of_ignored(worktree).await?;
     let (folder, main) = (worktree.dir.to_path_buf(), main.to_path_buf());
     let look = move || {
         let mut left = ENTRIES;
@@ -57,6 +45,24 @@ pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, Fs
     }))
 }
 
+/// Every file git ignores there, and every folder with nothing of git's in it,
+/// by its name alone.
+pub async fn names_of_ignored(worktree: At<'_>) -> Result<Vec<String>, FsError> {
+    let args = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+    ];
+    let out = git(worktree, &args, LOOK_LIMIT).await?;
+    // A folder ends with a slash. It is named even when all in it may go, as
+    // in one that only has a `node_modules`.
+    let names = out.all()?.split_terminator('\0');
+    Ok(names.map(|n| n.trim_end_matches('/').into()).collect())
+}
+
 /// The first file at or below `path` that would be lost. What cannot be read
 /// would be.
 fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Option<PathBuf> {
@@ -76,7 +82,7 @@ fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Optio
             this()
         };
     }
-    if path.file_name().is_some_and(|name| name == "node_modules") || is_cache(&at) {
+    if can_be_made_again(&at) {
         return None;
     }
     let Ok(entries) = at.read_dir() else {
@@ -93,6 +99,11 @@ fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Optio
         }
     }
     None
+}
+
+/// A folder a build fills anew.
+pub fn can_be_made_again(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == "node_modules") || is_cache(dir)
 }
 
 /// Whether two real files, no links, have the same content.

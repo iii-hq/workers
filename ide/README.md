@@ -215,6 +215,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
 | `shell::worktree::list` | *(console only)* The worktrees `create` made in a repository: `{ path }` → `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. See [Disk space](#disk-space-of-worktrees). |
+| `shell::worktree::free` | *(console only)* Give back the space of packages and builds in one of them: `{ path, dry_run?, at_least_bytes? }` → `{ path, folders, freed_bytes }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::usage` | *(console only)* What removing one of them would free: `{ path }` → `{ frees_bytes, linked_bytes, at_most, complete }`. See [Disk space](#disk-space-of-worktrees). |
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
@@ -395,7 +396,7 @@ On most Linux disks (ext4) every worktree takes its full size. Before `create` f
 
 `create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` counts only the files in which it differs from the kept checkout, often 0). It is left out for a worktree that was there already, and when it is not known.
 
-`shell::worktree::list` takes `path`, any folder in the repository, and gives the worktrees this worker's `create` made there (see the mark below): `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. `last_used_at` is in milliseconds since 1970 and is what `sweep` goes by. It does not look at the worktrees' files.
+`shell::worktree::list` takes `path`, any folder in the repository, and gives the worktrees this worker's `create` made there (see the mark below): `{ worktrees: [{ path, branch?, last_used_at, folder_gone?, freed? }] }`. `last_used_at` is in milliseconds since 1970 and is what `sweep` goes by. It does not look at the worktrees' files.
 
 `shell::worktree::usage` takes the folder of one of them and looks at every file in it, so ask for one at a time:
 
@@ -432,6 +433,8 @@ Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keep
 An edit deep inside an ignored folder that may go (a `node_modules`, a `target` with its tag) leaves no trace that is looked at, and goes with the folder. That includes a git clone in there with commits of its own.
 
 The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it or the repository of a submodule, or the folder was not beside the main checkout: it may be on a disk that is not connected.
+
+`shell::worktree::free` takes the folder of one that has to stay, `{ path, dry_run?, at_least_bytes?, nobody_there? }`, and gives back the space of what a build makes again: each `node_modules`, and each folder with a valid `CACHEDIR.TAG`, where git ignores the whole folder. Nothing else goes, and it follows no link and looks into no repository inside the worktree. Each folder is first moved into git's own folder for the worktree, in one step, and deleted there, so nobody finds half of one; what a worker that died left there goes the next time. On another disk than the repository's it stays. It refuses with `S224` while something runs in the worktree, while it is locked, or while another git is at work there. The answer is `{ path, folders, freed_bytes }`. It does not count as a use of the worktree, and `list` says `freed: { at, bytes }` from then on.
 
 `shell::worktree::sweep` does the same for every marked worktree of one repository:
 

@@ -7,6 +7,7 @@
 
 mod aside;
 mod base;
+mod caches;
 mod clone_dir;
 mod create;
 mod disk;
@@ -30,6 +31,8 @@ mod usage;
 
 pub use aside::bring_all_back;
 // The binary names only some of these; the library's tests use the rest.
+#[allow(unused_imports)]
+pub use caches::{FREE_FN_ID, FreeRequest, Freed, free};
 #[allow(unused_imports)]
 pub use create::{CREATE_FN_ID, CreateRequest, CreateResponse, create};
 #[allow(unused_imports)]

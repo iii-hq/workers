@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::fast_checkout::digest;
@@ -117,6 +118,31 @@ pub fn reserve(admin: &Path) {
     // 16 KiB that no disk can press together.
     let bytes = (0..1024).flat_map(|_| uuid::Uuid::new_v4().into_bytes());
     let _ = write_new(&admin.join(RESERVE), &bytes.collect::<Vec<u8>>());
+}
+
+/// See `shell::worktree::free`.
+const FREED: &str = "iii-freed.json";
+
+/// What a worktree gave back that a build makes again.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct FreedNote {
+    /// In milliseconds since 1970.
+    pub at: u64,
+    pub bytes: u64,
+}
+
+pub fn note_freed(admin: &Path, bytes: u64) {
+    let file = admin.join(FREED);
+    let note = FreedNote {
+        at: crate::jobs::now_ms(),
+        bytes,
+    };
+    let _ = fs::remove_file(&file);
+    let _ = serde_json::to_vec(&note).map(|note| write_new(&file, &note));
+}
+
+pub fn freed(admin: &Path) -> Option<FreedNote> {
+    serde_json::from_slice(&fs::read(admin.join(FREED)).ok()?).ok()
 }
 
 /// Whether there was a reserve to give up.
