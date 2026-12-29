@@ -16,7 +16,7 @@
 //!
 //! [`BACKGROUND_SUFFIXES`]: crate::functions::harnesses::BACKGROUND_SUFFIXES
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -516,6 +516,9 @@ pub struct Background {
     restored: Arc<tokio::sync::OnceCell<()>>,
     /// One write of a conversation at a time, so the last is the newest.
     saving: Arc<tokio::sync::Mutex<()>>,
+    /// What changed and nobody was told yet, in the order it did.
+    outbox: Arc<Mutex<VecDeque<Notice>>>,
+    announcing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -548,6 +551,19 @@ impl Background {
             .get(id)
             .filter(|known| only.is_none_or(|session| known.job.session_id == session))
             .cloned()
+    }
+
+    /// Says that `id` changed, once [`announce`] runs. Called with the change
+    /// still locked: a list and a shell's notice apply theirs at once, and an
+    /// app must not hear what a job wrote before that it exists.
+    fn tell(&self, c: &Conversation, id: &str, change: Change, now_ms: u64) {
+        if let Some(notice) = notice(c, id, change, now_ms) {
+            self.outbox().push_back(notice);
+        }
+    }
+
+    fn outbox(&self) -> MutexGuard<'_, VecDeque<Notice>> {
+        self.outbox.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn live_roots(&self) -> Vec<String> {
@@ -650,20 +666,17 @@ async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>) {
     });
     let answers = futures_util::future::join_all(answers).await;
     let now_ms = now_ms();
-    let (notices, some_left) = deps.background.with(root, |c| {
+    let changed = deps.background.with(root, |c| {
         let before = c.jobs.len();
         let changes = c.compare(&sessions, answers, asked, now_ms);
-        let notices = changes
-            .iter()
-            // Output the shell already said, or says next.
-            .filter(|(_, change)| *change != Change::Output)
-            .filter_map(|(id, change)| notice(c, id, *change, now_ms))
-            .collect::<Vec<_>>();
-        (notices, c.jobs.len() < before)
+        for (id, change) in &changes {
+            deps.background.tell(c, id, *change, now_ms);
+        }
+        // What it wrote matters to nobody after a restart.
+        c.jobs.len() < before || changes.iter().any(|(_, change)| *change != Change::Output)
     });
-    let changed = !notices.is_empty();
-    announce(deps, notices).await;
-    if changed || some_left {
+    announce(deps).await;
+    if changed {
         save(deps, root).await;
     }
     // Most conversations never have one.
@@ -682,8 +695,12 @@ fn notice(c: &Conversation, id: &str, change: Change, now_ms: u64) -> Option<Not
     })
 }
 
-async fn announce(deps: &Deps, notices: Vec<Notice>) {
-    for notice in notices {
+/// Calls [`ON_CHANGED_ID`] with what is still to say, one at a time.
+async fn announce(deps: &Deps) {
+    let _one = deps.background.announcing.lock().await;
+    loop {
+        let next = deps.background.outbox().pop_front();
+        let Some(notice) = next else { return };
         let payload = serde_json::to_value(notice).expect("a notice serializes");
         crate::events::emit_void(&deps.iii, ON_CHANGED_ID, payload).await;
     }
@@ -977,15 +994,14 @@ async fn on_job_changed(deps: &Deps, namespace: Option<String>, event: Value) {
     let namespace = namespace.unwrap_or_else(own_shell);
     let id = job.id.clone();
     let now_ms = now_ms();
-    let notice = deps.background.with(&root, |c| {
+    let change = deps.background.with(&root, |c| {
         let change = c.apply(&namespace, job, Instant::now())?;
-        notice(c, &id, change, now_ms)
+        deps.background.tell(c, &id, change, now_ms);
+        Some(change)
     });
-    let Some(notice) = notice else { return };
-    // What it wrote matters to nobody after a restart.
-    let changed_state = notice.change != Change::Output;
-    announce(deps, vec![notice]).await;
-    if changed_state {
+    let Some(change) = change else { return };
+    announce(deps).await;
+    if change != Change::Output {
         save(deps, &root).await;
     }
 }

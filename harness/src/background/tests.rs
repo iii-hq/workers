@@ -564,3 +564,28 @@ async fn a_deleted_sub_agent_takes_only_its_jobs() {
     let kept = fake.state(SCOPE, ROOT);
     assert!(kept["jobs"]["a"].is_object() && kept["jobs"]["b"].is_null());
 }
+
+/// A list and the shell's notices bring the same news at once: whoever comes
+/// first tells it, once, and in the order it happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_beside_the_shell_s_notices_tells_everything_in_order() {
+    let fake = fake(Some(vec![job("a", ROOT, "running", 3)])).await;
+    let notices_of = async {
+        for rev in 1..=20 {
+            let mut event = job("a", ROOT, "running", rev);
+            event["change"] = json!(if rev == 1 { "added" } else { "output" });
+            on_job_changed(&fake.deps, None, event).await;
+        }
+    };
+    let lists = async {
+        for _ in 0..10 {
+            listed(&fake, ROOT).await;
+        }
+    };
+    tokio::join!(notices_of, lists);
+    let sent = fake.calls_to(ON_CHANGED_ID);
+    assert_eq!(sent[0]["change"], "added");
+    let revs: Vec<u64> = sent.iter().map(|n| n["rev"].as_u64().unwrap()).collect();
+    assert!(revs.windows(2).all(|pair| pair[0] < pair[1]), "{revs:?}");
+    assert_eq!(revs.last(), Some(&20));
+}
