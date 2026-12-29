@@ -16,6 +16,7 @@ import {
   ListGroup,
   ListGroupLabel,
   ListItem,
+  LiveBadge,
   PageBody,
   PageHeader,
   PageMain,
@@ -24,13 +25,12 @@ import {
   PageSidebar,
   Selector,
   Skeleton,
-  LiveBadge,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { Plus, Smartphone } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DEFAULT_TENANT, type Device, isBooted, ON_DEVICE_CHANGED, runtimeLabel, SimApi } from '../lib/api'
 import { CreateDeviceDialog } from './CreateDevice'
 import { Stage } from './Stage'
@@ -63,24 +63,35 @@ export function SimulatorsPage({
   const api = useMemo(() => new SimApi(host.iii, tenant), [host, tenant])
   const { ref, narrow } = useContainerNarrow()
 
-  const { data, loading, error, live, refresh } = useWorkerLive({
+  const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const { data, loading, error, live, refresh, fresh } = useWorkerLive({
     iii: host.iii,
     sources: [{ function_id: ON_DEVICE_CHANGED, filters: { 'input.tenant': { $eq: tenant } } }],
     fetch: () => api.devices(),
-    handlerId: 'iii::ios-simulator-ui::devices',
+    handlerId: `iii::ios-simulator-ui::devices::${instance}`,
+    remember: ['ios-simulator::devices::list', { tenant }],
   })
   const devices = data ?? NO_DEVICES
 
-  // The observer follows the tenant; the list must too.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh on tenant change only
-  useEffect(() => refresh(), [tenant])
-
   useEffect(() => {
+    let cancelled = false
     void api
       .tenants()
-      .then((list) => setTenants(list.includes(tenant) ? list : [...list, tenant].sort()))
+      .then((list) => {
+        if (!cancelled) setTenants(list.includes(tenant) ? list : [...list, tenant].sort())
+      })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [api, tenant])
+
+  const device = devices.find((d) => d.udid === selected) ?? null
+  // A deleted or foreign selection falls back to the first booted device.
+  useEffect(() => {
+    if (!fresh || loading || devices.length === 0 || device) return
+    setSelected((devices.find(isBooted) ?? devices[0]).udid)
+  }, [fresh, loading, devices, device, setSelected])
 
   // host.panels.open({ context: { tenant?, udid } }) — e.g. from a chat card.
   const appliedContext = useRef(0)
@@ -94,13 +105,6 @@ export function SimulatorsPage({
       setDrilled(true)
     }
   }, [panelContext, setTenant, setSelected])
-
-  const device = devices.find((d) => d.udid === selected) ?? null
-  // A deleted or foreign selection falls back to the first booted device.
-  useEffect(() => {
-    if (loading || devices.length === 0 || device) return
-    setSelected((devices.find(isBooted) ?? devices[0]).udid)
-  }, [loading, devices, device, setSelected])
 
   useEffect(
     () =>
@@ -145,9 +149,11 @@ export function SimulatorsPage({
         title="Simulators"
         description={tenant === DEFAULT_TENANT ? 'iOS Simulators on this Mac' : `Tenant ${tenant}`}
         actions={
-          <LiveBadge
-            live={live}
-          />
+          data && !fresh ? (
+            <small>{loading ? 'Updating…' : 'Could not update simulators'}</small>
+          ) : (
+            <LiveBadge live={live} />
+          )
         }
         onClose={onRequestClose}
       />
@@ -199,13 +205,14 @@ export function SimulatorsPage({
             <div className="ios-ui-rail-scroll">
               {error ? (
                 <StatusPanel variant="alert" role="alert" headline="Could not list simulators" detail={error} />
-              ) : loading && devices.length === 0 ? (
+              ) : null}
+              {loading && devices.length === 0 ? (
                 <div className="ios-ui-skeletons" aria-busy="true">
                   <Skeleton className="ios-ui-skeleton-row" />
                   <Skeleton className="ios-ui-skeleton-row" />
                   <Skeleton className="ios-ui-skeleton-row" />
                 </div>
-              ) : devices.length === 0 ? (
+              ) : error && devices.length === 0 ? null : devices.length === 0 ? (
                 <EmptyState
                   compact
                   icon={Smartphone}
@@ -244,6 +251,7 @@ export function SimulatorsPage({
                 host={host}
                 api={api}
                 device={device}
+                fresh={fresh}
                 commands={commands}
                 onBack={narrow ? () => setDrilled(false) : undefined}
                 onDeleted={() => setSelected(null)}

@@ -58,6 +58,7 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
     const renew = async (first: boolean) => {
       try {
         const lease = await api.watch(udid)
+        if (cancelled) return
         size.current = { w: lease.device_width, h: lease.device_height }
         if (first) {
           const seed = await api.frame(udid)
