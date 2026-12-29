@@ -199,11 +199,16 @@ async function resizeCapture(tabId, size) {
 // Input: CDP Input.* through chrome.debugger
 
 /** In-page watcher, in its own isolated world: reports the CSS cursor under
- * the pointer and the selected text, which a remote picture cannot show. */
+ * the pointer and the selected text, which a remote picture cannot show, and
+ * how far the page is zoomed (`scale`, for this host alone: see `onPage`). */
 const WATCHER = `(() => {
+  const report = (event) => { try { __iiiLiveWatch(JSON.stringify(event)) } catch {} }
+  const zoomed = () => { if (self === top) report({ t: 'scale', scale: visualViewport.scale }) }
+  // Also for a host that attaches to a page watched before.
+  zoomed()
   if (globalThis.__iiiLiveWatching) return
   globalThis.__iiiLiveWatching = true
-  const report = (event) => { try { __iiiLiveWatch(JSON.stringify(event)) } catch {} }
+  visualViewport.addEventListener('resize', zoomed)
   const editable = (el) => !!el && (el.isContentEditable ||
     (el.tagName === 'TEXTAREA') ||
     (el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type)))
@@ -254,11 +259,14 @@ async function attachDebugger(tabId) {
   }
   const target = { tabId }
   await chrome.debugger.attach(target, '1.3')
-  debuggee = { tabId, target, refs: 1 }
+  debuggee = { tabId, target, refs: 1, scale: 1 }
   debuggees.set(tabId, debuggee)
   const send = (method, params) => chrome.debugger.sendCommand(target, method, params)
   // The watcher runs in an isolated world the page cannot see, on this
-  // document and every one after it.
+  // document and every one after it. Without `Page` on a new document gets no
+  // script, and without `Runtime` its world gets no binding.
+  await send('Page.enable').catch(() => {})
+  await send('Runtime.enable').catch(() => {})
   await send('Runtime.addBinding', {
     name: '__iiiLiveWatch',
     executionContextName: 'iii-live',
@@ -287,6 +295,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   try {
     event = JSON.parse(params.payload)
   } catch {
+    return
+  }
+  if (event.t === 'scale') {
+    const debuggee = debuggees.get(source.tabId)
+    if (debuggee && event.scale > 0) debuggee.scale = event.scale
     return
   }
   for (const stream of streams.values()) {
@@ -413,6 +426,8 @@ const IN_FLIGHT = 3
  */
 const TOUCH_IN_FLIGHT = 24
 const TOUCH_KEPT = 8
+/** CSS px a finger moves before it moves something (see `touch`). */
+const TOUCH_SLOP = 8
 
 /** The fingers of a message as CDP takes them. */
 function touchPoints(list) {
@@ -441,6 +456,8 @@ function takeHand(stream, begin) {
   let last = 0
   debuggee.hand = {
     stream,
+    /** The fingers left when one of several was lifted, until they move. */
+    left: null,
     /**
      * When the fingers moved, on this machine's clock, from the time the
      * device gave (`ts`, ms from any origin): the distances are the
@@ -463,12 +480,13 @@ function takeHand(stream, begin) {
 }
 
 /** The hand leaves the page: its last finger was lifted (`touchEnd`), or the
- * gesture is off (`touchCancel`: the viewer took it, or went away). */
+ * gesture is off (`touchCancel`: the viewer took it, or went away).
+ * Resolves once the page has it; undefined when there was no finger. */
 function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
   const debuggee = debuggees.get(stream.tabId)
-  if (debuggee?.hand?.stream !== stream) return
+  if (debuggee?.hand?.stream !== stream) return undefined
   debuggee.hand = null
-  chrome.debugger
+  return chrome.debugger
     .sendCommand(debuggee.target, 'Input.dispatchTouchEvent', { type, touchPoints: [], timestamp })
     .catch(() => {})
 }
@@ -485,6 +503,14 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
 function inputPump(stream) {
   const send = (method, params) =>
     chrome.debugger.sendCommand({ tabId: stream.tabId }, method, params)
+
+  /** A point of the picture as CDP takes it: CDP multiplies by the page's
+   * zoom (a pinch, or a page wider than the phone it is shown on), and the
+   * picture is already zoomed. */
+  const onPage = ({ x, y }) => {
+    const scale = debuggees.get(stream.tabId)?.scale ?? 1
+    return { x: x / scale, y: y / scale }
+  }
 
   /** A lane of one kind of event: `merge(waiting, next)` folds a burst. */
   const lane = (merge) => {
@@ -547,17 +573,36 @@ function inputPump(stream) {
       flushMoves()
     })
   }
-  /** Fingers (see `takeHand`): every message names those still on the page,
-   * and Chromium works out from the list which one went down, moved or left.
+  /** A finger of several left, and the others went on: `left`, where they
+   * were then. CDP lifts all or none, so all are lifted and those that are
+   * still there touch again. */
+  const touchAgain = (left, timestamp) => {
+    sendTouch('touchEnd', [], timestamp)
+    sendTouch('touchStart', left, timestamp)
+  }
+  /** Fingers (see `takeHand`): every message names those still on the page.
+   * When one of several leaves, nothing goes out until the others do
+   * something, for if they only leave too, a moment later as they do after a
+   * pinch, touching again would make a tap of it.
    * No `kick` here: a tap after a finger's scroll shows as soon as one at
    * rest does (74 ms), and the pulse only made it later (131 ms). */
   const touch = ({ k: kind, p, ts }) => {
-    const points = touchPoints(p)
+    const points = touchPoints(p).map((point) => ({ ...point, ...onPage(point) }))
     const hand = takeHand(stream, kind === 's' && points.length > 0)
     if (!hand) return
     const timestamp = hand.time(ts)
     if (kind === 'm') {
       if (!points.length) return
+      if (hand.left) {
+        const was = new Map(hand.left.map((point) => [point.id, point]))
+        const moved = points.some(({ id, x, y }) => {
+          const from = was.get(id)
+          return !from || Math.hypot(x - from.x, y - from.y) > TOUCH_SLOP
+        })
+        if (!moved) return
+        touchAgain(hand.left, timestamp)
+        hand.left = null
+      }
       if (touchesOut < TOUCH_IN_FLIGHT) moveFingers(points, timestamp)
       else heldMoves = [...heldMoves, [points, timestamp]].slice(-TOUCH_KEPT)
       return
@@ -565,11 +610,11 @@ function inputPump(stream) {
     // The moves still held go before what comes after them.
     flushMoves()
     if (kind === 's' && points.length) {
-      sendTouch('touchStart', points, timestamp)
+      if (hand.left) touchAgain(points, timestamp)
+      else sendTouch('touchStart', points, timestamp)
+      hand.left = null
     } else if (kind === 'e' && points.length) {
-      // One of several was lifted: an end takes no points, so a move without
-      // that finger is how Chromium hears of it.
-      sendTouch('touchMove', points, timestamp)
+      hand.left = points
     } else {
       dropHand(stream, kind === 'e' ? 'touchEnd' : 'touchCancel', timestamp)
     }
@@ -585,8 +630,7 @@ function inputPump(stream) {
       case 'm':
         move({
           type: 'mouseMoved',
-          x: message.x,
-          y: message.y,
+          ...onPage(message),
           modifiers,
           buttons: message.b | 0,
           button: message.b & 1 ? 'left' : message.b & 2 ? 'right' : message.b & 4 ? 'middle' : 'none',
@@ -600,8 +644,7 @@ function inputPump(stream) {
         move.drop()
         send('Input.dispatchMouseEvent', {
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
-          x: message.x,
-          y: message.y,
+          ...onPage(message),
           modifiers,
           buttons: message.b | 0,
           button: BUTTONS[message.button] ?? 'left',
@@ -612,8 +655,7 @@ function inputPump(stream) {
       case 'w':
         wheel({
           type: 'mouseWheel',
-          x: message.x,
-          y: message.y,
+          ...onPage(message),
           deltaX: message.dx || 0,
           deltaY: message.dy || 0,
           modifiers,
@@ -735,13 +777,20 @@ function closeStream(id, reason) {
   if (!stream) return false
   streams.delete(id)
   stopPad(stream)
-  dropHand(stream)
+  const lifted = dropHand(stream)
   try {
     stream.pc.close()
   } catch {}
   stream.track?.stop()
   releaseCapture(stream.tabId)
-  if (stream.debugger) detachDebugger(stream.tabId)
+  if (stream.debugger) {
+    // A detach on the heels of the cancel can lose it, and the page would
+    // keep a finger down. A page that is stuck does not hold the debugger.
+    if (lifted) {
+      const enough = new Promise((resolve) => setTimeout(resolve, 1000))
+      Promise.race([lifted, enough]).then(() => detachDebugger(stream.tabId))
+    } else detachDebugger(stream.tabId)
+  }
   emit({ event: 'closed', stream_id: id, reason })
   return true
 }

@@ -1392,11 +1392,14 @@ page scrolls, flings, swipes, pinches and focuses its fields as on a phone.
 
 `k` is `s` (a finger went down), `m` (moved), `e` (lifted) or `c` (the
 gesture was taken away); `p` the fingers still on the page after it, as
-`[id, x, y]` in CSS pixels (empty for the last lift and for `c`); `ts`
+`[id, x, y]` in the pixels of the `size` message, whatever the page's own
+zoom (empty for the last lift and for `c`); `ts`
 milliseconds on the viewer's own clock: only the distances count, and they
 reach the page as they were, so a fling keeps its speed over an uneven
 network. One viewer's fingers are on a tab at a time, and fingers left behind
-by a stream that ends are cancelled. The `size` message says `touch: true`
+by a stream that ends are cancelled. CDP lifts all fingers or none, so when
+one of several leaves, the page hears of it once another moves: all are
+lifted and those left touch again. The `size` message says `touch: true`
 when the page takes them.
 
 On one machine no ICE server is needed. For a viewer on another network,
