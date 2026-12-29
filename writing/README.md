@@ -158,7 +158,7 @@ The text goes to the provider of each model that is asked, through `llm-router`,
 
 `tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
 
-`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template, the everyday kinds and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
 
 ```bash
 III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture

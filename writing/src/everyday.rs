@@ -16,7 +16,7 @@ const EVERYDAY: [(&str, &str, &str); 5] = [
     (
         "email",
         "Email",
-        "First line: the subject alone, at most 60 characters, without \"Subject:\". Then a blank line and the email.
+        "First line: the words of the subject and nothing before them, at most 60 characters: `Meeting moved to 3 pm`, never `Subject: Meeting moved` or `Betreff: Termin`. Then a blank line and the email.
 When it answers an email, leave the subject out and write only the email.
 Start with a short greeting and end with a closing line. Put the person's name under it only when the material says it.
 Short paragraphs. What the reader has to do or decide stands in a sentence of its own.",
@@ -47,8 +47,8 @@ No headings for a description of fewer than five sentences.",
         "Release notes",
         "Markdown, for the people who use the product and not for those who build it.
 Say what each change does for them, one bullet each, the most useful first. What they have to do themselves, such as a setting that has gone, comes before everything else.
-Group them under `## New`, `## Better` and `## Fixed` when there are more than five, and leave out a group without a bullet.
-Leave out changes nobody outside notices, such as tests, refactorings and updated packages. Keep the number of a pull request or an issue when the material has one, in brackets at the end.",
+Leave out changes nobody outside notices, such as tests, refactorings and updated packages. Keep the number of a pull request or an issue when the material has one, in brackets at the end.
+Count the bullets. One to five: only the list, no line that starts with `#`. Six or more: group them under `## New`, `## Better` and `## Fixed`, without an empty group.",
     ),
 ];
 
