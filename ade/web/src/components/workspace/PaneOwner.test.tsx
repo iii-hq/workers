@@ -14,6 +14,8 @@ vi.mock('@/lib/conversations-context', () => ({
       { id: 'a', title: 'Fix the login' },
       { id: 'b', title: 'Write the docs' },
       { id: 'part', title: 'Look at the logs' },
+      { id: 'side', title: 'Side chat · Fix the login' },
+      { id: 'nameless', title: 'nameless' },
     ],
   }),
 }))
@@ -48,8 +50,13 @@ it('says nothing where there is nothing to tell apart', () => {
 })
 
 it('names a sub-agent after the chat it is part of', () => {
-  publishSessionParents([{ id: 'part', parent: 'a', since: 1 }])
+  publishSessionParents(
+    ['part', 'side', 'nameless'].map((id) => ({ id, parent: 'a', since: 1 })),
+  )
   expect(shown(['a', 'b'], 'part')).toBe(
     'Panel of Fix the login › Look at the logs',
   )
+  // Not its chat's name twice, and never an id.
+  expect(shown(['a', 'b'], 'side')).toBe('Panel of Fix the login › Side chat')
+  expect(shown(['a', 'b'], 'nameless')).toBe('Panel of Fix the login')
 })

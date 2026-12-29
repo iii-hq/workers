@@ -1,4 +1,5 @@
 import { MessageSquare } from '@iii-workers/icons'
+import { subagentName } from '@/components/chat/active-subagents'
 import { chatOfPanel, chatsShownIn } from '@/lib/chats-on-screen'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import type { WorkspaceTab } from '@/lib/workspace-tabs'
@@ -19,20 +20,24 @@ export function PaneOwner({ tab, paneId }: PaneOwnerProps) {
   const beside = chatOfPanel(tab, paneId)?.chatId
   const owner = tab.paneChats?.[paneId]
   if (chats.size < 2 || beside === undefined || owner === undefined) return null
+  const chatOf = (id: string) =>
+    (conversationRecords ?? conversations).find((row) => row.id === id)
+  const chat = chatOf(beside)
+  if (!chat) return null
   // A sub-agent's or a side chat's panel: its chat first, then its own name.
-  const names = [...new Set([beside, owner])].flatMap(
-    (id) =>
-      (conversationRecords ?? conversations).find((row) => row.id === id)
-        ?.title || [],
-  )
-  if (names.length === 0) return null
-  const name = names.join(' › ')
+  const part = owner === beside ? undefined : chatOf(owner)
+  const partName =
+    part &&
+    (part.title === `Side chat · ${chat.title}`
+      ? 'Side chat'
+      : subagentName(part))
+  const name = partName ? `${chat.title} › ${partName}` : chat.title
   return (
     <div
       className="flex h-7 shrink-0 items-center gap-1.5 border-b border-edge px-3 text-xs text-muted-foreground"
       data-pane-owner
     >
-      <MessageSquare className="size-3.5 shrink-0" aria-hidden />
+      <MessageSquare className="size-4 shrink-0" aria-hidden />
       <span className="truncate" title={name}>
         <span className="sr-only">Panel of </span>
         {name}
