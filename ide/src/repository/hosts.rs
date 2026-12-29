@@ -30,6 +30,10 @@ fn read(entry: &str) -> Option<Place> {
         return None;
     }
     let host = usual(&url.host_str()?.to_ascii_lowercase()).to_string();
+    // It goes through as a name, and somebody meant a pattern.
+    if host.contains('*') {
+        return None;
+    }
     let port = url.port().unwrap_or(if https { 443 } else { 22 });
     Some(Place { https, host, port })
 }
