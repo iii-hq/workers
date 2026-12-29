@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,18 +22,18 @@
 
 ### Added
 
-- **"Open diff" in the menu of a file link** shows what the chat changed in that file last. It is
-  there only for a file the chat did change.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
 - **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
   on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
   archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
   show of them. A picture the agent names by its path on the machine is a link of this kind too.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **"Open diff" in the menu of a file link** shows what the chat changed in that file last. It is
+  there only for a file the chat did change.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -76,9 +78,9 @@
 
 ### Fixed
 
-- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
-  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
-  the `ide` of this version.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -92,6 +94,9 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
