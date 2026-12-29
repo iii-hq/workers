@@ -21,7 +21,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::Mutex;
 
 use crate::error::HarnessError;
 use crate::json_file;
@@ -102,9 +102,7 @@ pub struct Project {
     #[schemars(with = "Map<String, Value>")]
     pub worktree: Value,
     /// The project's scripts: `{id, name, command, icon?,
-    /// on_worktree_create?, wait?, on_done?}`. In an answer, a script whose
-    /// command a person said yes to (`harness::projects::confirm-scripts`) has
-    /// `confirmed: true`. It is never stored: sent, it is ignored.
+    /// on_worktree_create?, wait?, on_done?}`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(with = "Vec<Map<String, Value>>")]
     pub scripts: Vec<Value>,
@@ -525,17 +523,9 @@ pub struct Written {
 #[derive(Clone, Default)]
 pub struct ProjectsStore {
     gate: Arc<Mutex<()>>,
-    scripts: Arc<Mutex<()>>,
 }
 
 impl ProjectsStore {
-    /// Held while a project's scripts are written and the yes to the changed
-    /// ones is dropped, and while a yes is stored, so that none of them sees
-    /// another half done in this harness ([`crate::confirmed_scripts`]).
-    pub(crate) async fn hold_scripts(&self) -> MutexGuard<'_, ()> {
-        self.scripts.lock().await
-    }
-
     pub async fn list(&self, file_path: &str) -> Result<ProjectsDocument, HarnessError> {
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;

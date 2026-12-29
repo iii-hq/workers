@@ -12,14 +12,6 @@
   setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
   set`), off by default. A project without a `from_remote` of its own follows
   that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
-- **A project's script needs a person's yes to its command.**
-  `harness::projects::confirm-scripts {project_id, scripts: [{id, command,
-  on_worktree_create?, on_done?}]}`, internal, stores it for exactly what the
-  project holds (`scripts_changed` otherwise). It takes it from the ADE's pages
-  and the iii apps only (`person_only` for an agent, a worker or `iii call`).
-  The projects' answers carry `confirmed: true` on those scripts. A changed
-  command, or one that now runs by itself, loses it. A `confirmed` a client
-  sends is ignored.
 - **A sub-agent can have a git worktree of its own.** `harness::spawn` takes
   `options.isolation: "shared" | "worktree"` (default `shared`), in every
   harness. With `worktree` the child works on a new branch in a new worktree,
