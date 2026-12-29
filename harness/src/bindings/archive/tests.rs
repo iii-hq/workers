@@ -88,6 +88,12 @@ fn archive_with(stack: &Stack, left_ms: i64) {
     set_archived(stack, json!({ "archived_at": at }));
 }
 
+/// The undo time is over now: said here, not waited for.
+fn undo_time_ends(stack: &Stack) {
+    set_archived(stack, json!({ "archived_at": 5 }));
+    stack.deps.archive.undone.send_replace(());
+}
+
 fn put_turn(stack: &Stack, session_id: &str, status: &str) {
     stack.data.lock().unwrap().state.insert(
         (TURN_SCOPE.into(), session_id.into()),

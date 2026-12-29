@@ -198,20 +198,33 @@ async fn a_once_observer_holds_its_first_event_unless_that_can_be_refused() {
     }
 }
 
+/// The deadline of `sub_1` passes now: after every event that came, before any
+/// that comes. Said here, not waited for.
+async fn deadline_passes(stack: &Stack) -> i64 {
+    let a_moment = Duration::from_millis(5);
+    tokio::time::sleep(a_moment).await;
+    let due = AgentMessage::now_ms();
+    {
+        let mut data = stack.data.lock().unwrap();
+        let key = (BINDING_SCOPE.to_string(), "sub_1".to_string());
+        data.state.get_mut(&key).unwrap()["lifecycle"]["expires_at"] = json!(due);
+    }
+    tokio::time::sleep(a_moment).await;
+    due
+}
+
 // Prevents: "expired without firing" about an observer that fired in time, and
 // a standing one retired with its events still waiting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_event_held_before_the_deadline_is_delivered_after_it() {
     for mut binding in [observer("sub_1", "s1"), once("sub_1", "s1")] {
         let stack = stack(false).await;
-        let due = AgentMessage::now_ms() + 2_000;
-        binding.lifecycle.expires_at = Some(due);
+        binding.lifecycle.expires_at = Some(AgentMessage::now_ms() + LEFT_MS);
         store(&stack, &binding);
         archive_with(&stack, LEFT_MS);
 
         tick(&stack, 1).await;
-        let left = (due - AgentMessage::now_ms()).max(0) as u64;
-        tokio::time::sleep(Duration::from_millis(left + 10)).await;
+        let due = deadline_passes(&stack).await;
         tick(&stack, 2).await;
         assert!(!expiry::retire_due(&stack.deps, "sub_1", due).await);
         assert_eq!(stored(&stack).await, ["sub_1"]);
@@ -329,8 +342,7 @@ async fn what_a_look_found_says_nothing_about_events_that_came_since() {
 async fn a_late_event_does_not_retire_the_observer_under_one_in_time() {
     let stack = stack(false).await;
     let mut binding = observer("sub_1", "s1");
-    let due = AgentMessage::now_ms() + 1_000;
-    binding.lifecycle.expires_at = Some(due);
+    binding.lifecycle.expires_at = Some(AgentMessage::now_ms() + LEFT_MS);
     store(&stack, &binding);
     archive_with(&stack, LEFT_MS);
     let hold = |n: i64| {
@@ -339,8 +351,7 @@ async fn a_late_event_does_not_retire_the_observer_under_one_in_time() {
     };
 
     hold(20);
-    let left = (due - AgentMessage::now_ms()).max(0) as u64;
-    tokio::time::sleep(Duration::from_millis(left + 10)).await;
+    deadline_passes(&stack).await;
     hold(10);
     unarchive(&stack).await;
     queue_ends(&stack).await;

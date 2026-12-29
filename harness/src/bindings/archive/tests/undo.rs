@@ -7,8 +7,9 @@ use crate::bindings::expiry;
 use crate::child_report::Mode;
 use crate::child_report::tests::report_binding;
 
-/// Long enough for a slow machine to act in, short enough to wait for.
-const LEFT_MS: i64 = 3_000;
+/// More of the undo time than any of these tests takes. One that needs its end
+/// says so ([`undo_time_ends`]).
+const LEFT_MS: i64 = 50_000;
 
 fn archive_just_now(stack: &Stack) {
     archive_with(stack, LEFT_MS);
@@ -60,6 +61,7 @@ async fn a_held_delivery_starts_no_turn_when_the_archive_stays() {
     archive_just_now(&stack);
 
     deliver(&stack, "sub_1").await;
+    undo_time_ends(&stack);
 
     wait_for("the end of the queue", || {
         !stack.deps.archive.held.contains("sub_1")
@@ -91,14 +93,20 @@ async fn the_pass_waits_for_the_undo_time_with_one_timer() {
         assert_eq!(&read(&stack, &binding.id).await, binding);
     }
     assert_eq!(stack.deps.archive.timer.len(), 1);
-    let kick = stack.deps.kicks.bindings.notified();
-    tokio::time::timeout(Duration::from_secs(10), kick)
-        .await
-        .expect("the pass runs again");
-    assert!(settle(&stack.deps, all).await.is_empty());
-    for id in ["root", "sub"] {
-        assert!(read(&stack, id).await.paused_at.is_some(), "{id}");
+    // Its end brings the next pass. On a machine so slow that the time is over
+    // before the first look, that look pauses them already.
+    archive_with(&stack, 300);
+    loop {
+        assert!(settle(&stack.deps, all.clone()).await.is_empty());
+        if read(&stack, "root").await.paused_at.is_some() {
+            break;
+        }
+        let kick = stack.deps.kicks.bindings.notified();
+        tokio::time::timeout(Duration::from_secs(10), kick)
+            .await
+            .expect("the pass runs again");
     }
+    assert!(read(&stack, "sub").await.paused_at.is_some());
 }
 
 // Prevents: an orchestrator that hands out its work in rounds going on after
