@@ -13,9 +13,12 @@ import { useClock } from './use-clock'
  */
 export function ConversationBackground({
   store,
+  tray = true,
   onShowInTranscript,
 }: {
   store: BackgroundStore | null
+  /** Without it only the view: the row at the end of the chat lists the items. */
+  tray?: boolean
   onShowInTranscript?: ShowInTranscript
 }) {
   const snapshot = useBackgroundSnapshot(store)
@@ -31,7 +34,10 @@ export function ConversationBackground({
         (item.endedAtMs !== undefined &&
           serverNow - item.endedAtMs < TRAY_LINGER_MS),
     )
-  const now = useClock(showing || snapshot.viewing !== null, snapshot.skewMs)
+  const now = useClock(
+    (tray && showing) || snapshot.viewing !== null,
+    snapshot.skewMs,
+  )
   if (!store || !snapshot.available) return null
   const viewing = snapshot.viewing
     ? (snapshot.items.find((item) => item.id === snapshot.viewing) ?? null)
@@ -40,13 +46,15 @@ export function ConversationBackground({
   const stopError = (id: string) => snapshot.stopErrors[id]
   return (
     <>
-      <BackgroundTray
-        items={trayItems(snapshot.items, now)}
-        now={now}
-        onOpen={store.openView}
-        onStop={stop}
-        stopError={stopError}
-      />
+      {tray ? (
+        <BackgroundTray
+          items={trayItems(snapshot.items, now)}
+          now={now}
+          onOpen={store.openView}
+          onStop={stop}
+          stopError={stopError}
+        />
+      ) : null}
       <BackgroundItemView
         item={viewing}
         now={now}

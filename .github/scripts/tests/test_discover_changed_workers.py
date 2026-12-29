@@ -116,6 +116,20 @@ def test_the_shared_case_tables_run_memory_consolidate(
     assert "memory-consolidate" not in payload["source_changed"]
 
 
+def test_the_shells_calls_that_the_harness_makes_run_ide(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    path = "harness/tests/fixtures/shell_work.json"
+    assert (SCRIPTS.parents[1] / path).is_file()
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", "ide"} <= set(payload["by_language"]["rust"])
+    assert "ide" not in payload["source_changed"]
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )

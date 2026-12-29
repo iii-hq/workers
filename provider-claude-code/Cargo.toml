@@ -36,6 +36,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Linux and macOS only (Unix sockets, PTYs); elsewhere the worker is the
 # provider alone.
 [target.'cfg(unix)'.dependencies]
+iii-processes = { path = "../crates/processes" }
 # Saves a stored attachment to a file, in pieces.
 iii-attachment-download = { path = "../crates/attachment-download" }
 # How a prompt names the files a message mentions.

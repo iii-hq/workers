@@ -280,6 +280,9 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
             return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::WAITING_LIST_ACTION {
+            return super::waiting_list::run(services, &self.session_id, deadline).await;
+        }
         if action.function_id == crate::fixtures::GATE_ACTION {
             return gate_probe_action(services, &payload, deadline).await;
         }
