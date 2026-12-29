@@ -228,7 +228,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::search` | Literal/regex content + path search over a folder or one file, with context lines, bounded by match/byte budgets. `respect_gitignore: true` skips what `.gitignore` hides; `fuzzy_paths: true` ranks path matches quick-open style, best first. |
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
-| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (code `INVALID_COMPOSE_FILE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is. |
+| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (codes `INVALID_COMPOSE_FILE`, `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is; a file that mentions `env_file` gets no notice for a reserved name. |
 | `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
@@ -293,7 +293,9 @@ Output goes to a browser-registered console handler and nowhere else:
 segment is not pinned to this worker's own page — a worker that runs its own
 program in a session serves its own console page, and therefore its own
 handler — but the shape is enforced, so a session can never be pointed at an
-arbitrary function on the bus.
+arbitrary function on the bus. Now and then the worker waits for the handler's
+answer, so that a program doesn't run ahead of a slow line: a handler that
+answers late slows its program down.
 
 Each pane carries a font-size stepper (8–40 px, 14 by default; Ctrl or ⌘ +
 scroll does the same). The size is a browser preference rather than a worker

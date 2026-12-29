@@ -41,7 +41,7 @@ rules:
   # its sentence and a real-time talk may be paid by the person.
   - '!voice::choices::check'
   - '!voice::voices::sample'
-  - '!voice::talk::start'
+  - '!voice::talk::*'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -81,6 +81,14 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # identity: who comes into a team and who goes is the person's to say, and an
+  # invite or a token opens the team to whoever reads it. The two reads name
+  # people and servers, no token and no code.
+  - identity::team::get
+  - identity::servers::list
+  - '!identity::*'
+  - '!identity-*::token'
+  - '!identity-*::verify'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -189,6 +197,7 @@ rules:
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
   - '!session::put-attachment'
+  - '!session::upload-*'
   - '!session::delete-attachment'
   # The @attachment chat mention provider is console/app plumbing (like
   # database's below); agents read a mentioned or attached file through
@@ -339,6 +348,13 @@ rules:
   - '!harness::side-chat::said'
   - '!harness::side-chat::settle'
   - '!harness::side-chat::take-back'
+  # What a conversation asks the person about, and what the person always
+  # allows in it (chat-harnesses Part 9): the agent it holds never reads or
+  # changes it.
+  - '!harness::limits::check'
+  - '!harness::limits::get'
+  - '!harness::limits::forget'
+  - '!harness::limits::always'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
@@ -390,12 +406,35 @@ rules:
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
+  # How many agents work at once is what the person pays for.
+  - '!kanban::project::agents'
   - '!kanban::release::create'
   - '!kanban::release::update'
   - '!kanban::release::ship'
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
+  # The chat mention providers are console/app plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get. So are the sinks that
+  # follow the sessions at work.
+  - '!kanban::mention::search'
+  - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.
@@ -609,7 +648,6 @@ rules:
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
-  - voice::talk::options
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:
@@ -665,13 +703,20 @@ rules:
   # bundled agent profiles run — see kanban/skills/kanban-tickets.md.
   - kanban::config::info
   - kanban::board::get
+  - kanban::overview::get
   - kanban::ticket::list
   - kanban::ticket::get
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list
@@ -747,6 +792,23 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # home: agents look at the Home of the iii app and arrange it: every change
+  # can be undone, and says who made it. The board as the state worker keeps it
+  # is home's own, and what a device says of itself is the device's.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  # Home's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!home::chat::*'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -1083,4 +1145,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'

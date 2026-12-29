@@ -499,6 +499,10 @@ impl Worker {
         if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
         }
+        // A `!` message, or a command run in the terminal's shell mode.
+        if self.on_shell(id, entry, &text).await {
+            return;
+        }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
             // What the last process left unfinished, said as Claude Code

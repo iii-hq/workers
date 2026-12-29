@@ -277,6 +277,27 @@
 
 ### Fixed
 
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
+- **Ctrl+C shows within seconds on a slow line.** After a flood of output, a
+  terminal on a phone or a distant machine ran seconds or minutes behind,
+  because everything printed was already on its way. Now the program waits when
+  the line is slower than it is, as in any terminal.
+- **A terminal on a slow line no longer starts over again and again.** When a
+  piece of output came later than the one after it, the page asked for all of
+  it again after a quarter of a second, over the same slow line, and what was
+  typed meanwhile was lost. Now it waits: 5 seconds when nothing comes any
+  more, 10 at most.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
