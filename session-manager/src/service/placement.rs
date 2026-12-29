@@ -86,7 +86,7 @@ impl SessionService {
         let now = self.clock.now_ms();
         let (mut over, mut next) = (Vec::new(), None);
         for meta in self.store.list_metas().await? {
-            match snooze_of(&meta).and_then(|snooze| snooze.wakes_at()) {
+            match snooze_of(&meta).and_then(|snooze| snooze.wakes_at(now)) {
                 Some(until) if until <= now => over.push(meta.session_id),
                 Some(until) => next = Some(next.map_or(until, |next: i64| next.min(until))),
                 None => {}
@@ -100,20 +100,24 @@ impl SessionService {
     pub(crate) async fn woke(&self, session_id: &str) -> ServiceResult<()> {
         let _guard = self.lock_session(session_id).await;
         let now = self.clock.now_ms();
-        let Some(mut meta) = self.store.get_meta(session_id).await? else {
-            return Ok(((), vec![]));
+        let ended = |meta: &mut SessionMeta| {
+            let Some(snooze) = snooze_of(meta) else {
+                return false;
+            };
+            if snooze.wakes_at(now).is_none_or(|until| until > now) {
+                return false;
+            }
+            let told = serde_json::json!(Snooze {
+                woke_at: Some(now),
+                ..snooze
+            });
+            let metadata = meta.metadata.get_or_insert_with(Default::default);
+            metadata.insert(SNOOZED_KEY.to_string(), told);
+            true
         };
-        let over = snooze_of(&meta).filter(|s| s.wakes_at().is_some_and(|until| until <= now));
-        let (Some(snooze), Some(metadata)) = (over, meta.metadata.as_mut()) else {
-            return Ok(((), vec![]));
-        };
-        let told = serde_json::json!(Snooze {
-            woke_at: Some(now),
-            ..snooze
-        });
-        metadata.insert(SNOOZED_KEY.to_string(), told);
-        self.store.put_meta(&meta).await?;
-        Ok(((), vec![meta_updated(&meta, now)]))
+        let written = self.store.change_meta(session_id, &ended).await?;
+        let events = written.iter().map(|meta| meta_updated(meta, now)).collect();
+        Ok(((), events))
     }
 
     /// `session::groups::list`: every group with its members.

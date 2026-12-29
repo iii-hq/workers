@@ -2,10 +2,10 @@
 Feature: session::snooze and session::unsnooze
 
   A conversation is asleep while its root session has metadata.snoozed and
-  its `until` lies ahead. Only session::snooze and session::unsnooze write
-  it, under the session's write lock and without bumping updated_at. Reading
-  compares it with now; whoever observes session::on-meta-updated is told
-  when the time has come.
+  its `until` lies ahead. No function but session::snooze and
+  session::unsnooze writes it, under the session's write lock and without
+  bumping updated_at. Reading compares it with now; the worker notes the end
+  as `woke_at` and tells whoever observes session::on-meta-updated.
 
   Background:
     Given a session created with:
