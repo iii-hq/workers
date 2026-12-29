@@ -175,6 +175,19 @@
 
 ### Fixed
 
+- **The first message on a new computer gets its reply.** Where Claude Code was
+  signed in from the app and nobody had opened it yet, the yes on the folder card
+  led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
+  theme, its security notes) in place of the question, and after 40 s the turn
+  failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
+  skipping those screens. The person still sees them the first time they open it in
+  a terminal: nothing is chosen for them.
+- **A turn that fails for a reason of the worker's own says so in the Chat.** A
+  folder Claude Code does not trust, a session that did not start or that exited:
+  the turn stopped with no word in the conversation. The reason is now an error row
+  of the turn, and the report carries it as `result_error` too. For a folder, it
+  quotes what Claude Code said and what its terminal showed, which the log has as
+  well.
 - **What a `!` command printed is in the Chat.** Only Claude's reply was, so the
   person read about an output they had not seen. It now stands before the reply,
   in a block of code: what the command printed, errors too, or "The command
