@@ -108,7 +108,7 @@ A caller that may change the worker's settings can also change the guard. Set `I
 
 Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
 
-The guard covers what this worker does to its own node. Changes to the tailnet as a whole are outside it, also where they reach this node: `users::*`, `dns::config::set`, `tailnet::settings::set` and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
+The guard covers what this worker does to its own node. Other changes to the tailnet as a whole are outside it, also where they reach this node: the rest of `users::*`, `dns::config::set` and `tailnet::settings::set`, and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
 ## Tailnet admin API
 
