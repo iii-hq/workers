@@ -6,10 +6,8 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
-- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
-  the model doesn't say which level is its default, the button says nothing; the picker still says
-  "Default". Who serves the model and how it is paid for has no button of its own beside it any
-  more: it is the picker's last line.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -27,6 +25,10 @@
   the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
   switch of harness does to the chat before you click, and why something can't be changed. The
   separate harness button is gone.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - **A model's name in the picker has the row to itself.** Where two providers serve the same model,
   the provider stands under the name instead of beside it, where it cut the name off. A long name
   takes a second line.
