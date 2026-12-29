@@ -125,6 +125,24 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
+  it('sends a word the keyboard holds back before the key, and once', async () => {
+    const opts = options()
+    const backend = createXtermFallback(host, opts)
+    const field = host.querySelector('textarea')
+    const compose = (type: string, data = '') =>
+      field?.dispatchEvent(new CompositionEvent(type, { data }))
+    field?.addEventListener('blur', () => compose('compositionend', 'build'))
+    backend.focus()
+    compose('compositionstart')
+    compose('compositionupdate', 'build')
+    backend.commit()
+    backend.press({ key: '/', code: '' })
+    backend.commit()
+    await drain()
+    expect(opts.onData.mock.calls.map(([data]) => data)).toEqual(['build', '/'])
+    backend.dispose()
+  })
+
   it('stops reporting after dispose', () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)

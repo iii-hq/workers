@@ -7,6 +7,23 @@ import { GhosttyTerminalCore } from './src/core'
 import { TOUCH_KEYS, withModifier } from './touch-keys'
 import { xtermKey } from './xterm-fallback'
 
+/** The engine itself, read from disk. */
+function engine() {
+  const colour = { r: 0, g: 0, b: 0 }
+  return GhosttyTerminalCore.create(
+    12,
+    3,
+    8,
+    16,
+    { foreground: colour, background: colour, cursor: colour },
+    () => {},
+    async (name) =>
+      Uint8Array.from(
+        await readFile(fileURLToPath(import.meta.resolve(`./vendor/${name}`))),
+      ).buffer,
+  )
+}
+
 describe('withModifier', () => {
   it('makes a control byte of a letter, in either case', () => {
     expect(withModifier('c', 'ctrl')).toBe('\x03')
@@ -50,19 +67,7 @@ describe('the keys in the xterm fallback', () => {
   })
 
   it('and the engine sends the same, also for an arrow with Ctrl or Alt', async () => {
-    const colour = { r: 0, g: 0, b: 0 }
-    const core = await GhosttyTerminalCore.create(
-      12,
-      3,
-      8,
-      16,
-      { foreground: colour, background: colour, cursor: colour },
-      () => {},
-      async (name) =>
-        Uint8Array.from(
-          await readFile(fileURLToPath(import.meta.resolve(`./vendor/${name}`))),
-        ).buffer,
-    )
+    const core = await engine()
     for (const mode of ['', '\x1b[?1h']) {
       core.write(mode)
       for (const key of TOUCH_KEYS) {
@@ -82,6 +87,19 @@ describe('the keys in the xterm fallback', () => {
           ).toBe(xtermKey(press, mode !== ''))
         }
       }
+    }
+    core.dispose()
+  })
+
+  it('Ctrl and a letter reach the program, also without the key\'s place', async () => {
+    const core = await engine()
+    for (const code of ['KeyC', '']) {
+      const press = new KeyboardEvent('keydown', {
+        key: 'c',
+        code,
+        ctrlKey: true,
+      })
+      expect(core.encodeKey(press), code).toBe('\x03')
     }
     core.dispose()
   })

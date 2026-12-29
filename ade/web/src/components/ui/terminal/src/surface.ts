@@ -1235,7 +1235,10 @@ export class GhosttyTerminalSurface {
     if (this.disposed || !this.composing) return;
     // Leaving the field ends a composition: `compositionend` comes from within.
     this.input.blur();
-    if (this.composing) this.endComposition("");
+    if (this.composing) {
+      this.compositionCommitted = true;
+      this.endComposition("");
+    }
     this.focus();
   }
 
@@ -1765,6 +1768,7 @@ export class GhosttyTerminalSurface {
   }
 
   private readonly onCompositionStart = () => {
+    this.compositionCommitted = false;
     this.clearInputMirror();
     this.clearPrimedCopy();
     this.clearCompositionInputSuppression();
@@ -1794,8 +1798,11 @@ export class GhosttyTerminalSurface {
 
   private readonly onCompositionEnd = (event: CompositionEvent) => {
     // One that comes late has been sent by `commitComposition`.
-    if (this.composing) this.endComposition(event.data);
+    if (this.compositionCommitted) this.compositionCommitted = false;
+    else this.endComposition(event.data);
   };
+
+  private compositionCommitted = false;
 
   private endComposition(committed: string): void {
     this.composing = false;

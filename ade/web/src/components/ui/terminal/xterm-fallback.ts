@@ -134,13 +134,13 @@ export function createXtermFallback(
   const scrolled = terminal.onScroll(() => options.onScroll())
   const selected = terminal.onSelectionChange(options.onSelectionChange)
 
-  let composing = false
-  let committing = false
-  terminal.textarea?.addEventListener('compositionstart', () => {
-    composing = true
+  // The word an on-screen keyboard holds back.
+  let composed = ''
+  terminal.textarea?.addEventListener('compositionupdate', (event) => {
+    composed = event.data
   })
   terminal.textarea?.addEventListener('compositionend', () => {
-    composing = false
+    composed = ''
   })
 
   let grid: { cols: number; rows: number } | null = null
@@ -178,23 +178,17 @@ export function createXtermFallback(
     },
     press: (key) => {
       if (disposed) return
-      const send = () => {
-        if (disposed) return
-        const { applicationCursorKeysMode } = terminal.modes
-        terminal.input(xtermKey(key, applicationCursorKeysMode))
-      }
-      // xterm sends a finished composition a moment after its end.
-      if (committing) setTimeout(send, 0)
-      else send()
+      const { applicationCursorKeysMode } = terminal.modes
+      terminal.input(xtermKey(key, applicationCursorKeysMode))
     },
     commit: () => {
-      if (disposed || !composing) return
-      committing = true
-      setTimeout(() => {
-        committing = false
-      }, 0)
+      const word = composed
+      if (disposed || word === '') return
+      // Leaving the field ends the composition, and xterm empties the field
+      // before it reads the word: it is sent from here.
       terminal.blur()
       terminal.focus()
+      terminal.input(word)
     },
     reset: () => {
       if (!disposed) terminal.reset()

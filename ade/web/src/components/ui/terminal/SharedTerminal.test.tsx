@@ -730,6 +730,21 @@ describe('the keys beside a phone\'s keyboard', () => {
     expect(sent).toEqual(['\x03', 'c', '\x1bb', 'd'])
   })
 
+  it('Ctrl counts once, for the character that was held back', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Control')
+    surfaces[0].commitComposition.mockImplementation(() =>
+      surfaces[0].options.onData('c'),
+    )
+    press('Slash')
+    expect(sent).toEqual(['\x03'])
+    expect(surfaces[0].pressKey.mock.calls[0][0]).toMatchObject({
+      key: '/',
+      ctrlKey: false,
+    })
+  })
+
   it('Ctrl goes into the key where the keyboard reports real ones', async () => {
     await open(true)
     act(() => field.focus())

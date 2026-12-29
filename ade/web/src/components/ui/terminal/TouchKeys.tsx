@@ -89,8 +89,8 @@ const PAN_SETTLES_MS = 120
 /**
  * On an iPhone the keyboard covers the page instead of making it smaller. The
  * terminal keeps free what of it lies underneath, so that its last lines and
- * the keys stay in sight. One that is covered whole stays as it is: the browser
- * moves the page to it.
+ * the keys stay in sight. Where less than `LEAST_HEIGHT` would be left it stays
+ * as it is: the browser moves the page to it.
  */
 function useRoomForKeyboard(
   ref: RefObject<HTMLElement | null>,

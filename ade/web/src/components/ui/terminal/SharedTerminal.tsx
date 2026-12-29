@@ -492,10 +492,12 @@ export function SharedTerminal({
         const modifier = modifierRef.current
         if (!modifier || !isCharacterKey(event)) return true
         event.preventDefault()
+        event.stopPropagation()
         arm(null)
         surface?.pressKey(
           new KeyboardEvent('keydown', {
-            key: event.key.toLowerCase(),
+            // The keyboard begins with a capital; Ctrl means the letter.
+            key: modifier === 'ctrl' ? event.key.toLowerCase() : event.key,
             code: event.code,
             ...held(modifier),
           }),
@@ -574,6 +576,8 @@ export function SharedTerminal({
     const backend = backendRef.current
     // First what was typed before it: some keyboards hold back a whole word.
     backend?.commit()
+    // Which can have used the armed one.
+    const modifier = modifierRef.current
     if ('modifier' in key) {
       arm(modifier === key.modifier ? null : key.modifier)
       return
