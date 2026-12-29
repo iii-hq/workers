@@ -72,8 +72,8 @@ function Line({
         {text}
       </span>
       {madeBy ? (
-        /* viewport: a phone's line is the rule's; the question names the setter */
-        <span className="hidden shrink-0 sm:inline">
+        /* A narrow pane's line is the rule's; the question names the setter. */
+        <span className="hidden shrink-0 @2xl:inline">
           <span aria-hidden>· </span>
           {SET_BY[madeBy]}
         </span>
