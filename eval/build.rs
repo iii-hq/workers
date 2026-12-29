@@ -6,5 +6,5 @@ fn main() {
         "cargo:rustc-env=TARGET={}",
         std::env::var("TARGET").unwrap()
     );
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
 }

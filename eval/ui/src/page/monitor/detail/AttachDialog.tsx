@@ -33,6 +33,7 @@ import { type E2eRun, runGroups, withPicked } from './e2e-runs'
 import { Inline } from './marks'
 import { RunPicker } from './RunPicker'
 import { usePhoneViewport } from './review-parts'
+import { useCanChangeAnalysis } from './shared'
 import { useRunList } from './use-run-list'
 import {
   classifyAttachFailure,
@@ -194,6 +195,8 @@ function AttachForm({
     alive.current = true
     return () => {
       alive.current = false
+      latest.current++
+      requested.current = ''
     }
   }, [])
 
@@ -275,8 +278,10 @@ function AttachForm({
   const listFailed = list.phase === 'failed'
   const noRuns = list.phase === 'ready' && runs.length === 0
   const action = primaryAction(view, ids, listFailed)
+  const canChange = useCanChangeAnalysis()
+  const disabled = saving || !action.enabled || (!canChange && action.kind !== 'retry')
   const submit = () => {
-    if (saving || !action.enabled) return
+    if (disabled) return
     if (action.kind === 'retry') {
       if (listFailed) reload()
       else start(true)
@@ -395,7 +400,7 @@ function AttachForm({
       type="submit"
       variant={action.kind === 'attach_anyway' ? 'pill' : 'primary'}
       size={narrow ? 'lg' : 'sm'}
-      disabled={saving || !action.enabled}
+      disabled={disabled}
       aria-busy={saving || undefined}
     >
       {saving ? (

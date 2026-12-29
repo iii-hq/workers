@@ -11,13 +11,12 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EvalApi } from '../../api'
-import { useAnalysisCompleted } from '../../events'
+import { useAnalysisHistory } from '../../events'
 import { type Filter, isActive } from '../../model'
 import type {
   AnalysisRecord,
-  CompletedEvent,
   MonitorConfig,
   MonitorState,
   ReviewsResponse,
@@ -99,8 +98,8 @@ export function MonitorView({
   )
   const [monitor, setMonitor] = useState<MonitorState | null>(null)
   const [monitorError, setMonitorError] = useState<string | null>(null)
-  const [records, setRecords] = useState<AnalysisRecord[] | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
+  const [monitorFresh, setMonitorFresh] = useState(false)
+  const [removed, setRemoved] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [storedSelection, setSelectedId] = usePaneState<string | null>(`eval:selection:${paneKey}`, null)
   const selectedId = typeof storedSelection === 'string' && storedSelection ? storedSelection : null
@@ -123,7 +122,6 @@ export function MonitorView({
 
   // Responses carry the counter they were requested with; an older one never
   // overwrites a newer one.
-  const listSeq = useRef(0)
   const monitorSeq = useRef(0)
   const recordsRef = useRef<AnalysisRecord[] | null>(null)
   const monitorRef = useRef<MonitorState | null>(null)
@@ -133,8 +131,6 @@ export function MonitorView({
   const triageSeq = useRef(0)
   const reviewSeq = useRef(0)
   const askSeq = useRef(0)
-  // A list read that is still out: the poll waits for it instead of discarding it.
-  const listInFlight = useRef(false)
   // After a delete, focus returns to the list once it is showing.
   const focusList = useRef(false)
   const selectedRef = useRef(selectedId)
@@ -145,41 +141,20 @@ export function MonitorView({
   const restoreFocus = useRef(false)
   const handledRequest = useRef(-1)
   const settingsDirty = useRef(false)
+  const focusFrame = useRef<number | undefined>(undefined)
   const unlisted = useRef(new Set<string>())
 
   const announce = useCallback((text: string) => {
     setAnnouncement((previous) => ({ seq: (previous?.seq ?? 0) + 1, text, urgency: 'polite' }))
   }, [])
 
-  const loadList = useCallback(async () => {
-    const seq = ++listSeq.current
-    listInFlight.current = true
-    try {
-      const next = await api.list()
-      if (seq !== listSeq.current) return
-      const id = selectedRef.current
-      const before = recordsRef.current?.find((record) => record.evaluation_id === id)
-      const after = next.find((record) => record.evaluation_id === id)
-      // The open analysis moved on (a stage, a result): its detail reloads.
-      if (before && after && (before.updated_at !== after.updated_at || before.status !== after.status)) {
-        setRefreshKey((key) => key + 1)
-      }
-      recordsRef.current = next
-      setRecords(next)
-      setListError(null)
-      setNow(Date.now())
-    } catch (error) {
-      if (seq === listSeq.current) setListError(errorMessage(error))
-    } finally {
-      if (seq === listSeq.current) listInFlight.current = false
-    }
-  }, [api])
-
   const loadMonitor = useCallback(async () => {
     const seq = ++monitorSeq.current
     try {
       const next = await api.monitor(false)
       if (seq !== monitorSeq.current) return
+      if (settingsDirty.current && next.config) setSettingsOpen(true)
+      setMonitorFresh(true)
       setMonitor(next)
       setMonitorError(null)
     } catch (error) {
@@ -216,16 +191,40 @@ export function MonitorView({
     }
   }, [api])
 
-  const reload = useCallback(() => {
-    void loadList()
+  const { data, error: listError, fresh, loading, refresh: reload } = useAnalysisHistory(host, api, () => {
     void loadMonitor()
     void loadReviews()
-  }, [loadList, loadMonitor, loadReviews])
-
-  useEffect(reload, [reload])
+  })
+  const records = useMemo(
+    () => (removed && data ? data.filter((row) => row.evaluation_id !== removed) : data),
+    [data, removed],
+  )
+  const canChange = fresh && monitorFresh
+  useLayoutEffect(() => {
+    setMonitorFresh(false)
+    return () => {
+      if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current)
+      monitorSeq.current++
+      reviewSeq.current++
+      triageSeq.current++
+    }
+  }, [])
   useEffect(() => {
     void checkTriage()
   }, [checkTriage])
+
+  useEffect(() => {
+    if (!fresh || !data) return
+    const id = selectedRef.current
+    const before = recordsRef.current?.find((row) => row.evaluation_id === id)
+    const after = data.find((row) => row.evaluation_id === id)
+    if (before && after && (before.updated_at !== after.updated_at || before.status !== after.status)) {
+      setRefreshKey((key) => key + 1)
+    }
+    recordsRef.current = data
+    setNow(Date.now())
+    if (removed && !data.some((row) => row.evaluation_id === removed)) setRemoved(null)
+  }, [data, fresh, removed])
 
   /**
    * The question before an analysis starts: triage that cannot run, or what the analysis would cost. `true` goes on.
@@ -284,34 +283,25 @@ export function MonitorView({
     [checkTriage, confirm],
   )
 
-  const onCompleted = useCallback(
-    (event: CompletedEvent) => {
-      reload()
-      if (event.evaluation_id === selectedRef.current) setRefreshKey((key) => key + 1)
-    },
-    [reload],
-  )
-  useAnalysisCompleted(host, onCompleted)
-
   // Poll while an analysis is unfinished or the observer has not bound yet.
   const polling = needsPolling(records, monitor)
   useEffect(() => {
-    if (!polling) return
+    if (!polling || loading) return
     const timer = window.setInterval(() => {
       // A read slower than the interval lands instead of being replaced by the next one.
-      if (!document.hidden && !listInFlight.current) reload()
+      if (!document.hidden) reload()
     }, POLL_MS)
     return () => window.clearInterval(timer)
-  }, [polling, reload])
+  }, [polling, loading, reload])
 
   // Coming back to the browser tab: refresh what went stale.
   useEffect(() => {
     const onVisible = () => {
-      if (!document.hidden) reload()
+      if (!document.hidden && fresh && !loading) reload()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [reload])
+  }, [fresh, loading, reload])
 
   // Keeps "today" and the capacity notice honest between refreshes.
   useEffect(() => {
@@ -324,11 +314,11 @@ export function MonitorView({
   // there means gone. An analysis selected a moment ago may not be listed
   // yet, so it only counts once a list has shown it.
   useEffect(() => {
-    if (!records || listError) return
+    if (!fresh || !records || listError) return
     for (const record of records) unlisted.current.delete(record.evaluation_id)
     if (!selectedId || unlisted.current.has(selectedId) || records.length >= LIST_LIMIT) return
     if (!records.some((record) => record.evaluation_id === selectedId)) setSelectedId(null)
-  }, [records, listError, selectedId, setSelectedId])
+  }, [fresh, records, listError, selectedId, setSelectedId])
 
   const select = useCallback(
     (evaluationId: string) => {
@@ -378,7 +368,7 @@ export function MonitorView({
   }, [])
 
   useEffect(() => {
-    if (!openRequest || handledRequest.current === openRequest.seq) return
+    if (!canChange || !openRequest || handledRequest.current === openRequest.seq) return
     handledRequest.current = openRequest.seq
     if (openRequest.type === 'analysis') {
       void openAnalysis(openRequest.evaluationId)
@@ -387,11 +377,11 @@ export function MonitorView({
         if (!leave) return
         setSettingsOpen(false)
         setDrilled(false)
-        window.requestAnimationFrame(() => inputRef.current?.focus())
+        focusFrame.current = window.requestAnimationFrame(() => inputRef.current?.focus())
       })
     }
     onOpenHandled()
-  }, [openRequest, openAnalysis, leaveSettings, onOpenHandled])
+  }, [canChange, openRequest, openAnalysis, leaveSettings, onOpenHandled])
 
   const analyze = useCallback(
     async (sessionId: string) => {
@@ -402,14 +392,14 @@ export function MonitorView({
         if (isDeletedAnalysis(errorMessage(error))) return api.analyze(sessionId, true)
         throw error
       })
-      await loadList()
+      reload()
       // Open settings with edits stay put; the analysis shows up in the list.
       const shown = !settingsDirty.current
       if (shown) select(started.evaluation_id)
       announce(started.reused && shown ? 'Already analyzed — showing the existing analysis' : `Analyzing ${sessionId}`)
       return { reused: started.reused && shown, cancelled: false }
     },
-    [api, announce, guard, loadList, select],
+    [api, announce, guard, reload, select],
   )
 
   const toggleObservation = useCallback(async () => {
@@ -441,11 +431,7 @@ export function MonitorView({
 
   const deleted = useCallback(() => {
     // The row goes now, so focus has a stable first row to land on.
-    const gone = selectedRef.current
-    if (gone && recordsRef.current) {
-      recordsRef.current = recordsRef.current.filter((record) => record.evaluation_id !== gone)
-      setRecords(recordsRef.current)
-    }
+    setRemoved(selectedRef.current)
     focusList.current = true
     setSelectedId(null)
     setDrilled(false)
@@ -524,6 +510,7 @@ export function MonitorView({
   if (kind === 'settings') {
     main = (
       <MonitorSettings
+        canChange={canChange}
         api={api}
         state={monitor}
         limits={monitor?.limits}
@@ -541,6 +528,7 @@ export function MonitorView({
   } else if (kind === 'detail' && selectedId) {
     main = (
       <AnalysisDetail
+        canChange={canChange}
         key={selectedId}
         host={host}
         api={api}
@@ -574,9 +562,16 @@ export function MonitorView({
     <div ref={ref} className="eval-ui-monitor" data-narrow={narrow ? 'true' : undefined}>
       {dialog}
       <LiveRegion announcement={announcement} />
+      {!canChange && (records || monitor) ? (
+        <span className="eval-ui-status-note" role="status">
+          {listError || monitorError ? 'Could not update' : 'Updating…'}
+        </span>
+      ) : null}
       <PageBody side={panelSide} className="eval-ui-body">
         {level !== 'main' ? (
           <Sidebar
+            fresh={fresh}
+            canChange={canChange}
             panelSide={panelSide}
             narrow={narrow}
             state={monitor}

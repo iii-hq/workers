@@ -24,6 +24,7 @@ import {
   withChoice,
 } from './review-model'
 import { FieldLine, FormField } from './review-parts'
+import { useCanChangeAnalysis } from './shared'
 import { formatClock } from './validation-view'
 
 const DIRECTIONS: Array<{ value: Direction; label: string; icon: false }> = [
@@ -220,6 +221,7 @@ export function CriterionBlock({
   )
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
+  const canChange = useCanChangeAnalysis()
   const parsed = parseCriterion(draft)
   const size = narrow ? 'lg' : 'sm'
 
@@ -231,7 +233,7 @@ export function CriterionBlock({
 
   const save = async () => {
     setTouched(true)
-    if (!parsed.ok || saving) return
+    if (!canChange || !parsed.ok || saving) return
     setSaving(true)
     try {
       const row = await api.review(evaluationId, review.suggestion_index, {
@@ -299,7 +301,7 @@ export function CriterionBlock({
               type="submit"
               variant="primary"
               size={size}
-              disabled={saving || !parsed.ok}
+              disabled={!canChange || saving || !parsed.ok}
               aria-busy={saving || undefined}
             >
               {saving ? (

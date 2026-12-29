@@ -63,6 +63,7 @@ import {
 import { LIST_LIMIT } from './shell-state'
 
 export interface MonitorSettingsProps {
+  canChange: boolean
   api: EvalApi
   state: MonitorState | null
   /** What the monitor enforces; the Limits section waits for it. */
@@ -116,6 +117,7 @@ function useRequest<T>(load: () => Promise<T>): [Load<T>, () => void] {
 const NO_MODELS: CatalogModel[] = []
 
 export function MonitorSettings({
+  canChange,
   api,
   state,
   limits,
@@ -173,7 +175,7 @@ export function MonitorSettings({
   const busy = saving !== null
   const dirty = isDirty(base, draft)
   const cap = parseCostCap(draft.costCap)
-  const canSave = entry !== undefined && !busy && cap.error === undefined
+  const canSave = canChange && entry !== undefined && !busy && cap.error === undefined
 
   const capRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -203,7 +205,7 @@ export function MonitorSettings({
   }
 
   const save = async (enabled: boolean, kind: 'paused' | 'observing' | 'changes') => {
-    if (!entry || busy) return
+    if (!canChange || !entry || busy) return
     setSaving(kind)
     setSaveError(null)
     setCodeError(null)

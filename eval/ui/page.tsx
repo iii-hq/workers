@@ -1,7 +1,8 @@
 import type { Host } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Eye } from '@iii-workers/icons'
 import { createEvalApi } from './src/api'
 import { statusPresentation } from './src/model'
-import { EvalPage } from './src/page'
 import { clock, rowTitle } from './src/page/monitor/shell-state'
 
 const PAGE_ID = 'eval-benchmarks'
@@ -13,7 +14,12 @@ export default function setup(host: Host) {
   host.pages.register({
     id: PAGE_ID,
     title: 'eval',
-    render: (props) => <EvalPage host={host} {...props} />,
+    resumable: true,
+    render: pageFromModule<typeof import('./page-body')>(host, 'eval/page-body.js', {
+      title: 'Session monitor',
+      icon: <Eye size={16} aria-hidden />,
+      className: 'eval-ui-shell',
+    }),
   })
 
   host.commands?.register(PAGE_ID, [

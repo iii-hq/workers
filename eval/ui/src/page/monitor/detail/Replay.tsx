@@ -43,6 +43,7 @@ import {
   tally,
 } from './reproduction-model'
 import { DialogFrame, FieldLine, FormActions, FormField, TextArea } from './review-parts'
+import { useCanChangeAnalysis } from './shared'
 
 const SYSTEM_PROMPT = 'system_prompt'
 /** Replies the result shows before "Show all". */
@@ -301,7 +302,7 @@ function TestChangeDialog({
     (proposed.remove ?? false) === remove &&
     (proposed.find ?? '') === find &&
     (proposed.replace ?? '') === replace
-  const valid = remove ? target !== SYSTEM_PROMPT : find !== ''
+  const valid = useCanChangeAnalysis() && (remove ? target !== SYSTEM_PROMPT : find !== '')
   const run = async () => {
     setBusy(true)
     setError(null)
@@ -477,7 +478,9 @@ export function ReplaySection({
   const current: Standing = standingOf(check, reproductions)
   const [preview, setPreview] = useState<ReproducePreview | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(false)
+  const canChange = useCanChangeAnalysis()
+  const busy = pending || !canChange
   const [error, setError] = useState<string | null>(null)
   const [testOpen, setTestOpen] = useState(false)
   // "Run 30 more" extends the base, then the change: one replay at a time.
@@ -504,12 +507,12 @@ export function ReplaySection({
   }, [api, evaluationId, index, checkKey, reproductions.length > 0])
 
   useEffect(() => {
-    if (!extendChangeNext || current.stage === 'reproducing' || current.stage === 'testing') return
+    if (!canChange || !extendChangeNext || current.stage === 'reproducing' || current.stage === 'testing') return
     const id = extendChangeNext
     setExtendChangeNext(null)
     void start({ extend: id, samples: MORE_SAMPLES })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [extendChangeNext, current.stage])
+  }, [canChange, extendChangeNext, current.stage])
 
   const stepCost = preview?.step_cost_usd ?? reproductions[0]?.original?.usage.cost_usd
   const estimate = (samples: number) => estimateCost(stepCost, samples)
@@ -519,7 +522,7 @@ export function ReplaySection({
   }
 
   async function start(params: Parameters<EvalApi['reproduce']>[2]): Promise<string | null> {
-    setBusy(true)
+    setPending(true)
     setError(null)
     try {
       const response = await api.reproduce(evaluationId, index, {
@@ -534,13 +537,13 @@ export function ReplaySection({
       setError(message)
       return message
     } finally {
-      setBusy(false)
+      setPending(false)
     }
   }
 
   async function decide(status: 'accepted' | 'rejected') {
     const line = evidenceLine(current) ?? 'Decided after the replay'
-    setBusy(true)
+    setPending(true)
     setError(null)
     try {
       const row = await api.review(
@@ -554,7 +557,7 @@ export function ReplaySection({
     } catch (reason) {
       setError(errorMessage(reason))
     } finally {
-      setBusy(false)
+      setPending(false)
     }
   }
 
@@ -588,7 +591,7 @@ export function ReplaySection({
           headline="This step cannot be replayed"
           detail={previewError}
           action={
-            <Button variant="ghost" size={size} onClick={onValidateInE2e}>
+            <Button variant="ghost" size={size} disabled={!canChange} onClick={onValidateInE2e}>
               Validate in E2E
             </Button>
           }
