@@ -1715,7 +1715,11 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         video.muted = video.autoplay = true
         video.srcObject = new MediaStream([event.track])
         document.body.append(video)
-        const count = () => { window.frames++; video.requestVideoFrameCallback(count) }
+        const count = (_, shown) => {
+            window.first ??= [shown.width, shown.height]
+            window.frames++
+            video.requestVideoFrameCallback(count)
+        }
         video.requestVideoFrameCallback(count)
     }
     pc.ondatachannel = (event) => {
@@ -1724,6 +1728,10 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         event.channel.onmessage = (message) => window.said.push(JSON.parse(message.data))
     }
     await pc.setRemoteDescription({ type: 'offer', sdp })
+    if (codec) {
+        const { codecs } = RTCRtpReceiver.getCapabilities('video')
+        pc.getTransceivers()[0].setCodecPreferences(codecs.filter((c) => c.mimeType === codec))
+    }
     await pc.setLocalDescription(await pc.createAnswer())
     await new Promise((resolve) => {
         const done = () => pc.iceGatheringState === 'complete' && resolve()
@@ -1865,7 +1873,7 @@ async fn a_viewers_fingers_touch_the_page_over_the_video() {
 }
 
 /// The pages a harness's Chromium has open, by its own debugging port.
-async fn open_pages(h: &Harness) -> Vec<String> {
+async fn open_pages(h: &Harness) -> Vec<Value> {
     let port_file = h.data_dir.join("data/browser/profile/DevToolsActivePort");
     let port = std::fs::read_to_string(&port_file).expect("DevToolsActivePort");
     let port = port.lines().next().expect("a port").to_string();
@@ -1875,12 +1883,52 @@ async fn open_pages(h: &Harness) -> Vec<String> {
         .text()
         .await
         .expect("a body");
-    let targets: Vec<Value> = serde_json::from_str(&targets).expect("a list");
+    let mut targets: Vec<Value> = serde_json::from_str(&targets).expect("a list");
+    targets.retain(|target| target["type"] == "page");
     targets
-        .iter()
-        .filter(|target| target["type"] == "page")
-        .map(|target| target["url"].as_str().unwrap_or_default().to_string())
-        .collect()
+}
+
+fn is_live_host(page: &Value) -> bool {
+    page["url"]
+        .as_str()
+        .is_some_and(|url| url.ends_with("/host.html"))
+}
+
+/// A viewer without H.264 answers with VP8 alone, which has no line of
+/// parameters in the answer: its first picture is the page at its full size
+/// all the same, not the 300 kbit/s WebRTC starts from.
+#[tokio::test]
+async fn a_viewer_of_vp8_alone_starts_with_the_whole_picture() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(TEXT_PAGE)).await;
+    call(
+        &client,
+        "browser::resize",
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true }),
+    )
+    .await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "vp8", "scale": 2 });
+    let offer = call(&client, "browser::stream::start", viewer).await;
+    let answer = format!("{VIEWER}({}, 'video/VP8')", offer["sdp"]);
+    let answer = evaluate(&client, &watcher, &answer).await;
+    assert!(!answer.to_string().contains("H264"), "{answer}");
+    call(
+        &client,
+        "browser::stream::answer",
+        json!({ "session_id": id, "viewer_id": "vp8", "sdp": answer }),
+    )
+    .await;
+    wait_for(&client, &watcher, "window.frames > 0").await;
+    assert_eq!(
+        evaluate(&client, &watcher, "window.first").await,
+        json!([824, 1520])
+    );
+    client.shutdown_async().await;
 }
 
 /// A Chromium that closed with a window open (the live view's host is always
@@ -1899,10 +1947,7 @@ async fn a_browser_does_not_reopen_the_windows_of_its_last_run() {
         call(&client, "browser::stream::start", viewer).await;
         sleep(Duration::from_millis(1500)).await;
         let pages = open_pages(&h).await;
-        assert!(
-            pages.iter().any(|url| url.ends_with("/host.html")),
-            "launch {launch}: {pages:?}"
-        );
+        assert!(pages.iter().any(is_live_host), "launch {launch}: {pages:?}");
         counts.push(pages.len());
         // The last tab: the browser closes with it.
         call(

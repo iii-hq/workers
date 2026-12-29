@@ -701,12 +701,18 @@ function sendControl(stream, event) {
 }
 
 /** Low-latency start for the sender's bandwidth estimate, written into the
- * answer's fmtp lines (Chromium reads x-google-* from the remote side). */
+ * answer's fmtp lines (Chromium reads x-google-* from the remote side). VP8
+ * has no parameters and so no such line: it gets one, or it would start at
+ * WebRTC's 300 kbit/s, a page unreadable for seconds. */
 function tuneAnswer(sdp, startKbps, minKbps, maxKbps) {
-  return sdp.replace(/^(a=fmtp:\d+ .*)$/gm, (line) =>
-    /apt=/.test(line) || /x-google-/.test(line)
-      ? line
-      : `${line};x-google-start-bitrate=${startKbps};x-google-min-bitrate=${minKbps};x-google-max-bitrate=${maxKbps}`,
+  const rates = `x-google-start-bitrate=${startKbps};x-google-min-bitrate=${minKbps};x-google-max-bitrate=${maxKbps}`
+  const tuned = new Set()
+  const lines = sdp.replace(/^a=fmtp:(\d+) .*$/gm, (line, payload) => {
+    tuned.add(payload)
+    return /apt=/.test(line) || /x-google-/.test(line) ? line : `${line};${rates}`
+  })
+  return lines.replace(/^a=rtpmap:(\d+) (?:VP8|VP9|H264|H265|AV1)\/90000$/gm, (line, payload) =>
+    tuned.has(payload) ? line : `${line}\r\na=fmtp:${payload} ${rates}`,
   )
 }
 
