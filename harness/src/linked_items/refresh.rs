@@ -1,6 +1,6 @@
 //! How a chat's linked items stand now, asked of the worker each belongs to:
 //! `<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }`,
-//! 50 at most, answers `{ items: [{ id, title, state, checks?, stack? }] }`.
+//! 50 at most, answers `{ items: [{ id, title, state, checks?, stack?, branch? }] }`.
 //! Any worker may offer it. What it leaves out it could not read, and it may
 //! say why in `withheld: [{ id, reason, message }]`. The cases in
 //! `tests/golden/linked-items-read.json` are what both sides agree on.
@@ -317,6 +317,8 @@ pub(super) struct Answer {
     /// Not there: the worker knows nothing of stacks. `null`: it is in none.
     #[serde(default, deserialize_with = "said")]
     stack: Option<Value>,
+    #[serde(default)]
+    branch: Value,
 }
 
 /// A field that is there, `null` too.
@@ -344,6 +346,13 @@ impl Answer {
                 .and_then(|said| agreed(&item, "stack", stack(said), faults))
                 .or(item.stack),
         };
+        // Without one it keeps what it had: the branch a pull request was
+        // opened from stays the same, also when a worker no longer says it.
+        item.branch = match &self.branch {
+            Value::Null => None,
+            said => agreed(&item, "branch", branch(said), faults).flatten(),
+        }
+        .or(item.branch);
         item
     }
 }
@@ -369,6 +378,11 @@ pub(super) fn checks(said: &Value) -> Result<ItemChecks, String> {
 pub(super) fn stack(said: &Value) -> Result<ItemStack, String> {
     let stack = ItemStack::deserialize(said).map_err(why)?;
     stack.checked().map_err(|error| error.to_string())
+}
+
+fn branch(said: &Value) -> Result<Option<String>, String> {
+    let name = String::deserialize(said).map_err(why)?;
+    item::branch_name(&name).map_err(|error| error.to_string())
 }
 
 /// What was said of one field, when it is as agreed.

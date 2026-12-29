@@ -21,6 +21,8 @@ const MAX_KEY: usize = 128;
 const MAX_TITLE: usize = 300;
 const MAX_STATE_NAME: usize = 64;
 const MAX_STACK_ID: usize = 200;
+/// More than a service gives one.
+const MAX_BRANCH: usize = 255;
 /// Of an id: more than its parts have together.
 const MAX_ID: usize = 2_500;
 
@@ -161,6 +163,9 @@ pub struct LinkedItem {
     pub checks: Option<ItemChecks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<ItemStack>,
+    /// Of a pull request: the branch it was opened from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub source: LinkSource,
     pub linked_at_ms: i64,
 }
@@ -221,6 +226,11 @@ fn line(text: Option<&str>, max: usize) -> Option<String> {
 /// A title as an item keeps it.
 pub(super) fn title_line(text: Option<&str>) -> Option<String> {
     line(text, MAX_TITLE)
+}
+
+/// A branch as an item keeps it: whole or not at all, since a cut one is another.
+pub(super) fn branch_name(text: &str) -> Result<Option<String>, HarnessError> {
+    identifier("branch", Some(text), MAX_BRANCH)
 }
 
 /// A value that identifies the item: never cut, since a cut one is another.
@@ -362,6 +372,7 @@ impl LinkItemInput {
             state: self.state.as_ref().map(ItemState::trimmed),
             checks: self.checks,
             stack,
+            branch: None,
             source,
             linked_at_ms: now_ms,
         })

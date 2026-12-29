@@ -737,6 +737,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // What the workers know of any conversation it is asked about, for the
         // person's Context.
         || function_id == crate::context_widgets::LIST_ID
+        // Only the session worker asks for the chats of a branch.
+        || function_id == crate::linked_items::by_branch::BY_BRANCH_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID

@@ -106,6 +106,13 @@
       "ItemStanding": {
         "description": "How an item stands.",
         "properties": {
+          "branch": {
+            "description": "Of a pull request: the branch it was opened from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "anyOf": [
               {

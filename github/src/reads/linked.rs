@@ -140,6 +140,9 @@ pub struct LinkedAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<LinkedStack>")]
     pub stack: Stack,
+    /// Of a pull request: the branch it was opened from, outside text too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
@@ -205,7 +208,7 @@ pub(super) fn linked(host: &str) -> String {
     format!(
         "fragment Linked on IssueOrPullRequest {{
   ... on PullRequest {{
-    title url state isDraft
+    title url state isDraft headRefName
     number isCrossRepository baseRefName baseRepository {{ nameWithOwner defaultBranchRef {{ name }} }}{}
     commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{
       totalCount
@@ -316,6 +319,7 @@ pub(super) fn standing(id: String, node: &Value, stack: Stack) -> Option<LinkedA
         },
         checks: newest.and_then(|c| checks(&c["commit"]["statusCheckRollup"])),
         stack,
+        branch: some(&node["headRefName"]),
     })
 }
 
@@ -481,7 +485,7 @@ mod tests {
     fn pull(state: &str, contexts: Value) -> Value {
         json!({ "item": {
             "title": "Wait for the stock", "url": "https://github.com/acme/shop/pull/482",
-            "state": state, "isDraft": false,
+            "state": state, "isDraft": false, "headRefName": "wait/stock",
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": contexts } } }] },
         } })
     }
@@ -550,7 +554,7 @@ mod tests {
                 { "id": "pull_request:github.com/acme/shop#482", "title": "Wait for the stock",
                   "state": { "category": "merged" },
                   "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
-                  "stack": null },
+                  "stack": null, "branch": "wait/stock" },
                 { "id": "issue:github.com/acme/shop#478", "title": "The page is blank",
                   "state": { "category": "closed", "name": "Not planned" }, "stack": null },
             ])

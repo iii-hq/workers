@@ -118,6 +118,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<linked_items::standing::StandingRequest, linked_items::standing::StandingResponse>(
             linked_items::standing::STANDING_ID,
         ),
+        spec::<linked_items::by_branch::ByBranchRequest, linked_items::by_branch::ByBranchResponse>(
+            linked_items::by_branch::BY_BRANCH_ID,
+        ),
         spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
         spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
             crate::tell::peers::PEERS_ID,

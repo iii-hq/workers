@@ -407,6 +407,7 @@ harness::link  asks
 harness::link-card  asks
 harness::linked-chats  asks
 harness::links  asks
+harness::links::by-branch  asks
 harness::links::on-changed  asks
 harness::links::standing  asks
 harness::metrics  asks

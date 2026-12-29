@@ -1354,7 +1354,7 @@ not read, so one item has one id. Anything else is linked by its `kind`,
 ```
 
 **One item.** `{ id, kind, provider, host, scope, key, label, url?, title?,
-state?, checks?, stack?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
+state?, checks?, stack?, branch?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
 case, its port kept: `pull_request:github.com/acme/shop#482`. An item its
 address doesn't name has its provider there: `issue:kanban@localhost:3113#kan-5`,
 or `issue:kanban#kan-5` without an address. `state.category` is
@@ -1364,12 +1364,13 @@ other three; skipped checks are in none. `stack` is `{ id, size, position? }`:
 the same `id` (1 to 200 characters) for every item of a stack, and the item's
 place in it from 1, the lowest, to `size`. `title`, `state`, `checks` and
 `stack` are what a caller or the item's own worker last said: linking the item
-again updates them.
+again updates them. `branch` is what the worker said a pull request was opened
+from, whole and at most 255 characters.
 
 **Many chats at once.** `harness::links::standing { session_ids }` (internal, 1
 to 200) answers how the items of each chat stand, without what names them:
 `{ sessions: [{ session_id, items: [{ id, title?, state?, checks?, stack?,
-read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
+branch?, read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
 said so last. Name the chats as `session::list` does: a sub-agent and a side
 chat have no links of their own. A chat whose items nobody read and one that is
 gone are left out. When one can't be read, the call fails, so that it isn't
@@ -1380,12 +1381,26 @@ timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
 than before. Observe first, then read the links. Nothing is replayed. Read
 again for each new `event_id`. A second delivery of the same change keeps its id.
 
+**The chats of a branch.** `harness::links::by-branch { branch, asked_by }`
+(internal) answers `{ sessions: [{ session_id, branch }] }`: the chats with a
+linked pull request that was opened from it, also one that is merged by now. Only
+the whole name counts, in any case. It is for `session::search`, whose worker
+asks it, so that the console, the phone, the terminal and the harness's own
+agents find a chat by each branch it had a pull request from. `asked_by` is what
+the engine stamped on the call of the search: `{ worker_id?, worker_name?,
+session_id?, observer }`. An agent finds the chats whose pull request it could
+read itself, as in `harness::links`. At most 200 chats, those whose pull request
+was read last first, each by its own links and not by a side chat's copy. The
+records of all chats with links (some 300 bytes an item) are read once for all
+who ask within five seconds, and again after one changed; the metadata of each
+chat that has the branch is read every time.
+
 **How they stand now.** The harness asks the worker an item belongs to, when
 that worker is there and has a function of this name:
 
 ```
 <provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }
-→ { items: [{ id, title, state: { category, name? }, checks?, stack? }],
+→ { items: [{ id, title, state: { category, name? }, checks?, stack?, branch? }],
     withheld?: [{ id, reason, message }] }
 ```
 
@@ -1393,7 +1408,8 @@ It gets 1 to 50 items a call and leaves out those it can't read; they keep what
 they had, for as long as that lasts, and so does everything when the call fails.
 An answer without `checks` takes the stored ones away, since those counted an
 older commit. One without `stack` leaves the stored one, for a worker that knows
-nothing of stacks; `stack: null` takes it away. The harness asks in the background after items
+nothing of stacks; `stack: null` takes it away. One without `branch` leaves the
+stored one. The harness asks in the background after items
 were linked, after a turn of the chat's tree ended, and when
 `harness::context-items` is called and the chat was last read about two minutes
 ago or earlier. Merged and closed items are read again after an hour. No timer
@@ -1413,7 +1429,7 @@ left alone.
 **What an agent is told.** The harness reads how items stand for the person,
 whose console, apps and terminal client see all of it. In the answers of `harness::link`,
 `harness::unlink` and `harness::links`, an agent of iii's own harness gets
-`title`, `state`, `checks` and `stack` of an item only when it could call
+`title`, `state`, `checks`, `stack` and `branch` of an item only when it could call
 `<provider>::linked-items::read` for it itself, without a person: when its
 functions and the approval gate allow that. For any other item it gets what
 names it, and so does any other caller. This keeps what was read for the person
@@ -1428,7 +1444,7 @@ gets the item as it was named there.
 needs no read per chat. The metadata names the items, with the title a person or
 an agent gave one when linking it. How they stand is kept in a record of the
 harness's own, `harness_linked_items/<session id>`: `{
-session_id, items: { <id>: { title?, state?, checks?, stack?, read_at_ms } } }`.
+session_id, items: { <id>: { title?, state?, checks?, stack?, branch?, read_at_ms } } }`.
 It goes with the link and with the chat; a side chat that is kept takes a copy
 over. An earlier version had all of it in the metadata: the harness moves that to
 the record at its start. A chat holds at most 100 items, and 64 KB of them. Linking is

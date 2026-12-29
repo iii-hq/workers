@@ -60,6 +60,8 @@ pub struct Deps {
     /// What the workers know of the conversations asked about
     /// (`harness::context-widgets`).
     pub context_widgets: crate::context_widgets::Hub,
+    /// The chats by the branches of their linked pull requests.
+    pub linked_branches: crate::linked_items::by_branch::Branches,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -143,6 +145,7 @@ impl Deps {
             context_items: crate::context_items::ContextIndex::default(),
             linked_readings: crate::linked_items::refresh::Readings::default(),
             context_widgets: crate::context_widgets::Hub::default(),
+            linked_branches: crate::linked_items::by_branch::Branches::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),

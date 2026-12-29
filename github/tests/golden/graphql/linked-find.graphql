@@ -15,7 +15,7 @@ fragment Ended on Repository {
 }
 fragment Linked on IssueOrPullRequest {
   ... on PullRequest {
-    title url state isDraft
+    title url state isDraft headRefName
     number isCrossRepository baseRefName baseRepository { nameWithOwner defaultBranchRef { name } }
     stack { id size } stackEntry { position }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {

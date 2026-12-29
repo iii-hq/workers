@@ -12,12 +12,14 @@
 //! A pull request the chat's agents open is linked by itself ([`created`]),
 //! and so is one of the branch the chat works on ([`branch`]).
 //! How an item stands is asked of the worker it belongs to ([`refresh`]) and
-//! kept in a record of the harness's own ([`standing`]). An agent is told what
+//! kept in a record of the harness's own ([`standing`]), which also finds the
+//! chats with a pull request from a branch ([`by_branch`]). An agent is told what
 //! it could ask itself ([`seen`]).
 //!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
 pub mod branch;
+pub mod by_branch;
 pub mod created;
 mod ended;
 mod item;

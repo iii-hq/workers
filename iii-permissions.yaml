@@ -401,10 +401,11 @@ rules:
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
   # The change event of the chats' linked items, delivered by iii the same way,
-  # and what the console asks for its whole list. An agent has harness::links,
-  # for its own chat.
+  # what the console asks for its whole list, and what session::search asks. An
+  # agent has harness::links, for its own chat.
   - '!harness::links::on-changed'
   - '!harness::links::standing'
+  - '!harness::links::by-branch'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as

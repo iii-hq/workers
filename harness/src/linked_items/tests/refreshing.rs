@@ -228,6 +228,7 @@ fn what_is_wrong_is_told_without_what_the_worker_said() {
         { "id": secret, "title": "Fix" },
         with("checks"),
         with("stack"),
+        { "id": asked.id, "title": "Fix", "state": { "category": "open" }, "branch": [secret] },
     ] });
     let mut faults = Vec::new();
     let answers = refresh::taken(&response, &[json!({ "id": asked.id })], &mut faults);
@@ -235,9 +236,10 @@ fn what_is_wrong_is_told_without_what_the_worker_said() {
     for answer in &answers {
         answer.on(&asked, &mut faults);
     }
-    assert_eq!(faults.len(), 6, "{faults:?}");
+    assert_eq!(faults.len(), 7, "{faults:?}");
     assert!(faults[1].contains(&asked.id) && faults[1].contains("`merged`"));
     assert!(faults[4].contains("`checks`") && faults[5].contains("`stack`"));
+    assert!(faults[6].contains("`branch`"));
     assert!(
         !faults.iter().any(|fault| fault.contains("token")),
         "{faults:?}"
@@ -357,6 +359,27 @@ async fn a_finished_item_is_read_again_after_an_hour() {
         fixture.asked(),
         [vec!["1", "2"], vec!["1"], vec!["1"], vec!["1", "2"]]
     );
+}
+
+/// Prevents: a pull request linked before there was a `branch` never gets one.
+#[tokio::test]
+async fn a_finished_item_without_a_branch_gets_it_at_the_next_reading() {
+    let mut merged = in_state(pr(1, LinkSource::Agent), StateCategory::Merged);
+    merged.title = Some("One".into());
+    let mut said = says(&merged, "One", "merged");
+    said["branch"] = json!("fix/till");
+    let fixture = chat(vec![merged.clone()], vec![(GITHUB, answer(vec![said]))]).await;
+    let start = Instant::now();
+    fixture.read_at(start, Duration::ZERO).await;
+    merged.branch = Some("fix/till".into());
+    assert_eq!(fixture.items(), [merged]);
+    // In the record only, and who shows the chat is told.
+    assert_eq!(fixture.writes().await, [0, 1, 1]);
+    assert_eq!(fixture.row("s")["items"][&open(1).id]["branch"], "fix/till");
+    assert!(!fixture.metadata("s").to_string().contains("fix/till"));
+    // It has it, and rests.
+    fixture.read_at(start + MINUTE, Duration::ZERO).await;
+    assert_eq!(fixture.asked().len(), 1);
 }
 
 #[tokio::test]
@@ -582,6 +605,7 @@ async fn an_answer_is_outside_text() {
         running: 0,
     });
     had.stack = stack("shop-7", 2, Some(1));
+    had.branch = Some("fix/till".into());
     let with = |key: &str, value: Value| {
         let mut said = says(&open(1), "New", "open");
         said[key] = value;
@@ -597,6 +621,8 @@ async fn an_answer_is_outside_text() {
     alone.stack = None;
     let mut cut = read.clone();
     cut.title = Some("x".repeat(300));
+    let mut moved = read.clone();
+    moved.branch = Some("fix/till-2".into());
     for (said, wanted) in [
         (says(&open(1), "New", "open"), &read),
         (with("title", json!(" \n ")), &untitled),
@@ -615,6 +641,10 @@ async fn an_answer_is_outside_text() {
             with("stack", json!({ "id": "a", "size": 2, "position": 3 })),
             &read,
         ),
+        (with("branch", json!(" fix/till-2 ")), &moved),
+        (with("branch", json!("")), &read),
+        (with("branch", json!("x".repeat(256))), &read),
+        (with("branch", json!("fix/\u{1b}[2Jtill")), &read),
         // Not as agreed, or of an item nobody asked for: nothing is known.
         (with("state", json!({ "category": "reverted" })), &had),
         (with("title", Value::Null), &had),

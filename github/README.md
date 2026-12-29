@@ -560,7 +560,8 @@ another worker with items of its own can answer the same as
 
 ```json
 { "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
-              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }],
+              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 },
+              "branch": "wait/stock" }],
   "unread": [], "withheld": [], "refused": [] }
 ```
 
@@ -597,6 +598,7 @@ another worker with items of its own can answer the same as
   some of them in a stack, more than 50 go into other branches than the default
   one, or they could not all be read: GitHub's search lags a little behind, and
   it can't find those into a branch whose name begins like the default one's.
+- `branch` is the one a pull request was opened from. An issue has none.
 - It keeps no answers, so it has no `late` and no `fresh`.
 
 Chains cost one more query for every twenty items. It is not sent when none of

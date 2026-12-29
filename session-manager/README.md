@@ -290,6 +290,16 @@ hold the query as it stands. Such a hit has `matched_in: "branch"` and the
 `fs_scope.root`, is read at each search, and is left out under an `origin`
 filter. A query that reads as a pull request is never looked for as a branch.
 
+For the console, the phone and the terminal, and for the harness's own agents,
+the search also finds a chat by the branches of the pull requests linked to it,
+those it worked on before among them. The harness knows these, so the search asks
+it (`harness::links::by-branch`) beside its own work, when the query is one name
+of several words without a space (`login-fix`). Only the whole name counts, in
+any case, and ranks as the chat's own does; the hit's `branch` is then that one.
+A chat is found by its own links, not by a side chat's copy. Where there is no
+such function in the harness, or no answer within half a second, the search
+answers with what it found itself.
+
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
 else `metadata.side_chat_of`; `null` when it has neither), `root_session_id`

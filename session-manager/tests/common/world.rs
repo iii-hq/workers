@@ -34,6 +34,7 @@ use session_manager::functions::{
     set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
     upload_chunk, upload_finish, upload_start, upload_status,
 };
+use session_manager::linked_branches::Links;
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
 
@@ -278,6 +279,17 @@ fn out<T: serde::Serialize>(result: Result<T, SessionError>) -> Result<Value, St
         .map_err(|e| e.to_string())
 }
 
+/// The linked branches that `session::search` asks the harness for: there is no
+/// harness here.
+struct NoHarness;
+
+#[async_trait::async_trait]
+impl Links for NoHarness {
+    async fn by_branch(&self, _payload: Value) -> Result<Value, String> {
+        Err("function_not_found".into())
+    }
+}
+
 /// Dispatch by function id to the same `handle` functions the binary
 /// registers — the full production path minus the WebSocket.
 pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Value, String> {
@@ -291,7 +303,7 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
         "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
-        "session::search" => out(search::handle(deps, parse(payload)?).await),
+        "session::search" => out(search::handle(deps, &NoHarness, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
         "session::attachments::mention::search" => {
             out(attachment_mention::search(deps, parse(payload)?).await)

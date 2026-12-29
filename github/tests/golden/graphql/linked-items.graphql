@@ -4,7 +4,7 @@ query($o0: String!, $n0: String!, $k0: Int!, $o1: String!, $n1: String!, $k1: In
 }
 fragment Linked on IssueOrPullRequest {
   ... on PullRequest {
-    title url state isDraft
+    title url state isDraft headRefName
     number isCrossRepository baseRefName baseRepository { nameWithOwner defaultBranchRef { name } }
     stack { id size } stackEntry { position }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {

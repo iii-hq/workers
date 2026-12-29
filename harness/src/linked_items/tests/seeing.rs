@@ -8,7 +8,7 @@ const GITLAB: &str = "gitlab::linked-items::read";
 const GATE: &str = "approval::evaluate";
 
 /// A call over the connection of this name, with this metadata.
-fn call_with(name: &str, metadata: Option<Value>) -> iii_sdk::InvocationCtx {
+pub(super) fn call_with(name: &str, metadata: Option<Value>) -> iii_sdk::InvocationCtx {
     let caller = iii_sdk::protocol::Caller {
         worker_id: Some("c-1".into()),
         worker_name: Some(name.into()),
@@ -49,6 +49,7 @@ fn told() -> Vec<LinkedItem> {
             running: 0,
         });
         item.stack = stack("shop-7", 2, Some(1));
+        item.branch = Some("fix/till".into());
     }
     items
 }
@@ -95,6 +96,7 @@ fn standing(items: &[LinkedItem]) -> Vec<&str> {
         }
         let mut named = full.clone();
         (named.title, named.state, named.checks, named.stack) = (None, None, None, None);
+        named.branch = None;
         assert_eq!(*item, named, "all or nothing");
     }
     standing

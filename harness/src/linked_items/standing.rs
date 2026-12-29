@@ -1,5 +1,5 @@
 //! How the items of each chat stand, as somebody said last: title, state,
-//! checks and stack, each with the time. A record of the harness's own, one row
+//! checks, stack and branch, each with the time. A record of the harness's own, one row
 //! per chat that holds links ([`SCOPE`]); the chat's metadata only names the
 //! items. `harness::links` answers both together, `harness::links::standing`
 //! this record alone for many chats at once, and [`ON_CHANGED_ID`] says which
@@ -32,9 +32,9 @@ pub const ON_CHANGED_DESC: &str = "A chat's linked items changed, or how they st
      Observe first, then read harness::links or harness::links::standing. Nothing is replayed. \
      Read again on each new event_id. For UIs and infrastructure only: agents cannot observe it.";
 
-const MAX_CHATS: usize = 200;
+pub(super) const MAX_CHATS: usize = 200;
 /// Chats looked at together.
-const AT_ONCE: usize = 16;
+pub(super) const AT_ONCE: usize = 16;
 
 // ── wire shapes ──
 
@@ -50,6 +50,9 @@ pub struct Standing {
     pub checks: Option<ItemChecks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<ItemStack>,
+    /// Of a pull request: the branch it was opened from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// When the item's worker, or who linked it, said so last.
     pub read_at_ms: i64,
 }
@@ -104,6 +107,7 @@ impl Standing {
             && self.state.is_none()
             && self.checks.is_none()
             && self.stack.is_none()
+            && self.branch.is_none()
     }
 
     /// Whether `other` says the same, whenever that was.
@@ -112,6 +116,7 @@ impl Standing {
             && self.state == other.state
             && self.checks == other.checks
             && self.stack == other.stack
+            && self.branch == other.branch
     }
 
     /// Take over what `said` has. What it doesn't say stays.
@@ -121,6 +126,7 @@ impl Standing {
             state: said.state.or(self.state.take()),
             checks: said.checks.or(self.checks),
             stack: said.stack.or(self.stack.take()),
+            branch: said.branch.or(self.branch.take()),
             read_at_ms: said.read_at_ms,
         };
         *self = now;
@@ -136,6 +142,7 @@ impl LinkedItem {
             state: self.state.take(),
             checks: self.checks.take(),
             stack: self.stack.take(),
+            branch: self.branch.take(),
             read_at_ms,
         };
         (!standing.says_nothing()).then_some(standing)
@@ -145,7 +152,10 @@ impl LinkedItem {
     /// earlier version wrote it. A title alone was given by hand, since who
     /// reads an item always says its state.
     pub(super) fn is_read(&self) -> bool {
-        self.state.is_some() || self.checks.is_some() || self.stack.is_some()
+        self.state.is_some()
+            || self.checks.is_some()
+            || self.stack.is_some()
+            || self.branch.is_some()
     }
 
     /// This item of the metadata with how it stands.
@@ -156,6 +166,7 @@ impl LinkedItem {
             item.state = standing.state;
             item.checks = standing.checks;
             item.stack = standing.stack;
+            item.branch = standing.branch;
         }
         item
     }
@@ -167,9 +178,9 @@ pub(super) type Standings = BTreeMap<String, Standing>;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Row {
-    session_id: String,
+    pub(super) session_id: String,
     /// By item id. One this version can't read is asked for again.
-    items: BTreeMap<String, Value>,
+    pub(super) items: BTreeMap<String, Value>,
 }
 
 impl Row {
@@ -255,7 +266,10 @@ pub(super) async fn store(
     }
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let row = json!({ "session_id": chat, "items": standings });
-    crate::state::state_set(&deps.iii, SCOPE, chat, row, timeout_ms).await
+    let stored = crate::state::state_set(&deps.iii, SCOPE, chat, row, timeout_ms).await;
+    // Also when it failed: a write that timed out can have landed.
+    deps.linked_branches.outdate();
+    stored
 }
 
 /// Drop the record of `chat`: nothing says how its items stand any more.
@@ -266,7 +280,9 @@ async fn forget(deps: &Deps, chat: &str) -> Result<(), HarnessError> {
     if row.is_null() {
         return Ok(());
     }
-    crate::state::state_delete(&deps.iii, SCOPE, chat, timeout_ms).await
+    let dropped = crate::state::state_delete(&deps.iii, SCOPE, chat, timeout_ms).await;
+    deps.linked_branches.outdate();
+    dropped
 }
 
 /// `session_id` was deleted: so is its record, once whoever changes it now is
@@ -350,10 +366,8 @@ pub async fn standing(deps: &Deps, req: StandingRequest) -> Result<StandingRespo
         };
         chats.retain(|id| own.as_ref() == Some(id));
     }
-    // All rows with one call: most chats of a list have none.
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let rows = crate::state::state_list(&deps.iii, SCOPE, timeout_ms).await?;
-    let mut rows: BTreeMap<String, Row> = crate::state::parse_list::<Row>(&rows)
+    let mut rows: BTreeMap<String, Row> = rows(deps)
+        .await?
         .into_iter()
         .map(|row| (row.session_id.clone(), row))
         .collect();
@@ -374,19 +388,31 @@ pub async fn standing(deps: &Deps, req: StandingRequest) -> Result<StandingRespo
     })
 }
 
+/// The records of all chats, with one call: most chats have none.
+pub(super) async fn rows(deps: &Deps) -> Result<Vec<Row>, HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let rows = crate::state::state_list(&deps.iii, SCOPE, timeout_ms).await?;
+    Ok(crate::state::parse_list(&rows))
+}
+
+/// What `session_id` links to, as its metadata has it; `None` when it is gone or
+/// a side chat, which has only a copy.
+pub(super) async fn links_of(deps: &Deps, session_id: &str) -> Result<Option<Links>, HarnessError> {
+    let metadata = deps.session().await.metadata_of(session_id).await?;
+    let own = metadata.filter(|metadata| !metadata.contains_key(SIDE_CHAT_OF));
+    Ok(own.map(|metadata| Links::read(&metadata)))
+}
+
 /// The answer for one chat; `None` when there is nothing to say.
 async fn of_chat(
     deps: &Deps,
     session_id: String,
     kept: Standings,
 ) -> Result<Option<ChatStanding>, HarnessError> {
-    let Some(metadata) = deps.session().await.metadata_of(&session_id).await? else {
+    let Some(links) = links_of(deps, &session_id).await? else {
         return Ok(None);
     };
-    if metadata.contains_key(SIDE_CHAT_OF) {
-        return Ok(None);
-    }
-    let links = Links::read(&metadata).with_record(kept);
+    let links = links.with_record(kept);
     let told = seen::by_caller(deps, links.whole()).await;
     let items: Vec<_> = told
         .into_iter()

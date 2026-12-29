@@ -44,6 +44,7 @@ use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_m
 mod branch;
 mod pull_request;
 
+pub use branch::with_linked;
 use pull_request::{ChatPullRequests, Reference};
 pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
 
@@ -421,7 +422,8 @@ pub enum Tier {
     PullRequestCreated,
     /// The query names a pull request this session only names.
     PullRequestMentioned,
-    /// The query, of several words, is the name of this session's branch.
+    /// The query, of several words, is the name of this session's branch, or of
+    /// the one a linked pull request was opened from.
     Branch,
     /// The title holds the query as typed (case-insensitive).
     TitlePhrase,
@@ -482,7 +484,8 @@ pub struct DocMatch {
     pub match_count: Option<u32>,
     /// The pull request the query names, when it is one of this session's.
     pub pull_request: Option<PullRequestHit>,
-    /// This session's branch, when that is what the query found.
+    /// This session's branch, or a linked pull request's, when that is what the
+    /// query found.
     pub branch: Option<String>,
 }
 
@@ -491,6 +494,8 @@ pub struct DocMatch {
 pub struct Query {
     terms: Vec<String>,
     phrase: String,
+    /// As it was typed, without the space around it.
+    typed: String,
     /// The pull request the whole query names; `terms` and `phrase` are then
     /// its short form (`owner/repo#12` for a link).
     reference: Option<Reference>,
@@ -511,6 +516,7 @@ impl Query {
         if text.chars().count() > MAX_QUERY_CHARS {
             return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
         }
+        let typed = text.trim().to_string();
         let reference = Reference::parse(text);
         let short = reference.as_ref().map(Reference::short);
         let text = short.as_deref().unwrap_or(text);
@@ -527,8 +533,16 @@ impl Query {
         Ok(Some(Self {
             phrase: text.trim().to_lowercase(),
             terms,
+            typed,
             reference,
         }))
+    }
+
+    /// The query as it was typed, when it can be the whole name of a branch:
+    /// one name of several words, such as `login-fix`.
+    pub fn as_branch(&self) -> Option<&str> {
+        let one = self.reference.is_none() && !self.typed.contains(char::is_whitespace);
+        (one && self.terms.len() > 1).then_some(self.typed.as_str())
     }
 }
 

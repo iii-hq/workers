@@ -137,6 +137,11 @@
   sub-agent doesn't start by itself while its parent is archived, unless a person
   told that sub-agent to carry on. A side chat that
   consults another harness's conversation only says when the limit is back.
+- **A chat is found by the branch of any pull request linked to it.** A linked pull request keeps
+  the branch it was opened from, as its worker says it (`branch` in `<provider>::linked-items::read`).
+  `harness::links::by-branch` (internal) answers `session::search` the chats of a branch by its
+  whole name: so in the console, on the phone, in the terminal and for the harness's own agents a
+  chat that opened several is found by each of them, not only by the branch it is on now.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

@@ -10,6 +10,10 @@
 //! harness left out, and the same read from outside a turn has all of it. The
 //! events and the session's metadata have none of it.
 //!
+//! Then it searches for the branch of each: `session::search` goes from the
+//! harness to the session worker, which asks the harness back for the agent of
+//! this session. The chat is found by the branch of the one it may read.
+//!
 //! The stack has no approval gate: here the agent's functions alone decide.
 //! What the gate's answers do is in `linked_items/tests/seeing.rs`.
 
@@ -28,6 +32,7 @@ const MESSAGE: &str = "Link the pull request and the issue about the till, then 
 const REPLY: &str = "Both are linked.";
 const LINK: &str = "harness::link";
 const LINKS: &str = "harness::links";
+const SEARCH: &str = "session::search";
 const ON_CHANGED: &str = "harness::links::on-changed";
 /// The link of both items, and the answer of each reader.
 const CHANGES: usize = 3;
@@ -40,10 +45,13 @@ const TITLE: &str = "Fix the till";
 const PULL: &str = "https://github.com/acme/shop/pull/482";
 const PULL_ID: &str = "pull_request:github.com/acme/shop#482";
 const PULL_READER: &str = "github::linked-items::read";
+/// No word of either branch is in the chat.
+const PULL_BRANCH: &str = "Quartz/Heron-7";
 /// The one whose reader it may not call.
 const ISSUE: &str = "https://gitlab.com/acme/shop/-/issues/7";
 const ISSUE_ID: &str = "issue:gitlab.com/acme/shop#7";
 const ISSUE_READER: &str = "gitlab::linked-items::read";
+const ISSUE_BRANCH: &str = "quartz/osprey-9";
 
 /// What both readers say.
 fn standing() -> Value {
@@ -51,9 +59,10 @@ fn standing() -> Value {
 }
 
 /// A reader's answer about `id`.
-fn answer(id: &str) -> Value {
+fn answer(id: &str, branch: &str) -> Value {
     let mut item = standing();
     item["id"] = json!(id);
+    item["branch"] = json!(branch);
     json!({ "items": [item] })
 }
 
@@ -73,17 +82,18 @@ pub(super) fn scenario() -> ScenarioFixture {
         "linked-items-told",
         "An agent reads two linked items that stand the same: harness::links tells it title and \
          state of the one whose reader it may call and only the name of the other, and tells both \
-         outside a turn.",
+         outside a turn. Its session::search finds the chat by the branch of that one only.",
         ScenarioDriver::Direct,
         Model::scripted("fixture-model"),
     )
-    .stand_in_function(PULL_READER, answer(PULL_ID))
-    .stand_in_function(ISSUE_READER, answer(ISSUE_ID))
+    .stand_in_function(PULL_READER, answer(PULL_ID, PULL_BRANCH))
+    .stand_in_function(ISSUE_READER, answer(ISSUE_ID, ISSUE_BRANCH))
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:integration-069")
             .allow_id(LINK)
             .allow_id(LINKS)
+            .allow_id(SEARCH)
             .allow_id(PULL_READER),
     )
     .function(watcher)
@@ -134,6 +144,28 @@ pub(super) fn scenario() -> ScenarioFixture {
     .generation(
         Generation::new(3)
             .expect(later())
+            .respond(Response::function_call_raw(
+                "call-3",
+                SEARCH,
+                json!({ "query": PULL_BRANCH.to_lowercase() }),
+                8,
+                4,
+            )),
+    )
+    .generation(
+        Generation::new(4)
+            .expect(later())
+            .respond(Response::function_call_raw(
+                "call-4",
+                SEARCH,
+                json!({ "query": ISSUE_BRANCH }),
+                8,
+                4,
+            )),
+    )
+    .generation(
+        Generation::new(5)
+            .expect(later())
             .respond(Response::text(REPLY, 12, 3)),
     )
     .verify(|run| {
@@ -142,6 +174,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             anyhow::bail!("one {LINKS} result, got {}", results.len());
         };
         tells_one_and_names_the_other(result)?;
+        finds_the_chat_by_one_branch(&run.function_results(SEARCH))?;
         metadata_only_names(run, &[PULL_ID, ISSUE_ID])?;
         for event in &run.target_calls {
             anyhow::ensure!(
@@ -174,7 +207,7 @@ fn tells_one_and_names_the_other(result: &Value) -> anyhow::Result<()> {
         issue["id"] == ISSUE_ID && issue["url"] == ISSUE && issue["source"] == "agent",
         "the other item is there as it was named: {issue}"
     );
-    for field in ["title", "state", "checks", "stack"] {
+    for field in ["title", "state", "checks", "stack", "branch"] {
         anyhow::ensure!(
             issue.get(field).is_none(),
             "the agent may not call {ISSUE_READER}, so it is not told `{field}`: {issue}"
@@ -185,6 +218,30 @@ fn tells_one_and_names_the_other(result: &Value) -> anyhow::Result<()> {
     anyhow::ensure!(
         text.matches(TITLE).count() == 1 && text.contains(ISSUE_ID),
         "the text says the same: {text}"
+    );
+    Ok(())
+}
+
+/// What the agent's two searches have to answer.
+fn finds_the_chat_by_one_branch(results: &[&Value]) -> anyhow::Result<()> {
+    let [pull, issue] = results else {
+        anyhow::bail!("two {SEARCH} results, got {}", results.len());
+    };
+    for (result, hits) in [(pull, 1), (issue, 0)] {
+        anyhow::ensure!(
+            result["is_error"] == json!(false),
+            "{SEARCH} failed: {result}"
+        );
+        let found = result["details"]["results"].as_array();
+        anyhow::ensure!(
+            found.is_some_and(|found| found.len() == hits),
+            "{hits} chats by this branch: {result}"
+        );
+    }
+    let hit = &pull["details"]["results"][0];
+    anyhow::ensure!(
+        hit["branch"] == PULL_BRANCH && hit["matched_in"] == "branch",
+        "the hit names the branch: {hit}"
     );
     Ok(())
 }
@@ -216,6 +273,20 @@ mod tests {
         assert!(of(true, false));
         assert!(!of(true, true), "the harness kept nothing back");
         assert!(!of(false, false), "it kept back what the agent may read");
+    }
+
+    #[test]
+    fn the_search_finds_the_chat_by_the_branch_it_may_read() {
+        let searched = |branches: &[&str]| {
+            let hit = |branch: &&str| json!({ "branch": branch, "matched_in": "branch" });
+            let hits: Vec<_> = branches.iter().map(hit).collect();
+            json!({ "is_error": false, "details": { "results": hits } })
+        };
+        let (own, none) = (searched(&[PULL_BRANCH]), searched(&[]));
+        assert!(finds_the_chat_by_one_branch(&[&own, &none]).is_ok());
+        assert!(finds_the_chat_by_one_branch(&[&none, &none]).is_err());
+        assert!(finds_the_chat_by_one_branch(&[&own, &searched(&[ISSUE_BRANCH])]).is_err());
+        assert!(finds_the_chat_by_one_branch(&[&own]).is_err());
     }
 
     #[test]

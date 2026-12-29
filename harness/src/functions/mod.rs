@@ -460,6 +460,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         linked_items::standing::STANDING_DESC,
         |d, r| async move { linked_items::standing::standing(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        linked_items::by_branch::BY_BRANCH_ID,
+        linked_items::by_branch::BY_BRANCH_DESC,
+        |d, r| async move { linked_items::by_branch::by_branch(&d, r).await },
+    );
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
     let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
@@ -1283,6 +1290,7 @@ mod tests {
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::links::standing",
+            "harness::links::by-branch",
             "harness::links::on-changed",
             "iii::background::list",
             "iii::background::read",

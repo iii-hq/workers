@@ -110,6 +110,13 @@
       "LinkedItem": {
         "description": "A pull request, an issue or anything else a worker linked to a chat.",
         "properties": {
+          "branch": {
+            "description": "Of a pull request: the branch it was opened from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "anyOf": [
               {

@@ -125,6 +125,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::links",
             "harness::linked-chats",
             "harness::links::standing",
+            "harness::links::by-branch",
             "harness::tell",
             "harness::peers",
             "harness::chat-key::register",

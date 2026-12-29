@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
 mod branching;
+mod by_branch;
 mod creating;
 mod refreshing;
 mod seeing;
@@ -240,6 +241,7 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
     let mut first = pr(1, LinkSource::Manual);
     first.title = Some("Fix the till".into());
     first.stack = stack("shop-7", 2, Some(1));
+    first.branch = Some("fix/till".into());
     links.link(vec![first]).unwrap();
     let mut again = pr(1, LinkSource::Created);
     again.linked_at_ms = 99;
@@ -254,6 +256,7 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
     };
     assert_eq!(item.title.as_deref(), Some("Fix the till"));
     assert_eq!(item.stack, stack("shop-7", 2, Some(1)));
+    assert_eq!(item.branch.as_deref(), Some("fix/till"));
     assert_eq!(item.state.as_ref().unwrap().category, StateCategory::Merged);
     assert_eq!((item.source, item.linked_at_ms), (LinkSource::Manual, 1));
 }
@@ -414,6 +417,8 @@ struct Readers {
     turns_read: usize,
     /// What the approval gate was asked. Its answer is one of `replies`.
     gate: Vec<Value>,
+    /// How often all records were read.
+    lists: usize,
 }
 
 enum Reply {
@@ -615,6 +620,15 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
+                    // The session worker has a name of its own here.
+                    "engine::workers::info" if data["name"] == "sessions-2" => json!({
+                        "worker": { "name": "sessions-2", "id": "c-sessions" },
+                        "functions": [{ "function_id": "session::search" }],
+                    }),
+                    "engine::workers::info" => {
+                        failed = Some("not_found");
+                        Value::Null
+                    }
                     "state::claim-namespace" => {
                         let scopes = data["scopes"].as_array().unwrap();
                         asked.lock().unwrap().claimed.clone_from(scopes);
@@ -642,12 +656,14 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         rows.get(key).cloned().unwrap_or_default()
                     }
                     "state::list" if data["scope"] == SCOPE => {
+                        asked.lock().unwrap().lists += 1;
                         json!(rows.values().collect::<Vec<_>>())
                     }
                     "harness::state::get" if data["scope"] == SCOPE => {
                         rows.get(key).cloned().unwrap_or_default()
                     }
                     "harness::state::list" if data["scope"] == SCOPE => {
+                        asked.lock().unwrap().lists += 1;
                         json!(rows.values().collect::<Vec<_>>())
                     }
                     "harness::state::compare-and-set"

@@ -70,6 +70,13 @@
       "LinkedAnswer": {
         "description": "How one of them stands.",
         "properties": {
+          "branch": {
+            "description": "Of a pull request: the branch it was opened from, outside text too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "anyOf": [
               {
