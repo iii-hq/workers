@@ -340,7 +340,10 @@ pub async fn resolve_new(
         return resolve(deps, &up, None, None).await;
     }
     let (general, projects) = levels(deps).await;
-    let projects = projects.unwrap_or_default();
+    let projects = projects.unwrap_or_else(|error| {
+        tracing::warn!(%error, "tools: the projects could not be read; a new conversation starts with the general switches alone");
+        Vec::new()
+    });
     let stamped = projects::stamp_decision(metadata, root, &projects);
     let id = stamped
         .map(|project| project.id.as_str())
