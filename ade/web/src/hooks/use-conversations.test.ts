@@ -16,11 +16,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type {
-  Conversation,
-  FunctionCallMessage,
-  Message,
-} from '@/types/chat'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
