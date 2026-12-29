@@ -937,28 +937,34 @@ export function visibleConversations(
 /** Read up `meta`'s parent chain until a listed session (never archived: the
  * sidebar lists none), a known archived root, a root or a cycle, remembering
  * each link and each archived root on the way (a read begun at `began`; at
- * most 8 reads; a failed read ends the walk). */
+ * most 8 reads). `false` when one of them failed, so that it isn't known. */
 export async function readArchivedAncestry(
   knowledge: ArchiveKnowledge,
   meta: SessionMeta,
   listed: ReadonlySet<string>,
   read: (sessionId: string) => Promise<SessionMeta | null>,
   began: number,
-): Promise<void> {
+): Promise<boolean> {
   const seen = new Set([meta.session_id])
   let id = parentSessionIdOf(meta.metadata)
   for (let reads = 0; id !== undefined && reads < 8; reads++) {
-    if (seen.has(id) || listed.has(id) || knowledge.roots.has(id)) return
+    if (seen.has(id) || listed.has(id) || knowledge.roots.has(id)) return true
     seen.add(id)
-    const parent = await read(id).catch(() => null)
-    if (!parent) return
+    let parent: SessionMeta | null
+    try {
+      parent = await read(id)
+    } catch {
+      return false
+    }
+    if (!parent) return true
     rememberParentLink(knowledge, id, parent.metadata, began)
     if (isArchivedMetadata(parent.metadata)) {
       applyArchiveRead(knowledge, id, true, began)
-      return
+      return true
     }
     id = parentSessionIdOf(parent.metadata)
   }
+  return true
 }
 
 /** Whether a session read by itself is a row of the sidebar: not archived, not
@@ -2884,11 +2890,12 @@ export function useConversations(
             }
             // A child whose parent is not listed may belong to a conversation
             // archived before this client knew it: read up its chain first.
+            let isAncestryKnown = true
             if (
               meta &&
               !inArchivedTree(archiveRef.current, sessionId, meta.metadata)
             ) {
-              await readArchivedAncestry(
+              isAncestryKnown = await readArchivedAncestry(
                 archiveRef.current,
                 meta,
                 new Set(
@@ -2996,6 +3003,8 @@ export function useConversations(
                 conversation.id === sessionId ? merged : conversation,
               )
             })
+            // Else the next break asks from before this change again.
+            if (!isAncestryKnown) return
             if (!tree) options.onSettled?.()
             else
               void tree.then((complete) => {
@@ -3133,6 +3142,9 @@ export function useConversations(
             hydrationRetryTimersRef.current.delete(sessionId)
           }
           hydrationEpochRef.current += 1
+          // The others were asked for on this connection, and still count.
+          for (const run of hydrationRunsRef.current.values())
+            run.connectionEpoch = hydrationEpochRef.current
           setHydrationEpoch(hydrationEpochRef.current)
           setConversations((current) =>
             current.map((conversation) =>
