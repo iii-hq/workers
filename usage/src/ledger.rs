@@ -48,6 +48,10 @@ pub struct Open {
     pub started: i64,
     /// The days before it that are kept, in order.
     pub closed: Vec<i64>,
+    /// The day that was over with the last reading. It gets its own row after
+    /// this is on disk: a row never has calls that this hasn't seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<(i64, Day)>,
 }
 
 /// What the engine says at `at`.
@@ -70,13 +74,14 @@ impl Open {
             seen: first.counts,
             started: first.started,
             closed: Vec::new(),
+            over: None,
         }
     }
 
-    /// Adds what the engine's counts grew by. With a new day, the one that is
-    /// over comes back too. `there` is what is kept of the new day already,
-    /// when the clock was changed.
-    pub fn read(mut self, now: Reading, there: Option<Day>) -> (Self, Option<(i64, Day)>) {
+    /// Adds what the engine's counts grew by. `there` is what is kept of a new
+    /// day already, when the clock was changed.
+    pub fn read(mut self, now: Reading, there: Option<Day>) -> Self {
+        self.over = None;
         // Counts only grow while an engine runs. A new one that has come past
         // the counts of the one before looks as if they grew: that is too
         // little then, never too much. Counts that shrank in the same engine
@@ -100,7 +105,7 @@ impl Open {
             grown.for_each(|(name, calls)| self.so_far.add(name, calls));
             self.so_far.complete &= !broken;
             (self.at, self.seen, self.started) = (now.at, now.counts, now.started);
-            return (self, None);
+            return self;
         }
         let known = (0..=GAP_MS).contains(&(now.at - self.at));
         let mut next = there.unwrap_or(Day {
@@ -116,12 +121,13 @@ impl Open {
         self.so_far.complete &= known && !broken;
         next.complete &= known && !broken;
         let over = std::mem::replace(&mut self.so_far, next);
-        let over = (std::mem::replace(&mut self.day, today), over);
-        if let Err(place) = self.closed.binary_search(&over.0) {
-            self.closed.insert(place, over.0);
+        let day = std::mem::replace(&mut self.day, today);
+        if let Err(place) = self.closed.binary_search(&day) {
+            self.closed.insert(place, day);
         }
+        self.over = Some((day, over));
         (self.at, self.seen, self.started) = (now.at, now.counts, now.started);
-        (self, Some(over))
+        self
     }
 }
 
@@ -168,9 +174,9 @@ mod tests {
     fn what_was_called_before_the_first_reading_is_not_counted() {
         let first = Open::begin(reading(&[("a::b", 7)], NIGHT));
         assert!(!first.so_far.complete && first.so_far.calls.is_empty());
-        let (next, over) = first.read(reading(&[("a::b", 9), ("c", 1)], NIGHT + MIN), None);
+        let next = first.read(reading(&[("a::b", 9), ("c", 1)], NIGHT + MIN), None);
         assert_eq!(next.so_far.calls, counts(&[("a::b", 2), ("c", 1)]));
-        assert!(!next.so_far.complete && over.is_none());
+        assert!(!next.so_far.complete && next.over.is_none());
     }
 
     #[test]
@@ -182,7 +188,7 @@ mod tests {
                 started,
                 ..reading(&[("a", now)], NIGHT + 2 * MIN)
             };
-            let (next, _) = before.read(now, None);
+            let next = before.read(now, None);
             assert_eq!(next.so_far.calls, counts(&[("a", calls)]));
             assert!(!next.so_far.complete);
         }
@@ -193,9 +199,9 @@ mod tests {
     #[test]
     fn counts_under_other_names_add_nothing() {
         let before = open(&[("a::x9", 50), ("a::b", 1)], NIGHT);
-        let (next, _) = before.read(reading(&[("a::*", 60), ("a::b", 1)], NIGHT + MIN), None);
+        let next = before.read(reading(&[("a::*", 60), ("a::b", 1)], NIGHT + MIN), None);
         assert!(next.so_far.calls.is_empty() && !next.so_far.complete);
-        let (next, _) = next.read(reading(&[("a::*", 62), ("a::b", 1)], NIGHT + 2 * MIN), None);
+        let next = next.read(reading(&[("a::*", 62), ("a::b", 1)], NIGHT + 2 * MIN), None);
         assert_eq!(next.so_far.calls, counts(&[("a::*", 2)]));
     }
 
@@ -203,8 +209,8 @@ mod tests {
     fn calls_around_midnight_are_of_the_day_they_are_most_likely_of() {
         for (before, after, old, new) in [(4, 1, 5, 0), (1, 4, 0, 5)] {
             let day = open(&[("a", 1)], NIGHT - before * MIN);
-            let (next, over) = day.read(reading(&[("a", 6)], NIGHT + after * MIN), None);
-            let (day, over) = over.unwrap();
+            let next = day.read(reading(&[("a", 6)], NIGHT + after * MIN), None);
+            let (day, over) = next.over.unwrap();
             assert_eq!(
                 (day, next.day, &next.closed[..]),
                 (19_999, 20_000, &[19_999][..])
@@ -220,8 +226,8 @@ mod tests {
     fn calls_of_which_nobody_knows_the_day_are_on_none() {
         for now in [NIGHT + GAP_MS, NIGHT + 3 * DAY_MS, NIGHT - 2 * DAY_MS] {
             let day = open(&[("a", 1)], NIGHT - MIN);
-            let (next, over) = day.read(reading(&[("a", 6)], now), None);
-            let (_, over) = over.unwrap();
+            let next = day.read(reading(&[("a", 6)], now), None);
+            let (_, over) = next.over.unwrap();
             assert!(over.calls.is_empty() && next.so_far.calls.is_empty());
             assert!(!over.complete && !next.so_far.complete);
         }
@@ -234,7 +240,7 @@ mod tests {
             complete: true,
         };
         let later = open(&[("a", 5)], NIGHT + MIN);
-        let (back, _) = later.read(reading(&[("a", 6)], NIGHT - MIN), Some(there));
+        let back = later.read(reading(&[("a", 6)], NIGHT - MIN), Some(there));
         assert_eq!(back.so_far.calls, counts(&[("a", 3)]));
         assert!(!back.so_far.complete);
     }
@@ -246,7 +252,7 @@ mod tests {
             counts: many.collect(),
             ..reading(&[], NIGHT + MIN)
         };
-        let (next, _) = open(&[], NIGHT).read(now, None);
+        let next = open(&[], NIGHT).read(now, None);
         assert_eq!(next.so_far.calls.len(), MAX_FUNCTIONS + 1);
         assert_eq!(next.so_far.calls[OTHER], 10);
     }
