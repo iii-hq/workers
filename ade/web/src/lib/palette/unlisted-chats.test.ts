@@ -39,7 +39,8 @@ async function shownIds(
   hits: SessionSearchHit[],
   read: ReturnType<typeof reader>,
 ) {
-  return [...(await withUnlistedChats(hits, held, keptReads(read))).chats.keys()]
+  const { chats } = await withUnlistedChats(hits, held, keptReads(read))
+  return [...chats.keys()]
 }
 
 describe('withUnlistedChats', () => {
@@ -242,6 +243,33 @@ describe('withUnlistedChats', () => {
     const ids = read.mock.calls.map(([id]) => id)
     expect(ids).toHaveLength(200)
     expect(new Set(ids).size).toBe(200)
+  })
+
+  it('gives every chat its turn, however slow, but one that hangs', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Eleven rounds of half a second, and one read that never answers.
+      const read = vi.fn(
+        (id: string) =>
+          new Promise<SessionMeta | null>((resolve) => {
+            if (id === 'sub-3') return
+            const meta = { session_id: id, metadata: {} }
+            setTimeout(() => resolve(meta as unknown as SessionMeta), 500)
+          }),
+      )
+      const hits = Array.from({ length: 80 }, (_, at) =>
+        child(`sub-${at}`, 'subagent'),
+      )
+      const found = withUnlistedChats(hits, held, keptReads(read))
+      await vi.advanceTimersByTimeAsync(10_000)
+      const { chats, unread } = await found
+      expect(chats.size).toBe(80)
+      expect(unread).toBe(1)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('tries a read that failed again with the next query', async () => {

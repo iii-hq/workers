@@ -435,6 +435,7 @@ export function CommandPalette({
   const [active, setActive] = useState(0)
   // The lit row's id: see `select` and `restart` below.
   const activeIdRef = useRef<string | null>(null)
+  const litIdRef = useRef<string | null>(null)
   const [engineEntries, setEngineEntries] = useState<PaletteEntry[]>([])
   const [engineError, setEngineError] = useState<string | null>(null)
   const [sourceEntries, setSourceEntries] = useState<PaletteEntry[]>([])
@@ -548,20 +549,24 @@ export function CommandPalette({
         .catch(() => {})
         .finally(settle)
       // A live search that fails leaves the local rows standing.
+      let some = false
       const fromLive = askLive
         ? liveSearch({
             text,
             signal: controller.signal,
             onRows: (entries) => {
-              if (!controller.signal.aborted)
-                setLiveAnswer({ text, entries, unread: 0 })
+              if (controller.signal.aborted) return
+              some = entries.length > 0
+              setLiveAnswer({ text, entries, unread: 0 })
             },
           })
         : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
         .then(({ entries, unread }) => {
-          if (!controller.signal.aborted)
-            setLiveAnswer({ text, entries, unread })
+          if (controller.signal.aborted) return
+          // Rows come in between: Enter still opens the one that was lit.
+          if (some) activeIdRef.current ??= litIdRef.current
+          setLiveAnswer({ text, entries, unread })
         })
         .catch(() => {
           if (!controller.signal.aborted) setLiveAnswer(NO_LIVE_ANSWER)
@@ -703,6 +708,10 @@ export function CommandPalette({
       at !== -1 ? at : current < flat.length ? current : 0,
     )
   }, [flat])
+
+  useEffect(() => {
+    litIdRef.current = flat[active]?.id ?? null
+  }, [flat, active])
 
   if (!open) return null
 

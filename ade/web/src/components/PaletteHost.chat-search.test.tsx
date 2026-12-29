@@ -47,7 +47,7 @@ const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
 const openScreen = vi.fn()
 let root: Root
 
-function render(conversations: Conversation[]) {
+function render(conversations: Conversation[], open = false) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
@@ -59,7 +59,7 @@ function render(conversations: Conversation[]) {
   act(() =>
     root.render(
       <PaletteHost
-        open={false}
+        open={open}
         onOpenChange={vi.fn()}
         openScreen={openScreen}
         workspace={{
@@ -85,10 +85,12 @@ function render(conversations: Conversation[]) {
 const search = (
   text: string,
   signal = new AbortController().signal,
+  onRows?: (rows: PaletteEntry[]) => void,
 ): ReturnType<PaletteLiveSearch> =>
   (mocks.live as PaletteLiveSearch)({
     text,
     signal,
+    onRows,
   } as never)
 
 beforeEach(() => {
@@ -161,6 +163,43 @@ it('reads nothing more for a search typed past', async () => {
     unread: 0,
   })
   expect(mocks.call).toHaveBeenCalledTimes(1)
+})
+
+it('shows what it knows at once, and reads a chat once while it is open', async () => {
+  const hit = (session_id: string, extra: object) => ({
+    session_id,
+    title: session_id,
+    updated_at: 1,
+    matched_in: 'title',
+    title_ranges: [],
+    ...extra,
+  })
+  mocks.call.mockImplementation(async (id: string) =>
+    id === 'session::search'
+      ? {
+          results: [
+            hit('sub', { parent_session_id: 'new', relation: 'subagent' }),
+            hit('old', { root_session_id: 'old' }),
+          ],
+        }
+      : { meta: { session_id: 'sub', metadata: { parent_session_id: 'new' } } },
+  )
+  const reads = () =>
+    mocks.call.mock.calls.filter(([id]) => id === 'session::get').length
+  const titles = (rows: PaletteEntry[]) => rows.map((row) => row.title)
+  render([chat('new')], true)
+  const first: string[][] = []
+  const { entries } = await search('older', undefined, (rows) => {
+    first.push(titles(rows))
+  })
+  expect(first).toEqual([['old']])
+  expect(titles(entries)).toEqual(['sub', 'old'])
+  await search('older ones')
+  expect(reads()).toBe(1)
+  render([chat('new')], false)
+  render([chat('new')], true)
+  await search('older')
+  expect(reads()).toBe(2)
 })
 
 it('counts a match it could not read, and logs it unless it was typed past', async () => {

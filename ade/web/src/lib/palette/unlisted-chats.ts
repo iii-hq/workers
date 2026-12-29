@@ -16,8 +16,8 @@ import type { KeptRead } from './kept-reads'
 
 /** The most parents read above one hit; `session::search` walks as many. */
 const MAX_PARENT_READS = 8
-/** How long the rows wait for those reads: one that hangs costs its own row,
- *  not everyone's. */
+/** How long the rows wait for another of those reads to be answered: one that
+ *  hangs costs its own row, not everyone's. */
 const READS_WAIT_MS = 2_000
 
 export interface HeldChats {
@@ -95,17 +95,29 @@ export async function withUnlistedChats(
   let timedOut = false
   const over = () => timedOut || signal?.aborted === true
   let late: ReturnType<typeof setTimeout> | undefined
+  let giveUp = () => {}
   const tooLate = new Promise<never>((_, reject) => {
-    late = setTimeout(() => {
+    giveUp = () => {
       timedOut = true
-      reject(new Error(`no answer after ${READS_WAIT_MS} ms`))
-    }, READS_WAIT_MS)
+      reject(new Error(`no answer for ${READS_WAIT_MS} ms`))
+    }
   })
+  const wait = () => {
+    clearTimeout(late)
+    late = setTimeout(giveUp, READS_WAIT_MS)
+  }
+  wait()
+  // Only a few run at once, so many of them may take longer than one wait.
+  const reading: KeptRead = async (sessionId, isOver) => {
+    const meta = await read(sessionId, isOver)
+    if (!timedOut) wait()
+    return meta
+  }
   let unread = 0
   const shown = await Promise.all(
     doubtful.map((hit) =>
       Promise.race([
-        belongsInSearch(hit.session_id, held, read, over),
+        belongsInSearch(hit.session_id, held, reading, over),
         tooLate,
       ]).catch((err) => {
         // Nobody waits for the answer to a query that was typed past.

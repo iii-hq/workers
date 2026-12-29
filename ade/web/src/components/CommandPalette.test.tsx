@@ -217,6 +217,10 @@ describe('CommandPalette row tags', () => {
     expect(count()).toBe(1)
     await act(async () => finish())
     expect(count()).toBe(2)
+    // It came in above, and Enter still opens what was lit.
+    const lit = document.querySelectorAll('[data-selected]')
+    expect(lit).toHaveLength(1)
+    expect(lit[0].textContent).toContain('Chat known')
   })
 
   it('does not ask the live search for a one-letter query', async () => {
