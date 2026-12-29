@@ -278,6 +278,7 @@ async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, Fs
     Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
 }
 
+#[derive(Debug)]
 struct Added {
     /// The files came from a kept checkout.
     shared: bool,

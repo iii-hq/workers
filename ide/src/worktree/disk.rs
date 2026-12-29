@@ -72,7 +72,7 @@ pub async fn checkout_bytes(at: At<'_>) -> Option<u64> {
 
 /// S225 when `need` more bytes in `beside` would leave less free than
 /// `worktrees.keep_free_mb`. A disk that does not say what is free is no
-/// reason to refuse.
+/// reason to refuse, and on Windows it is not asked.
 pub fn check(beside: &Path, need: Option<u64>, cfg: &ShellConfig) -> Result<(), FsError> {
     let keep = cfg.worktrees.keep_free_mb.saturating_mul(MB);
     match free_bytes(beside).and_then(|free| no_room(free, need, keep)) {
