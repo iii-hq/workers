@@ -45,17 +45,21 @@ function fieldRange(lines: string[], key: string): [number, number] | null {
   const start = lines.findIndex((line) => header.test(line))
   if (start === -1) return null
 
-  // Indented (or blank) continuation lines belong to the field whatever
-  // its style — block scalar, block list, nested map — so removing or
-  // replacing a field never orphans its item lines.
+  // Indented continuation lines belong to the field whatever its style
+  // (block scalar, block list, nested map), so removing or replacing a
+  // field never orphans its item lines. The items of a list may stand at
+  // the margin too, with comments between them. What follows the last of
+  // these lines, blank lines included, belongs to neither field.
+  const value = lines[start].slice(lines[start].indexOf(':') + 1)
+  const maybeList = /^\s*(?:[&!]\S*\s*)*(?:#.*)?$/.test(value)
   let end = start + 1
-  while (end < lines.length && (lines[end].trim() === '' || /^[ \t]/.test(lines[end]))) {
-    end += 1
-  }
-  // Trailing blank lines between this field and the next belong to
-  // neither; leave them in place.
-  while (end > start + 1 && lines[end - 1].trim() === '') {
-    end -= 1
+  for (let next = end; next < lines.length; next += 1) {
+    const line = lines[next]
+    if (/^[ \t]*\S/.test(line) && (/^[ \t]/.test(line) || (maybeList && /^-(?:\s|$)/.test(line)))) {
+      end = next + 1
+    } else if (line.trim() !== '' && !(maybeList && line.startsWith('#'))) {
+      break
+    }
   }
   return [start, end]
 }
