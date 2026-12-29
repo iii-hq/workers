@@ -66,6 +66,32 @@ describe('NewChatDialog', () => {
     expect(byLabel('Dictate')).not.toBeNull()
   })
 
+  // Prevents: cells from Excel that arrive as a picture of themselves.
+  it('leaves pasted text to the field, also with a picture beside it', async () => {
+    await mount()
+    const paste = async (html: string) => {
+      const files = [new File(['p'], 'image.png', { type: 'image/png' })]
+      const event = Object.assign(
+        new Event('paste', { bubbles: true, cancelable: true }),
+        {
+          clipboardData: {
+            files,
+            getData: (type: string) => (type === 'text/html' ? html : 'Pears'),
+          },
+        },
+      )
+      await act(async () => {
+        document.body.querySelector('textarea')?.dispatchEvent(event)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      return event.defaultPrevented
+    }
+    expect(await paste('<p>Pears</p>')).toBe(false)
+    expect(byLabel('Attachments')).toBeNull()
+    expect(await paste('<img src="x">')).toBe(true)
+    expect(byLabel('Attachments')?.children).toHaveLength(1)
+  })
+
   it('carries the draft into a full chat without sending it', async () => {
     const { onCreate, onOpenFull } = await mount()
     await type('Add tags to bookmarks')
