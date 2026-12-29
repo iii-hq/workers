@@ -22,6 +22,12 @@ fixes were taken from T3 Code since:
 842acfac7080744d4dc452e8c60e9a3c7de80a79 (text pasted into inline code) and
 53d2ad29b0e157422c95ebe703d2385a850021cf (waiting for an input method's word).
 
+Later fixes taken from T3 Code into them:
+ab6808b8172 (a code block pasted into a list),
+702b88ef4b6 (a ticked task keeps its tick), a1ff8260047 (Tab leaves code alone),
+add5baf00a4 (a copied line without the next marker) and pull request 68402 at
+84e6d1da6cf (one undo for a word typed over another).
+
 T3 Code is under this license:
 
 MIT License

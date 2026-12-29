@@ -1,7 +1,11 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { continuesListItem } from './line-syntax'
+import {
+  continuesListItem,
+  findClosingFence,
+  parseOpeningFence,
+} from './line-syntax'
 import {
   type ComposerListEdit,
   currentLine,
@@ -71,6 +75,9 @@ function editSelectedLines(
   let endFromLineEnd = 0
   let endAtLineStart = false
   let lastSelected = 0
+  // The last line of the code block a line is in, which can begin above the selection.
+  let codeEnd = -1
+  const lines = value.split('\n')
   const originalStarts: number[] = []
   for (let lineStart = 0, index = 0; lineStart <= value.length; index += 1) {
     originalStarts.push(lineStart)
@@ -81,15 +88,23 @@ function editSelectedLines(
       endFromLineEnd = lineEnd - end
       endAtLineStart = end === lineStart
     }
+    const inToken = isInsideInlineToken(tokens, lineStart)
+    const opening =
+      index > codeEnd && !inToken ? parseOpeningFence(lines[index]!) : null
+    if (opening) {
+      const close = findClosingFence(lines, index, opening)
+      if (close !== null) codeEnd = close < 0 ? lines.length : close
+    }
+    const inCode = index <= codeEnd
     // A selection ending at the start of a line does not select that line.
     if (lineEnd >= start && lineStart < end) {
       lastSelected = index
-      const parsed = parseListMarker(value.slice(lineStart, lineEnd))
+      const parsed = inCode ? null : parseListMarker(lines[index]!)
       if (parsed && (parsed.marker.indent || parsed.marker.kind === 'ordered'))
         flatBullets = false
-      if (!parsed || isInsideInlineToken(tokens, lineStart)) {
-        const line = value.slice(lineStart, lineEnd)
-        if (parsed || !continuesListItem(line)) open.length = 0
+      if (!parsed || inToken) {
+        if (parsed || inCode || !continuesListItem(lines[index]!))
+          open.length = 0
       } else {
         const { indent } = parsed.marker
         const width = indentWidth(indent)
