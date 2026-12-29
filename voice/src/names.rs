@@ -69,21 +69,22 @@ fn sendable<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-fn projects_in(reply: &Value) -> Vec<String> {
-    let rows = reply["projects"].as_array().into_iter().flatten();
-    sendable(rows.filter_map(|row| row["name"].as_str()))
+/// `None` for an answer of another shape.
+fn projects_in(reply: &Value) -> Option<Vec<String>> {
+    let rows = reply["projects"].as_array()?.iter();
+    Some(sendable(rows.filter_map(|row| row["name"].as_str())))
 }
 
 /// Only the phrases, the ones the person chose first: a skill's title is a heading of its text, and every worker
 /// brings skills that nobody calls by name. An iii-directory from before phrases
 /// has none.
-fn phrases_in(reply: &Value) -> Vec<String> {
-    let mut rows: Vec<&Value> = reply["skills"].as_array().into_iter().flatten().collect();
+fn phrases_in(reply: &Value) -> Option<Vec<String>> {
+    let mut rows: Vec<&Value> = reply["skills"].as_array()?.iter().collect();
     rows.sort_by_key(|row| row["phrases_by"] != "person");
     let phrases = rows
         .into_iter()
         .flat_map(|row| row["phrases"].as_array().into_iter().flatten());
-    sendable(phrases.filter_map(Value::as_str))
+    Some(sendable(phrases.filter_map(Value::as_str)))
 }
 
 /// The names without the phrases: "ship it" is no name, and a model that tidies
@@ -95,16 +96,62 @@ fn without_phrases(names: &Names) -> Names {
     }
 }
 
-/// `new`, or the list of before when its worker did not answer in time. One that
-/// is not there has no names.
-fn kept(new: Result<Vec<String>, Error>, before: &[String]) -> Vec<String> {
-    match new {
-        Ok(names) => names,
+/// Why a list did not come. Never what a worker answered: that may have names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Trouble {
+    NotThere,
+    NoAnswer,
+    OtherShape,
+}
+
+/// The names in `reply`, or why there are none.
+fn read_out(
+    reply: Result<Value, Error>,
+    names_in: fn(&Value) -> Option<Vec<String>>,
+) -> Result<Vec<String>, Trouble> {
+    match reply {
+        Ok(reply) => names_in(&reply).ok_or(Trouble::OtherShape),
         Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {
-            Vec::new()
+            Err(Trouble::NotThere)
         }
-        Err(_) => before.to_vec(),
+        Err(_) => Err(Trouble::NoAnswer),
     }
+}
+
+/// `new`, or the list of before when its worker is there and did not give one.
+fn kept(new: &Result<Vec<String>, Trouble>, before: &[String]) -> Vec<String> {
+    match new {
+        Ok(names) => names.clone(),
+        Err(Trouble::NotThere) => Vec::new(),
+        Err(Trouble::NoAnswer | Trouble::OtherShape) => before.to_vec(),
+    }
+}
+
+/// What to say of a list, once for each change of how it goes. `last` is how it
+/// went before.
+fn news(
+    function_id: &str,
+    worker: &str,
+    now: Option<Trouble>,
+    last: &mut Option<Trouble>,
+) -> Option<String> {
+    if std::mem::replace(last, now) == now {
+        return None;
+    }
+    Some(match now? {
+        Trouble::NotThere => format!(
+            "{function_id} isn't there, so Voice doesn't listen for its names: check that \
+             {worker} runs in Voice's namespace"
+        ),
+        Trouble::NoAnswer => format!(
+            "{function_id} failed or didn't answer in time, so Voice goes on with the names it \
+             had: check the log of {worker} and what Voice may call"
+        ),
+        Trouble::OtherShape => format!(
+            "{function_id} answered in a shape Voice doesn't know, so it goes on with the names \
+             it had: update {worker} and voice to the same release"
+        ),
+    })
 }
 
 #[derive(Default)]
@@ -113,6 +160,8 @@ struct State {
     /// Until then nobody reads the lists again.
     fresh_until: Option<Instant>,
     reading: bool,
+    /// How the projects and the skills went last, for the log.
+    trouble: (Option<Trouble>, Option<Trouble>),
 }
 
 struct Source {
@@ -153,6 +202,8 @@ impl Source {
             // Whole: without the descriptions iii-directory leaves the phrases out too.
             ask(SKILLS_FN, json!({})),
         );
+        let projects = read_out(projects, projects_in);
+        let skills = read_out(skills, phrases_in);
         let wait = if projects.is_ok() && skills.is_ok() {
             TTL
         } else {
@@ -160,9 +211,19 @@ impl Source {
         };
         let mut state = self.state();
         state.names = Arc::new(Names {
-            projects: kept(projects.map(|it| projects_in(&it)), &state.names.projects),
-            phrases: kept(skills.map(|it| phrases_in(&it)), &state.names.phrases),
+            projects: kept(&projects, &state.names.projects),
+            phrases: kept(&skills, &state.names.phrases),
         });
+        let (last_projects, last_skills) = &mut state.trouble;
+        for text in [
+            news(PROJECTS_FN, "harness", projects.err(), last_projects),
+            news(SKILLS_FN, "iii-directory", skills.err(), last_skills),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            tracing::warn!("{text}");
+        }
         state.fresh_until = Some(Instant::now() + wait);
         state.reading = false;
     }
@@ -274,16 +335,16 @@ mod tests {
             { "id": "prj_2", "name": "x".repeat(MAX_CHARS + 1) },
             { "id": "prj_3" }, { "name": "  " }
         ]});
-        assert_eq!(projects_in(&projects), ["Acme Web"]);
+        assert_eq!(projects_in(&projects).unwrap(), ["Acme Web"]);
         let skills = json!({ "skills": [
             { "id": "voice/index", "title": "Voice" },
             { "id": "ship", "title": "Ship", "phrases": ["ship it", "", 3], "phrases_by": "skill" },
             { "id": "tidy", "title": "Tidy", "phrases": ["clean house"], "phrases_by": "person" }
         ]});
-        assert_eq!(phrases_in(&skills), ["clean house", "ship it"]);
-        // An answer of another shape has no names and is no reason to stop.
-        assert!(projects_in(&json!({ "projects": "none" })).is_empty());
-        assert!(phrases_in(&json!(null)).is_empty());
+        assert_eq!(phrases_in(&skills).unwrap(), ["clean house", "ship it"]);
+        // An answer of another shape is not one without names.
+        assert_eq!(projects_in(&json!({ "projects": "none" })), None);
+        assert_eq!(phrases_in(&json!(null)), None);
     }
 
     #[test]
@@ -294,8 +355,29 @@ mod tests {
             message: String::new(),
             stacktrace: None,
         };
-        assert_eq!(kept(Err(Error::Timeout), &before), before);
-        assert!(kept(Err(gone), &before).is_empty());
-        assert!(kept(Ok(Vec::new()), &before).is_empty());
+        let after = |reply| kept(&read_out(reply, projects_in), &before);
+        assert_eq!(after(Err(Error::Timeout)), before);
+        assert_eq!(after(Ok(json!({ "projects": "none" }))), before);
+        assert!(after(Err(gone)).is_empty());
+        assert!(after(Ok(json!({ "projects": [] }))).is_empty());
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_list_is_said_once_with_what_to_check() {
+        let mut last = None;
+        let mut say = |now| news(PROJECTS_FN, "harness", now, &mut last);
+        assert_eq!(say(None), None);
+        let gone = say(Some(Trouble::NotThere)).unwrap();
+        assert!(gone.contains(PROJECTS_FN), "{gone}");
+        assert!(gone.contains("check that harness runs"), "{gone}");
+        assert_eq!(say(Some(Trouble::NotThere)), None);
+        assert!(
+            say(Some(Trouble::NoAnswer))
+                .unwrap()
+                .contains("log of harness")
+        );
+        // Well again, and then the same trouble once more.
+        assert_eq!(say(None), None);
+        assert!(say(Some(Trouble::NoAnswer)).is_some());
     }
 }
