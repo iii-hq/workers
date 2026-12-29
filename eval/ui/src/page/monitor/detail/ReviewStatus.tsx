@@ -33,14 +33,9 @@ import {
   STATUS_CHOICES,
 } from './review-model'
 import { DialogFrame, FieldLine, FormActions, FormField, TextArea } from './review-parts'
+import { useAfterMenuClose, useCanChangeAnalysis } from './shared'
 
 type Asked = 'shipped' | 'rejected' | 'duplicate'
-
-// A menu item that opens a dialog waits one tick, so the menu has returned
-// focus before the dialog takes it.
-const afterMenuClose = (run: () => void) => () => {
-  window.setTimeout(run, 0)
-}
 
 const DIALOG: Record<Asked, { title: (n: number) => string; submit: string }> = {
   shipped: { title: (n) => `Mark S${n} as shipped`, submit: 'Mark as shipped' },
@@ -100,7 +95,7 @@ function TransitionForm({
           : undefined
     }
   }
-  const ready = change()
+  const ready = useCanChangeAnalysis() && change()
 
   const submit = async () => {
     if (!ready || saving) return
@@ -321,13 +316,15 @@ export function LifecycleMenu({
   onSaved: (row: SuggestionReview) => void
   onError: (message: string) => void
 }) {
+  const afterMenuClose = useAfterMenuClose()
+  const canChange = useCanChangeAnalysis()
   const [asked, setAsked] = useState<Asked | 'history' | null>(null)
   const [busy, setBusy] = useState(false)
   const badge = lifecycleBadge(lifecycle)
   const n = target.index + 1
 
   const choose = async (status: Exclude<LifecycleStatus, 'new'>) => {
-    if (busy) return
+    if (!canChange || busy) return
     setBusy(true)
     try {
       onSaved(await target.api.review(target.evaluationId, target.index, { action: 'set_lifecycle', status }))
@@ -372,7 +369,7 @@ export function LifecycleMenu({
                 <DropdownMenuRadioItem
                   key={choice.status}
                   value={choice.status}
-                  disabled={busy || refusal !== undefined}
+                  disabled={!canChange || busy || refusal !== undefined}
                   onSelect={pick(choice.status, choice.asks)}
                 >
                   <span className="eval-ui-rv-menu-item">

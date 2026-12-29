@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ExternalLink, RefreshCw, Webhook } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 type CheckState = 'ok' | 'missing' | 'blocked' | 'unknown'
 
@@ -88,7 +88,18 @@ interface OperationSnapshot {
   last_event?: { detail?: string; phase?: string }
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve()
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', finish)
+  })
+}
 
 /** Throw on a compose lifecycle result that resolved but reports a failure. */
 function assertComposeOk(action: string, result: unknown) {
@@ -176,12 +187,14 @@ export function WebhookSetup({ host }: { host: Host }) {
   const latest = useRef(0)
   const announced = useRef(0)
   /** Stops an install wait when the page unmounts. */
-  const mounted = useRef(true)
-  useEffect(() => {
-    // Set on every setup: StrictMode replays setup after a cleanup.
-    mounted.current = true
+  const lifetime = useRef(new AbortController())
+  const [fresh, setFresh] = useState(false)
+  useLayoutEffect(() => {
+    lifetime.current = new AbortController()
+    setFresh(false)
     return () => {
-      mounted.current = false
+      latest.current++
+      lifetime.current.abort()
     }
   }, [])
 
@@ -193,10 +206,10 @@ export function WebhookSetup({ host }: { host: Host }) {
       const started = Date.now()
       try {
         const next = await host.iii.call<SetupStatus>(STATUS_FN, {}, { timeoutMs: 20_000 })
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, MIN_CHECKING_MS - (Date.now() - started))),
-        )
         if (request !== latest.current) return
+        await sleep(Math.max(0, MIN_CHECKING_MS - (Date.now() - started)), lifetime.current.signal)
+        if (request !== latest.current) return
+        setFresh(true)
         setStatus(next)
         setError(null)
         setCheckedAt(new Date())
@@ -239,7 +252,7 @@ export function WebhookSetup({ host }: { host: Host }) {
         setAnnouncement({ seq: ++announced.current, text: message, urgency: 'assertive' })
       } finally {
         // After unmount there is nothing to update and no reason to re-check.
-        if (mounted.current) {
+        if (!lifetime.current.signal.aborted) {
           setBusy(null)
           // Re-check either way, but never let the summary drown out a failure.
           await refresh(!failed)
@@ -277,7 +290,7 @@ export function WebhookSetup({ host }: { host: Host }) {
     )
     assertComposeOk(`${present} ${worker}`, admitted)
     const deadline = Date.now() + OPERATION_TIMEOUT_MS
-    while (mounted.current) {
+    while (!lifetime.current.signal.aborted) {
       const snapshot = await host.iii.call<OperationSnapshot>(
         'compose::operation',
         { operation_id: operationId },
@@ -293,7 +306,7 @@ export function WebhookSetup({ host }: { host: Host }) {
           `${present} ${worker} is still running after 10 minutes; check compose logs.`,
         )
       }
-      await sleep(OPERATION_POLL_MS)
+      await sleep(OPERATION_POLL_MS, lifetime.current.signal)
     }
   }
 
@@ -349,7 +362,7 @@ export function WebhookSetup({ host }: { host: Host }) {
           <Button
             size="sm"
             variant="primary"
-            disabled={busy !== null}
+            disabled={!fresh || busy !== null}
             aria-busy={busy === `install:${fix.worker}`}
             onClick={() => void installWorker(fix.worker)}
           >
@@ -369,7 +382,7 @@ export function WebhookSetup({ host }: { host: Host }) {
           <Button
             size="sm"
             variant="primary"
-            disabled={busy !== null}
+            disabled={!fresh || busy !== null}
             onClick={() =>
               void run('listener', () =>
                 host.iii.call(LISTENER_FN, { port: fix.port }, { timeoutMs: 30_000 }),
@@ -384,7 +397,7 @@ export function WebhookSetup({ host }: { host: Host }) {
           <Button
             size="sm"
             variant="primary"
-            disabled={busy !== null}
+            disabled={!fresh || busy !== null}
             aria-busy={busy === `update:${fix.worker}`}
             onClick={() => void updateWorker(fix.worker)}
           >
@@ -433,6 +446,7 @@ export function WebhookSetup({ host }: { host: Host }) {
 
   return (
     <PageMain className="gh-ui-main gh-ui-webhooks">
+      {busy ? <span hidden data-unmount-when-left="" /> : null}
       {dialog}
       <TunnelInstallDialog
         open={installWorkerPrompt !== null}
@@ -493,7 +507,7 @@ export function WebhookSetup({ host }: { host: Host }) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={busy !== null}
+                  disabled={!fresh || busy !== null}
                   aria-busy={busy === 'enable'}
                   onClick={() => void setEnabled(false)}
                 >
@@ -503,7 +517,7 @@ export function WebhookSetup({ host }: { host: Host }) {
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy !== null || !status.ready}
+                  disabled={!fresh || busy !== null || !status.ready}
                   aria-busy={busy === 'enable'}
                   onClick={() => void setEnabled(true)}
                 >
@@ -516,7 +530,7 @@ export function WebhookSetup({ host }: { host: Host }) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={busy !== null}
+                  disabled={!fresh || busy !== null}
                   aria-busy={busy === 'restart'}
                   onClick={() => void restartConfirmed()}
                 >

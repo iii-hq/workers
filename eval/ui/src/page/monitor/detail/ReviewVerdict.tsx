@@ -22,6 +22,7 @@ import {
   verdictControls,
 } from './review-model'
 import { DialogFrame, FieldLine, FormActions, FormField, TextArea } from './review-parts'
+import { useCanChangeAnalysis } from './shared'
 
 /** What the code computed from the criterion and the counted runs: a proposal, never the verdict. */
 export function Proposal({ evidence, note }: { evidence: Evidence; note: string }) {
@@ -71,7 +72,11 @@ function VerdictForm({
   const current = review.verdict
   const unchanged = sameVerdict(current, { outcome, rationale, checked }, controls)
   const ready =
-    outcome !== null && rationale.trim() !== '' && !(outcome === 'validated_improvement' && refusal) && !unchanged
+    useCanChangeAnalysis() &&
+    outcome !== null &&
+    rationale.trim() !== '' &&
+    !(outcome === 'validated_improvement' && refusal) &&
+    !unchanged
   const size = narrow ? 'lg' : 'sm'
 
   const submit = async () => {

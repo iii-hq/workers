@@ -11,10 +11,25 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronDown } from '@iii-workers/icons'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { disposeSpotlight, hideSpotlight, showSpotlight } from './spotlight'
 import { StateChip, StepContent } from './step-content'
 import { useTour } from './use-tour'
+
+export function TourError({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <StatusPanel
+      variant="alert"
+      headline={error}
+      role="alert"
+      action={
+        <Button size="sm" variant="ghost" onClick={retry}>
+          Retry
+        </Button>
+      }
+    />
+  )
+}
 
 /**
  * The tour as a page, for a console without the overlay slot: one vertical
@@ -31,20 +46,24 @@ import { useTour } from './use-tour'
 export function LearnIiiPage({ host, onRequestClose }: { host: Host } & PageRenderProps) {
   const tour = useTour(host)
   const { tour: loaded, records, error, open, setOpen, active, framed } = tour
-  const removeButton = <RemoveLearnIii host={host} onClose={onRequestClose} label="Remove this worker" />
+  const removeButton = <RemoveLearnIii host={host} onClose={onRequestClose} disabled={Boolean(loaded && tour.updating)} />
 
   const caption =
     tour.openStep && loaded ? `${loaded.steps.indexOf(tour.openStep) + 1} · ${tour.openStep.title}` : undefined
+  const lastTarget = useRef<string | null>(null)
   useEffect(() => {
-    showSpotlight(framed, caption)
+    if (tour.updating) return
+    const target = JSON.stringify([open, framed])
+    showSpotlight(framed, caption, target !== lastTarget.current)
+    lastTarget.current = target
     return hideSpotlight
-  }, [framed, caption])
+  }, [framed, caption, open, tour.updating])
   useEffect(() => disposeSpotlight, [])
 
-  if (error) {
+  if (error && !loaded) {
     return (
       <Frame onClose={onRequestClose} footer={removeButton}>
-        <StatusPanel variant="alert" headline={error} role="alert" />
+        <TourError error={error} retry={tour.retry} />
       </Frame>
     )
   }
@@ -74,6 +93,7 @@ export function LearnIiiPage({ host, onRequestClose }: { host: Host } & PageRend
       onClose={onRequestClose}
       footer={atEnd ? removeButton : undefined}
     >
+      {error ? <TourError error={error} retry={tour.retry} /> : null}
       <header className="learn-head">
         <p className="learn-head-count" role="status">
           {done === total ? (
@@ -83,6 +103,7 @@ export function LearnIiiPage({ host, onRequestClose }: { host: Host } & PageRend
               Step <span className="learn-num">{activeIndex + 1}</span> of <span className="learn-num">{total}</span>
             </>
           )}
+          {tour.updating && !error ? ' · Updating…' : null}
           <span className="learn-head-done">
             {' · '}
             <span className="learn-num">{done}</span> done
@@ -165,11 +186,13 @@ export function RemoveLearnIii({
   host,
   onClose,
   label = 'Remove this worker',
+  disabled = false,
 }: {
   host: Host
   onClose?: () => void
   /** The card is narrow, so it says less. */
   label?: string
+  disabled?: boolean
 }) {
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -200,7 +223,7 @@ export function RemoveLearnIii({
   return (
     <>
       {error ? <StatusPanel variant="alert" headline={error} role="alert" /> : null}
-      <Button variant="ghost" size="sm" className="learn-ghost" onClick={remove} disabled={removing}>
+      <Button variant="ghost" size="sm" className="learn-ghost" onClick={remove} disabled={disabled || removing}>
         {removing ? 'Removing…' : label}
       </Button>
     </>
