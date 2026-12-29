@@ -141,8 +141,11 @@ test('a draft follows what another device did in a break', async ({
     await awayWhile(() => sendElsewhere('Water the beds'))
     await expect(composer(page)).not.toContainText('Water')
 
-    // Not saved yet when the connection goes.
+    // Not saved yet when the connection goes: no other device can know it.
     await write('Cut the hedge')
+    await awayWhile(async () => {})
+    await expect(composer(page)).toContainText('Cut the hedge')
+    await expect.poll(saved).toBe('Cut the hedge')
     await awayWhile(() => sendElsewhere('Cut the hedge'))
     await expect(composer(page)).not.toContainText('hedge')
     expect(await saved()).toBe('')

@@ -4,6 +4,7 @@ import {
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { getTurnStatus } from '@/lib/backend/harness-send'
 import {
   asksIfSent,
   type DraftContent,
@@ -13,10 +14,14 @@ import {
   isSameDraft,
   joinTexts,
 } from '@/lib/draft-after-break'
-import { holdReload } from '@/lib/reload-hold'
-import { fetchTranscriptTail, getSession } from '@/lib/sessions/api'
+import { setDraftUnclear } from '@/lib/draft-replaced'
+import { isFunctionNotFound } from '@/lib/errors'
+import { getIiiClient } from '@/lib/iii-client'
+import { holdReload, RELOAD_HELD_AT_MOST_MS } from '@/lib/reload-hold'
+import { getSession } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
-import type { Attachment } from '@/types/chat'
+import type { TranscriptItem } from '@/lib/sessions/types'
+import type { Attachment, Message } from '@/types/chat'
 
 /** A read that takes longer is tried again. */
 const READ_MS = 10_000
@@ -25,11 +30,22 @@ const RETRY_MOST_MS = 30_000
 const OLD_SAVE_MS = 3_000
 /** The newest messages; further back only when none of them is known. */
 const TAIL_LIMITS = [15, 200]
+/** After so many failures it counts as unknown whether a draft was sent. */
+const READ_TRIES = 3
+/** How often a session is read again whose draft changes meanwhile. */
+const ROUNDS_MOST = 3
+const SAVE_TRIES = 3
 
 /** A chat's draft, as this tab holds it. */
 export interface HeldDraft {
   text: string
   attachments: Attachment[]
+}
+
+interface NewMessages {
+  messages: Message[]
+  /** Whether that is all of them. */
+  isAll: boolean
 }
 
 interface Break {
@@ -48,6 +64,21 @@ const contentOf = ({ text, attachments }: HeldDraft): DraftContent => ({
   text,
   files: draftAttachmentIds(attachments),
 })
+
+/** What people sent to the chat that waits until its agent has a moment. */
+async function readQueued(id: string): Promise<TranscriptItem[]> {
+  const status = await getTurnStatus(await getIiiClient(), id, {
+    timeoutMs: READ_MS,
+  }).catch((error: unknown) => {
+    // A chat without the harness has no queue.
+    if (isFunctionNotFound(error)) return null
+    throw error
+  })
+  return (status?.queued ?? [])
+    .filter(({ channel = 'direct' }) => channel === 'direct')
+    .map(({ entry_id, message }) => ({ entry_id, message }) as TranscriptItem)
+}
+
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 
 /**
@@ -72,28 +103,60 @@ export function useDraftAfterBreak(drafts: {
   attempts: (id: string) => readonly DraftContent[]
   /** Resolves when no save or upload of the chat is on its way. */
   idle: (id: string) => Promise<unknown>
-  /** The chat's draft is `draft` now, and the session holds `confirmed`. The
-   *  composer has to start over when it `shows` another one. */
+  /** The chat's newest messages. */
+  newest: (
+    id: string,
+    options: { limit: number; timeoutMs: number },
+  ) => Promise<{ items: TranscriptItem[]; hasMore: boolean }>
+  /** The chat's draft is `draft` now, and the session holds `confirmed`. */
   settle: (
     id: string,
     draft: HeldDraft,
     confirmed: DraftContent,
-    showsAnother: boolean,
+    how: {
+      /** Something in it is only here. */
+      isOwn: boolean
+      /** The composer shows another one, and has to start over. */
+      showsAnother: boolean
+    },
   ) => void
   /** Save the chat's draft; resolves once it was tried. */
   save: (id: string) => Promise<unknown>
-}): { holds: (id: string) => boolean } {
+}): {
+  /** Whether the chat's saves wait. */
+  holds: (id: string) => boolean
+  /** The chat's composer comes on screen. */
+  opened: (id: string) => void
+  /** The list of chats was read again, and their drafts with it. */
+  listed: () => void
+} {
   const latest = useRef(drafts)
   latest.current = drafts
   const breaks = useRef(new Map<string, Break>())
   const wasConnected = useRef(false)
   const offline = useRef(false)
+  /** The list of chats is from before the break. */
+  const isListOld = useRef(false)
 
-  const note = useCallback((id: string) => {
-    const { held, confirmed, attempts, entries, open } = latest.current
+  const forget = useCallback((id: string) => {
+    breaks.current.delete(id)
+    setDraftUnclear(id, false)
+  }, [])
+  useEffect(
+    () => () => {
+      for (const id of [...breaks.current.keys()]) forget(id)
+    },
+    [forget],
+  )
+
+  const note = useCallback((id: string, isOpen: boolean) => {
+    if (breaks.current.has(id)) {
+      setDraftUnclear(id, true)
+      return
+    }
+    const { held, confirmed, attempts, entries } = latest.current
     const shown = held(id)
-    if (!shown || breaks.current.has(id)) return
-    const isOpen = [...open()].includes(id)
+    if (!shown) return
     const isBlank = [contentOf(shown), confirmed(id), ...attempts(id)].every(
       isEmptyDraft,
     )
@@ -104,32 +167,45 @@ export function useDraftAfterBreak(drafts: {
       shown,
       confirmed: confirmed(id),
     })
+    setDraftUnclear(id, !isBlank)
   }, [])
 
-  /** The chat's newest messages from after the break, and whether that is all
-   *  of them. */
-  const readNew = useCallback(async (id: string, known: Break['known']) => {
-    for (const limit of TAIL_LIMITS) {
-      const tail = await fetchTranscriptTail(id, { limit, timeoutMs: READ_MS })
-      const isAll =
-        !tail.hasMore || tail.items.some((item) => known?.has(item.entry_id))
-      if (isAll || limit === TAIL_LIMITS.at(-1)) {
-        const items = tail.items.filter((item) => !known?.has(item.entry_id))
-        return { messages: transcriptToMessages(items), isAll }
+  /** What was sent to the chat since the break. The queue first: a message
+   *  only ever moves from there to the others. */
+  const readNew = useCallback(
+    async (id: string, known: Break['known']): Promise<NewMessages> => {
+      const queued = await readQueued(id)
+      for (const limit of TAIL_LIMITS) {
+        const { items, hasMore } = await latest.current.newest(id, {
+          limit,
+          timeoutMs: READ_MS,
+        })
+        const isAll = !hasMore || items.some(({ entry_id: e }) => known?.has(e))
+        if (isAll || limit === TAIL_LIMITS.at(-1)) {
+          const news = items.filter(({ entry_id: e }) => !known?.has(e))
+          return { messages: transcriptToMessages([...news, ...queued]), isAll }
+        }
       }
-    }
-  }, [])
+      return { messages: [], isAll: false }
+    },
+    [],
+  )
 
   const settle = useCallback(
-    async (id: string, since: Break, isCurrent: () => boolean) => {
+    async (
+      id: string,
+      since: Break,
+      isCurrent: () => boolean,
+      failures: number,
+    ) => {
       await Promise.race([latest.current.idle(id), wait(OLD_SAVE_MS)])
-      const meta = await getSession(id)
-      let news: Awaited<ReturnType<typeof readNew>>
-      for (;;) {
+      let meta = await getSession(id)
+      let news: (NewMessages & { asked: DraftContent }) | undefined
+      for (let round = 1; ; round++) {
         if (!isCurrent()) return
         const { written, attempts } = latest.current
         if (!meta) {
-          breaks.current.delete(id)
+          forget(id)
           return
         }
         const mine = { ...since.shown, ...written(id) }
@@ -144,9 +220,18 @@ export function useDraftAfterBreak(drafts: {
           attempts: attempts(id),
           there,
         }
-        if (!news && asksIfSent(facts)) {
-          // Whoever writes on meanwhile is asked again with what is new.
-          news = await readNew(id, since.known)
+        const isAsked =
+          news && (isSameDraft(news.asked, there) || round > ROUNDS_MOST)
+        if (!isAsked && asksIfSent(facts)) {
+          news = {
+            ...(await readNew(id, since.known).catch((error: unknown) => {
+              if (failures < READ_TRIES) throw error
+              return { messages: [], isAll: false }
+            })),
+            asked: there,
+          }
+          // It may hold another draft by now, and this tab too.
+          meta = await getSession(id)
           continue
         }
         const wasSent = news && isDraftSent(facts.here, news.messages)
@@ -154,7 +239,6 @@ export function useDraftAfterBreak(drafts: {
           facts,
           wasSent || (news?.isAll ? false : undefined),
         )
-        breaks.current.delete(id)
         let draft = mine
         if (step === 'take')
           draft = {
@@ -169,7 +253,7 @@ export function useDraftAfterBreak(drafts: {
           draft = {
             text: joinTexts(since.confirmed.text, mine.text, there.text),
             attachments: [
-              ...theirs,
+              ...(reconcileDraftAttachments(mine.attachments, theirs) ?? []),
               ...mine.attachments.filter(
                 ({ attachmentId: file }) =>
                   !file ||
@@ -181,34 +265,56 @@ export function useDraftAfterBreak(drafts: {
         const showsAnother =
           draft.text !== mine.text ||
           !isSameDraft(contentOf(draft), contentOf(mine))
-        latest.current.settle(id, draft, there, showsAnother)
-        if (step === 'save' || step === 'join') await latest.current.save(id)
+        latest.current.settle(id, draft, there, {
+          isOwn: step !== 'done' && step !== 'take',
+          showsAnother,
+        })
+        // Only now: a send that waited must not take the old composer's words.
+        forget(id)
+        if (step !== 'save' && step !== 'join') return
+        for (let tries = 1; tries <= SAVE_TRIES; tries++) {
+          await latest.current.save(id)
+          if (offline.current || latest.current.attempts(id).length === 0)
+            return
+          await wait(1_000 * tries)
+        }
         return
       }
     },
-    [readNew],
+    [forget, readNew],
   )
 
-  const settleAll = useCallback(async () => {
-    await Promise.all(
-      [...breaks.current].map(async ([id, since]) => {
-        const run = Symbol(id)
-        since.run = run
-        const isCurrent = () =>
-          !offline.current &&
-          breaks.current.get(id) === since &&
-          since.run === run
-        for (let failures = 0; isCurrent(); failures++) {
-          try {
-            await settle(id, since, isCurrent)
-          } catch {
-            // Its worker may be coming up: until then nothing is saved here.
-            await wait(Math.min(1_000 * 2 ** failures, RETRY_MOST_MS))
+  const settleSoon = useCallback(
+    async (ids: string[]) => {
+      // What never gets clear must not keep anybody from sending.
+      const timer = setTimeout(() => {
+        if (offline.current) return
+        for (const id of ids) setDraftUnclear(id, false)
+      }, RELOAD_HELD_AT_MOST_MS)
+      await Promise.all(
+        ids.map(async (id) => {
+          const since = breaks.current.get(id)
+          if (!since) return
+          const run = Symbol(id)
+          since.run = run
+          const isCurrent = () =>
+            !offline.current &&
+            breaks.current.get(id) === since &&
+            since.run === run
+          for (let failures = 0; isCurrent(); failures++) {
+            try {
+              await settle(id, since, isCurrent, failures)
+            } catch {
+              // Its worker may be coming up: until then nothing is saved here.
+              await wait(Math.min(1_000 * 2 ** failures, RETRY_MOST_MS))
+            }
           }
-        }
-      }),
-    )
-  }, [settle])
+        }),
+      )
+      clearTimeout(timer)
+    },
+    [settle],
+  )
 
   const { connected } = drafts
   useEffect(() => {
@@ -217,8 +323,11 @@ export function useDraftAfterBreak(drafts: {
       // A page that is only starting has nothing to compare.
       if (!wasConnected.current) return
       offline.current = true
+      isListOld.current = true
       const { open, touched } = latest.current
-      for (const id of new Set([...open(), ...touched()])) note(id)
+      const onScreen = new Set(open())
+      for (const id of new Set([...onScreen, ...touched()]))
+        note(id, onScreen.has(id))
       return
     }
     wasConnected.current = true
@@ -226,16 +335,25 @@ export function useDraftAfterBreak(drafts: {
     offline.current = false
     // A page that loads anew waits for it: what was written in the break is
     // only here.
-    holdReload(settleAll())
-  }, [connected, note, settleAll])
+    holdReload(settleSoon([...breaks.current.keys()]))
+  }, [connected, note, settleSoon])
 
-  const holds = useCallback(
-    (id: string) => {
-      // A chat that was opened since the connection went.
-      if (offline.current) note(id)
-      return breaks.current.has(id)
-    },
-    [note],
+  return useMemo(
+    () => ({
+      holds: (id) => {
+        if (offline.current) note(id, false)
+        return breaks.current.has(id)
+      },
+      opened: (id) => {
+        // It shows what the old list says.
+        if (!isListOld.current || breaks.current.has(id)) return
+        note(id, false)
+        if (!offline.current) void settleSoon([id])
+      },
+      listed: () => {
+        isListOld.current = offline.current
+      },
+    }),
+    [note, settleSoon],
   )
-  return useMemo(() => ({ holds }), [holds])
 }

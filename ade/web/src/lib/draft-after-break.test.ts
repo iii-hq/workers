@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/types/chat'
 import {
+  asksIfSent,
   type DraftFacts,
   draftAfterBreak,
   isDraftSent,
@@ -81,6 +82,14 @@ describe('both changed', () => {
     expect(step(facts, undefined)).toBe('save')
   })
 
+  it('lets go of what was sent, also where another draft is there', () => {
+    const there = words('buy seeds')
+    const facts = { here: beds, confirmed: none, attempts: [beds], there }
+    expect(asksIfSent(facts)).toBe(true)
+    expect(step(facts, true)).toBe('take')
+    expect(step(facts, false)).toBe('join')
+  })
+
   it('takes theirs over an empty composer', () => {
     expect(
       step({ here: none, confirmed: beds, there: words('buy seeds') }),
@@ -122,4 +131,13 @@ it('joins two texts without saying anything twice', () => {
     'please water now',
   )
   expect(joinTexts('', 'water', 'water the beds')).toBe('water the beds')
+})
+
+it('ends no sentence of another device with words from here', () => {
+  expect(joinTexts('Call Anna', 'Call Anna at 5', 'Email Bob')).toBe(
+    'Email Bob\n\nCall Anna at 5',
+  )
+  expect(joinTexts('Call Anna', 'Call Anna at 5', 'Call Anna. Go home')).toBe(
+    'Call Anna. Go home\n\nCall Anna at 5',
+  )
 })

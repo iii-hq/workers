@@ -34,6 +34,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
   agentIdFromSystemPrompt,
@@ -2343,7 +2344,7 @@ export function harnessStartingModel(
 }
 
 /**
- * The page a chat opens on: the newest `TRANSCRIPT_TAIL_PAGE_LIMIT` blocks.
+ * The page a chat opens on: the newest `limit` blocks.
  * A session-manager that predates `session::messages-tail` answers
  * `function_not_found`; the console then reads the whole transcript as it
  * always did and reports nothing above it, so an old worker keeps working
@@ -2351,12 +2352,16 @@ export function harnessStartingModel(
  */
 async function fetchHydrationPage(
   sessionId: string,
+  {
+    limit = TRANSCRIPT_TAIL_PAGE_LIMIT,
+    timeoutMs = HYDRATION_READ_TIMEOUT_MS,
+  } = {},
 ): Promise<{ items: TranscriptItem[]; page: HydrationPage }> {
   if (!tailReaderUnavailable) {
     try {
       const tail = await fetchTranscriptTail(sessionId, {
-        limit: TRANSCRIPT_TAIL_PAGE_LIMIT,
-        timeoutMs: HYDRATION_READ_TIMEOUT_MS,
+        limit,
+        timeoutMs,
       })
       return {
         items: tail.items,
@@ -2376,7 +2381,7 @@ async function fetchHydrationPage(
     }
   }
   const items = await fetchTranscript(sessionId, {
-    timeoutMs: HYDRATION_READ_TIMEOUT_MS,
+    timeoutMs,
   })
   return { items, page: { hasMore: false } }
 }
@@ -3064,6 +3069,7 @@ export function useConversations(
             setConversations((prev) =>
               mergeSessionListSnapshot(prev, safeMetas),
             )
+            draftBreakRef.current?.listed()
           } catch (err) {
             if (
               cancelled ||
@@ -3943,6 +3949,7 @@ export function useConversations(
         setWatchedSessionIds((current) =>
           current.includes(id) ? current : [...current, id],
         )
+        draftBreakRef.current?.opened(id)
         if (
           serverEnabled &&
           !conversationsRef.current.some(
@@ -5037,25 +5044,42 @@ export function useConversations(
       await draftUploadChainRef.current.get(id)
       await draftSaveChainRef.current.get(id)
     },
-    settle: (id, draft, confirmed, showsAnother) => {
+    newest: async (id, options) => {
+      const { items, page } = await fetchHydrationPage(id, options)
+      return { items, hasMore: page.hasMore }
+    },
+    settle: (id, draft, confirmed, { isOwn, showsAnother }) => {
       // An old save that never ends must not hold up the next one.
       draftSaveChainRef.current.delete(id)
       draftAttemptsRef.current.delete(id)
-      lastSavedDraftRef.current.set(id, {
-        text: confirmed.text,
-        attachmentIds: [...confirmed.files],
-      })
       if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
-      draftTextsRef.current.set(id, draft.text)
-      draftAttachmentsRef.current.delete(id)
-      draftAttachmentsRef.current.set(id, draft.attachments)
-      patchConversation(id, (c) => ({
-        ...c,
-        draftText: draft.text || undefined,
-        draftAttachments:
-          draft.attachments.length > 0 ? draft.attachments : undefined,
-      }))
-      if (showsAnother) draftReplaced(id)
+      const texts = draftTextsRef.current
+      const lists = draftAttachmentsRef.current
+      const hasText = isOwn || texts.has(id)
+      const hasList = isOwn || lists.get(id) !== undefined
+      // A chat nobody wrote in here goes on following the session.
+      if (hasText || hasList)
+        lastSavedDraftRef.current.set(id, {
+          text: confirmed.text,
+          attachmentIds: [...confirmed.files],
+        })
+      else lastSavedDraftRef.current.delete(id)
+      if (hasText) texts.set(id, draft.text)
+      if (hasList) {
+        lists.delete(id)
+        lists.set(id, draft.attachments)
+      }
+      // At once: a key pressed before the composer is replaced would save the
+      // old one's text over this.
+      flushSync(() => {
+        patchConversation(id, (c) => ({
+          ...c,
+          draftText: draft.text || undefined,
+          draftAttachments:
+            draft.attachments.length > 0 ? draft.attachments : undefined,
+        }))
+        if (showsAnother) draftReplaced(id)
+      })
     },
     save: async (id) => {
       queueDraftSave(id, {

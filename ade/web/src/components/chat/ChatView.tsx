@@ -140,7 +140,7 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { onDraftReplaced } from '@/lib/draft-replaced'
+import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import {
   CONNECTION_LOST,
@@ -1069,8 +1069,15 @@ export function ChatView({
     draft: conversation.draft,
     hydrated: conversation.hydrated,
   })
+  // After a break in the connection, until it is known that no other device
+  // sent this chat's draft meanwhile.
+  const draftUnclear = useDraftUnclear(conversation.id)
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    draftUnclear ||
+    workingDirResolving
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -2616,6 +2623,7 @@ export function ChatView({
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
   const hydratingRef = useRef(new Set<string>())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a composer that starts over may have new chips.
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
@@ -2645,7 +2653,13 @@ export function ChatView({
     return () => {
       cancelled = true
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    composerGeneration,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
@@ -5432,7 +5446,7 @@ export function ChatView({
                 }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
+                holdSubmit={sessionHydrating || draftUnclear}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

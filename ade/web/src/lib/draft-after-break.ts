@@ -54,18 +54,21 @@ export interface DraftFacts {
   there: DraftContent
 }
 
-/** Nothing is left in the session of a draft it had: was it sent? Only then
- *  the messages have to be read. */
+/** A draft the session had is not there any more, and another one may be: was
+ *  what is here sent? Only then the messages have to be read. */
 export function asksIfSent({
   here,
   confirmed,
   attempts,
   there,
 }: DraftFacts): boolean {
+  const had = [confirmed, ...attempts]
+  if (isEmptyDraft(here) || had.every(isEmptyDraft)) return false
+  if (isEmptyDraft(there)) return true
+  // Only where both changed: else it is clear which of them counts.
   return (
-    isEmptyDraft(there) &&
-    !isEmptyDraft(here) &&
-    [confirmed, ...attempts].some((draft) => !isEmptyDraft(draft))
+    !isSameDraft(here, confirmed) &&
+    ![here, ...had].some((draft) => isSameDraft(draft, there))
   )
 }
 
@@ -92,8 +95,10 @@ export function draftAfterBreak(
   if (isSameDraft(here, there)) return 'done'
   if (asksIfSent(facts)) {
     if (sent) return 'take'
-    if (!isSameDraft(here, confirmed)) return 'save'
-    return sent === false ? 'keep' : 'take'
+    if (isEmptyDraft(there)) {
+      if (!isSameDraft(here, confirmed)) return 'save'
+      return sent === false ? 'keep' : 'take'
+    }
   }
   if ([confirmed, ...attempts].some((draft) => isSameDraft(draft, there)))
     return 'save'
@@ -105,8 +110,9 @@ export function draftAfterBreak(
 export function joinTexts(before: string, here: string, there: string): string {
   if (!there.trim() || hasWords(here, there.trim())) return here
   if (!here.trim() || hasWords(there, here.trim())) return there
-  // Only the end written here is new.
-  if (before.trim() && here.startsWith(before))
+  // Only the end written here is new. It goes where it was written, or it
+  // would end another sentence.
+  if (before.trim() && here.startsWith(before) && there.endsWith(before))
     return there + here.slice(before.length)
   return `${there}\n\n${here}`
 }
