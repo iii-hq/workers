@@ -416,11 +416,20 @@ pub fn says_another(
         || lost.iter().any(is_month) && new.iter().any(is_month)
 }
 
-/// A "nicht" went: with what was taken back it may have been right, and nobody
-/// can tell, unless the person began again. Or one of two.
+/// A "nicht" went or came. One that a "nein" may have taken back, "wir gehen
+/// nicht hin nein wir gehen hin" or "keinen Kaffee nein Tee", may be right
+/// either way, and nobody can tell, unless the person began again.
 pub fn lost_a_denial(said: &[String], kept: &[String], taken_back: &[bool]) -> bool {
     let began_again = (0..said.len()).any(|at| taken_back[at] && is(&said[at], &[STARTS_AGAIN]));
     let denies = |word: &str| is(word, &[DENIALS]) && word != "no";
+    let is_doubtful = |at: usize| {
+        let from = takes_back_from(said, at, 2 * super::TAKEN_BACK_WITHIN);
+        taken_back[at]
+            && is(&said[at], &[CORRECTS])
+            && said[from.saturating_sub(1)..at]
+                .iter()
+                .any(|word| denies(word))
+    };
     let stands = |at: &usize| {
         denies(&said[*at])
             && !(began_again && taken_back[*at])
@@ -428,6 +437,24 @@ pub fn lost_a_denial(said: &[String], kept: &[String], taken_back: &[bool]) -> b
     };
     let was = (0..said.len()).filter(stands).count();
     was != kept.iter().filter(|word| denies(word)).count()
+        || !began_again && (0..said.len()).any(is_doubtful)
+}
+
+/// "Der Lieferant schuldet dem Kunden" is not "der Kunde schuldet dem
+/// Lieferanten": by its article one who had it done to them does it now.
+pub fn changes_who(raw: &str, cleaned: &str) -> bool {
+    let (raw, cleaned) = (split(raw).0, split(cleaned).0);
+    let named = |words: &[Word], articles: &[&str]| -> Vec<String> {
+        let pairs = words
+            .windows(2)
+            .filter(|pair| is(&pair[0].bare, &[articles]));
+        let noun = |pair: &[Word]| pair[1].bare.trim_end_matches(['e', 'n', 's']).to_string();
+        pairs.map(noun).filter(|noun| noun.len() > 2).collect()
+    };
+    let (does, did) = (named(&cleaned, &["der"]), named(&raw, &["der"]));
+    let done_to = named(&raw, &["den", "dem"]);
+    does.iter()
+        .any(|noun| done_to.contains(noun) && !did.contains(noun))
 }
 
 /// What may go from a German sentence without a reason that is seen: it says
@@ -824,6 +851,8 @@ fn told(words: &[Word], at: usize) -> (usize, String) {
         "mal" if number(before).is_some() || word.text.starts_with('M') => "occasion".into(),
         "mal" => "like".into(),
         "ein" if ends_here(words, at) => "hinein".into(),
+        // "Sag das nicht so" is not "sag das nicht".
+        "so" if before == "nicht" => "thus".into(),
         // "Was" alone is also "etwas".
         "was" if at == 0 || before.starts_with("ah") => "what".into(),
         "was" => "etwas".into(),
@@ -1226,6 +1255,15 @@ mod tests {
     fn what_was_said_may_be_written_right() {
         let mut wrong = Vec::new();
         for (raw, cleaned) in [
+            (
+                "ich komme nicht mit und Tom kommt auch nicht mit",
+                "Ich komme nicht mit, und Tom kommt auch nicht mit.",
+            ),
+            ("ich komme nicht nicht heute", "Ich komme nicht heute."),
+            (
+                "ich hab ein Termin mit dem Chef",
+                "Ich habe einen Termin mit dem Chef.",
+            ),
             (
                 "wir sehen uns heute Abend um viertel nach acht vor dem Kino",
                 "Wir sehen uns heute Abend um 20:15 Uhr vor dem Kino.",
@@ -1700,6 +1738,48 @@ mod tests {
             (
                 "ich habe nur heute Zeit für dich",
                 "Ich habe heute nur Zeit für dich.",
+            ),
+            (
+                "wir gehen nicht hin nein wir gehen hin",
+                "Wir gehen nicht hin.",
+            ),
+            ("wir gehen nicht hin nein wir gehen hin", "Wir gehen hin."),
+            (
+                "schreib Tom dass ich nicht komme nein dass ich komme",
+                "Schreib Tom, dass ich nicht komme.",
+            ),
+            (
+                "ich brauche keinen Kaffee nein Tee",
+                "Ich brauche keinen Tee.",
+            ),
+            (
+                "ich komme nicht mit und Tom kommt auch nicht mit",
+                "Ich komme mit und Tom kommt auch nicht mit.",
+            ),
+            (
+                "ich habe kein Auto und kein Velo",
+                "Ich habe ein Auto und kein Velo.",
+            ),
+            (
+                "niemand hat das gesehen und niemand weiss es",
+                "Jemand hat das gesehen und niemand weiss es.",
+            ),
+            ("sag ihm das bitte nicht so", "Sag ihm das bitte nicht."),
+            (
+                "ähm der Lieferant schuldet dem Kunden zweihundert Franken",
+                "Dem Lieferanten schuldet der Kunde zweihundert Franken.",
+            ),
+            (
+                "ähm der Lieferant schuldet dem Kunden zweihundert Franken",
+                "Der Kunde schuldet dem Lieferanten zweihundert Franken.",
+            ),
+            (
+                "ähm der Hund hat den Nachbarn gebissen",
+                "Den Hund hat der Nachbar gebissen.",
+            ),
+            (
+                "ähm den Chef hat Monika informiert",
+                "Der Chef hat Monika informiert.",
             ),
             // The words of two languages.
             (

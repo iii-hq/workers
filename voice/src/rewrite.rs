@@ -124,7 +124,7 @@ const BEFORE_A_DENIAL: &[&str] = &[
     "isto", "ainda", "y", "pero", "yo", "el", "ellos", "usted", "todavia", "and", "but", "that",
     "if", "because", "i", "you", "he", "she", "it", "we", "they", "do", "does", "did", "is", "are",
     "was", "were", "can", "could", "will", "would", "should", "must", "has", "have", "had", "am",
-    "may", "might",
+    "may", "might", "said", "says", "say", "disse", "diz", "dijo", "dice",
 ];
 /// The first word of a question.
 const ASKS: &[&str] = &[
@@ -430,7 +430,8 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         true if german::is_another(cleaned) || german::count(raw) < FEW_WORDS => false,
         true => {
             let hints: Vec<String> = hints.iter().map(|hint| german::read(hint)).collect();
-            holds(&german::read(raw), &german::read(cleaned), &hints, true)
+            !german::changes_who(raw, cleaned)
+                && holds(&german::read(raw), &german::read(cleaned), &hints, true)
         }
     };
     holds.then(|| cleaned.to_string())
@@ -498,6 +499,7 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
     let still_lost: Vec<&str> = lost.iter().copied().filter(|word| !went(word)).collect();
     if says_the_contrary(&said, &kept, &lost, &new)
+        || !is_german && !taken_back.contains(&true) && lost_one_of_two(&said, &kept)
         || is_german
             && (german::says_another(&said, &kept, &lost, &new, cleaned)
                 || german::is_of_another_part(&said, &kept, &taken_back)
@@ -793,6 +795,20 @@ fn says_the_contrary(said: &[String], kept: &[String], lost: &[&str], new: &[&st
         || new.iter().any(|new| {
             is(new, &[NEVER_NEW]) || lost.iter().any(|lost| round(new, lost) || round(lost, new))
         })
+}
+
+/// "I won't come and he won't either": each "not" is there. Portuguese and
+/// Spanish say theirs twice for once, "não sei não".
+fn lost_one_of_two(said: &[String], kept: &[String]) -> bool {
+    let count = |words: &[String], denial: &str| {
+        let again = |at: usize| words.get(at + 1) == Some(&words[at]);
+        let is_it = |at: &usize| words[*at] == denial && !again(*at);
+        (0..words.len()).filter(is_it).count()
+    };
+    let denials = ["not", "never", "without", "nobody", "nothing"];
+    denials
+        .iter()
+        .any(|denial| count(kept, denial) < count(said, denial))
 }
 
 /// "Is the server down" is a statement now.
@@ -2395,6 +2411,14 @@ mod tests {
     #[test]
     fn nothing_says_the_contrary_of_what_was_said() {
         for (raw, cleaned) in [
+            (
+                "we are not going to Bern and we are also not going to Basel",
+                "We are going to Bern and we are also not going to Basel.",
+            ),
+            (
+                "Paul said no to the contract and Anna wants to sign it",
+                "Anna wants to sign it.",
+            ),
             (
                 "ninguém autorizou o pagamento",
                 "Alguém autorizou o pagamento.",
