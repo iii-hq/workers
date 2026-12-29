@@ -89,9 +89,26 @@ export async function readLimitWaitsAgain(): Promise<void> {
   if (active) await list(await getIiiClient())
 }
 
+const recordListeners = new Set<(sessionId: string | null) => void>()
+
+/**
+ * Hear that the harness's record of a chat changed, also where it stands at no
+ * limit: it keeps what else a chat waits for there too. `null`: the connection
+ * is back, and any may have. While some view uses {@link useLimitWait}.
+ */
+export function onLimitRecordChange(
+  listener: (sessionId: string | null) => void,
+): () => void {
+  recordListeners.add(listener)
+  return () => {
+    recordListeners.delete(listener)
+  }
+}
+
 function changed(payload: unknown): void {
   const event = payload as { session_id?: unknown; wait?: unknown } | null
   if (typeof event?.session_id !== 'string') return
+  for (const listener of recordListeners) listener(event.session_id)
   told.add(event.session_id)
   const next = new Map(waits)
   const wait = parseLimitWait(event.wait)
@@ -118,7 +135,9 @@ function start(): void {
       // Says the state at once, so this is the first list too.
       off.push(
         client.addConnectionStateListener((state) => {
-          if (state === 'connected') void list(client)
+          if (state !== 'connected') return
+          void list(client)
+          for (const listener of recordListeners) listener(null)
         }),
       )
     } catch {

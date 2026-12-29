@@ -2,12 +2,13 @@
  * The wait of a chat whose provider is away or wants a sign-in, as the entry
  * that a usage limit's wait is too, so one line shows both.
  *
- * The harness announces no change of it, but the chat's status moves with each:
- * a try makes it `working`, and its end `error` again.
+ * `harness::status` has it. When to ask: once the chat's turn failed, when the
+ * harness says that the chat's record changed, and after a try was due.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LimitWaitEntry } from '@/hooks/use-limit-wait-entry'
+import { onLimitRecordChange } from '@/hooks/use-limit-waits'
 import { retryTurn } from '@/lib/backend/claude-accounts'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
@@ -19,8 +20,12 @@ import {
   providerWaitWords,
 } from '@/lib/provider-wait'
 
-/** How long after a try was due the harness is asked again, and the words with it. */
-const LOOK_AGAIN_MS = 60_000
+const AGAIN_MS = 5_000
+const MINUTE_MS = 60_000
+
+export interface ProviderWaitEntry extends LimitWaitEntry {
+  signedOut: boolean
+}
 
 async function read(sessionId: string): Promise<ProviderWait | null> {
   const client = await getIiiClient()
@@ -37,49 +42,69 @@ async function read(sessionId: string): Promise<ProviderWait | null> {
 export function useProviderWait(
   sessionId: string,
   failed: boolean,
-): LimitWaitEntry | null {
+): ProviderWaitEntry | null {
+  // Kept while a try runs: should that fail too, the chat doesn't look failed
+  // until the harness has said when the next one is.
   const [wait, setWait] = useState<ProviderWait | null>(null)
   const [now, setNow] = useState(Date.now)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const lookRef = useRef<() => Promise<void>>(async () => {})
 
-  const look = useCallback(
-    async (stillWanted: () => boolean) => {
-      // Unread, the chat shows its failure as before.
-      const found = await read(sessionId).catch(() => null)
-      if (!stillWanted()) return
-      setWait(found)
-      setNow(Date.now())
-    },
-    [sessionId],
-  )
-
-  useEffect(() => {
-    setWait(null)
-    setError(null)
-    if (!failed) return
+  const start = useCallback(() => {
     let wanted = true
-    void look(() => wanted)
-    return () => {
-      wanted = false
+    let reads = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const look = async (pause = AGAIN_MS) => {
+      clearTimeout(timer)
+      reads += 1
+      const own = reads
+      const again = (after: number, next?: number) => {
+        timer = setTimeout(() => void look(next), after)
+      }
+      try {
+        const found = await read(sessionId)
+        if (!wanted || own !== reads) return
+        const at = Date.now()
+        setWait(found)
+        setNow(at)
+        // Its time comes, and maybe something holds it; or it is midnight, and
+        // "tomorrow" becomes "at".
+        if (found)
+          again(
+            Math.min(
+              Math.max(found.untilMs - at, 0) + MINUTE_MS,
+              15 * MINUTE_MS,
+            ),
+          )
+      } catch {
+        // What it said last stands: it may well run this chat again.
+        if (wanted && own === reads)
+          again(pause, Math.min(pause * 2, MINUTE_MS))
+      }
     }
-  }, [look, failed])
-
-  // A try can come and go between two looks at the status, or be held.
-  useEffect(() => {
-    if (!wait) return
-    let wanted = true
-    const pause = Math.max(wait.untilMs - Date.now(), 0) + LOOK_AGAIN_MS
-    // Also at midnight's sake: "tomorrow" becomes "at".
-    const timer = setTimeout(
-      () => void look(() => wanted),
-      Math.min(pause, 15 * LOOK_AGAIN_MS),
-    )
+    lookRef.current = look
+    void look()
+    // A timer stands still while the computer sleeps.
+    const seen = () => {
+      if (document.visibilityState === 'visible') void look()
+    }
+    document.addEventListener('visibilitychange', seen)
+    const off = onLimitRecordChange((changed) => {
+      if (changed === null || changed === sessionId) void look()
+    })
     return () => {
       wanted = false
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', seen)
+      off()
     }
-  }, [wait, look])
+  }, [sessionId])
+
+  useEffect(() => {
+    setError(null)
+    return failed ? start() : undefined
+  }, [failed, start])
 
   if (!failed || wait?.sessionId !== sessionId) return null
 
@@ -100,12 +125,13 @@ export function useProviderWait(
       if (errorCode(err) !== 'busy' && errorCode(err) !== 'nothing_to_retry')
         setError(errText(err))
     }
-    await look(() => true)
+    await lookRef.current()
     setBusy(false)
   }
 
   return {
     ...providerWaitWords(wait, { now }),
+    signedOut: wait.signedOut,
     untilMs: wait.untilMs,
     press,
     busy,

@@ -36,6 +36,7 @@ import {
   type LimitStands,
   LockedAccountContext,
   TRIED_SINCE,
+  TRIES_AGAIN,
 } from '@/lib/limit-card'
 import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
 import { rememberedProvider } from '@/lib/models-catalog'
@@ -184,12 +185,13 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   iii: 'danger',
 }
 
-/** A usage limit nobody has to act on: what its card says instead of the steps. */
+/** A failure nobody has to act on: what its card says instead of the steps. */
 const CALM_LIMIT: Record<LimitStands, string | null> = {
   holds: null,
   waits: CARRIES_ON_LATER,
   back: CAN_GO_ON,
   past: TRIED_SINCE,
+  tries: TRIES_AGAIN,
 }
 
 function TurnFailureCard({ message }: { message: SystemMessage }) {
@@ -209,9 +211,10 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       : undefined,
   })
   const last = useContext(LastFailureContext)
+  const stands = last?.id === message.id ? last.stands : 'past'
   const calm =
-    last && presentation.category === 'usage-limit'
-      ? CALM_LIMIT[last.id === message.id ? last.stands : 'past']
+    last && (presentation.category === 'usage-limit' || stands === 'tries')
+      ? CALM_LIMIT[stands]
       : null
   const failure = message.failure
   const Icon = CATEGORY_ICON[presentation.category]

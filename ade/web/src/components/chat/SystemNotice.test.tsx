@@ -418,6 +418,22 @@ describe('SystemNotice · a Claude Code usage limit', () => {
     expect(inChat(null, 'holds', key)).toBe(html(key))
   })
 
+  // Prevents: "Wait a minute, then try again" right above the line that says when the
+  // harness does.
+  it('asks for nothing where the harness tries again by itself', () => {
+    const away: SystemMessage = {
+      ...limit,
+      id: 'away',
+      failure: { summary: 'The provider is down' },
+      technicalDetails: { code: 'router/provider_unavailable' },
+    }
+    const calm = inChat('away', 'tries', away)
+    expect(calm).toContain('iii tries again by itself.')
+    expect(calm).not.toContain('text-alert')
+    // An earlier one says what it always did.
+    expect(inChat('later', 'tries', away)).toBe(html(away))
+  })
+
   const inChat = (
     id: string | null,
     stands: LimitStands,

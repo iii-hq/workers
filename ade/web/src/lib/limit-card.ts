@@ -40,13 +40,15 @@ export const LockedAccountContext = createContext<LockedAccount>(null)
 /**
  * How a usage limit in the transcript stands by now. `holds`: the person has
  * to do something; `waits`: the chat carries on by itself; `back`: it can go
- * on; `past`: the chat has tried again since.
+ * on; `past`: the chat has tried again since. `tries`: no limit, but the
+ * provider gave no answer, and the harness tries again.
  */
-export type LimitStands = 'holds' | 'waits' | 'back' | 'past'
+export type LimitStands = 'holds' | 'waits' | 'back' | 'past' | 'tries'
 
 /** In the transcript, where a limit asks for nothing any more. */
 export const CAN_GO_ON = 'The limit is back, so the chat can go on.'
 export const TRIED_SINCE = 'The chat has tried again since.'
+export const TRIES_AGAIN = 'iii tries again by itself.'
 
 /** What the harness's record says of the limit the chat ends with. */
 export function limitStands(

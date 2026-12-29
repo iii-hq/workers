@@ -29,9 +29,10 @@
   composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
   limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
   `harness::usage-limits::list`.
-- **A schedule's chat says that it waits for its provider.** When the harness runs a message again by
-  itself because the provider gave no answer or wants a new sign-in, the chat's end says so and until
-  when, with "Don't wait" and "Try now", instead of looking failed.
+- **A schedule's chat says that it waits for its provider.** Where the harness runs a message again by
+  itself because the provider gave no answer, the chat's end says so and when, with "Don't wait" and
+  "Try now", and the failure's card asks for nothing. Where a new sign-in is needed it says that. Needs
+  a harness with `options.carry_on`, and a message sent with it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

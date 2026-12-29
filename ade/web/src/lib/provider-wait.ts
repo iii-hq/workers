@@ -47,6 +47,7 @@ export function providerWaitWords(
       { action: 'dont-wait', label: DONT_WAIT },
       { action: 'try-now', label: TRY_NOW },
     ],
-    waits: true,
+    // A sign-in is the person's to do.
+    waits: !wait.signedOut,
   }
 }

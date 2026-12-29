@@ -7,6 +7,15 @@ import type { LimitWaitEntry } from './use-limit-wait-entry'
 import { useProviderWait } from './use-provider-wait'
 
 const call = vi.hoisted(() => vi.fn())
+let recordChanged: (sessionId: string | null) => void
+vi.mock('./use-limit-waits', () => ({
+  onLimitRecordChange: (listener: typeof recordChanged) => {
+    recordChanged = listener
+    return () => {
+      recordChanged = () => {}
+    }
+  },
+}))
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
 vi.mock('@/lib/backend/claude-accounts', () => ({ retryTurn: vi.fn() }))
 
@@ -52,6 +61,8 @@ it('says why a chat waits and when it tries again', async () => {
   answer = waits(30, 'signed_out')
   await draw('s2')
   expect(entry?.line).toMatch(/^A new sign-in is needed\. Tries again at 12:30/)
+  // That is the person's to do.
+  expect(entry?.waits).toBe(false)
   // Without the field, as from an older harness, or unread: the failure stands.
   for (const none of [{}, null]) {
     answer = none
@@ -77,6 +88,27 @@ it('asks only for a chat that failed, and again after its time', async () => {
   )
   // The try runs: the chat works, and nothing waits.
   await draw('s1', false)
+  expect(entry).toBeNull()
+})
+
+// Prevents: a chat that looks failed for an hour after one lost answer, and a wait that
+// another device ended still shown here.
+it('keeps what it knows when an answer is lost, and hears of changes', async () => {
+  answer = waits(15)
+  await draw()
+  const line = entry?.line
+  call.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => recordChanged(null))
+  expect(entry?.line).toBe(line)
+  answer = waits(30)
+  await act(async () => vi.advanceTimersByTimeAsync(5_000))
+  expect(entry?.line).toMatch(/12:30/)
+
+  await act(async () => recordChanged('another'))
+  const reads = asked('harness::status').length
+  answer = {}
+  await act(async () => recordChanged('s1'))
+  expect(asked('harness::status')).toHaveLength(reads + 1)
   expect(entry).toBeNull()
 })
 
