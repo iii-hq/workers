@@ -26,23 +26,37 @@ pub(super) fn regex(pattern: &str) -> Regex {
 /// A create command anywhere, in quotes too.
 static MENTIONS_CREATE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\b(?:gh\s+pr|glab\s+mr)\s+(?:create|new)\b"));
+/// Words that run the command after them, such as `timeout 60` and
+/// `env -u GITHUB_TOKEN`.
+const WRAPPERS: &str =
+    r"env(?:[^\S\n]+(?:-u[^\S\n]*|--unset(?:=|[^\S\n]+))\w+)*|time|nohup|timeout\s+\S+";
 /// A create command where a shell starts one, past `NAME=value` assignments
-/// and wrappers like `timeout 60`. Anywhere else, as in
+/// and [`WRAPPERS`]. Anywhere else, as in
 /// `echo "gh pr create"`, it is text.
 static RUNS_CREATE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(concat!(
-        r"(?:^|[;&|({`\n]|\b(?:do|then|else|if|elif|while|until)\s)\s*",
-        r"(?:(?:\w+=(?:\$\([^()]*\)|\S)*|env|time|nohup|timeout\s+\S+|!)[^\S\n]+)*",
-        r"(?:\S*/)?(?:(?P<github>gh\s+pr)|glab\s+mr)\s+(?:create|new)",
-    ))
+    regex(
+        &[
+            r"(?:^|[;&|({`\n]|\b(?:do|then|else|if|elif|while|until)\s)\s*",
+            r"(?:(?:\w+=(?:\$\([^()]*\)|\S)*|!|",
+            WRAPPERS,
+            r")[^\S\n]+)*",
+            r"(?:\S*/)?(?:(?P<github>gh\s+pr)|glab\s+mr)\s+(?:create|new)",
+        ]
+        .concat(),
+    )
 });
 /// A create command that ends well only when it opened something, at the start
 /// of a command: `echo $(gh pr create)` ends well in any case.
 pub(super) static STARTS_CREATE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(concat!(
-        r"^\s*(?:(?:\w+=\S*|env|time|nohup|timeout\s+\S+)[^\S\n]+)*(?:\w+=\$\()?\s*",
-        r"(?:\S*/)?(?:gh\s+pr|glab\s+mr)\s+(?:create|new)\b",
-    ))
+    regex(
+        &[
+            r"^\s*(?:(?:\w+=\S*|",
+            WRAPPERS,
+            r")[^\S\n]+)*(?:\w+=\$\()?\s*",
+            r"(?:\S*/)?(?:gh\s+pr|glab\s+mr)\s+(?:create|new)\b",
+        ]
+        .concat(),
+    )
 });
 /// `-R owner/name`, which can stand between the words of a command.
 const REPO: &str = r"(?:(?:-R|--repo)[=\s]*\S+\s+)?";

@@ -35,7 +35,8 @@ impl RunServices {
             }
         }
 
-        services.client = Some(Client::connect(ws_url, "integration-runner"));
+        // It asks what a person's console asks, so it is named like one.
+        services.client = Some(Client::connect(ws_url, "browser:integration-runner"));
         Ok(services)
     }
 

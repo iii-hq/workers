@@ -1,12 +1,14 @@
 //! What a caller is told of linked items. The harness reads how they stand for
-//! the person, who sees all of it. An agent gets title, state, checks and
-//! stack of an item only when it could ask the item's worker for them itself,
-//! without a person; else the item as it was named.
+//! the person, who sees all of it in their own apps. An agent gets title, state,
+//! checks and stack of an item only when it could ask the item's worker for them
+//! itself, without a person; else the item as it was named. So does any other
+//! caller.
 
 use std::collections::BTreeSet;
 
 use super::item::LinkedItem;
 use super::refresh;
+use crate::caller::{Caller, Stamp, who};
 use crate::calling_agent::CallingAgent;
 use crate::deps::Deps;
 
@@ -35,8 +37,17 @@ pub(super) async fn by_caller(deps: &Deps, items: Vec<LinkedItem>) -> Vec<Linked
     if !items.iter().any(LinkedItem::says_more) {
         return items;
     }
-    let Some(agent) = CallingAgent::now(deps).await else {
+    // The harness itself asks without a call to answer.
+    if iii_sdk::current_invocation().is_none() {
         return items;
+    }
+    let agent = match who(deps, &Stamp::now(), None).await {
+        Caller::Person => return items,
+        Caller::Agent(_) => CallingAgent::now(deps).await,
+        Caller::Worker | Caller::Nobody => None,
+    };
+    let Some(agent) = agent else {
+        return items.into_iter().map(LinkedItem::named_only).collect();
     };
     // A reader that isn't there now is no exception: the chat keeps what it read.
     let reader = |item: &LinkedItem| refresh::reader_of(&item.provider);

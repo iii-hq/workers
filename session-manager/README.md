@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (37 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -168,8 +168,9 @@ date changed between calls, so dedupe by id.
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
 id: the session's tree (itself, its sub-agents and side chats, found by
 walking down from the id, so the cost follows that tree), each log as
-stored (superseded records included) plus every attachment file, which is
-what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
+stored (superseded records included) plus every attachment file (what an
+open upload holds included), which is what `harness::delete-session-tree`
+frees; files a fork shares with its source on disk count in full for each. Sizes come from a `stat`, never
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
 
@@ -277,6 +278,41 @@ does not convert comes back with the converter's reason, or the call that
 installs the `document` worker; both with the save call. Agents may call it
 without approval; the two mention functions are denied to them.
 
+### Large files and file names
+
+`session::put-attachment` takes a file in one message, up to
+`max_attachment_bytes`. A larger one, up to `max_upload_bytes` (209715200
+bytes, 200 MiB, by default), goes in parts:
+
+1. `session::upload-start { session_id, name, mime, size, client_key? }`
+   answers `{ upload_id, name, chunk_bytes, received, expires_at }`. Always
+   send a `client_key`, a new UUID for each file picked: a start sent again
+   with it answers the same upload, instead of a second one beside a first
+   that nobody knows of.
+2. `session::upload-chunk { session_id, upload_id, offset, data }` sends at
+   most `chunk_bytes` (8 MiB) as base64 from the `received` last answered. A
+   chunk sent again is answered again; one that starts anywhere else is
+   `session/upload_offset_mismatch`, and the message says how much is held.
+3. `session::upload-finish { session_id, upload_id, sha256? }` answers what
+   `session::put-attachment` does, and may be sent again.
+
+`session::upload-status` says where to go on after a dropped connection, and
+`session::upload-abort` gives an upload up. The parts wait on disk, not in
+memory, so an upload goes on after the worker restarts; one that no byte
+reaches for 24 hours is removed. A client that lost everything but its
+`client_key` starts again with it, goes on from `received`, and finishes: the
+file ends up in the session once, even when the first finish had worked.
+
+No two files of a session have the same name, open uploads included: a second
+`report.pdf` is stored as `report-2.pdf` (`backup-2.tar.gz`, `notes-2`), and
+the answer carries the final name. Names that differ only in case or in how an
+accent is composed are the same. Sessions from before this keep the names they
+have.
+
+`session::get-attachment` answers a whole file up to 47 MiB, what the engine
+carries in one message (a browser or a phone takes less: 12 MiB). A piece of a
+file of any size comes with `offset` and `length` (at most 8 MiB).
+
 ## Event functions
 
 The worker hosts one function per kind of mutation. Each is private (only
@@ -376,7 +412,12 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
   `session::store::get-entries`). A main from before those functions
   answers `function_not_found`, and the bridge falls back to downloading
   the whole transcript (`session::store::list-entries`) once per request.
-  Upgrade the main first to get page-sized reads.
+  Upgrade the main first to get page-sized reads. Attachments move in pieces
+  of 1 MiB; to a main from before uploads in parts they go whole, as they
+  did, and `session::upload-start` is `session/uploads_unavailable`. The main
+  chooses every file's name, so that no two instances give the same one; what
+  an older version on either side leaves possible is in
+  [architecture/integration.md](architecture/integration.md) (§8).
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main
@@ -423,6 +464,8 @@ adapter:
 
 default_list_limit: 50   # page size when list/messages omit `limit`
 max_list_limit: 500      # hard cap on any requested `limit`
+max_attachment_bytes: 52428800   # largest file of session::put-attachment
+max_upload_bytes: 209715200      # largest file of session::upload-start
 search_cache_mb: 64      # heap for session::search's cached text
 ```
 

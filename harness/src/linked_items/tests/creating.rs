@@ -220,6 +220,12 @@ fn a_command_and_what_it_printed() {
             &["1"],
         ),
         ("bash -euo pipefail -c 'gh pr create --fill'", ONE, &["1"]),
+        (
+            "env -u GITHUB_TOKEN --unset=GH_HOST gh pr create --fill",
+            ONE,
+            &["1"],
+        ),
+        ("env -u GITHUB_TOKEN echo gh pr create", ONE, &[]),
         // A list beside it, and more addresses than it can have made.
         (
             "gh pr create --fill > log; gh pr list --json url --jq '.[].url'",

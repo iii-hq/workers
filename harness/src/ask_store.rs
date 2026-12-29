@@ -709,6 +709,8 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(crate::side_chat::consult::judge::DELIVER_TO) => {
             crate::side_chat::consult::judge::answered(deps, &entry).await
         }
+        // So is the one a conversation's limits ask about.
+        Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -943,7 +945,7 @@ async fn connected_worker(
 /// there must be the caller's own connection (same id), and must register
 /// `answer_fn`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
-async fn is_registrant(
+pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
     answer_fn: &str,
@@ -1638,7 +1640,7 @@ fn message_after(
     if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = crate::types::attachment_names::words(&user.content);
     let text = text.trim();
     (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
 }

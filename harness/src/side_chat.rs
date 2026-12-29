@@ -407,9 +407,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
     match message {
         MessageInput::Text(text) => Some(text.clone()),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => Some(crate::types::content::ContentBlock::join_text(
-                &user.content,
-            )),
+            AgentMessage::User(user) => Some(crate::types::attachment_names::words(&user.content)),
             _ => None,
         },
     }
@@ -1416,4 +1414,4 @@ async fn append_summary(session: &SessionClient, record: &TurnRecord) -> Result<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

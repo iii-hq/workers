@@ -7,12 +7,17 @@ const GITHUB: &str = "github::linked-items::read";
 const GITLAB: &str = "gitlab::linked-items::read";
 const GATE: &str = "approval::evaluate";
 
-/// A call of somebody whose call has this metadata.
-fn call_with(metadata: Option<Value>) -> iii_sdk::InvocationCtx {
+/// A call over the connection of this name, with this metadata.
+fn call_with(name: &str, metadata: Option<Value>) -> iii_sdk::InvocationCtx {
+    let caller = iii_sdk::protocol::Caller {
+        worker_id: Some("c-1".into()),
+        worker_name: Some(name.into()),
+        ..Default::default()
+    };
     iii_sdk::InvocationCtx {
         function_id: LINKS_ID.into(),
         invocation_id: "i_1".into(),
-        caller: None,
+        caller: Some(caller),
         activation: None,
         observe_depth: 0,
         metadata,
@@ -24,7 +29,8 @@ fn call_with(metadata: Option<Value>) -> iii_sdk::InvocationCtx {
 /// As the agent of `s`.
 pub(super) async fn as_agent<T>(call: impl Future<Output = T>) -> T {
     let metadata = crate::clients::engine::session_stamp("s");
-    iii_sdk::scope(call_with(Some(metadata)), call).await
+    let harness = crate::engine_worker_name();
+    iii_sdk::scope(call_with(&harness, Some(metadata)), call).await
 }
 
 /// One of GitHub and one of GitLab, with all that a worker says.
@@ -114,8 +120,26 @@ async fn an_agent_is_told_how_an_item_stands_when_it_could_ask_itself() {
         assert_eq!(standing(&items), sees, "{allow:?}");
         // The chat has all of it, and so has the person's console.
         assert_eq!(standing(&listed(&fixture).await), both);
-        let console = iii_sdk::scope(call_with(Some(json!({}))), listed(&fixture)).await;
+        let console = call_with("browser:1", Some(json!({})));
+        let console = iii_sdk::scope(console, listed(&fixture)).await;
         assert_eq!(standing(&console), both);
+    }
+}
+
+/// Any other caller gets the links, and nothing that was read for the person.
+#[tokio::test]
+async fn a_caller_nobody_knows_is_told_the_names_only() {
+    let fixture = chat(&["*"], None).await;
+    let stamp = || Some(crate::clients::engine::session_stamp("s"));
+    // A stamp that somebody else puts on is none.
+    for (name, metadata) in [
+        ("box:4711", None),
+        ("iii-rbac", None),
+        ("box:4711", stamp()),
+    ] {
+        let items = iii_sdk::scope(call_with(name, metadata), listed(&fixture)).await;
+        assert_eq!(items.len(), 2, "{name}");
+        assert!(standing(&items).is_empty(), "{name}");
     }
 }
 
