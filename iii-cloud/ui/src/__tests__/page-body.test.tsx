@@ -3,7 +3,7 @@ import { act, Activity } from 'react'
 import { expect, it, vi } from 'vitest'
 import setup from '../../page'
 import { alerts } from '../fixtures/alerts'
-import { base, following } from '../fixtures/base'
+import { base, connected } from '../fixtures/base'
 import type { Alerts } from '../types'
 import * as components from './console-ui-mock'
 import { fakeHost } from './host'
@@ -11,7 +11,7 @@ import { click, el, root, text, usePage } from './util'
 
 usePage()
 
-it('loads on open, sharing one status observer with the card, and checks the remembered bell before use', async () => {
+it('loads on open, sharing one status observer with the card, and reads alerts on change', async () => {
   const read = vi.fn(async (): Promise<Alerts> => ({ alerts }))
   const h = fakeHost(base, { 'iii-cloud::alerts': read })
   const load = vi.fn(() => import('../../page-body'))
@@ -23,9 +23,9 @@ it('loads on open, sharing one status observer with the card, and checks the rem
   const card = renderer.tryRender({
     id: 'm1',
     role: 'function-call',
-    functionId: 'iii-cloud::deploy',
+    functionId: 'iii-cloud::connect',
     input: {},
-    output: { content: [], details: following },
+    output: { content: [], details: connected },
     createdAt: 0,
   })
   const show = (mode: 'visible' | 'hidden') =>
@@ -41,18 +41,47 @@ it('loads on open, sharing one status observer with the card, and checks the rem
   await act(async () => void (await load.mock.results[0].value))
   expect(load).toHaveBeenCalledWith('iii-cloud/page-body.js')
   expect(h.observed.filter((o) => o.source === 'iii-cloud::on-change')).toHaveLength(1)
+  const filtered = () => h.observed.filter((o) => o.target.includes('::alerts::bell::'))
+  expect(filtered()).toHaveLength(1)
+  expect(filtered()[0].source).toEqual({
+    function_id: 'iii-cloud::on-change',
+    filters: { 'input.kind': { $eq: 'alerts' } },
+  })
+  const cardText = () => el.querySelector('.iii-cloud-fcard')?.textContent
+  const account = () => el.querySelector('[aria-label^="Account:"]')?.getAttribute('aria-label')
+  expect(cardText()).toContain('iii-cloud::connect')
+  expect(account()).toContain('team iii')
+  await act(async () => {
+    h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
+      kind: 'connection',
+      id: 'current',
+      record: { ...connected, teams: [{ ...connected.teams[0], name: 'Orchard' }] },
+    })
+  })
+  expect(cardText()).toContain('Orchard')
+  expect(account()).toContain('team Orchard')
+
   const bell = () => el.querySelector('button[aria-label^="Alerts:"]')
   await click(bell())
   const push = [...h.handlers].find(([id]) => id.includes('::alerts::bell::'))?.[1]
-  act(() => {
-    push?.({ kind: 'alerts', rev: 5, record: { alerts: alerts.slice(0, 1) } })
-    push?.({ kind: 'alerts', rev: 4, record: { alerts: [] } })
-  })
-  expect(bell()?.textContent).toBe('1')
-  expect(read).toHaveBeenCalledTimes(1)
+  read.mockResolvedValueOnce({ alerts: [] })
+  await act(async () => push?.({ kind: 'alerts', rev: 4, record: { alerts } }))
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(text()).toContain('Nothing from iii cloud right now')
 
   await show('hidden')
   expect(h.handlers.size).toBe(0)
+  read.mockRejectedValueOnce(new Error('Cannot read alerts'))
+  await show('visible')
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(text()).toContain('Cannot read alerts')
+  expect(text()).not.toContain('Nothing from iii cloud right now')
+  await click(el.querySelector('.cl-bellmenu [role=menuitem]'))
+  expect(bell()?.textContent).toBe(String(alerts.length))
+  expect(filtered()).toHaveLength(2)
+  expect([...h.handlers.keys()].filter((id) => id.includes('::alerts::bell::'))).toHaveLength(1)
+
+  await act(async () => root.render(null))
   let answer!: (data: Alerts) => void
   read.mockImplementationOnce(
     () =>
@@ -61,12 +90,9 @@ it('loads on open, sharing one status observer with the card, and checks the rem
       }),
   )
   await show('visible')
-  expect(load).toHaveBeenCalledTimes(1)
-  expect(bell()?.textContent).toBe('1')
+  await click(bell())
   expect(text()).toContain('Updating…')
-  const row = () => el.querySelector<HTMLButtonElement>('.cl-bellmenu [role=menuitem]')
-  expect(row()?.disabled).toBe(true)
+  expect(el.querySelector('.cl-bellmenu [role=menuitem]')).toBeNull()
   await act(async () => answer({ alerts }))
-  expect(row()?.disabled).toBe(false)
-  expect([...h.handlers.keys()].filter((id) => id.includes('::alerts::bell::'))).toHaveLength(1)
+  expect(bell()?.textContent).toBe(String(alerts.length))
 })

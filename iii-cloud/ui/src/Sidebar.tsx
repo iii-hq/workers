@@ -222,7 +222,7 @@ export function ProjectShell({
     )
   }, [])
   // The bell counts the worker's own alerts: a second reader of the book the overlay draws.
-  const book = useBell(host, status.connection)
+  const book = useBell(host)
   const alerts = book.data?.alerts ?? []
   const project = status.project
   const selectedEnv = project?.environment?.id ?? ''
@@ -503,22 +503,35 @@ export function ProjectShell({
     <DropdownMenu defaultOpen={false}>
       <DropdownMenuTrigger
         className="cl-iconbtn"
-        aria-label={alerts.length ? `Alerts: ${alerts.length} from iii cloud` : 'Alerts: none'}
+        aria-label={
+          book.error
+            ? 'Alerts: could not update'
+            : alerts.length
+              ? `Alerts: ${alerts.length} from iii cloud`
+              : book.fresh
+                ? 'Alerts: none'
+                : 'Alerts: updating'
+        }
       >
         <Bell aria-hidden />
         {alerts.length ? <span className="cl-bell-n">{alerts.length}</span> : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={`${menuClass} cl-bellmenu`} aria-label="Alerts">
-        {book.data && !book.fresh ? (
-          <div className="iii-cloud-desc iii-cloud-menunote">
-            {book.loading ? 'Updating…' : 'Could not update alerts'}
-          </div>
+        {book.error ? (
+          <>
+            <div className="iii-cloud-desc iii-cloud-menunote" role="alert">
+              {book.error}
+            </div>
+            <DropdownMenuItem onSelect={book.refresh}>Retry</DropdownMenuItem>
+          </>
+        ) : !book.fresh ? (
+          <div className="iii-cloud-desc iii-cloud-menunote">Updating…</div>
         ) : null}
         {alerts.length ? (
-          <AlertRows host={host} alerts={alerts} disabled={!book.fresh} />
-        ) : (
+          <AlertRows host={host} alerts={alerts} disabled={!book.fresh || !!book.error} />
+        ) : book.fresh && !book.error ? (
           <div className="iii-cloud-desc iii-cloud-menunote">Nothing from iii cloud right now</div>
-        )}
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )
