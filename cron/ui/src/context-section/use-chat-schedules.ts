@@ -1,31 +1,36 @@
-import type { ExtensionIii, ObserveSource } from '@iii-dev/console-ui'
+import type { ContextSectionObserver, ExtensionIii, ObserveSource } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { readSchedules, type Schedule, viewerTimezone } from '../lib/schedules'
+import { readReminderTimings, readSchedules, type Schedule, type Timing, viewerTimezone } from '../lib/schedules'
 
 interface ChatSchedules {
   sessionId: string
   schedules: readonly Schedule[]
+  /** When agents' reminders run, by their observer's id. */
+  reminders: ReadonlyMap<string, Timing>
 }
 
 const NONE: readonly Schedule[] = []
+const NO_TIMINGS: ReadonlyMap<string, Timing> = new Map()
 let instances = 0
 
 /**
- * The saved schedules whose prompts go to this chat, live while the panel is
- * in sight.
+ * The saved schedules whose prompts go to this chat and when its agent's
+ * reminders run, live while the panel is in sight.
  */
 export function useChatSchedules({
   iii,
   sessionId,
   active,
   isStreaming,
+  observers,
 }: {
   iii: ExtensionIii
   sessionId: string
   active: boolean
   isStreaming: boolean
-}): { schedules: readonly Schedule[]; error: string | null; refresh: () => void; now: number } {
+  observers: readonly ContextSectionObserver[]
+}): Omit<ChatSchedules, 'sessionId'> & { error: string | null; refresh: () => void; now: number } {
   const [handlerId] = useState(() => `iii::cron_ui_chat_schedules_${++instances}`)
   // What a read answers that is not made, because the panel is out of sight.
   const last = useRef<ChatSchedules | null>(null)
@@ -44,7 +49,11 @@ export function useChatSchedules({
     fetch: async () => {
       if (!active) return last.current
       const answer = await iii.call('cron::schedules::list', { viewer_timezone: viewerTimezone() })
-      return { sessionId, schedules: readSchedules(answer).filter((schedule) => schedule.chat === sessionId) }
+      return {
+        sessionId,
+        schedules: readSchedules(answer).filter((schedule) => schedule.chat === sessionId),
+        reminders: readReminderTimings(answer),
+      }
     },
   })
   // `data` is the newest read's: an older answer that comes late is dropped.
@@ -61,26 +70,43 @@ export function useChatSchedules({
   }, [read, active, refresh])
 
   const schedules = data?.sessionId === sessionId ? data.schedules : NONE
+  const reminders = data?.reminders ?? NO_TIMINGS
   // Sorted: which one runs next must not start the observers anew.
   const ids = schedules
     .map((schedule) => schedule.id)
     .sort()
     .join(' ')
   useEffect(() => setWatched(ids), [ids])
-  return { schedules, error, refresh, now: useMinute(active && schedules.length > 0, data) }
+
+  // A reminder's run is no event of the cron worker's: its next one is read at
+  // the first minute after this one has passed.
+  const now = useMinute(active && schedules.length + observers.length > 0, data, (at) => {
+    const passed = observers.some((observer) => {
+      const next = observer.ended ? undefined : reminders.get(observer.id)?.nextAt
+      return next !== undefined && next <= at
+    })
+    if (passed) refresh()
+  })
+  return { schedules, reminders, error, refresh, now }
 }
 
 /**
  * The time, once a minute while `ticking` and at each new `read`: what
  * "in 12m" is counted from.
  */
-function useMinute(ticking: boolean, read: unknown): number {
+function useMinute(ticking: boolean, read: unknown, onMinute: (at: number) => void): number {
   const [now, setNow] = useState(() => Date.now())
   // A run read just now is not counted from a minute ago.
   useLayoutEffect(() => setNow(Date.now()), [read])
+  const latest = useRef(onMinute)
+  latest.current = onMinute
   useEffect(() => {
     if (!ticking) return
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    const timer = window.setInterval(() => {
+      const at = Date.now()
+      setNow(at)
+      latest.current(at)
+    }, 60_000)
     return () => window.clearInterval(timer)
   }, [ticking])
   return now

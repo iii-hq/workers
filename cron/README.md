@@ -741,9 +741,11 @@ In a Console whose chat has a Context panel, the worker adds a **Schedules**
 section to it: the saved schedules whose prompts go to that chat, chosen or the
 schedule's own. Each has a line with when it runs and what comes next, a dot for
 how its latest run went, buttons that open it in the page's editor and run it
-now, and a switch that pauses or resumes it. A chat without one has no section, unless the schedules cannot be
-read: then the section says so. A schedule that calls a function writes into no
-chat and is in none.
+now, and a switch that pauses or resumes it. The reminders the chat's agent set, with `harness::observe` on
+`cron::on-tick` or `harness::on-timer`, stand in the same list, on a Console that hands them over; an
+older one keeps them under Observers. A chat with neither has no section, unless
+the schedules cannot be read: then the section says so. A schedule that calls a
+function writes into no chat and is in none.
 
 ## Console observer activity
 

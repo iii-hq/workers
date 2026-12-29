@@ -24,6 +24,10 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **What comes back to a chat at a time stands in one place.** With a `cron` worker that shows a
+  chat's schedules, the reminders its agent set are in the side panel's Schedules section beside
+  the saved ones, and no longer under Observers. A worker's section can take over the observers of
+  the functions it names (`observes`); they go back to Observers when it is hidden or away.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

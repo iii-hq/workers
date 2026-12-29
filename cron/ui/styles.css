@@ -584,7 +584,8 @@
 /* ── the Schedules section of a chat's Context panel ────────────────── */
 
 [data-iii-ui='cron'] .cron-ctx-list {
-  max-height: 13.5rem;
+  /* Five rows and a half: the cut one says that there are more. */
+  max-height: 15.25rem;
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -639,6 +640,32 @@
   font-weight: var(--font-weight-normal);
 }
 
+/* A reminder's row opens it: its text is the button. */
+[data-iii-ui='cron'] .cron-ctx-open {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-iii-ui='cron'] .cron-ctx-open:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-row[data-ended] .cron-ctx-name {
+  color: var(--color-ink-faint);
+}
+
 /* A schedule's controls are its point here: shown at rest, not on hover. */
 [data-iii-ui='cron'] .cron-ctx-run {
   opacity: 1;
@@ -658,6 +685,11 @@
 /* Empty, it takes no room but stays there for a screen reader to hear. */
 [data-iii-ui='cron'] .cron-ctx-error:not(:empty) {
   padding: 0 12px 6px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-more {
+  color: var(--color-ink-faint);
+  font-size: 12px;
 }
 
 [data-iii-ui='cron'] .cron-ctx-manage {

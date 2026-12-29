@@ -38,18 +38,22 @@ export interface Waiting {
   started: boolean
 }
 
-/** A saved schedule. */
-export interface Schedule {
-  id: string
-  name: string
+/** When something runs: a saved schedule, or a reminder an agent set. */
+export interface Timing {
   expression: string
   timezone: string
   cadence: Cadence
+  /** Its next run, epoch ms. Absent when there is none to come. */
+  nextAt?: number
+}
+
+/** A saved schedule. */
+export interface Schedule extends Timing {
+  id: string
+  name: string
   enabled: boolean
   /** The state worker is not there, and without it no saved schedule runs. */
   stopped: boolean
-  /** Its next run, epoch ms. Absent when there is none to come. */
-  nextAt?: number
   waiting?: Waiting
   /** From then on nothing runs any more, epoch ms. */
   endsAt?: number
@@ -116,6 +120,28 @@ function readWaiting(value: unknown): Waiting | undefined {
   }
 }
 
+const readTiming = (row: Json, expression: string): Timing => ({
+  expression,
+  timezone: asText(row.timezone) ?? 'UTC',
+  cadence: readCadence(row.description),
+  nextAt: asNumber(row.next_at),
+})
+
+/**
+ * When the reminders agents set with `harness::observe` on `cron::on-tick`
+ * run, by the id of their observer.
+ */
+export function readReminderTimings(answer: unknown): ReadonlyMap<string, Timing> {
+  return new Map(
+    asList(asRecord(answer)?.schedules).flatMap((entry) => {
+      const row = asRecord(entry)
+      const id = asText(row?.id)
+      const expression = asText(row?.expression)
+      return row && id && expression && row.origin === 'chat' ? [[id, readTiming(row, expression)] as const] : []
+    }),
+  )
+}
+
 /** The saved schedules of a `cron::schedules::list` answer, the next to run first. */
 export function readSchedules(answer: unknown): Schedule[] {
   const stopped = asRecord(answer)?.store === 'none'
@@ -130,12 +156,9 @@ export function readSchedules(answer: unknown): Schedule[] {
       {
         id,
         name: asText(row.name) ?? 'Untitled schedule',
-        expression: expression ?? '',
-        timezone: asText(row.timezone) ?? 'UTC',
-        cadence: readCadence(row.description),
+        ...readTiming(row, expression ?? ''),
         enabled: row.enabled === true,
         stopped,
-        nextAt: asNumber(row.next_at),
         waiting: readWaiting(row.waiting),
         endsAt: asNumber(row.expires_at),
         running: asNumber(row.running) ?? 0,
@@ -206,9 +229,9 @@ function everyLabel(ms: number): string {
  * When it runs: `Every 30 min`, `Weekdays at 09:00`, `Once, 24 Dec 2026, 16:00`.
  * A timezone is named only where it is not the reader's.
  */
-export function cadenceLabel(schedule: Schedule, viewer: string, now: number): string {
-  const { cadence } = schedule
-  const zone = (timezone: string) => (timezone === viewer ? '' : ` ${zoneLabel(timezone, schedule.nextAt ?? now)}`)
+export function cadenceLabel(timing: Timing, viewer: string, now: number): string {
+  const { cadence } = timing
+  const zone = (timezone: string) => (timezone === viewer ? '' : ` ${zoneLabel(timezone, timing.nextAt ?? now)}`)
   switch (cadence.kind) {
     case 'every':
       return everyLabel(cadence.everyMs)
@@ -217,7 +240,7 @@ export function cadenceLabel(schedule: Schedule, viewer: string, now: number): s
     case 'days':
       return `${daysLabel(cadence.days)} at ${cadence.times.map(clockTime).join(', ')}${zone(cadence.timezone)}`
     case 'custom':
-      return `${schedule.expression}${zone(schedule.timezone)}`
+      return `${timing.expression}${zone(timing.timezone)}`
   }
 }
 

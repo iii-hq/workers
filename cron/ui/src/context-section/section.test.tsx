@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ContextSectionSummary, Host } from '@iii-dev/console-ui'
+import type { ContextSectionObserver, ContextSectionSummary, Host } from '@iii-dev/console-ui'
 import { act, type ReactElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -289,11 +289,108 @@ describe('the Schedules section', () => {
     expect(openPage.mock.calls).toEqual([['a'], []])
   })
 
+  describe('with the reminders of the chat’s agent', () => {
+    const reminder = (id: string, over: Partial<ContextSectionObserver> = {}): ContextSectionObserver => ({
+      id,
+      functionId: 'cron::on-tick',
+      label: `Reminder ${id}`,
+      args: { expression: '0 */30 * * * *' },
+      ended: false,
+      removable: true,
+      events: 2,
+      ...over,
+    })
+    const tick = (id: string, over: Record<string, unknown> = {}) =>
+      row(id, undefined, { origin: 'chat', target: undefined, ...over })
+
+    it('lists both in one place, what has ended last', async () => {
+      schedules = [row('a', 'main'), tick('r'), tick('of-another-chat')]
+      await render('main', { observers: [reminder('old', { ended: true, removable: false }), reminder('r')] })
+      expect(names()).toEqual(['Schedule a', 'Reminder r', 'Reminder old'])
+      expect(view.textContent).toContain('Every 30 minutes · ended')
+      expect(summary).toMatchObject({ count: 3, empty: false, observers: true })
+      expect(view.querySelector('[aria-label="Remove Reminder old"]')).toBeNull()
+    })
+
+    it('says when one comes next, and reads again once that has passed', async () => {
+      vi.useFakeTimers()
+      try {
+        schedules = [tick('r', { next_at: Date.now() + 11.5 * 60_000 })]
+        await render('main', { observers: [reminder('r')] })
+        expect(view.textContent).toContain('Every 30 min · next in 12m')
+        expect(summary).toMatchObject({ brief: 'next in 12m' })
+        const before = reads()
+        schedules = [tick('r', { next_at: Date.now() + 41.5 * 60_000 })]
+        await act(() => vi.advanceTimersByTimeAsync(12 * 60_000))
+        expect(reads()).toBe(before + 1)
+        expect(view.textContent).toContain('next in 30m')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('still shows them when the worker cannot be asked', async () => {
+      answers['cron::schedules::list'] = () => Promise.reject(new Error('timed out'))
+      await render('main', { observers: [reminder('r'), reminder('odd', { args: {} })] })
+      expect(names()).toEqual(['Reminder r', 'Reminder odd'])
+      expect(view.textContent).toContain('At a set time')
+      expect(summary).toMatchObject({ observers: true })
+    })
+
+    it("opens and removes one through the console's own dialogs", async () => {
+      const openObserver = vi.fn()
+      const removeObserver = vi.fn()
+      await render('main', { observers: [reminder('r')], openObserver, removeObserver })
+      const open = view.querySelector('[aria-label^="Show Reminder r"]') as HTMLElement
+      await act(async () => open.click())
+      await click('Remove Reminder r')
+      expect(openObserver).toHaveBeenCalledWith('r')
+      expect(removeObserver).toHaveBeenCalledWith('r')
+      expect(call.mock.calls.every(([fn]) => fn === 'cron::schedules::list')).toBe(true)
+    })
+
+    it('folds all but the latest that ended, and never what still comes', async () => {
+      const ended = [1, 2, 3, 4, 5, 6].map((n) => reminder(`old ${n}`, { ended: true, removable: false }))
+      const live = [1, 2, 3, 4, 5].map((n) => reminder(`live ${n}`))
+      await render('main', { observers: [...live, ...ended] })
+      expect(names()).toHaveLength(8)
+      expect(names().slice(5)).toEqual(['Reminder old 6', 'Reminder old 5', 'Reminder old 4'])
+      expect(summary).toMatchObject({ count: 11 })
+      await act(async () => (view.querySelector('.cron-ctx-more') as HTMLElement).click())
+      expect(names()).toHaveLength(11)
+      // One more is no reason for a button.
+      await render('main', { observers: ended.slice(0, 4) })
+      expect(names()).toHaveLength(4)
+      expect(view.querySelector('.cron-ctx-more')).toBeNull()
+    })
+
+    it('lists a one-time reminder too, by the time it says itself', async () => {
+      const at = Date.now() + 179.5 * 60_000
+      const timer = (id: string, over: Partial<ContextSectionObserver> = {}) =>
+        reminder(id, { functionId: 'harness::on-timer', args: { at }, ...over })
+      await render('main', { observers: [timer('due'), timer('gone', { ended: true })] })
+      const lines = [...view.querySelectorAll('.cron-ctx-line')].map((line) => line.textContent)
+      expect(lines[0]).toMatch(/^Once, .+ · next in 3h$/)
+      expect(lines[1]).toMatch(/^Once, .+ · ended$/)
+      expect(summary).toMatchObject({ brief: 'next in 3h' })
+    })
+
+    it('says UTC beside a time of day that only the expression tells', async () => {
+      await render('main', { observers: [reminder('old', { ended: true, args: { expression: '0 0 9 * * *' } })] })
+      expect(view.textContent).toContain('Every day at 09:00 UTC · ended')
+    })
+  })
+
   it('stands after the project, and nowhere on an older console', () => {
     const registerContextSection = vi.fn(() => () => {})
     registerSchedulesSection({ iii, chat: { registerContextSection } } as unknown as Host)
     expect(registerContextSection).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'cron-schedules', title: 'Schedules', order: 860 }),
+      expect.objectContaining({
+        id: 'cron-schedules',
+        title: 'Schedules',
+        order: 860,
+        observes: ['cron::on-tick', 'harness::on-timer'],
+      }),
     )
     expect(registerSchedulesSection({ iii, chat: {} } as unknown as Host)).toBeUndefined()
     expect(registerSchedulesSection({ iii } as unknown as Host)).toBeUndefined()
