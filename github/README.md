@@ -138,12 +138,16 @@ pull request already belongs to a stack, you get that stack and `added: []`.
 
 With nothing open below, `stack` is null and `reason` is `nothing_below`.
 A host without stacks gives `stacks_unavailable`. A closed pull request
-(`pr_not_open`), a cycle (`stack_cycle`) and more than 30 layers
-(`stack_too_tall`) are refused. If a layer already has another above it,
+(`pr_not_open`), one from a fork (`stack_fork`), a cycle (`stack_cycle`) and
+more than 30 layers (`stack_too_tall`) are refused. If a layer already has another above it,
 `stack_branched` names that pull request. None of these cases writes anything.
 
 Stacking needs approval. Opening a pull request never stacks it. Stacking
 merges nothing.
+
+GitHub merges a stacked pull request together with all those below it, and
+only on its page or through its asynchronous merge API. `github::pr::merge`
+doesn't use that API, so merge a stack on its page.
 
 ## Observable functions
 

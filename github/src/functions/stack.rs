@@ -68,8 +68,8 @@ fn read_stack(repo: &Repo, value: &Value) -> Result<Stack, Error> {
     // GitHub gives the API address. The page is at /stack/N on the web host.
     let api = crate::reads::facts::host_of(value);
     let host = repo.host.as_deref().unwrap_or(match api.as_str() {
-        "" | "api.github.com" => "github.com",
-        host => host,
+        "" => "github.com",
+        api => api.strip_prefix("api.").unwrap_or(api),
     });
     Ok(Stack {
         number,
@@ -79,7 +79,8 @@ fn read_stack(repo: &Repo, value: &Value) -> Result<Stack, Error> {
     })
 }
 
-// Only a 404 on the stacks endpoint means this host has no stacks.
+// `None`: this host has no stacks. Only a read says that; GitHub also answers a
+// write with 404 when the login may not write there.
 async fn stacks(
     cfg: &Config,
     repo: &Repo,
@@ -94,7 +95,7 @@ async fn stacks(
     });
     let out = run(cfg, &argv, body).await?;
     if out.exit_code != Some(0) {
-        if out.stderr.contains("HTTP 404") {
+        if added.is_empty() && out.stderr.contains("HTTP 404") {
             return Ok(None);
         }
         return Err(classify(&out));
@@ -129,7 +130,8 @@ async fn below(cfg: &Config, repo: &Repo, branch: &str) -> Result<Option<Value>,
         "-f",
         &format!("head={}:{branch}", repo.owner),
         "-f",
-        "per_page=1",
+        // A fork of the same owner can have the branch too.
+        "per_page=100",
     ]);
     push_host(&mut argv, repo.host.as_deref());
     let out = run(cfg, &argv, None).await?;
@@ -144,10 +146,6 @@ async fn below(cfg: &Config, repo: &Repo, branch: &str) -> Result<Option<Value>,
 
 pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackResponse, Error> {
     let repo = Repo::from(&request.repo);
-    let unavailable = || StackResponse {
-        reason: Some("stacks_unavailable".into()),
-        ..Default::default()
-    };
     let too_tall = || {
         failure(
             "stack_too_tall",
@@ -157,11 +155,30 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
     let mut number = request.number;
     let mut added = Vec::new();
     let mut heads = Vec::new();
-    let mut current = None;
+    // Read first: a repository the login can't see is no host without stacks.
+    let path = repo.path(&format!("pulls/{number}"));
+    let mut pull = rest(cfg, repo.host.as_deref(), &path).await?;
     let onto = loop {
+        if pull["state"] != "open" {
+            return Err(failure(
+                "pr_not_open",
+                format!("Pull request #{number} is not open."),
+            ));
+        }
+        let Some(head) = local_head(&repo, &pull) else {
+            return Err(failure(
+                "stack_fork",
+                format!(
+                    "Pull request #{number} comes from a fork. GitHub stacks only branches of one repository."
+                ),
+            ));
+        };
         let lookup = format!("stacks?pull_request={number}");
         let Some(found) = stacks(cfg, &repo, &lookup, &[]).await? else {
-            return Ok(unavailable());
+            return Ok(StackResponse {
+                reason: Some("stacks_unavailable".into()),
+                ..Default::default()
+            });
         };
         if let Some(value) = found.as_array().ok_or_else(invalid)?.first() {
             let stack = read_stack(&repo, value)?;
@@ -197,26 +214,7 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
             break Some(stack.number);
         }
         added.push(number);
-        let pull = match current {
-            Some(pull) => pull,
-            None => {
-                rest(
-                    cfg,
-                    repo.host.as_deref(),
-                    &repo.path(&format!("pulls/{number}")),
-                )
-                .await?
-            }
-        };
-        if pull["state"] != "open" {
-            return Err(failure(
-                "pr_not_open",
-                format!("Pull request #{number} is not open."),
-            ));
-        }
-        if let Some(head) = local_head(&repo, &pull) {
-            heads.push(head.to_string());
-        }
+        heads.push(head.to_string());
         let base = &pull["base"];
         let branch = base["ref"].as_str().ok_or_else(invalid)?;
         if branch
@@ -239,7 +237,7 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
         if added.len() == MAX_LAYERS {
             return Err(too_tall());
         }
-        current = Some(next);
+        pull = next;
     };
     let path = match onto {
         Some(stack) => format!("stacks/{stack}/add"),
@@ -252,13 +250,18 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
         }
     };
     added.reverse();
-    let Some(value) = stacks(cfg, &repo, &path, &added).await? else {
-        return Ok(unavailable());
-    };
-    let stack = read_stack(&repo, &value)?;
-    if !stack.pull_requests.ends_with(&added) || onto.is_some_and(|n| n != stack.number) {
-        return Err(invalid());
-    }
+    let value = stacks(cfg, &repo, &path, &added).await?;
+    let stack = value
+        .and_then(|value| read_stack(&repo, &value).ok())
+        .filter(|stack| {
+            stack.pull_requests.ends_with(&added) && onto.is_none_or(|n| n == stack.number)
+        })
+        .ok_or_else(|| {
+            failure(
+                "github_error",
+                "GitHub took the stack and sent an answer nobody can read. Look at the pull request before you call this again.",
+            )
+        })?;
     Ok(StackResponse {
         stack: Some(stack),
         added,

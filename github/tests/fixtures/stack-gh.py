@@ -30,6 +30,8 @@ def stack(numbers):
 layers = repo.get("stack", [])
 pulls = [pull(row) for row in repo.get("pulls", [])]
 if args == ["-X", "POST", "--input", "-"]:
+    if "refused" in repo:
+        sys.exit(f"gh: {repo['refused']}")
     body = json.load(sys.stdin)
     repo.setdefault("posts", []).append([path, body])
     state.write_text(json.dumps(repo))
@@ -48,8 +50,8 @@ elif path.startswith("pulls/"):
         sys.exit("gh: Not Found (HTTP 404)")
 else:
     assert path == "pulls" and args[:5] == ["-X", "GET", "-f", "state=open", "-f"]
-    assert args[5].startswith("head=acme:") and args[6:] == ["-f", "per_page=1"]
+    assert args[5].startswith("head=acme:") and args[6:] == ["-f", "per_page=100"]
     branch = args[5].removeprefix("head=acme:")
     # Deliberately return a fork too if it has the same branch name.
-    answer = [p for p in pulls if p["state"] == "open" and p["head"]["ref"] == branch][:1]
+    answer = [p for p in pulls if p["state"] == "open" and p["head"]["ref"] == branch]
 print(json.dumps(answer))

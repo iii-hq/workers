@@ -96,11 +96,10 @@ an address: another host is refused unless a person listed it in
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
-- To stack an open PR, call `github::pr::stack { repo, number }`
-  on the top one. It follows base branches to create or extend a GitHub stack.
-  Report its URL and the numbers in `added`, or `reason` when there is no stack.
-  If `stack_branched` names a PR already above the base, stop and say which.
-  Only stack when asked. Stacking merges nothing.
+- Stack PRs only when asked: `github::pr::stack { repo, number }` with the top one.
+  Report the stack's URL and `added`, or `reason` when there is none. On
+  `stack_branched`, stop and say which PR is above already. A stacked PR is
+  merged on GitHub's page, with all those below it, not by `github::pr::merge`.
 - Take a PR out of draft and ask for reviews in one call:
   `github::pr::ready { repo, number, reviewers? }`; `undo: true` makes it a draft
   again. When `not_asked` is there, it is out of draft but nobody was asked:
