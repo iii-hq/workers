@@ -114,7 +114,7 @@ pub struct TurnOpts {
     pub already_runs: bool,
     /// Somebody asks for a failed turn again, or their next message waits behind it.
     #[serde(skip)]
-    pub pressed: bool,
+    pub asked_now: bool,
 }
 
 /// The limits a conversation has with a message that brings `sent`, or none.
@@ -307,7 +307,7 @@ impl ExtTurnRecord {
             person: false,
             carry_on: false,
             already_runs: false,
-            pressed: false,
+            asked_now: false,
         }
     }
 
@@ -776,7 +776,7 @@ pub async fn send(
         person,
         carry_on: options.carry_on.unwrap_or_default(),
         already_runs: from_own_worker(&target),
-        pressed: false,
+        asked_now: false,
     };
     // Before a session is made, or anything is written in one.
     let mut last = match req.session_id.as_deref() {
@@ -1121,7 +1121,7 @@ pub(crate) async fn inject(
     });
     // Nobody sits in front of news.
     let opts = TurnOpts {
-        carry_on: true,
+        carry_on: Box::pin(crate::limit_wait::may_wait(deps, session_id)).await,
         ..opts
     };
     let turn_id = start_turn_locked(
@@ -1502,14 +1502,8 @@ async fn launch(
         ))
         .await?;
     }
-    Box::pin(crate::limit_wait::starting(
-        deps,
-        session_id,
-        by,
-        opts.pressed,
-    ))
-    .await?;
-    if refused.is_none() && opts.carry_on && target.retry && !opts.already_runs {
+    Box::pin(crate::limit_wait::starting(deps, session_id, by)).await?;
+    if refused.is_none() && opts.carry_on && target.retry && !opts.already_runs && !opts.asked_now {
         refused = Box::pin(at_known_limit(deps, &record)).await;
     }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
@@ -2026,7 +2020,13 @@ async fn start_queued(
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
         // Nobody sits in front of news.
-        opts.carry_on |= row.channel == Some(DeliveryChannel::Notification);
+        let news = |row: &QueuedMessage| row.channel == Some(DeliveryChannel::Notification);
+        opts.carry_on |=
+            news(&row) && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
+        // Held, it would hold what somebody wrote after it too.
+        opts.asked_now = queued
+            .iter()
+            .any(|row| !news(row) && !row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on));
         let (next, failed) = launch(
             deps,
             &target,
@@ -2292,7 +2292,7 @@ async fn relaunch_locked(
     failed: &ExtTurnRecord,
     message: Option<&(AgentMessage, String)>,
     by: Trier,
-    pressed: bool,
+    asked_now: bool,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
     // Somebody who starts it themselves is there, unless it still waits for its send.
@@ -2302,7 +2302,7 @@ async fn relaunch_locked(
     let opts = TurnOpts {
         person: failed.person,
         carry_on,
-        pressed,
+        asked_now,
         ..failed.opts()
     };
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;
@@ -2891,7 +2891,16 @@ pub(crate) async fn retry_locked(
     // worker continues as for any other failure.
     let undelivered = undelivered_message(deps, session_id, &failed).await?;
     let message = undelivered.as_ref();
-    let turn_id = relaunch_locked(deps, &target, session_id, &failed, message, by).await?;
+    let turn_id = relaunch_locked(
+        deps,
+        &target,
+        session_id,
+        &failed,
+        message,
+        by,
+        by == Trier::Person,
+    )
+    .await?;
     Ok(Some(turn_id))
 }
 

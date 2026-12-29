@@ -411,7 +411,7 @@ async fn a_try_in_iiis_own_loop_checks_the_account_it_got() {
 
     came(&stack, "s1", 0).await;
     let trier = crate::limit_wait::Trier::Harness;
-    starting(&stack.deps, "s1", trier, false).await.unwrap();
+    starting(&stack.deps, "s1", trier).await.unwrap();
     assert_eq!(checked(&turn).await, TryAccount::Another);
     turn.account = on("default", "fallback");
     assert_eq!(checked(&turn).await, TryAccount::Gone);
@@ -959,6 +959,17 @@ async fn one_at_its_limit_and_one_idle() -> Stack {
     stack
 }
 
+/// Nobody has had an answer since `s1` met its limit.
+async fn met_again(stack: &Stack) {
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.room_at_ms = None;
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+}
+
 async fn news(stack: &Stack, entry_id: &str) -> crate::functions::send::StartOutcome {
     crate::functions::send::inject(
         &stack.deps,
@@ -1022,6 +1033,7 @@ async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     assert_eq!(stack.calls(TURN).len(), 2);
     end(&stack, "s2", &turn, json!({})).await;
 
+    met_again(&stack).await;
     news(&stack, "e_first").await;
     assert_eq!(stack.calls(TURN).len(), 2);
     let retry = RetryRequest {
@@ -1036,10 +1048,70 @@ async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     end(&stack, "s2", &turn, json!({})).await;
 
     // The news goes first, and at once too.
+    met_again(&stack).await;
     news(&stack, "e_second").await;
     assert_eq!(stack.calls(TURN).len(), 3);
     write().await;
     let turns = stack.calls(TURN);
     assert_eq!(turns.len(), 4, "a message");
     assert_eq!(turns[3]["user_entry_id"], "e_second");
+}
+
+// Prevents: a person's message that waits for days behind news it came right after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_before_a_persons_message_is_not_held() {
+    for person in [true, false] {
+        let stack = one_at_its_limit_and_one_idle().await;
+        let write = async |text: &str| {
+            let sent = json!({ "session_id": "s2", "message": text, "provider": "p",
+                "model": "m", "options": { "carry_on": !person } });
+            let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+            sent.unwrap().turn_id
+        };
+        met_again(&stack).await;
+        let mut busy = stack.record("s2").await;
+        let idle = busy.clone();
+        busy.status = TurnStatus::Running;
+        assert!(
+            swap_record(&stack.deps, Some(&idle), Some(&busy))
+                .await
+                .unwrap()
+        );
+        assert!(news(&stack, "e_first").await.queued);
+        write("and now?").await;
+        // Without an answer: that would say that there is room.
+        end(
+            &stack,
+            "s2",
+            &busy.turn_id,
+            json!({ "status": "cancelled" }),
+        )
+        .await;
+        let turns = stack.calls(TURN);
+        assert_eq!(turns.len(), if person { 2 } else { 1 }, "{turns:?}");
+    }
+}
+
+// Prevents: a chat that somebody stopped started again by news.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_does_not_undo_a_stop() {
+    let stack = one_at_its_limit_and_one_idle().await;
+    news(&stack, "e_first").await;
+    let stop = crate::limit_wait::DontWaitRequest {
+        session_id: "s2".into(),
+        by: None,
+    };
+    crate::limit_wait::dont_wait(&stack.deps, stop)
+        .await
+        .unwrap();
+    assert!(!crate::limit_wait::may_wait(&stack.deps, "s2").await);
+    assert!(crate::limit_wait::may_wait(&stack.deps, "s1").await);
+    news(&stack, "e_second").await;
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 2, "the provider says it");
+    let turn = stack.record("s2").await.turn_id;
+    let resets = AgentMessage::now_ms() + HOUR;
+    end(&stack, "s2", &turn, at_limit(resets)).await;
+    let wait = stored(&stack, "s2").await.unwrap().shown;
+    assert_eq!(wait.state, WaitState::Off);
 }

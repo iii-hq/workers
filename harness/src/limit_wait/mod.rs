@@ -39,7 +39,7 @@ pub use control::{
     WaitingForProvider, WaitsFor, carry_on, dont_wait, list,
 };
 pub(crate) use control::{
-    EndNoted, end_noted, for_a_send, setting_changed, sign_in_changed, stopped, waiting,
+    EndNoted, end_noted, for_a_send, may_wait, setting_changed, sign_in_changed, stopped, waiting,
     waiting_after,
 };
 pub use run::run;
@@ -194,10 +194,6 @@ struct Wait {
     /// nothing starts by itself.
     #[serde(default)]
     picked: Option<String>,
-    /// Somebody asked for the try that runs, instead of writing something new: it
-    /// goes to the provider, whatever is known of the limit.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pressed: bool,
     /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
     #[serde(default)]
     met_at_ms: Option<i64>,

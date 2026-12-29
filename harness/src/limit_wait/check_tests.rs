@@ -290,15 +290,11 @@ async fn only_a_limit_that_holds_is_known() {
         assert!(known("s2", other.clone()).await.is_none(), "{other}");
     }
 
-    // What the chat itself does about it: news, a press, the end of its wait.
-    for (trying, pressed, held) in [
-        ("person", false, true),
-        ("person", true, false),
-        ("harness", false, false),
-    ] {
-        change(json!({ "trying": trying, "pressed": pressed })).await;
+    // What the chat itself does about it: news, and the end of its wait.
+    for (trying, held) in [("person", true), ("harness", false)] {
+        change(json!({ "trying": trying })).await;
         let own = known("s1", json!({})).await;
-        assert_eq!(own.is_some(), held, "{trying}, {pressed}");
+        assert_eq!(own.is_some(), held, "{trying}");
         assert!(known("s2", json!({})).await.is_some());
     }
 

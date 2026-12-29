@@ -3170,6 +3170,9 @@ async fn seed_or_merge(
         existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
+    // Nobody sits in front of news that starts a turn of its own.
+    let news = d.channel == DeliveryChannel::Notification
+        && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
     match existing {
         Some(rec) if !rec.status.is_terminal() => {
             // Merge path: the message is already appended; the running loop's
@@ -3215,6 +3218,7 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
+                    options.carry_on |= news;
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     seed_new(
                         deps,
@@ -3230,6 +3234,7 @@ async fn seed_or_merge(
             }
         }
         previous => {
+            options.carry_on |= news;
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             seed_new(
                 deps,
@@ -3253,8 +3258,6 @@ fn rebase_seed_options(
     previous: Option<&TurnRecord>,
     d: &Delivery<'_>,
 ) -> Result<(), HarnessError> {
-    // Nobody sits in front of news that starts a turn of its own.
-    options.carry_on |= d.channel == DeliveryChannel::Notification;
     // Only while that record runs as the agent the send inherited: the
     // send's function ceiling was clamped to that agent at its start.
     if d.inherits_prompt
@@ -3328,8 +3331,8 @@ pub(crate) struct Opening {
     pub send: Option<IdemRecord>,
     /// Who starts it, for a chat that waits for its usage limit.
     pub by: crate::limit_wait::Trier,
-    /// Somebody asks for the last answer again; no message opens it.
-    pub pressed: bool,
+    /// See [`TurnRecord::asked_now`].
+    pub asked_now: bool,
 }
 
 impl Opening {
@@ -3340,7 +3343,7 @@ impl Opening {
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
             by: Default::default(),
-            pressed: false,
+            asked_now: false,
         }
     }
 }
@@ -3473,6 +3476,7 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at,
         opened_at: written_at,
+        asked_now: opening.asked_now,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -3492,13 +3496,7 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
-    Box::pin(crate::limit_wait::starting(
-        deps,
-        session_id,
-        opening.by,
-        opening.pressed,
-    ))
-    .await?;
+    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
@@ -4610,6 +4608,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

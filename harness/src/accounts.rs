@@ -1033,7 +1033,7 @@ pub(crate) async fn retry_locked(
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
             by,
-            pressed: by == crate::limit_wait::Trier::Person,
+            asked_now: by == crate::limit_wait::Trier::Person,
             ..Default::default()
         },
         &lineage,

@@ -2315,7 +2315,9 @@ met it on the same model, harness and account, the provider named the time and n
 had an answer there since: then the turn fails with `llm.usage_limit` and that time,
 without a call to the provider, and waits. That is no refusal and uses up no try. What a
 person writes, or asks for again (`harness::retry`), always goes to the provider at once,
-and what waits before it goes first. A harness that can't run a failed answer again
+and news that waits before it goes first. In a chat somebody told not to wait
+(`harness::stop`, `dont-wait`) news goes to the provider too, and nothing starts by itself
+should that refuse it. A harness that can't run a failed answer again
 (`retry`) gets every message.
 
 Each try is `harness::retry`: no second message. At a usage limit the chat goes on from

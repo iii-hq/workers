@@ -111,9 +111,9 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     wait.shown.turn_id = ended.turn_id.clone();
     wait.shown.trying = None;
     wait.shown.last_tried_at_ms = Some(now);
-    match limit.and_then(|limit| named(limit, now)) {
+    match limit.and_then(|limit| waits_until(ended, limit, now)) {
         // One that moves on each time is a refusal like any other, or it never ends.
-        Some(at) if at > was.due_at_ms => {
+        Some(at) if at > was.due_at_ms && ended.known_since.is_none() => {
             wait.refused = wait.refused.saturating_add(1);
             match by_harness && wait.refused >= MAX_REFUSED {
                 true => end_wait(&mut wait, WaitState::GaveUp),
@@ -197,7 +197,6 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         person_said_no: false,
         asked_meanwhile: false,
         picked: None,
-        pressed: false,
         met_at_ms: None,
         untimed_since_ms: None,
         room_at_ms: None,
@@ -212,7 +211,7 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
         wait.shown.by = AskedBy::Send;
     }
     if (carry_on || ended.asked_by_send) && ended.can_carry_on {
-        match named(limit, now) {
+        match waits_until(ended, limit, now) {
             Some(at) => wait_until(&mut wait, at, None),
             None => wait_step(&mut wait, 0, now),
         }
@@ -224,7 +223,8 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
 fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
     let by_harness = wait.shown.trying == Some(Trier::Harness);
     describe(&mut wait, ended, limit, now);
-    wait.shown.last_tried_at_ms = Some(now);
+    // The provider was asked last when somebody met the limit.
+    wait.shown.last_tried_at_ms = ended.known_since.or(Some(now));
     wait.refused = wait
         .refused
         .saturating_add(ended.known_since.is_none().into());
@@ -243,7 +243,7 @@ fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
         return wait;
     }
     let step = wait.shown.step.map(usize::from);
-    if let Some(at) = named(limit, now) {
+    if let Some(at) = waits_until(ended, limit, now) {
         wait_until(&mut wait, at, None);
     } else if by_harness {
         wait_step(&mut wait, step.map_or(0, |step| step + 1), now);
@@ -322,6 +322,15 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {
     limit.resets_at_ms.filter(|at| at - now >= MIN_AHEAD_MS)
+}
+
+/// [`named`], and how near it may be: no provider has refused a turn that asked none,
+/// so its time still holds.
+fn waits_until(ended: &Ended, limit: &Limit, now: i64) -> Option<i64> {
+    match ended.known_since {
+        Some(_) => limit.resets_at_ms.filter(|at| *at > now),
+        None => named(limit, now),
+    }
 }
 
 fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {

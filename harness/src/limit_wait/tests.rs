@@ -119,7 +119,7 @@ async fn stop_ends_the_wait_and_the_setting_does_not_bring_it_back() {
         .await
         .unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Off));
-    let refused = starting(&stack.deps, "s1", Trier::Harness, false).await;
+    let refused = starting(&stack.deps, "s1", Trier::Harness).await;
     assert!(refused.is_err(), "the loop's start loses to the press");
     setting_changed(&stack.deps, true).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Off));

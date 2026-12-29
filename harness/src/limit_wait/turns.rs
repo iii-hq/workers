@@ -28,12 +28,7 @@ pub async fn recover(deps: &Deps) {
 /// A turn is about to start on the chat. Says so on its record, if it has one.
 /// An error only for [`Trier::Harness`], whose turn must not start then: the
 /// chat stopped waiting at this very moment, or nobody can tell.
-pub(crate) async fn starting(
-    deps: &Deps,
-    session_id: &str,
-    by: Trier,
-    pressed: bool,
-) -> Result<(), HarnessError> {
+pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result<(), HarnessError> {
     if by == Trier::Person && !deps.limit_waits.has(session_id) {
         return Ok(());
     }
@@ -51,7 +46,6 @@ pub(crate) async fn starting(
             wait.shown.trying = Some(by);
             wait.shown.last_tried_at_ms = Some(now);
             wait.asked_meanwhile = false;
-            wait.pressed = pressed;
             wait
         }))
     })
@@ -114,6 +108,16 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
         // Nobody is left to tell: that Stop has its answer already.
         tracing::warn!(session_id = %record.session_id, %error, "could not stop a chat's wait for its usage limit");
     }
+}
+
+/// Whether the chat may answer news by itself once a limit is over: not after somebody
+/// said that it shouldn't wait. Unreadable, it goes by what the provider says now.
+pub(crate) async fn may_wait(deps: &Deps, session_id: &str) -> bool {
+    if !deps.limit_waits.has(session_id) {
+        return true;
+    }
+    let wait = store::get(deps, session_id).await;
+    wait.is_ok_and(|wait| wait.is_none_or(|wait| !wait.person_said_no))
 }
 
 /// A side chat that consults another harness's conversation goes by what that

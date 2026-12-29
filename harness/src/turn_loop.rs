@@ -3833,7 +3833,10 @@ async fn drain_queued_best_effort(
     let news = |row: &crate::state::QueuedMessage| {
         row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
     };
-    record.options.carry_on |= !unanswered && !rows.is_empty() && rows.iter().all(news);
+    if !unanswered && !rows.is_empty() && rows.iter().all(news) {
+        record.options.carry_on |=
+            Box::pin(crate::limit_wait::may_wait(deps, &record.session_id)).await;
+    }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -3896,6 +3899,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            asked_now: record.written_at > record.opened_at,
             ..Default::default()
         },
         &lineage,
@@ -4372,7 +4376,10 @@ struct FailurePresentation {
 /// message: it waits for that one without asking the provider.
 async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
     let session_id = &record.session_id;
-    if !record.options.carry_on || crate::limit_wait::consults(deps, session_id).await {
+    // Somebody who writes into it wants an answer now.
+    let asked_now = record.asked_now || record.written_at > record.opened_at;
+    if asked_now || !record.options.carry_on || crate::limit_wait::consults(deps, session_id).await
+    {
         return None;
     }
     let ran = crate::limit_wait::CheckRequest {

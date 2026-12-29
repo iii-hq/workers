@@ -211,7 +211,7 @@ pub(super) async fn on_the_same(deps: &Deps, waits: Vec<Wait>, mut ran: CheckReq
 /// The limit that a turn of the chat `session_id`, about to start on what `ran` names,
 /// would surely meet: this chat or another one met it, the provider named when it is
 /// back, and nobody has got an answer there since. The one that ends last. `None` too
-/// for the chat's own try, whose time has come, and for one somebody asked for.
+/// for the chat's own try, whose time has come.
 pub(crate) async fn known_limit(
     deps: &Deps,
     session_id: &str,
@@ -235,12 +235,7 @@ pub(super) async fn known(deps: &Deps, session_id: &str, ran: CheckRequest) -> O
     let own = waits
         .iter()
         .find(|wait| wait.shown.session_id == session_id);
-    let tries = |wait: &Wait| match wait.shown.trying {
-        Some(Trier::Harness) => true,
-        Some(Trier::Person) => wait.pressed,
-        None => false,
-    };
-    if own.is_some_and(tries) {
+    if own.is_some_and(|wait| wait.shown.trying == Some(Trier::Harness)) {
         return None;
     }
     let now = AgentMessage::now_ms();

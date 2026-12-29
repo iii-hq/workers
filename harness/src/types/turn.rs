@@ -672,6 +672,11 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Somebody asks for this turn now: they started the last answer again, or it
+    /// begins with what they wrote as the last turn ended. It goes to the provider
+    /// whatever is known of a usage limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -1082,6 +1087,7 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

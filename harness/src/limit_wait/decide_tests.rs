@@ -566,6 +566,14 @@ fn a_turn_that_asked_nobody_is_no_refusal() {
     assert_eq!((wait.refused, wait.met_at_ms()), (0, met));
     assert_eq!(stands(&wait), (WaitState::Waiting, Some(reset), None));
 
+    assert_eq!(wait.shown.last_tried_at_ms, Some(met));
+
+    // The time holds to the end, where one a provider names just now may be off.
+    let near = NOW + 5;
+    held.how = at_limit(Some(near));
+    let soon = next(None, &held, false, NOW).unwrap();
+    assert_eq!(stands(&soon), (WaitState::Waiting, Some(near), None));
+
     let mut tried = ended(at_limit(Some(reset + HOUR)));
     tried.asked_by_send = true;
     let wait = tried_by(wait, Trier::Harness);
