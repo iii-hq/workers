@@ -14,7 +14,7 @@ import { useUndoableList } from './use-undoable-list'
 let root: Root
 let failure: string | null
 let engine: Parameters<typeof useUndoableList>[2]
-const archiving = vi.fn<(id: string, done: Promise<() => boolean>) => void>()
+const archiving = vi.fn<(id: string, refused: Promise<boolean>) => void>()
 let pins: ReturnType<typeof usePinnedConversations>
 let filing: ReturnType<typeof useChatListArrangement>
 let list: ReturnType<typeof useUndoableList>
@@ -112,40 +112,23 @@ describe('where the engine keeps the archive', () => {
     expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
   })
 
-  it('says of each archive whether it got there', async () => {
+  it('says of each archive whether it was refused', async () => {
     const error = new Error('offline')
-    const got = async () => (await archiving.mock.lastCall?.[1])?.()
-    await show(
-      [],
-      answers(
-        { archived: true },
-        { archived: false },
-        { archived: false, error },
-      ),
-    )
+    const refused = async () => archiving.mock.lastCall?.[1]
+    await show([], answers({ archived: true }, { archived: false, error }))
     await act(async () => list.archive('b'))
-    await expect(got()).resolves.toBe(true)
-    // The undo comes after the call was back.
-    await undo()
-    await expect(got()).resolves.toBe(false)
+    await expect(refused()).resolves.toBe(false)
     await act(async () => list.archive('c'))
-    await expect(got()).resolves.toBe(false)
-    // Taken back before the engine had answered.
-    let answer = () => {}
-    const slow = new Promise<{ archived: boolean }>((resolve) => {
-      answer = () => resolve({ archived: true })
-    })
-    await show([], vi.fn<Engine['set']>().mockReturnValue(slow))
-    await act(async () => {
-      list.archive('a')
-      currentUndo()?.undo()
-      answer()
-    })
-    await expect(got()).resolves.toBe(false)
-    // Brought back by a message in it: no error, and not there.
+    await expect(refused()).resolves.toBe(true)
+    // Undone before the engine had answered, or brought back by a message in
+    // it: not there, and still no refusal.
     await show([], answers({ archived: false }))
     await act(async () => list.archive('a'))
-    await expect(got()).resolves.toBe(false)
+    await expect(refused()).resolves.toBe(false)
+    // The call failed, and the chat is in the archive all the same.
+    await show([], answers({ archived: true, error }))
+    await act(async () => list.archive('a'))
+    await expect(refused()).resolves.toBe(false)
     // Unarchiving is no archive.
     archiving.mockClear()
     await show(['d'], answers({ archived: false }))

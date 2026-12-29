@@ -54,8 +54,9 @@
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
 - **Archiving the open chat opens the next one,** as snoozing it does, so going through finished
-  chats is one click each. It waits until the chat is in the archive. Undo brings the chat back to
-  the list; one archived on another device leaves this one as before.
+  chats is one click each. It goes on at once; when the engine refuses, the chat opens again, unless
+  you have gone elsewhere by then. Undo brings the chat back to the list; one archived on another
+  device leaves this one as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
