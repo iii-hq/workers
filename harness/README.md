@@ -1353,12 +1353,13 @@ worker; an item that was unlinked or linked again while the worker read it is
 left alone.
 
 **What an agent is told.** The harness reads how items stand for the person,
-whose console sees all of it. In the answers of `harness::link`,
+whose console, apps and terminal client see all of it. In the answers of `harness::link`,
 `harness::unlink` and `harness::links`, an agent of iii's own harness gets
 `title`, `state`, `checks` and `stack` of an item only when it could call
 `<provider>::linked-items::read` for it itself, without a person: when its
 functions and the approval gate allow that. For any other item it gets what
-names it. The same goes for the state of a pull request in
+names it, and so does any other caller. This keeps what was read for the person
+out of an agent's way; it is no permission. The same goes for the state of a pull request in
 `harness::context-items`, which is read through `github::exec`. A gate that
 doesn't answer within five seconds counts as no. Where a policy function
 decides, the gate answers such a question with "needs approval", so an agent
