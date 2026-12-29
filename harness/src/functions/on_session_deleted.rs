@@ -97,6 +97,8 @@ pub async fn handle(
     crate::ask_store::purge(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    // After the turn: while one can run, what judges its calls is there.
+    crate::side_chat::consult::delete(deps, &event.session_id).await?;
     Ok(SessionDeletedAck {
         ok: true,
         removed: swept,

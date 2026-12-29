@@ -548,7 +548,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::todo::TODO_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
-    )
+    ) || crate::side_chat::consult::is_source(function_id)
 }
 
 /// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,

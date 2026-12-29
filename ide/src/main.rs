@@ -5,6 +5,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 mod calls;
 mod code;
@@ -177,14 +180,23 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
+/// Logs what `filter` asks for, without the websocket library's own lines,
+/// which stay off whatever it says.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     #[cfg(unix)]
     raise_nofile_limit();
@@ -351,9 +363,13 @@ async fn main() -> Result<()> {
                  after the command exits, or until `timeout_ms` if that process keeps writing. \
                  Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
-                 return { code, message }; common: S216 host exec error, S300 VM boot failed, \
-                 S200 in-VM failure.",
+                 `command`. When the command needs a password, key or token you weren't given, call \
+                 harness::ask::secret instead of asking in the chat, unless the user doesn't want \
+                 to be asked; the reference you get goes \
+                 into `secret_env`, and you never see the value. Host-only cwd/env/secret_env/stdin \
+                 reject S210 on a sandbox target. Errors return { code, message }; common: S216 host exec \
+                 error, S223 a secret could not be read, S300 VM boot failed, S200 in-VM \
+                 failure.",
             ),
         );
     }
@@ -890,8 +906,23 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, ws_host_port};
+    use super::{Cli, EnvFilter, log_subscriber, ws_host_port};
     use clap::Parser;
+    use tracing::Level;
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(tracing::enabled!(target: "ide", Level::TRACE));
+        });
+    }
 
     #[cfg(unix)]
     #[test]

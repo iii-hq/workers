@@ -1,0 +1,112 @@
+{
+  "description": "Usage.",
+  "function_id": "slack::usage",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "days": {
+        "default": null,
+        "description": "How many days, in UTC, up to today: 1 is today. Default 30, at most 366.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "UsageReq",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Counters": {
+        "properties": {
+          "cost_usd": {
+            "default": 0.0,
+            "description": "Of the models iii has a price for.",
+            "format": "double",
+            "type": "number"
+          },
+          "tokens": {
+            "default": 0,
+            "description": "Read, written and cached, all together.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "description": "Times the bot worked on something the person asked.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "unpriced_tokens": {
+            "description": "Tokens of the other models, not in `cost_usd`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Person": {
+        "properties": {
+          "cost_usd": {
+            "default": 0.0,
+            "description": "Of the models iii has a price for.",
+            "format": "double",
+            "type": "number"
+          },
+          "tokens": {
+            "default": 0,
+            "description": "Read, written and cached, all together.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "description": "Times the bot worked on something the person asked.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "unpriced_tokens": {
+            "description": "Tokens of the other models, not in `cost_usd`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "user": {
+            "description": "Slack user id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "people": {
+        "items": {
+          "$ref": "#/definitions/Person"
+        },
+        "type": "array"
+      },
+      "total": {
+        "$ref": "#/definitions/Counters"
+      }
+    },
+    "required": [
+      "people",
+      "total"
+    ],
+    "title": "UsageResponse",
+    "type": "object"
+  }
+}

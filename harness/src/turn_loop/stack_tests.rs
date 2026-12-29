@@ -2104,7 +2104,8 @@ async fn a_released_spawn_named_in_another_namespace_is_refused() {
 
 /// External work cannot be confirmed stopped, so a stop leaves the turn parked
 /// on its `stopping` ack: a live phase over it would show a stopped turn as
-/// running until the next delivery observes the abort.
+/// running until the next delivery observes the abort. A call approved after the
+/// stop does not run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resolves_after_a_stop_keep_its_stopping_ack() {
     let parked = json!({
@@ -2141,10 +2142,7 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
         })
         .await;
     assert_eq!(result.unwrap().status, TurnStatus::Cancelled);
-    assert_eq!(
-        phases(&calls),
-        ["stopping", "test::hold", "harness::turn", "stopped"]
-    );
+    assert_eq!(phases(&calls), ["stopping", "harness::turn", "stopped"]);
 }
 
 /// A notification queued during a parking turn's final step reseeds the session once

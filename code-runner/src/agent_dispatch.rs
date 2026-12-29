@@ -50,6 +50,7 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::alerts::dismiss",
     "iii-cloud::state::reset::dismiss",
     "iii-cloud::ui-content",
+    "iii-cloud::native-ui",
 ];
 
 fn validate_function(function_id: &str) -> Result<(), String> {

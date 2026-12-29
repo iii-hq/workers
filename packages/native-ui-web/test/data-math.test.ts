@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   arcPath,
   areaOpacity,
+  barCorner,
   barPath,
   chartData,
   chartRange,
@@ -12,7 +13,8 @@ import {
   gaugeLevel,
   gaugeThresholds,
   linePath,
-  meterEnds,
+  meterParts,
+  meterShares,
   meterValues,
   monotoneTangents,
   nearest,
@@ -120,8 +122,11 @@ describe('chart data', () => {
       [3, 3],
       [6, 7],
     ])
-    expect(barPath(0, 10, 10, 20, 2, true)).toBe('M0 30V12Q0 10 2 10H8Q10 10 10 12V30Z')
-    expect(barPath(0, 10, 10, 20, 2, false)).toBe('M0 10V28Q0 30 2 30H8Q10 30 10 28V10Z')
+    // Corners of 2, all four, however wide it is; half the shorter side where that is less.
+    expect(barPath(0, 10, 10, 20)).toBe('M0 12Q0 10 2 10H8Q10 10 10 12V28Q10 30 8 30H2Q0 30 0 28Z')
+    expect(barPath(0, 10, 40, 20)).toBe('M0 12Q0 10 2 10H38Q40 10 40 12V28Q40 30 38 30H2Q0 30 0 28Z')
+    expect(barPath(0, 10, 10, 2)).toBe('M0 11Q0 10 1 10H9Q10 10 10 11V11Q10 12 9 12H1Q0 12 0 11Z')
+    expect(barPath(0, 10, 3, 20)).toBe('M0 11.5Q0 10 1.5 10H1.5Q3 10 3 11.5V28.5Q3 30 1.5 30H1.5Q0 30 0 28.5Z')
     expect(seriesHueName(0, null)).toBe('blue')
     expect(seriesHueName(1, ['rose', null])).toBe('purple')
     expect(seriesHueName(0, ['rose'])).toBe('rose')
@@ -144,7 +149,7 @@ describe('gauge and meter', () => {
     expect(arcPath(10, 10, 5, -90, 180)).toContain(' 0 1 1 ')
   })
 
-  it('ends segments as fractions of max (or of the sum)', () => {
+  it('shares max (or the sum) between the segments', () => {
     expect(meterValues([3, -1, 'x', 2], 16)).toEqual([3, 0, 0, 2])
     expect(
       meterValues(
@@ -152,10 +157,163 @@ describe('gauge and meter', () => {
         16,
       ).length,
     ).toBe(16)
-    expect(meterEnds([3, 2], 10)).toEqual([0.3, 0.5])
-    expect(meterEnds([3, 1], null)).toEqual([0.75, 1])
-    expect(meterEnds([8, 8], 10)).toEqual([0.8, 1])
-    expect(meterEnds([0, 0], null)).toEqual([0, 0])
+    expect(meterShares([3, 2], 10)).toEqual([0.3, 0.2])
+    expect(meterShares([3, 1], null)).toEqual([0.75, 0.25])
+    const cut = meterShares([8, 8, 8], 10)
+    expect(cut[0]).toBeCloseTo(0.8)
+    expect(cut[1]).toBeCloseTo(0.2)
+    expect(cut[2]).toBe(0)
+    expect(meterShares([0, 0], null)).toEqual([0, 0])
+  })
+
+  it('cuts the corners of a part to a third of its shorter side, where a chart takes half', () => {
+    const third = (width: number, height: number) => barCorner(width, height, 1 / 3)
+    // A mark 3 wide and one 2 wide; 2 px from 6 up, on the shorter side whichever it is.
+    expect([third(3, 10), third(2, 10), third(6, 10), third(200, 8)]).toEqual([1, 2 / 3, 2, 2])
+    expect([third(200, 3), third(0, 10)]).toEqual([1, 0])
+    expect([barCorner(3, 10), barCorner(4, 10), barCorner(200, 8)]).toEqual([1.5, 2, 2])
+  })
+
+  /**
+   * The same cases as the app's: Android's `GaugeMathTest`, Apple's `testPlacesOfAMetersParts`, the desktop's
+   * `places_of_a_meters_parts` (iii-hq/app, projects/worker-ui-round-bars). Which part (null: the track), from, to.
+   */
+  describe('meterParts', () => {
+    type Want = [number | null, number, number]
+    const ones = (n: number) => Array.from({ length: n }, () => 1)
+    const all = (n: number, each: number, gap: number): Want[] =>
+      Array.from({ length: n }, (_, i) => [i, i * (each + gap), i * (each + gap) + each])
+    const cases: [string, number[], number | null, number, Want[]][] = [
+      ['8 equal values, equally wide', ones(8), null, 38, all(8, 3, 2)],
+      [
+        'one failure among many',
+        [476, 1, 3],
+        null,
+        300,
+        [
+          [0, 0, 292],
+          [1, 294, 296],
+          [2, 298, 300],
+        ],
+      ],
+      [
+        'the longest give the room, down to one length',
+        [100, 100, 1, 1, 1, 1],
+        null,
+        30,
+        [
+          [0, 0, 6],
+          [1, 8, 14],
+          [2, 16, 18],
+          [3, 20, 22],
+          [4, 24, 26],
+          [5, 28, 30],
+        ],
+      ],
+      [
+        'a track',
+        [42, 18, 9],
+        100,
+        300,
+        [
+          [0, 0, 123.48],
+          [1, 125.48, 178.4],
+          [2, 180.4, 206.86],
+          [null, 208.86, 300],
+        ],
+      ],
+      [
+        'a track gives room too',
+        [1],
+        1000,
+        100,
+        [
+          [0, 0, 2],
+          [null, 4, 100],
+        ],
+      ],
+      [
+        'what rounding leaves is no track',
+        [0.7, 0.2, 0.1],
+        1,
+        34,
+        [
+          [0, 0, 21],
+          [1, 23, 29],
+          [2, 31, 34],
+        ],
+      ],
+      [
+        'zeros take no room and no gap',
+        [0, 5, 0, 5],
+        null,
+        100,
+        [
+          [1, 0, 49],
+          [3, 51, 100],
+        ],
+      ],
+      ['only zeros: the track', [0, 0], 10, 100, [[null, 0, 100]]],
+      ['nothing at all: the track', [], null, 100, [[null, 0, 100]]],
+      ['one segment', [5], null, 100, [[0, 0, 100]]],
+      [
+        'one segment and its track',
+        [5],
+        10,
+        100,
+        [
+          [0, 0, 49],
+          [null, 51, 100],
+        ],
+      ],
+      ['16 that just fit', ones(16), null, 62, all(16, 2, 2)],
+      ['16 in a narrow bar: 1 px between them', ones(16), null, 40, all(16, 1.5625, 1)],
+      [
+        'as they are there',
+        [3, 1],
+        null,
+        5,
+        [
+          [0, 0, 3],
+          [1, 4, 5],
+        ],
+      ],
+      ['16 in less than their gaps', ones(16), null, 12, all(16, 0.75, 0)],
+      [
+        'a width of 0',
+        [3, 4],
+        10,
+        0,
+        [
+          [0, 0, 0],
+          [1, 0, 0],
+          [null, 0, 0],
+        ],
+      ],
+    ]
+    it.each(cases)('%s', (_, values, max, width, want) => {
+      const got = meterParts(values, max, width)
+      expect(got.map((p) => p.segment)).toEqual(want.map((w) => w[0]))
+      got.forEach((p, i) => {
+        expect(p.from).toBeCloseTo(want[i][1], 6)
+        expect(p.from + p.width).toBeCloseTo(want[i][2], 6)
+      })
+    })
+
+    it('is never negative, out of order or past the bar', () => {
+      const some = [[1e12, 1, 0, 1e-9], Array.from({ length: 16 }, (_, i) => i * (i + 1)), [0.1, 0.2, 0.3], [1e-300, 1]]
+      for (const values of some)
+        for (const max of [null, 0.6, 2e12])
+          for (let w = -1; w <= 80; w++) {
+            let last = 0
+            for (const p of meterParts(values, max, w / 2)) {
+              expect(p.from).toBeGreaterThanOrEqual(last)
+              expect(p.width).toBeGreaterThanOrEqual(0)
+              last = p.from + p.width
+            }
+            expect(last).toBeLessThanOrEqual(Math.max(0, w / 2) + 1e-9)
+          }
+    })
   })
 })
 

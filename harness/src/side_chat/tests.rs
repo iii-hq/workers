@@ -10,21 +10,26 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use crate::functions::send;
 use crate::types::turn::{ParentLink, SkillContext};
 
-const MAIN: &str = "s_main";
+pub(super) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
-struct Data {
+pub(super) struct Data {
     state: BTreeMap<(String, String), Value>,
-    sessions: BTreeMap<String, Value>,
-    entries: BTreeMap<String, Vec<Value>>,
-    calls: Vec<(String, Value)>,
+    pub(super) sessions: BTreeMap<String, Value>,
+    pub(super) entries: BTreeMap<String, Vec<Value>>,
+    pub(super) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
+    /// What `router::models::get` lists, as `provider/id`.
+    pub(super) models: Vec<String>,
+    /// `claude-code::permissions::check`'s answer by the command, path or
+    /// address asked about; another one is `ask` with a card.
+    pub(super) allowed: BTreeMap<String, Value>,
 }
 
 impl Data {
-    fn get(&self, scope: &str, key: &str) -> Value {
+    pub(super) fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
             .cloned()
@@ -183,7 +188,13 @@ impl Data {
                 let entries = self.entries.entry(sid.clone()).or_default();
                 let id = p["entry_id"].clone();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries.push(json!({ "entry_id": id, "message": p["message"] }));
+                    let mut entry = json!({ "entry_id": id });
+                    for part in ["message", "custom", "origin"] {
+                        if let Some(value) = p.get(part) {
+                            entry[part] = value.clone();
+                        }
+                    }
+                    entries.push(entry);
                     if let Some(meta) = self.sessions.get_mut(&sid) {
                         let count = meta["message_count"].as_u64().unwrap_or(0);
                         meta["message_count"] = json!(count + 1);
@@ -193,6 +204,60 @@ impl Data {
                 json!({ "entry_id": id })
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
+            "session::create" => {
+                self.forks += 1;
+                let new_id = format!("s_new{}", self.forks);
+                let mut created = meta(
+                    &new_id,
+                    p["title"].as_str().unwrap_or_default(),
+                    p["metadata"].clone(),
+                    0,
+                );
+                created["harness"] = p["harness"].clone();
+                self.sessions.insert(new_id.clone(), created);
+                json!({ "session_id": new_id })
+            }
+            "session::set-active-leaf" => {
+                let entries = self.entries.get_mut(&sid).unwrap();
+                let at = entries.iter().position(|e| e["entry_id"] == p["entry_id"]);
+                entries.truncate(at.expect("the leaf is on the path") + 1);
+                json!({ "active_leaf": p["entry_id"] })
+            }
+            "router::models::get" => {
+                let name = format!(
+                    "{}/{}",
+                    p["provider"].as_str().unwrap_or_default(),
+                    p["id"].as_str().unwrap_or_default()
+                );
+                if self.models.contains(&name) {
+                    json!({ "model": { "id": p["id"], "provider": p["provider"],
+                        "display_name": format!("Model {name}"),
+                        "context_window": 200_000, "max_output_tokens": 8_000 } })
+                } else {
+                    json!({ "model": null })
+                }
+            }
+            "claude-code::permissions::check" => {
+                let input = &p["input"];
+                let argv = input["argv"].as_array().map(|words| {
+                    let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                    words.join(" ")
+                });
+                let what = ["file_path", "url"]
+                    .iter()
+                    .find_map(|key| input[*key].as_str().map(str::to_string))
+                    .or(argv)
+                    .unwrap_or_default();
+                match self.allowed.get(&what) {
+                    Some(answer) => answer.clone(),
+                    None => {
+                        json!({ "decision": "ask", "reads": false, "rule": format!("Bash({what})"),
+                        "card": { "v": 2, "kind": "shell", "tool": "Bash", "plain": format!("Run {what}"),
+                            "details": { "command": what }, "risk": { "level": "normal", "marks": [] },
+                            "choices": [{ "id": "always_session", "label": "Always allow in this conversation" }] } })
+                    }
+                }
+            }
             READ => read_as_the_ide(p)?,
             _ => Value::Null,
         })
@@ -214,9 +279,9 @@ fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
     Ok(json!({ "content": std::fs::read_to_string(path).unwrap() }))
 }
 
-struct Fake {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(super) struct Fake {
+    pub(super) deps: Deps,
+    pub(super) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -228,11 +293,11 @@ impl Drop for Fake {
     }
 }
 
-fn user(text: &str) -> Value {
+pub(super) fn user(text: &str) -> Value {
     serde_json::to_value(AgentMessage::user_text(text)).unwrap()
 }
 
-fn assistant(text: &str) -> Value {
+pub(super) fn assistant(text: &str) -> Value {
     json!({ "role": "assistant", "content": [{ "type": "text", "text": text }],
             "stop_reason": "end", "model": "claude-opus-5-5", "provider": "anthropic",
             "timestamp": 1 })
@@ -298,7 +363,7 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
 }
 
 impl Fake {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -394,7 +459,7 @@ impl Fake {
 
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
-    async fn with_conversation() -> Self {
+    pub(super) async fn with_conversation() -> Self {
         let fake = Self::new().await;
         {
             let mut data = fake.data.lock().unwrap();
@@ -425,27 +490,27 @@ impl Fake {
         fake
     }
 
-    async fn put_turn(&self, record: &TurnRecord) {
+    pub(super) async fn put_turn(&self, record: &TurnRecord) {
         crate::state::put_turn(&self.deps.iii, record, TIMEOUT)
             .await
             .unwrap();
     }
 
-    async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
+    pub(super) async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
         crate::state::get_turn(&self.deps.iii, session_id, TIMEOUT)
             .await
             .unwrap()
     }
 
-    fn session(&self, id: &str) -> Value {
+    pub(super) fn session(&self, id: &str) -> Value {
         self.data.lock().unwrap().sessions[id].clone()
     }
 
-    fn state(&self, scope: &str, key: &str) -> Value {
+    pub(super) fn state(&self, scope: &str, key: &str) -> Value {
         self.data.lock().unwrap().get(scope, key)
     }
 
-    fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -456,7 +521,7 @@ impl Fake {
             .collect()
     }
 
-    async fn open(&self) -> SideChatOpenResponse {
+    pub(super) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
             SideChatOpenRequest {
@@ -469,14 +534,18 @@ impl Fake {
         .unwrap()
     }
 
-    async fn send(&self, session_id: &str, req: Value) -> Result<send::SendResponse, HarnessError> {
+    pub(super) async fn send(
+        &self,
+        session_id: &str,
+        req: Value,
+    ) -> Result<send::SendResponse, HarnessError> {
         let mut req = req;
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
 }
 
-fn code(error: &HarnessError) -> Option<String> {
+pub(super) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
 }
 
