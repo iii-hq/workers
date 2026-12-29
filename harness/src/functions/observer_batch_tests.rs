@@ -112,9 +112,16 @@ async fn a_batch_counts_once_and_the_last_one_ends_the_observer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_leaves_the_words_out_of_the_record_too() {
     for (gate, says) in [("allow", true), ("needs_approval", false)] {
-        let ids = ["acp-fake::harness::turn", "approval::evaluate"];
-        let stack = Stack::new().await.with_registry(&ids).await;
-        foreign_session(&stack);
+        let stack = Stack::new().await;
+        let stack = stack.with_registry(&["approval::evaluate"]).await;
+        // One that iii runs: the turn an end starts asks first, and no other
+        // harness would hold it to that.
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = crate::types::turn::TurnStatus::Completed;
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
         let gate = [("harness::status".to_string(), gate)].into();
         stack.data.lock().unwrap().gate = Some(gate);
         let mut binding = sending(&stack, json!({})).await;
