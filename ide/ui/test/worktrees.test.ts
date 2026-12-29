@@ -323,6 +323,28 @@ describe('worktrees', () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  // Prevents: a folder's name that runs as a command when somebody copies the sentence.
+  it('names a command that can be pasted, whatever the folder is called', async () => {
+    const { path } = await withBranch('feat/odd')
+    const odd = join(dir, "it's; touch oops")
+    sh(repo, 'worktree', 'move', path, odd)
+    const list = await listWorktrees(host, repo)
+    const wt = list.worktrees.find((entry) => entry.path === odd)!
+    sh(repo, 'config', 'extensions.worktreeConfig', 'true')
+    sh(odd, 'config', '--worktree', 'core.worktree', repo)
+    const refused: Error = await checkRemovable(host, list, wt, true).then(
+      () => Promise.reject(new Error('it was not refused')),
+      (error) => error,
+    )
+    const command = refused.message.slice(refused.message.indexOf('git -C '))
+    const ran = spawnSync('sh', ['-c', command], { cwd: dir, env, encoding: 'utf8' })
+    expect(ran.stderr).toBe('')
+    expect(existsSync(join(dir, 'oops'))).toBe(false)
+    await checkRemovable(host, list, wt, true)
+    sh(repo, 'worktree', 'lock', odd)
+    await expect(checkRemovable(host, list, wt, true)).rejects.toThrow(/unlock '.*it'\\''s; touch oops'$/)
+  })
+
   it('removes a worktree that is reached through a link', async () => {
     const { path } = await withBranch('feat/linked')
     const link = `${dir}-link`

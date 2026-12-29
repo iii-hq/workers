@@ -11,6 +11,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { quoteShellArg } from '../lib/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
 import { READ_ONLY } from './git'
@@ -449,7 +450,9 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const worktrees = await readWorktrees(host, main.path)
   const now = worktrees.find((other) => other.path === wt.path)
   if (!now) throw new Error(`${name} is no longer a worktree`)
-  if (now.locked) throw new Error(`${name} is locked; unlock it first with git worktree unlock ${wt.path}`)
+  if (now.locked) {
+    throw new Error(`${name} is locked; unlock it first with git worktree unlock ${quoteShellArg(wt.path)}`)
+  }
   // `git worktree remove` deletes the whole folder, worktrees inside it too.
   const nested = worktrees.find((other) => other !== now && !other.prunable && isInside(other.path, wt.path))
   if (nested) {
@@ -464,7 +467,7 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')
   if (here.stdout.trim() !== 'true') {
     throw new Error(
-      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${wt.path} config --worktree --unset core.worktree`,
+      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${quoteShellArg(wt.path)} config --worktree --unset core.worktree`,
     )
   }
   if (force) return
