@@ -46,7 +46,8 @@ pub const SET_DESC: &str = "Internal control-plane: change the Chat settings wit
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
      that is not an object, holds another key or a skip_permissions that is not a boolean; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
-     characters). Answers { settings }.";
+     characters). tidy_after_days is 1 to 365, or null for never (`bad_setting` otherwise); only \
+     the person's own apps set a number (`person_only`). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
 pub const ON_CHANGED_DESC: &str =
     "The Chat settings changed (from any device, or the harness configuration): { settings }.";
@@ -406,6 +407,13 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
     })
 }
 
+/// Whether a patch turns the clean-up of worktrees on, or changes its days.
+/// Off is off, whoever asks for it.
+fn sets_tidy_days(patch: &Value) -> bool {
+    let days = patch.pointer("/worktrees/tidy_after_days");
+    days.is_some_and(|days| !days.is_null())
+}
+
 /// One `set` at a time in this process: read, merge and write the entries.
 static SET_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -413,6 +421,16 @@ pub async fn set(
     deps: &Deps,
     request: ChatSettingsSetRequest,
 ) -> Result<ChatSettingsSetResponse, HarnessError> {
+    let client = crate::persons_client::name();
+    if client.is_none() && sets_tidy_days(&request.patch) {
+        return Err(HarnessError::rejected(
+            "person_only",
+            "Only a person sets after how many days unused worktrees are removed: this call comes \
+             from an agent's turn, a program or a command. It is in the console, under Settings, \
+             Chat.",
+            json!({ "field": "worktrees.tidy_after_days" }),
+        ));
+    }
     let _gate = SET_GATE.lock().await;
     let stored = StoredSettings {
         harness: crate::configuration::read_stored(&deps.iii)
@@ -449,6 +467,10 @@ pub async fn set(
         crate::configuration::write_stored_chat(&deps.iii, merged.chat)
             .await
             .map_err(HarnessError::Dependency)?;
+    }
+    if let Some(days) = request.patch.pointer("/worktrees/tidy_after_days") {
+        let client = client.as_deref().unwrap_or("no client of the person's");
+        tracing::info!(%client, %days, "the days until unused worktrees are removed were set");
     }
     Ok(ChatSettingsSetResponse {
         settings: ChatSettings {
@@ -544,6 +566,36 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    // Prevents: worktrees that go because an agent, a worker or a command turned
+    // that on in the person's place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_person_says_after_how_many_days_worktrees_go() {
+        use crate::persons_client::tests::{PAGE, call_by};
+        let stack = crate::functions::ext_turn::tests::Stack::new().await;
+        let code = async |who: &str, stamp: Option<Value>, worktrees: Value| {
+            let request = ChatSettingsSetRequest {
+                patch: json!({ "worktrees": worktrees }),
+            };
+            let answer = iii_sdk::scope(call_by(Some(who), stamp), set(&stack.deps, request)).await;
+            answer.err().and_then(|error| error.rejected_code())
+        };
+        let person_only = Some("person_only".to_string());
+        let days = || json!({ "tidy_after_days": 1 });
+        let turn = Some(crate::clients::engine::session_stamp("s1"));
+        assert_eq!(code(PAGE, turn, days()).await, person_only);
+        for other in ["iii-cli:call", "some-worker"] {
+            assert_eq!(code(other, None, days()).await, person_only, "{other}");
+            // Off is off, and the rest is as before.
+            for free in [
+                json!({ "tidy_after_days": null }),
+                json!({ "new_chats": true }),
+            ] {
+                assert_ne!(code(other, None, free).await, person_only, "{other}");
+            }
+        }
+        assert_ne!(code(PAGE, None, days()).await, person_only);
     }
 
     #[test]

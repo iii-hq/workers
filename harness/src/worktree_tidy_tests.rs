@@ -211,12 +211,12 @@ async fn a_turn_that_began_after_the_first_look_counts() {
     let list = |updated_at: i64| {
         let away = || json!({ "archived_at": LONG_AGO });
         let mut moved = session("moved", "/w/shop", json!({}));
-        let mut woken = session("woken", "/w/shop.chat-4", away());
+        let mut used = session("used-again", "/w/shop.chat-4", away());
         moved["updated_at"] = json!(updated_at);
-        woken["updated_at"] = json!(updated_at);
+        used["updated_at"] = json!(updated_at);
         let back = session("back", "/w/shop.chat-3", away());
         let foreign = session("foreign", "/w/shop.chat-5", away());
-        json!({ "sessions": [moved, woken, back, foreign] })
+        json!({ "sessions": [moved, used, back, foreign] })
     };
     yard.answer("session::list", list(1));
     let mut turns = LocalTurns::read(deps).await.unwrap();

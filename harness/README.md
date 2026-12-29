@@ -1587,6 +1587,10 @@ and after how many days without use a worktree is removed (a whole number from
 1 to 365; `null`, the default: never). It is stored in `harness-chat` and
 always in the answer, like `claude_code`.
 
+Only the person's own apps set the number of days (`person_only` for any other
+call); turning it off (`null`) is open to anybody. The log names the app that
+set it.
+
 **Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
 clean up each repository the projects' folders are in, once a day, with the
 pending sweep's cron run (`sweep_expression`; one that runs less often cleans

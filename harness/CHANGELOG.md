@@ -23,7 +23,8 @@
   `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
   harness has the `ide` worker remove the worktrees it made that nobody used for
   that long and that hold nothing to lose, and never one a chat still works in.
-  Needs an `ide` worker with `shell::worktree::sweep`.
+  Only the person's own apps set the number of days (`person_only`). Needs an
+  `ide` worker with `shell::worktree::sweep`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

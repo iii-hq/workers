@@ -592,8 +592,8 @@ async fn in_use(
         .iter()
         .any(|session| session.updated_at > lately && !runs(&session.session_id));
     // A message is there before its turn is stored: whoever got one may work.
-    let woken = sessions.iter().filter(|session| turns.changed(session));
-    others.extend(woken.map(|session| LastTurn {
+    let changed = sessions.iter().filter(|session| turns.changed(session));
+    others.extend(changed.map(|session| LastTurn {
         session_id: session.session_id.clone(),
         running: true,
         folder: None,
