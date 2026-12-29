@@ -155,7 +155,8 @@ def write_version(package_dir: Path, version: str) -> None:
 
 def tarball_contents(data: bytes) -> dict[str, bytes]:
     """Path → bytes of an npm tarball, with package.json reduced to what a
-    consumer installs (see IGNORED_MANIFEST_FIELDS)."""
+    consumer installs (see IGNORED_MANIFEST_FIELDS) and no version in
+    src/version.ts."""
     files: dict[str, bytes] = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for member in archive.getmembers():
@@ -171,6 +172,11 @@ def tarball_contents(data: bytes) -> dict[str, bytes]:
         for key in IGNORED_MANIFEST_FIELDS:
             fields.pop(key, None)
         files["package.json"] = json.dumps(fields, sort_keys=True).encode()
+    # The version in the code is the release's too: once a stage is approved, main still has the one before.
+    source = files.get(SOURCE_VERSION.as_posix())
+    if source is not None:
+        text = SOURCE_VERSION_RE.sub(lambda m: f"{m[1]}{m[3]}", source.decode("utf-8", "replace"))
+        files[SOURCE_VERSION.as_posix()] = text.encode()
     return files
 
 

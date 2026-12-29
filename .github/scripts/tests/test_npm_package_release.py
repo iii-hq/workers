@@ -171,6 +171,15 @@ class TestTarballContents:
         )
 
 
+    def test_the_version_in_the_code_is_no_change_and_the_rest_of_its_file_is(self):
+        def packed(version, more=""):
+            code = f"export const SDK_VERSION = '{version}'\n{more}"
+            return release.tarball_contents(tarball({"package.json": {"version": version}, "src/version.ts": code}))
+
+        assert packed("0.3.0") == packed("0.4.0")
+        assert packed("0.3.0") != packed("0.3.0", "export const MORE = 1\n")
+
+
 class TestWriteVersion:
     def test_rewrites_only_the_package_version(self, tmp_path):
         text = '{\n  "name": "x",\n  "version": "0.4.0",\n  "dependencies": {\n    "version": "1.0.0"\n  }\n}\n'
