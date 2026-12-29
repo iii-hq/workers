@@ -77,16 +77,17 @@ export function SessionDetail({ host, fresh, sessionId, refreshList, commands, o
   const busy = useRef(false)
   const scope = useRef(requestScope())
   const pairScope = useRef(requestScope())
-  const { session, qr, feed, error, loading, refresh } = useSession(host, sessionId, !fresh || operation === 'start' || operation === 'stop')
+  const { session, qr, feed, error, loading, confirmed, refresh } = useSession(host, sessionId, !fresh || operation === 'start' || operation === 'stop')
   const [phone, setPhone] = useState('')
   const [phonePair, setPhonePair] = useState<PairingCode | null>(null)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
   const [now, setNow] = useState(Date.now())
   const instance = useId()
   const status = session?.status ?? 'stopped'
-  const canStart = fresh && !!session && !error && ['stopped', 'disconnected', 'logged_out', 'failed'].includes(status)
-  const canStop = fresh && !!session && !['stopped', 'logged_out', 'stopping'].includes(status)
-  const pairAllowed = fresh && status === 'pairing' && !error && operation !== 'start' && operation !== 'stop'
+  const ready = fresh && confirmed
+  const canStart = ready && !!session && !error && ['stopped', 'disconnected', 'logged_out', 'failed'].includes(status)
+  const canStop = ready && !!session && !['stopped', 'logged_out', 'stopping'].includes(status)
+  const pairAllowed = ready && status === 'pairing' && !error && operation !== 'start' && operation !== 'stop'
   const validQr = pairAllowed && pairingIsCurrent(qr, status, now) ? qr : null
   const validPhonePair = pairAllowed && pairingIsCurrent(phonePair, status, now) ? phonePair : null
 
@@ -183,7 +184,7 @@ export function SessionDetail({ host, fresh, sessionId, refreshList, commands, o
         </div>
       </section>}
 
-      <TestMessage host={host} transport="native" sessionId={sessionId} ready={fresh && status === 'connected' && !error} onDirty={onDirty} onOpenConversation={onOpenConversation} />
+      <TestMessage host={host} transport="native" sessionId={sessionId} ready={ready && status === 'connected' && !error} onDirty={onDirty} onOpenConversation={onOpenConversation} />
       <details className="wa-ui-test-activity">
         <summary><span>Session activity</span><span className="wa-ui-note">{feed.events.length} events</span><ChevronDown size={16} aria-hidden="true" /></summary>
         <header className="wa-ui-activity-heading"><div><h3 id={`${instance}-activity`} className="wa-ui-title">Recent activity</h3><p className="wa-ui-note">Connection changes, incoming messages, and delivery receipts.</p></div><span className="wa-ui-note">{feed.events.length} events</span></header>

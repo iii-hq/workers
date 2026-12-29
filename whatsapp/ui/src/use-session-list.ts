@@ -17,7 +17,7 @@ export function useSessionList(host: Host, configurationId: string) {
   const instance = useId()
   // Only this mount can see a sign-in in progress. Match each read to its own
   // answer, since a slow read can finish after the next one.
-  const [current] = useState(() => new WeakMap<Session[], Session[]>())
+  const [current] = useState(() => new WeakMap<string[], Session[]>())
   const list = useWorkerLive({
     iii: host.iii,
     sources: [{ function_id: 'whatsapp::on-events', filters: { 'input.kind': { $in: SESSION_LIST_KINDS } } }],
@@ -26,11 +26,13 @@ export function useSessionList(host: Host, configurationId: string) {
     fetch: async () => {
       const rows = await host.iii.call<Session[]>('whatsapp::sessions::list', undefined, STATUS_READ)
       const sessions = rows.map(({ session_id, status, created_at_ms }) => ({ session_id, status, created_at_ms }))
-      const overview = sessions.filter(({ status }) => status !== 'starting' && status !== 'pairing')
-      if (overview.length !== sessions.length) current.set(overview, sessions)
+      const overview = sessions
+        .filter(({ status }) => status !== 'starting' && status !== 'pairing')
+        .map(({ session_id }) => session_id)
+      current.set(overview, sessions)
       return overview
     },
   })
   useTimedRefresh(list, list.live ? 10000 : 5000)
-  return { ...list, data: list.data ? (current.get(list.data) ?? list.data) : list.data }
+  return { ...list, names: list.data, data: list.data ? current.get(list.data) : undefined }
 }

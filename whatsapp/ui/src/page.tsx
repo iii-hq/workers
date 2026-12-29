@@ -60,12 +60,22 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     (list.data ?? []).filter((item) => !removedSessions.has(`${item.session_id}:${item.created_at_ms}`)),
     [list.data, removedSessions],
   )
+  const options = list.data
+    ? sessions.map((item) => ({ value: item.session_id, label: item.session_id, description: STATUS_LABEL[item.status] }))
+    : (list.names ?? []).map((name) => ({ value: name, label: name }))
   const session = sessions.find((item) => item.session_id === selected)
   const actionable = list.fresh && !list.error
   const connected = actionable && session?.status === 'connected'
   const removable = useRef<Session | undefined>(undefined)
   removable.current = actionable ? session : undefined
-  const accountIdentity = `${selected}:${session?.created_at_ms ?? ''}:${session?.status === 'logged_out' ? 'logged-out' : 'active'}`
+  // An offline edit belongs to the last confirmed incarnation of this session.
+  const [confirmed, setConfirmed] = useState<{ id: string; identity: string } | null>(null)
+  const accountIdentity = list.fresh
+    ? session && `${session.session_id}:${session.created_at_ms}:${session.status === 'logged_out' ? 'logged-out' : 'active'}`
+    : confirmed && confirmed.id === selected ? confirmed.identity : undefined
+  if (accountIdentity !== confirmed?.identity) {
+    setConfirmed(selected && accountIdentity ? { id: selected, identity: accountIdentity } : null)
+  }
 
   useEffect(() => () => scope.current.invalidate(), [])
   useEffect(() => {
@@ -255,7 +265,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   </form>
 
   // Archives, drafts and test receipts belong to the open page only.
-  const leave = creating || removing || sessionMenuOpen || transport === 'cloud' || view === 'messages' ||
+  const leave = creating || removing || sessionMenuOpen || transport === 'cloud' || view !== 'connection' ||
     chat || dirty || drafts?.values.size || drafts?.records.size ||
     sessions.some(({ status }) => status === 'starting' || status === 'pairing')
   return <PageShell ref={shellRef} className="wa-ui-shell" data-unmount-when-left={leave ? '' : undefined}>
@@ -265,8 +275,8 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     <Tabs value={transport} onValueChange={(value) => selectTransport(value as Transport)} className="wa-ui-tabs wa-ui-transport-tabs">
       <TabsList className="wa-ui-tab-list wa-ui-mode-list" aria-label="WhatsApp connection method"><TabsTrigger value="native" icon={<Cable size={16} />}>Linked phone</TabsTrigger><TabsTrigger value="cloud" icon={<Cloud size={16} />}>Meta Cloud API</TabsTrigger></TabsList>
       <TabsContent value="native" className="wa-ui-tab-content wa-ui-native-workspace">
-        {sessions.length > 0 && <div className="wa-ui-session-toolbar" data-narrow={narrow || undefined} aria-label="Linked phone sessions">
-          <div className="wa-ui-account-bar"><span className="wa-ui-session-label">Session</span><div ref={sessionSelectRef} className="wa-ui-session-select"><Select aria-label={`WhatsApp session: ${selected ?? 'Choose a session'}`} value={selected ?? undefined} options={sessions.map((item) => ({ value: item.session_id, label: item.session_id, description: STATUS_LABEL[item.status] }))} onChange={selectSession} placeholder="Choose a session" disabled={creating || !!removing} /></div>{session && view !== 'connection' && <span className="wa-ui-account-status"><SessionBadge status={session.status} /></span>}</div>
+        {options.length > 0 && <div className="wa-ui-session-toolbar" data-narrow={narrow || undefined} aria-label="Linked phone sessions">
+          <div className="wa-ui-account-bar"><span className="wa-ui-session-label">Session</span><div ref={sessionSelectRef} className="wa-ui-session-select"><Select aria-label={`WhatsApp session: ${selected ?? 'Choose a session'}`} value={selected ?? undefined} options={options} onChange={selectSession} placeholder="Choose a session" disabled={creating || !!removing} /></div>{session && view !== 'connection' && <span className="wa-ui-account-status"><SessionBadge status={session.status} /></span>}</div>
           <div className="wa-ui-session-actions">{narrow ? <DropdownMenu open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
             <DropdownMenuTrigger asChild><IconButton ref={newSessionRef} label="Session actions" disabled={creating || !!removing}><Ellipsis size={16} /></IconButton></DropdownMenuTrigger>
             {sessionMenuOpen && <DropdownMenuContent align="end" className="wa-ui-session-menu">
@@ -280,12 +290,12 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
         {removeFeedback && <div className="wa-ui-reader-notice"><StatusPanel role={removeFeedback.variant === 'alert' ? 'alert' : 'status'} {...removeFeedback} action={<Button variant="ghost" onClick={() => setRemoveFeedback(null)}>Dismiss</Button>} /></div>}
         {removing ? <div className="wa-ui-reader-notice"><StatusPanel role="status" variant="info" headline={`Removing session "${removing}"`} detail="Stopping the session and deleting its local data…" /></div> : selected ? <>
           {showCreate && <section className="wa-ui-inline-create" aria-label="Create a linked phone session"><h2 className="wa-ui-title">New session</h2>{createForm}</section>}
-          <DraftScope id={`native:${configurationId}:${accountIdentity}`}><Tabs value={view} onValueChange={(value) => selectView(value as View)} className="wa-ui-tabs">
+          {accountIdentity ? <DraftScope id={`native:${configurationId}:${accountIdentity}`}><Tabs value={view} onValueChange={(value) => selectView(value as View)} className="wa-ui-tabs">
             <TabsList className="wa-ui-tab-list wa-ui-native-tab-list" aria-label="Linked phone tools"><TabsTrigger value="connection" icon={<Cable size={16} />}>Connection</TabsTrigger><TabsTrigger value="messages" icon={<MessageCircle size={16} />}>Messages</TabsTrigger><TabsTrigger value="groups" icon={<Users size={16} />}>Groups</TabsTrigger></TabsList>
-            <TabsContent value="connection" className="wa-ui-tab-content wa-ui-connection-scroll"><SessionDetail key={accountIdentity} fresh={list.fresh && !!session} host={host} sessionId={selected} refreshList={list.refresh} commands={commands} onDirty={onDirty} onOpenConversation={openGroup} /></TabsContent>
+            <TabsContent value="connection" className="wa-ui-tab-content wa-ui-connection-scroll"><SessionDetail key={accountIdentity} fresh={actionable && !!session} host={host} sessionId={selected} refreshList={list.refresh} commands={commands} onDirty={onDirty} onOpenConversation={openGroup} /></TabsContent>
             <TabsContent value="messages" className="wa-ui-tab-content"><MessageBrowser key={accountIdentity} host={host} sessionId={selected} connected={connected} narrow={narrow} panelSide={panelSide} selected={chat} onSelect={selectChat} onDirty={onDirty} onGoConnection={() => selectView('connection')} /></TabsContent>
             <TabsContent value="groups" className="wa-ui-tab-content"><GroupBrowser key={accountIdentity} host={host} sessionId={selected} connected={connected} narrow={narrow} panelSide={panelSide} onOpenMessages={openGroup} /></TabsContent>
-          </Tabs></DraftScope>
+          </Tabs></DraftScope> : !list.error && <Skeleton className="wa-ui-loading" />}
         </> : !list.fresh && !list.error ? <Skeleton className="wa-ui-loading" /> : !list.error && <div className="wa-ui-onboarding-layout"><section className="wa-ui-onboarding" aria-labelledby={`${instance}-phone-setup`}>
           <h2 id={`${instance}-phone-setup`} className="wa-ui-onboarding-title">Link a WhatsApp phone</h2>
           <p className="wa-ui-onboarding-copy">Connect WhatsApp on your phone to test messages and explore your groups.</p>

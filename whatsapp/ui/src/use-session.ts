@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EMPTY_FEED, feedForSession, mergeEvents, pairingIsCurrent, type EventFeed, type EventPage, type PairingCode, type Session } from './model'
 
 /** Serial cursor polling: events are best-effort, so a live observer cannot replace reconciliation. */
@@ -10,6 +10,8 @@ export function useSession(host: Host, sessionId: string, paused: boolean) {
   const [feed, setFeed] = useState<EventFeed>(EMPTY_FEED)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [confirmed, setConfirmed] = useState(false)
+  useLayoutEffect(() => { setConfirmed(false) }, [])
   const [revision, setRevision] = useState(0)
   const cursor = useRef(EMPTY_FEED)
   const identity = useRef<Session | null>(null)
@@ -19,7 +21,7 @@ export function useSession(host: Host, sessionId: string, paused: boolean) {
     let active = true
     let busy = false
     setQr(null)
-    if (paused) return
+    if (paused) { setConfirmed(false); return }
     const poll = async () => {
       if (busy || document.hidden) return
       busy = true
@@ -40,6 +42,7 @@ export function useSession(host: Host, sessionId: string, paused: boolean) {
         if (!active) return
         setQr(pairingIsCurrent(pairing, next.status, Date.now()) ? pairing : null)
         setError(null)
+        setConfirmed(true)
       } catch (cause) {
         if (!active) return
         setQr(null)
@@ -59,5 +62,5 @@ export function useSession(host: Host, sessionId: string, paused: boolean) {
       document.removeEventListener('visibilitychange', visible)
     }
   }, [host, sessionId, paused, revision])
-  return { session, qr, feed, error, loading, refresh }
+  return { session, qr, feed, error, loading, confirmed, refresh }
 }

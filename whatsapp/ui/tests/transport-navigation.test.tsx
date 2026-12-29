@@ -84,7 +84,12 @@ vi.mock('../src/cloud', () => ({
     return <section data-cloud><p>Cloud API fixture</p><p>{draft}</p><textarea aria-label="Cloud test message" value={draft} onChange={(event) => setDraft(event.target.value)} /><button onClick={() => setDraft('Saved Cloud draft')}>Draft Cloud message</button></section>
   },
 }))
-vi.mock('../src/messages', () => ({ MessageBrowser: () => <p>Phone messages fixture</p> }))
+vi.mock('../src/messages', () => ({
+  MessageBrowser: ({ connected }: { connected: boolean }) => {
+    const [draft, setDraft] = useDraftState(`${useDraftScope()}:conversation`, '', Boolean)
+    return <section>Phone messages fixture<textarea aria-label="Conversation draft" value={draft} onChange={(event) => setDraft(event.target.value)} /><button disabled={!connected}>Send</button></section>
+  },
+}))
 vi.mock('../src/groups', () => ({ GroupBrowser: () => <p>Phone groups fixture</p> }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -201,6 +206,7 @@ describe('WhatsApp transport navigation', () => {
     await view.show('visible', 'second')
     expect(Array.from(view.container.querySelectorAll('option'), (option) => option.value)).toEqual(['', 'saved'])
     expect(view.container.querySelector('select')?.disabled).toBe(false)
+    expect(view.container.querySelector('[data-session]')).toBeNull()
     await act(async () => answer.resolve([session('new')]))
     expect(view.container.querySelector('select')?.value).toBe('new')
     const other = Promise.withResolvers<Session[]>()
@@ -208,6 +214,34 @@ describe('WhatsApp transport navigation', () => {
     await view.show('visible', 'third', 'another-worker')
     expect(view.container.querySelector('select')).toBeNull()
     await act(async () => other.resolve([]))
+  })
+
+  it('keeps edits with the confirmed session through a failed refresh and recovery', async () => {
+    const first = { ...session('support'), status: 'connected' as const }
+    const view = await render([first])
+    await view.click('Messages')
+    const editor = () => view.container.querySelector<HTMLTextAreaElement>('[aria-label="Conversation draft"]')!
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor(), text)
+      editor().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await type('First')
+    view.call.mockRejectedValueOnce(new Error('Unavailable'))
+    await view.click('Refresh sessions')
+    expect(editor().value).toBe('First')
+    expect(view.container.querySelector<HTMLButtonElement>('section button')?.disabled).toBe(true)
+    await type('First and second')
+    await view.click('Try again')
+    expect(editor().value).toBe('First and second')
+    view.call.mockResolvedValueOnce([{ ...first, created_at_ms: 2 }])
+    await view.click('Refresh sessions')
+    expect(editor().value).toBe('')
+  })
+
+  it('closes the groups view when the workspace is left', async () => {
+    const view = await render()
+    await view.click('Groups')
+    expect(view.container.querySelector('[data-unmount-when-left]')).not.toBeNull()
   })
 
   it('opens session creation after the narrow menu closes and restores focus on cancel', async () => {

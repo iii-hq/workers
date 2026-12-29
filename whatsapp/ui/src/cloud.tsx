@@ -32,7 +32,7 @@ export function CloudPanel({ host, narrow, panelSide, onDirty, navigate, configu
   const identity = `${current.enabled}:${current.business_account_id}:${current.phone_number_id}:${current.api_version}`
   const needsAccount = !current.enabled || !current.configured
   if (needsAccount && archiveIdentity !== identity) return <CloudSetup host={host} configurationId={configurationId} status={current} statusError={status.error} refreshStatus={status.refresh} onBrowse={() => setArchiveIdentity(identity)} />
-  return <DraftScope id={`cloud:${configurationId}:${identity}`}><CloudWorkspace key={identity} host={host} status={current} statusError={status.error} refreshStatus={status.refresh} narrow={narrow} panelSide={panelSide} onDirty={onDirty} navigate={navigate} initialHistoryOpen={archiveIdentity === identity} onSetup={needsAccount ? () => { void navigate(() => setArchiveIdentity(null)) } : undefined} /></DraftScope>
+  return <DraftScope id={`cloud:${configurationId}:${current.business_account_id}:${current.phone_number_id}`}><CloudWorkspace key={identity} host={host} status={current} statusError={status.error} refreshStatus={status.refresh} narrow={narrow} panelSide={panelSide} onDirty={onDirty} navigate={navigate} initialHistoryOpen={archiveIdentity === identity} onSetup={needsAccount ? () => { void navigate(() => setArchiveIdentity(null)) } : undefined} /></DraftScope>
 }
 
 function CloudSetup({ host, status, statusError, refreshStatus, onBrowse, configurationId }: { host: Host; status: CloudStatus; statusError: string | null; refreshStatus(): void; onBrowse(): void; configurationId: string }) {

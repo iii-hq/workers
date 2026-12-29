@@ -34,12 +34,18 @@ function deferred<T>() {
 
 async function render(options: { newChat?: boolean; latestIncomingAt?: number; group?: boolean; maxMediaBytes?: number; initialMode?: 'text' | 'template' | 'attachment'; initialSent?: CloudSent; ready?: boolean } = {}) {
   const templateResults: Array<Promise<TemplatePage>> = []
+  const listed = new Map<string, CloudTemplate>()
   const sendResults: Array<Promise<CloudSent>> = []
   const uploadResults: Array<Promise<unknown>> = []
   const call = vi.fn(async (id: string, _input: unknown) => {
     if (id === 'whatsapp::config-status') return { active: { max_media_bytes: options.maxMediaBytes ?? 16 * 1024 * 1024 } }
     if (id === 'whatsapp::cloud::media::upload') return uploadResults.shift() ?? { media_id: '123456789', media_type: 'document', file_name: 'report.txt', mimetype: 'text/plain', file_length: 6 }
-    if (id.endsWith('templates::list')) return templateResults.shift() ?? { templates: [approved], next_cursor: null }
+    if (id.endsWith('templates::list')) {
+      const page = await (templateResults.shift() ?? { templates: [approved], next_cursor: null })
+      for (const template of page.templates) listed.set(template.id, template)
+      return page
+    }
+    if (id.endsWith('templates::get')) return listed.get((_input as { template_id: string }).template_id)
     if (id.includes('messages::send_')) return sendResults.shift() ?? accepted
     throw new Error(`Unexpected function: ${id}`)
   })
@@ -586,26 +592,35 @@ describe('Cloud message composition', () => {
     }
   })
 
-  it('shows remembered templates without sending and keeps edits through the fresh answer', async () => {
+  it('reads templates on each visit and restores the draft fields when the template arrives', async () => {
     const view = await render({ initialMode: 'template' })
     await view.fill('Cloud message template', 'approved')
+    await view.fill('Body parameter customer — {{customer}}', 'Ada')
     await view.hide()
     const answer = deferred<TemplatePage>()
     view.templateResults.push(answer.promise)
     await view.restore()
-    expect(view.container.textContent).toContain('Updating…')
-    expect(view.field('Cloud message template').value).toBe('approved')
-    await view.fill('Body parameter customer — {{customer}}', 'Ada')
+    expect(view.field('Cloud message template').textContent).not.toContain('request_update')
     expect(view.button('Send template')?.disabled).toBe(true)
     await act(async () => answer.resolve({ templates: [approved], next_cursor: null }))
     expect(view.field('Body parameter customer — {{customer}}').value).toBe('Ada')
     expect(view.button('Send template')?.disabled).toBe(false)
-    const other = deferred<TemplatePage>()
-    view.templateResults.push(other.promise)
-    await view.account('cloud:other-account:other-phone')
-    expect(view.field('Cloud message template').textContent).not.toContain('request_update')
-    await act(async () => other.resolve({ templates: [], next_cursor: null }))
+  })
+
+  it('checks the chosen template from the first page again before sending', async () => {
+    const view = await render()
+    view.templateResults.push(Promise.resolve({ templates: [approved], next_cursor: 'next' }))
+    await view.fill('Cloud message type', 'template')
+    await view.fill('Cloud message template', 'approved')
+    await view.fill('Body parameter customer — {{customer}}', 'Ada')
+    view.templateResults.push(Promise.resolve({ templates: [{ ...approved, id: 'another' }], next_cursor: null }))
+    await view.click('Load more templates')
+    view.call.mockResolvedValueOnce({ ...approved, status: 'PAUSED' })
+    await view.click('Send template')
+    expect(view.call).toHaveBeenLastCalledWith('whatsapp::cloud::templates::get', { template_id: approved.id })
     expect(view.sends()).toHaveLength(0)
+    expect(view.container.textContent).toContain('Message not sent')
+    expect(view.field('Body parameter customer — {{customer}}').value).toBe('Ada')
   })
 
   it('requires an explicit retry after a template load fails', async () => {
@@ -617,7 +632,9 @@ describe('Cloud message composition', () => {
     await act(async () => response.reject(new Error('Meta unavailable')))
     expect(view.container.textContent).toContain('Meta unavailable')
     await view.fill('Cloud message type', 'text')
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
     await view.fill('Cloud message type', 'template')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(view.call).toHaveBeenCalledTimes(1)
     await view.click('Retry templates')
     expect(view.field('Cloud message template').textContent).toContain('request_update')

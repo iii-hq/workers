@@ -3,11 +3,10 @@ import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { ChevronDown, Copy, Info, Paperclip, Send, X } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type SetStateAction } from 'react'
-import { cloudRecipient, cloudTextError, templateInputs, templateSendComponents, templateStarterComponents, templateText, type CloudSent } from './cloud-model'
+import { cloudRecipient, cloudTextError, templateInputs, templateSendComponents, templateStarterComponents, templateText, type CloudSent, type CloudTemplate, type TemplatePage } from './cloud-model'
 import type { ChatTarget } from './inbox-model'
 import { useDraftRegistration, useDraftScope, useDraftState, usePageState } from './drafts'
 import { requestScope, type ConfigStatus } from './model'
-import { useTemplates } from './use-templates'
 import { CLOUD_ATTACHMENT_ACCEPT, cloudAttachmentSpec, readCloudAttachment, type CloudAttachmentSpec, type CloudUploadedAttachment } from './cloud-attachments'
 
 export type CloudMessageMode = 'text' | 'template' | 'attachment'
@@ -36,8 +35,11 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
   const clearDraft = () => setDraft(initialDraft(mode))
   const [recipientTouched, setRecipientTouched] = usePageState(`${draftKey}:recipient-touched`, false)
   const [touchedParameters, setTouchedParameters] = useState<Record<string, boolean>>({})
-  const { templates, templateCursor, templatesLoaded, loadingTemplates, templateError, templatesFresh, loadTemplates } =
-    useTemplates(host, accountScope, mode === 'template' && ready)
+  const [templates, setTemplates] = useState<CloudTemplate[]>([])
+  const [templateCursor, setTemplateCursor] = useState<string | null>(null)
+  const [templatesLoaded, setTemplatesLoaded] = useState(false)
+  const [loadingTemplates, setLoadingTemplates] = useState(false)
+  const [templateError, setTemplateError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [checkingFile, setCheckingFile] = useState(false)
@@ -47,7 +49,10 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
   const [showWindowHelp, setShowWindowHelp] = useState(false)
   const [now, setNow] = useState(Date.now)
   const busy = useRef(false)
+  const templateBusy = useRef(false)
+  const templateAttempted = useRef(false)
   const sendScope = useRef(requestScope())
+  const templateScope = useRef(requestScope())
   const fileScope = useRef(requestScope())
   const fileInput = useRef<HTMLInputElement>(null)
   const fields = useRef<HTMLDivElement>(null)
@@ -72,7 +77,7 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
   useDraftRegistration(draftKey, { dirty: hasDraft(draft), busy: sending || checkingFile, clear: clearDraft })
   const groupId = chat?.chat_id.startsWith('group:') ? chat.chat_id.slice(6) : null
   const windowOpen = latestIncomingAt !== undefined && latestIncomingAt <= now && now - latestIncomingAt < 24 * 60 * 60 * 1000
-  const canSend = ready && !sending && !recipientValidation && (!!chat || !!recipient.trim()) && (mode === 'text' ? !!text.trim() : mode === 'attachment' ? !!file && !!attachment && !checkingFile && !fileError : templatesFresh && !loadingTemplates && selected?.status === 'APPROVED' && !templateValidation)
+  const canSend = ready && !sending && !loadingTemplates && !recipientValidation && (!!chat || !!recipient.trim()) && (mode === 'text' ? !!text.trim() : mode === 'attachment' ? !!file && !!attachment && !checkingFile && !fileError : selected?.status === 'APPROVED' && !templateValidation)
 
   // Show new request feedback, never move the editor for archive polling.
   useLayoutEffect(() => {
@@ -92,7 +97,7 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
   }, [sent?.message_id, sendError])
 
   useEffect(() => { onDirty(dirty); return () => onDirty(false) }, [dirty, onDirty])
-  useEffect(() => () => { sendScope.current.invalidate(); fileScope.current.invalidate() }, [])
+  useEffect(() => () => { sendScope.current.invalidate(); templateScope.current.invalidate(); fileScope.current.invalidate() }, [])
   useEffect(() => {
     const current = Date.now()
     setNow(current)
@@ -119,6 +124,24 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
     } catch (cause) { if (current()) setFileError(errorMessage(cause)) }
     finally { if (current()) setCheckingFile(false) }
   }
+  const loadTemplates = async (more = false) => {
+    if (!ready || templateBusy.current) return
+    templateBusy.current = true
+    templateAttempted.current = true
+    const current = templateScope.current.begin()
+    setLoadingTemplates(true); setTemplateError(null)
+    try {
+      const page = await host.iii.call<TemplatePage>('whatsapp::cloud::templates::list', { limit: 50, after: more ? templateCursor ?? undefined : undefined })
+      if (!current()) return
+      setTemplates((previous) => [...new Map([...(more ? previous : []), ...page.templates].map((item) => [item.id, item])).values()])
+      setTemplateCursor(page.next_cursor); setTemplatesLoaded(true)
+    } catch (cause) { if (current()) setTemplateError(errorMessage(cause)) }
+    finally { if (current()) { templateBusy.current = false; setLoadingTemplates(false) } }
+  }
+  useEffect(() => {
+    if (mode === 'template' && ready && !templateAttempted.current) void loadTemplates()
+  }, [mode, ready])
+
   const send = async () => {
     if (!canSend || busy.current) return
     setSendError(null); setSent(null)
@@ -144,6 +167,20 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
     try {
       const target = groupId !== null ? { group_id: groupId } : { chat_id: chatId }
       const messageNamespace = groupId !== null ? 'whatsapp::cloud::groups::messages' : 'whatsapp::cloud::messages'
+      if (mode === 'template' && selected) {
+        try {
+          const latest = await host.iii.call<CloudTemplate>('whatsapp::cloud::templates::get', { template_id: selected.id })
+          if (!current()) return
+          if (latest.id !== selected.id || latest.status !== 'APPROVED' || latest.name !== selected.name ||
+            latest.language !== selected.language || (latest.parameter_format ?? null) !== (selected.parameter_format ?? null) ||
+            JSON.stringify(latest.components ?? []) !== JSON.stringify(selected.components)) {
+            throw new Error('The template changed. Refresh templates and review your message before sending.')
+          }
+        } catch (cause) {
+          if (current()) setSendError({ message: errorMessage(cause), uncertain: false })
+          return
+        }
+      }
       let result: CloudSent
       if (mode === 'attachment') {
         let media = uploaded
@@ -200,10 +237,10 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
         {attachment?.caption && <div className="wa-ui-cloud-field"><label className="wa-ui-composer-label" htmlFor={`${instance}-caption`}>Caption (optional)</label><textarea id={`${instance}-caption`} value={caption} onChange={(event) => { setCaption(event.target.value); edit() }} disabled={sending} className="wa-ui-cloud-textarea" rows={2} placeholder="Add a caption…" /></div>}
         {attachment && !attachment.caption && <p className="wa-ui-note">Audio and sticker messages do not support captions.</p>}
       </div> : <div className="wa-ui-stack">
-        {loadingTemplates && <p className="wa-ui-note" role="status">{templates.length ? 'Updating…' : 'Loading templates…'}</p>}
+        {loadingTemplates && <p className="wa-ui-note" role="status">Loading templates…</p>}
         {templateError && <StatusPanel className="wa-ui-feedback" role="alert" variant="alert" headline="Could not load templates" detail={templateError} action={<Button variant="ghost" onClick={() => void loadTemplates()} disabled={!ready || sending || loadingTemplates}>Retry templates</Button>} />}
-        {templatesLoaded && !templates.length ? <EmptyState compact title="No templates found" description="Create and approve a template in WhatsApp Manager, then refresh this list." /> : <Select aria-label="Cloud message template" value={templateId || undefined} onChange={(value) => { setTemplateId(value); setComponents(''); setValues({}); setTouchedParameters({}); edit() }} placeholder="Choose an approved template" disabled={sending || !templates.length} options={templates.map((item) => ({ value: item.id, label: `${item.name} · ${item.language}`, description: `${item.status} · ${item.category}`, disabled: item.status !== 'APPROVED' }))} />}
-        {templatesLoaded && <div className="wa-ui-cloud-template-actions"><Button variant="ghost" onClick={() => void loadTemplates()} disabled={!ready || sending || loadingTemplates}>Refresh templates</Button>{templateCursor && <Button variant="ghost" onClick={() => void loadTemplates(true)} disabled={!ready || !templatesFresh || sending || loadingTemplates}>Load more templates</Button>}</div>}
+        {templatesLoaded && !templates.length ? <EmptyState compact title="No templates found" description="Create and approve a template in WhatsApp Manager, then refresh this list." /> : <Select aria-label="Cloud message template" value={templateId || undefined} onChange={(value) => { setTemplateId(value); setComponents(''); setValues({}); setTouchedParameters({}); edit() }} placeholder="Choose an approved template" disabled={sending || loadingTemplates || !templates.length} options={templates.map((item) => ({ value: item.id, label: `${item.name} · ${item.language}`, description: `${item.status} · ${item.category}`, disabled: item.status !== 'APPROVED' }))} />}
+        {templatesLoaded && <div className="wa-ui-cloud-template-actions"><Button variant="ghost" onClick={() => void loadTemplates()} disabled={!ready || sending || loadingTemplates}>Refresh templates</Button>{templateCursor && <Button variant="ghost" onClick={() => void loadTemplates(true)} disabled={!ready || sending || loadingTemplates}>Load more templates</Button>}</div>}
         {selected && <>
           {templateText(selected) && <div className="wa-ui-cloud-field"><span className="wa-ui-composer-label">{components.trim() ? 'Approved template text' : 'Template preview'}</span><p className="wa-ui-cloud-template-preview">{templateText(selected, components.trim() ? undefined : values)}</p></div>}
           {!inputs?.advancedRequired && !!inputs?.fields.length && <div className="wa-ui-cloud-parameter-fields">{inputs.fields.map((field) => {
