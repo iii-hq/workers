@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { KeptMessage } from '@/lib/outbox'
+import type { KeptMessage, Left } from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
 import {
   type KeptEditOptions,
@@ -13,8 +13,8 @@ import {
 } from './use-kept-messages'
 
 const left = vi.hoisted(() => ({
-  messages: [] as (KeptMessage & { done: () => Promise<void> })[],
-  edits: [] as (KeptMessage & { done: () => Promise<void> })[],
+  messages: [] as Left[],
+  edits: [] as Left[],
 }))
 vi.mock('@/lib/outbox', () => ({
   takeOverMessages: async () => left.messages.splice(0),
@@ -23,6 +23,8 @@ vi.mock('@/lib/outbox', () => ({
 }))
 
 const steps: string[] = []
+/** How edits that go to the draft are marked for the next reload. */
+const marked: string[] = []
 let draft = { text: '', attachments: [] as Attachment[] }
 const hasMessage = vi.fn()
 let saves = true
@@ -38,7 +40,7 @@ const options: KeptMessagesOptions = {
   clearDraft: () => steps.push('cleared'),
   saveDraft: async () => {
     steps.push(saves ? 'saved' : 'not saved')
-    return saves
+    return saves && 'whole'
   },
   tell: (_id, _copy, unsure) => steps.push(unsure ? 'may be sent' : 'not sent'),
 }
@@ -55,6 +57,8 @@ const message = (
   tab: 'gone',
   at: 1,
   done: async () => void steps.push('forgotten'),
+  inDraft: async () => {},
+  toDraft: async (why: 'edit' | 'unsure') => void marked.push(why),
 })
 
 function Chat() {
@@ -66,6 +70,7 @@ const open = () => act(async () => root.render(<Chat key={Math.random()} />))
 
 beforeEach(() => {
   steps.length = 0
+  marked.length = 0
   draft = { text: '', attachments: [] }
   hasMessage.mockReset()
   saves = true
@@ -108,6 +113,24 @@ it('one that arrived leaves another draft alone', async () => {
   left.messages = [message('out')]
   await open()
   expect(steps).toEqual(['saved', 'forgotten'])
+})
+
+// Prevents: words that were written on behind offered a second time, and a file that was
+// stored since attached twice.
+it('one whose words the draft has only brings what is missing of its files', async () => {
+  left.messages = [
+    { ...message('preparing', [plan]), wordsSaved: true },
+    {
+      ...message('preparing', [{ ...plan, id: 'b', name: 'map.pdf' }]),
+      wordsSaved: true,
+    },
+  ]
+  draft = {
+    text: 'And the plums, please',
+    attachments: [{ ...plan, id: 'stored' }],
+  }
+  await open()
+  expect(steps.filter((step) => step.startsWith('back'))).toEqual(['back: |b'])
 })
 
 it('a short one is not taken for a word of the draft', async () => {
@@ -178,7 +201,7 @@ function Edits(props: Shown) {
     open: (id, { text }) => steps.push(`open ${id}: ${text}`),
     keepAsDraft: (_id, { text }, unsure) =>
       steps.push(`draft: ${text}${unsure ? ' (unsure)' : ''}`),
-    saveDraft: async () => true,
+    saveDraft: async () => 'whole',
     removeQueued,
     ...props,
   })
@@ -235,6 +258,7 @@ it('one that still waits when the chat is left goes to the draft', async () => {
   await show({ editable: [], listQueued: async () => [waits('e_9')] })
   await act(async () => root.render(null))
   expect(steps).toEqual(['draft: And the pears (unsure)', 'forgotten'])
+  expect(marked).toEqual(['unsure'])
 })
 
 it('nothing is taken over while the queue cannot be read', async () => {

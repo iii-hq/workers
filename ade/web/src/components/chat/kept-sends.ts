@@ -14,26 +14,34 @@ const ASK_AGAIN_MS = [3_000, 10_000, 30_000]
 
 interface Copy {
   done: () => void
+  /** The draft that is saved has its words, but not all of its files. */
+  inDraft?: () => void
 }
+/** `words`: saved without all of its files. */
+export type DraftSaved = 'whole' | 'words' | false
 
 /** By chat: they stand in the composer, and no saved draft has all of them yet. */
 const unsaved = new Map<string, Set<Copy>>()
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The message is back in the composer. `save` answers whether the draft is saved whole. */
+/** The message is back in the composer. `save` answers how much of the draft is saved. */
 export async function cameBack(
   conversationId: string,
   copy: Copy,
-  save: () => Promise<boolean>,
+  save: () => Promise<DraftSaved>,
 ): Promise<void> {
   const copies = unsaved.get(conversationId) ?? new Set<Copy>()
   unsaved.set(conversationId, copies.add(copy))
+  let noted = false
   for (let i = 0; i < TRIES && copies.has(copy); i += 1) {
-    if (await save().catch(() => false)) {
+    const saved = await save().catch(() => false as const)
+    if (saved === 'whole') {
       copies.delete(copy)
       copy.done()
       return
     }
+    if (saved === 'words' && !noted && copies.has(copy)) copy.inDraft?.()
+    noted ||= saved === 'words'
     await wait(TRY_AGAIN_MS)
   }
 }
@@ -54,10 +62,10 @@ export function editWentToDraft(
   queuedId: string,
   edit: QueuedEditPayload,
   why: 'edit' | 'unsure',
-  save: () => Promise<boolean>,
+  save: () => Promise<DraftSaved>,
 ): void {
-  const done = keepDraftedEdit(conversationId, queuedId, edit, why)
-  void cameBack(conversationId, { done }, save)
+  const copy = keepDraftedEdit(conversationId, queuedId, edit, why)
+  void cameBack(conversationId, copy, save)
 }
 
 /** The send ended without a word on the message, after a Stop say: asks for it until the

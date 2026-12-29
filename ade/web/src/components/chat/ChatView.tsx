@@ -315,6 +315,7 @@ import {
   askWhetherArrived,
   cameBack,
   composerEmptied,
+  type DraftSaved,
   editWentToDraft,
 } from './kept-sends'
 import { LimitCard } from './LimitCard'
@@ -1517,9 +1518,12 @@ export function ChatView({
   // How a queued message is changed right now, for a page that comes back after a
   // reload: only the editor has it.
   const reopenedEditsRef = useRef(new Set<string>())
-  /** Whether the draft is saved, files and all. */
+  /** Saves the draft, and says how much of it is. */
   const saveDraftWhole = useCallback(
-    async (id: string) => (await conversationsCtx?.saveDraftNow(id)) !== false,
+    async (id: string): Promise<DraftSaved> => {
+      if ((await conversationsCtx?.saveDraftNow(id)) !== false) return 'whole'
+      return conversationsCtx?.isDraftTextSaved(id) ? 'words' : false
+    },
     [conversationsCtx],
   )
   const keepingEditRef = useRef<{ id: string; timer: number } | null>(null)
@@ -4220,7 +4224,7 @@ export function ChatView({
         edit,
       }))
     },
-    keepAsDraft: (id, edit, unsure) => {
+    keepAsDraft: (id, edit, unsure, wordsSaved) => {
       // The draft can have some of it: the page went away while it was being saved.
       const missing = missingFromDraft(
         { id: 'edit', ...edit },
@@ -4228,6 +4232,7 @@ export function ChatView({
           text: conversationsCtx?.getDraftText(id) ?? '',
           attachments: conversationsCtx?.getDraftAttachments(id) ?? [],
         },
+        wordsSaved,
       )
       if (missing) keepQueuedAsDraft(id, missing, unsure ? 'unsure' : 'edit')
       else if (unsure)

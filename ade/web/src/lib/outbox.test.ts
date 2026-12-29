@@ -61,6 +61,7 @@ it('keeps a message until the harness has it, and says whether it was asked', as
   expect(rows.get('e_1')?.state).toBe('out')
   kept.done()
   // Late steps bring nothing back.
+  kept.inDraft()
   void kept.out()
   await settled()
   expect(rows.size).toBe(0)

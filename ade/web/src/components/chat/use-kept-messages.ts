@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import {
   hasKeptEdits,
-  type KeptMessage,
+  type Left,
   takeOverEdits,
   takeOverMessages,
 } from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
 import { editsInPlace } from './held-queue'
-import { cameBack } from './kept-sends'
+import { cameBack, type DraftSaved } from './kept-sends'
 import { missingFromComposer, type QueuedRow } from './stop-queued'
 import type { QueuedEditPayload } from './use-queued-edits'
 
@@ -36,8 +36,8 @@ export interface KeptMessagesOptions {
   putBack: (conversationId: string, copy: Copy) => void
   /** The draft still showed a message that was sent. */
   clearDraft: (conversationId: string) => void
-  /** Answers whether the draft is saved, files and all. */
-  saveDraft: (conversationId: string) => Promise<boolean>
+  /** Answers how much of the draft is saved. */
+  saveDraft: (conversationId: string) => Promise<DraftSaved>
   /** `unsure`: it may have arrived. */
   tell: (conversationId: string, copy: Copy, unsure: boolean) => void
 }
@@ -68,16 +68,26 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
 /**
- * What a draft lacks of a message or an edit. Its words are there when they stand in a
- * paragraph of their own, as they are put back: a short one can stand in any sentence. A
- * file that was stored with the draft stands there under its stored id.
+ * What a draft lacks of a message or an edit. Its words are there when that was noted, or
+ * when they stand in a paragraph of their own, as they are put back: short ones can stand
+ * in any sentence. A file that was stored with the draft stands there under its stored id.
  */
 export function missingFromDraft(
   copy: Copy,
   now: { text: string; attachments: Attachment[] },
+  wordsSaved = false,
 ): Copy | null {
-  const attachments = copy.attachments.map((a) => ({ ...a, id: storedId(a) }))
+  // One that was stored after the copy was made has another id there.
+  const stored = (a: Attachment) =>
+    wordsSaved &&
+    now.attachments.find((b) => b.name === a.name && b.size === a.size)
+  const attachments = copy.attachments.map((a) => ({
+    ...a,
+    id: storedId(stored(a) || a),
+  }))
   const there = now.attachments.map((a) => ({ id: storedId(a) }))
+  if (wordsSaved)
+    return missingFromComposer({ ...copy, text: '', attachments }, '', there)
   const own = `\n\n${copy.text.trim()}\n\n`
   const typed = `\n\n${now.text.trim()}\n\n`.includes(own) ? now.text : ''
   return missingFromComposer({ ...copy, attachments }, typed, there)
@@ -86,7 +96,7 @@ export function missingFromDraft(
 async function settle(
   options: KeptMessagesOptions,
   conversationId: string,
-  message: KeptMessage & { done: () => Promise<void> },
+  message: Left,
 ): Promise<void> {
   const { hasMessage, draft, putBack, clearDraft, saveDraft, tell } = options
   const { id, state, text } = message
@@ -115,7 +125,7 @@ async function settle(
     return
   }
   const copy = { id, text, attachments }
-  const missing = missingFromDraft(copy, now)
+  const missing = missingFromDraft(copy, now, message.wordsSaved)
   if (missing) putBack(conversationId, missing)
   tell(conversationId, copy, arrived === undefined)
   void cameBack(conversationId, message, () => saveDraft(conversationId))
@@ -136,8 +146,9 @@ export interface KeptEditOptions {
     conversationId: string,
     edit: QueuedEditPayload,
     unsure: boolean,
+    wordsSaved?: boolean,
   ) => void
-  saveDraft: (conversationId: string) => Promise<boolean>
+  saveDraft: (conversationId: string) => Promise<DraftSaved>
 }
 
 /** An edit that waits until its message is on screen. */
@@ -145,7 +156,7 @@ interface Waiting {
   conversationId: string
   id: string
   edit: QueuedEditPayload
-  done: () => Promise<void>
+  left: Left
 }
 
 /**
@@ -163,7 +174,7 @@ export function useKeptEdit(options: KeptEditOptions): void {
     if (conversationId === null) return
     let gone = false
     const toDraft = async (
-      { id, edit, done }: Omit<Waiting, 'conversationId'>,
+      { id, edit, left }: Omit<Waiting, 'conversationId'>,
       isQueued: boolean,
     ) => {
       const { removeQueued, keepAsDraft, saveDraft } = latest.current
@@ -174,8 +185,9 @@ export function useKeptEdit(options: KeptEditOptions): void {
           () => false,
           () => true,
         )) !== false
+      await left.toDraft(unsure ? 'unsure' : 'edit').catch(() => {})
       keepAsDraft(conversationId, edit, unsure)
-      await cameBack(conversationId, { done }, () => saveDraft(conversationId))
+      await cameBack(conversationId, left, () => saveDraft(conversationId))
     }
     /** Takes the edit that waits, for whoever settles it. */
     const take = () => {
@@ -190,15 +202,14 @@ export function useKeptEdit(options: KeptEditOptions): void {
       if (!rows || gone) return
       // The composer holds one at a time: the last one is what they were at.
       for (const left of (await takeOverEdits(conversationId)).reverse()) {
-        const { editOf: id = '', text, attachments, done } = left
+        const { editOf: id = '', text, attachments } = left
         const edit = { text, attachments }
         if (left.drafted) {
           // It was there before, and what became of its message is settled.
           const { keepAsDraft, saveDraft } = latest.current
-          keepAsDraft(conversationId, edit, left.drafted === 'unsure')
-          void cameBack(conversationId, { done }, () =>
-            saveDraft(conversationId),
-          )
+          const unsure = left.drafted === 'unsure'
+          keepAsDraft(conversationId, edit, unsure, left.wordsSaved)
+          void cameBack(conversationId, left, () => saveDraft(conversationId))
           continue
         }
         const row = rows.find((row) => row.id === id)
@@ -210,10 +221,10 @@ export function useKeptEdit(options: KeptEditOptions): void {
             { text: row.text, attachments: [] },
           )
         if (!opens || gone || waitingRef.current) {
-          await toDraft({ id, edit, done }, row !== undefined)
+          await toDraft({ id, edit, left }, row !== undefined)
           continue
         }
-        const next = { conversationId, id, edit, done }
+        const next = { conversationId, id, edit, left }
         waitingRef.current = next
         setWaiting(next)
         setTimeout(() => {
@@ -237,6 +248,6 @@ export function useKeptEdit(options: KeptEditOptions): void {
     if (!editable.some((row) => row.id === waiting.id)) return
     waitingRef.current = null
     latest.current.open(waiting.id, waiting.edit)
-    void waiting.done().catch(() => {})
+    void waiting.left.done().catch(() => {})
   }, [waiting, editable])
 }

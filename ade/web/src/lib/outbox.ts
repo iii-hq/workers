@@ -25,6 +25,9 @@ export interface KeptMessage {
   editOf?: string
   /** That edit was in the composer already, and why: its message stays as it is. */
   drafted?: 'edit' | 'unsure'
+  /** Its words are in the saved draft, whatever became of them there: only files can be
+   *  missing. */
+  wordsSaved?: boolean
   tab: string
   at: number
 }
@@ -166,6 +169,8 @@ export interface Kept {
    *  away right after the call must find that written. `null` when it stands there
    *  already, and the send goes out at once. */
   out(): Promise<void> | null
+  /** Its words are in the saved draft, and a file is not yet. */
+  inDraft(): void
   /** The harness has it, or the words are safe elsewhere. */
   done(): void
 }
@@ -174,6 +179,7 @@ const nothingKept: Kept = {
   open: false,
   hasSession() {},
   out: () => null,
+  inDraft() {},
   done() {},
 }
 
@@ -218,6 +224,7 @@ export function keepMessage(
       )
       return Promise.race([steps.catch(() => {}), enough])
     },
+    inDraft: () => then(() => at.patch(id, { wordsSaved: true })),
     done: () => {
       then(() => at.remove(id))
       over = true
@@ -284,16 +291,23 @@ export function keepDraftedEdit(
   queuedId: string,
   edit: Edit,
   why: 'edit' | 'unsure',
-): () => void {
+): Pick<Kept, 'inDraft' | 'done'> {
   draftedEdits += 1
   const id = `${idOfEdit(queuedId)}, draft ${draftedEdits}`
   putEdit(id, conversationId, queuedId, edit, why)
-  return () => dropEdit(id)
+  return {
+    inDraft: () => patchEdit(id, { wordsSaved: true }),
+    done: () => dropEdit(id),
+  }
 }
 
 /** This tab's edit is saved, given up, or back in the composer. */
 export function forgetEdit(queuedId: string): void {
   dropEdit(idOfEdit(queuedId))
+}
+function patchEdit(id: string, next: Partial<KeptMessage>): void {
+  const at = store()
+  if (at) nextOfEdit(id, () => at.patch(id, next))
 }
 function dropEdit(id: string): void {
   const at = store()
@@ -308,7 +322,12 @@ export async function forgetChat(conversationId: string): Promise<void> {
   await Promise.all(own.map((message) => at?.remove(message.id)))
 }
 
-type Left = KeptMessage & { done: () => Promise<void> }
+export type Left = KeptMessage & {
+  done: () => Promise<void>
+  inDraft: () => Promise<void>
+  /** An edit that goes to the composer: another reload leaves its message alone. */
+  toDraft: (why: 'edit' | 'unsure') => Promise<void>
+}
 
 /**
  * The messages that a page that is gone left behind in this chat, in the order they were
@@ -373,5 +392,7 @@ async function takeOver(
   return taken.map((message) => ({
     ...message,
     done: () => at.remove(message.id),
+    inDraft: () => at.patch(message.id, { wordsSaved: true }),
+    toDraft: (drafted) => at.patch(message.id, { drafted }),
   }))
 }

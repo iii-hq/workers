@@ -1985,6 +1985,8 @@ export interface ConversationsApi {
    * restores what the user was typing.
    */
   setDraftText: (id: string, text: string) => void
+  /** Whether the saved draft has the words that are in the composer now. */
+  isDraftTextSaved: (id: string) => boolean
   /**
    * Save the draft now, not a moment later; answers whether it is saved.
    * `next`: what it is about to become, so that it is safe before the
@@ -4964,6 +4966,16 @@ export function useConversations(
     [],
   )
 
+  const isDraftTextSaved = useCallback(
+    (id: string) => {
+      // A chat without a session keeps its words in this browser.
+      if (conversationsRef.current.find((c) => c.id === id)?.draft) return true
+      const saved = lastSavedDraftRef.current.get(id)
+      return saved !== undefined && saved.text === (getDraftText(id) ?? '')
+    },
+    [getDraftText],
+  )
+
   const saveDraftNow = useCallback(
     async (id: string, next?: { text: string; attachments: Attachment[] }) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
@@ -5067,6 +5079,7 @@ export function useConversations(
     ensureSession,
     setDraftText,
     saveDraftNow,
+    isDraftTextSaved,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,
