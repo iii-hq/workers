@@ -146,6 +146,30 @@ it.each(['board', 'projects', 'releases'] as const)('keeps the %s draft or filte
   expect(field().value).toBe('Paint blue')
 })
 
+it.each(['projects', 'releases'] as const)('keeps a new %s name when Rename was untouched', async (entry) => {
+  const { render, read, write } = page(entry)
+  await render('visible')
+  act(() => element.querySelector<HTMLButtonElement>('.kb-plan-row')!.click())
+  const rename = () => element.querySelector<HTMLButtonElement>('.kb-plan-title__edit')!
+  act(() => rename().click())
+  const input = () => element.querySelector<HTMLInputElement>('.kb-plan-edit__input')
+  expect(input()?.value).toBe('First')
+  await render('hidden')
+  read.mockRejectedValueOnce(new Error('Unavailable'))
+  await render('visible')
+  const renamed = { ...board, [entry]: [{ ...board[entry][0], name: 'Second' }] }
+  read.mockResolvedValueOnce(renamed)
+  await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
+  expect(input()).toBeNull()
+  act(() => rename().click())
+  expect(input()?.value).toBe('Second')
+  await render('hidden')
+  await render('visible')
+  act(() => { input()!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
+  expect(write).not.toHaveBeenCalled()
+  expect(element.textContent).toContain('First')
+})
+
 it('edits one card without a read and leaves counts and ordering to the worker', async () => {
   const { render, handlers, read, observe } = page('board')
   await render('visible')

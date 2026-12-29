@@ -225,9 +225,11 @@ export function useInlineEdit({
   const drafts = useContext(PlanDrafts)
   const key = JSON.stringify([entityId, label])
   const [editing, setEditing] = useState(() => drafts?.has(key) ?? false)
+  const opening = useRef(value)
   const [draft, updateDraft] = useState(() => drafts?.get(key) ?? '')
   const setDraft = useCallback((next: string) => {
-    drafts?.set(key, next)
+    if (next.trim() === opening.current.trim()) drafts?.delete(key)
+    else drafts?.set(key, next)
     updateDraft(next)
   }, [drafts, key])
   const finish = () => {
@@ -241,11 +243,12 @@ export function useInlineEdit({
   const errorId = useId()
 
   const start = useCallback(() => {
-    setDraft(value)
+    opening.current = value
+    updateDraft(value)
     setError(null)
     skipBlur.current = false
     setEditing(true)
-  }, [value, setDraft])
+  }, [value])
 
   const cancel = () => {
     if (busyRef.current) return
@@ -257,7 +260,7 @@ export function useInlineEdit({
   const commit = async () => {
     if (!fresh || busyRef.current) return
     const next = draft.trim()
-    if (next === value.trim()) {
+    if (next === opening.current.trim() || next === value.trim()) {
       finish()
       return
     }
