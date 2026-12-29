@@ -336,4 +336,15 @@ async fn nothing_outside_the_host_roots_goes() {
     let answer = answer.await.unwrap();
     assert_eq!(only_kept(&answer).0, folder);
     assert_eq!(state(&r), before);
+
+    // One that a removal left aside is not even brought back.
+    drop(super::super::aside::Aside::put(&folder, &admin(&folder)).unwrap());
+    let request = unused(&r.repo, &[], false);
+    let answer = sweep_at(request, inside(&[&r.repo]), None, in_days(100));
+    assert_eq!(only_kept(&answer.await.unwrap()).0, folder);
+    assert!(!folder.exists());
+    // Where it may, it is.
+    let answer = sweep_in(1, unused(&r.repo, &[], false)).await;
+    assert_eq!(only_kept(&answer).0, folder);
+    assert_eq!(state(&r), before);
 }

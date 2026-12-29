@@ -82,7 +82,8 @@ pub async fn drop_branch(repo: At<'_>, branch: &str, commit: &str) -> Result<boo
         return Ok(false);
     }
     let full = format!("refs/heads/{branch}");
-    let args = ["update-ref", "-d", &full, commit];
+    // Never the branch it leads to, should it be a symbolic one.
+    let args = ["update-ref", "--no-deref", "-d", &full, commit];
     if !git(repo, &args, QUICK).await?.ok() {
         return Ok(false);
     }
