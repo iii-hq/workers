@@ -188,6 +188,29 @@ it('keeps the launcher choice but waits for a checked session before Stop or str
   expect(el.querySelector('.cp-ui-rail-pick')).toBeTruthy()
 })
 
+it('pauses the desktop and Stop when a lifecycle read fails, then resumes on a successful read', async () => {
+  const { render, handlers, list } = page()
+  list.mockResolvedValue({ sessions: [{ ...session, coordinates: { supported: true } }] })
+  await render('visible')
+  const changed = [...handlers].find(([id]) => id.includes('::lifecycle::'))![1]
+  const update = () => act(async () => changed({ session_id: session.session_id }))
+  const viewport = () => el.querySelector('.cp-ui-vp-frame')
+  expect(viewport()).toBeTruthy()
+  expect(button('Stop')?.disabled).toBe(false)
+
+  list.mockRejectedValueOnce(new Error('Session list unavailable'))
+  await update()
+  expect(viewport()).toBeNull()
+  expect(el.textContent).not.toContain('Streaming')
+  const stops = [...el.querySelectorAll('button')].filter((b) => b.textContent === 'Stop')
+  expect(stops).toHaveLength(2)
+  expect(stops.every((b) => b.disabled)).toBe(true)
+
+  await update()
+  expect(viewport()).toBeTruthy()
+  expect(button('Stop')?.disabled).toBe(false)
+})
+
 it('keeps an edited launcher when the first session arrives', async () => {
   const { render, handlers, list } = page()
   list.mockResolvedValueOnce({ sessions: [] })

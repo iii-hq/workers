@@ -113,7 +113,7 @@ export function ComputerPage({
   // `computer::sessions::list`, re-read on every call of
   // computer::on-session-started / computer::on-session-stopped.
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const { data, loading, error, live, refresh, fresh } = useWorkerLive({
+  const { data, loading, error, live, refresh, fresh: current } = useWorkerLive({
     iii: host.iii,
     sources: LIFECYCLE_FUNCTION_IDS,
     fetch: async () => (await listSessions(host.iii)).map(sessionRow),
@@ -126,6 +126,7 @@ export function ComputerPage({
     handlerId: `iii::computer-ui::displays::${instance}`,
     remember: [DISPLAYS_FUNCTION_ID],
   })
+  const fresh = current && !error
   const sessions = data ?? NO_SESSIONS
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
