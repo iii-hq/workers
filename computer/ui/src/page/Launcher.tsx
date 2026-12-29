@@ -101,6 +101,9 @@ function pickImage(
 interface LauncherProps {
   host: Host
   displays: ComputerDisplay[]
+  displaysFresh: boolean
+  displaysLoading: boolean
+  onEdit: () => void
   starting: boolean
   onStart: (input: StartSessionInput) => void
   /** Why the last start failed; shown under the button, where the eye already is. */
@@ -198,7 +201,7 @@ export interface LauncherHandle {
 
 export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
   function Launcher(
-    { host, displays, starting, onStart, error, onDismissError },
+    { host, displays, displaysFresh, displaysLoading, onEdit, starting, onStart, error, onDismissError },
     ref,
   ) {
     const [initial] = useState(recall)
@@ -233,9 +236,10 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
       }
     }, [host, mode])
 
+    const monitorMissing = monitor !== undefined && !displays.some((d) => String(d.index) === monitor)
     const ready =
       !starting &&
-      (mode === 'native' ||
+      ((mode === 'native' && (monitor === undefined || (displaysFresh && !monitorMissing))) ||
         (mode === 'sandbox' &&
           images?.some((entry) => entry.name === image) === true) ||
         (mode === 'remote' && endpoint.trim() !== ''))
@@ -256,7 +260,7 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
     useImperativeHandle(ref, () => ({ submit }))
 
     let field = null
-    if (mode === 'native' && displays.length > 1) {
+    if (mode === 'native' && (displays.length > 1 || monitor !== undefined)) {
       field = (
         <Select
           value={monitor}
@@ -265,7 +269,10 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
             label: `${d.name || `Display ${d.index}`}${d.primary ? ' (primary)' : ''}`,
             description: `${d.width}x${d.height}`,
           }))}
-          onChange={setMonitor}
+          onChange={(next) => {
+            onEdit()
+            setMonitor(next)
+          }}
           allowEmpty
           emptyLabel="Display under the cursor"
           onClear={() => setMonitor(undefined)}
@@ -292,13 +299,23 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
         ) : images === null ? (
           <ImageChoicesLoading />
         ) : (
-          <ImageChoices images={images} value={image} onChange={setImage} />
+          <ImageChoices
+            images={images}
+            value={image}
+            onChange={(next) => {
+              onEdit()
+              setImage(next)
+            }}
+          />
         )
     } else if (mode === 'remote') {
       field = (
         <Input
           value={endpoint}
-          onChange={setEndpoint}
+          onChange={(next) => {
+            onEdit()
+            setEndpoint(next)
+          }}
           placeholder="ws://host:8000"
           preserveCase
           aria-label="Guest executor endpoint"
@@ -308,7 +325,7 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
     }
 
     return (
-      <div className="cp-ui-launch">
+      <div className="cp-ui-launch" data-unmount-when-left={endpoint || starting ? '' : undefined}>
         <Monitor size={28} aria-hidden className="cp-ui-launch-icon" />
         <h2 className="cp-ui-launch-title">Start a desktop</h2>
         <p className="cp-ui-launch-body">
@@ -323,7 +340,10 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
         >
           <SegmentedControl<Mode>
             value={mode}
-            onChange={setMode}
+            onChange={(next) => {
+              onEdit()
+              setMode(next)
+            }}
             options={MODES}
             variant="radio"
             aria-label="What to drive"
@@ -331,6 +351,12 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
           />
           <p className="cp-ui-launch-help">{HELP[mode]}</p>
           {field}
+          {mode === 'native' && !displaysFresh && (displays.length > 1 || monitor !== undefined) ? (
+            <small>{displaysLoading ? 'Updating displays…' : 'Could not update displays'}</small>
+          ) : null}
+          {mode === 'native' && displaysFresh && monitorMissing ? (
+            <small>This display is no longer available. Choose another display or clear the selection.</small>
+          ) : null}
           <Button
             type="submit"
             variant="primary"
