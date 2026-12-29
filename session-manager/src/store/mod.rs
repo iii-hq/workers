@@ -244,6 +244,9 @@ async fn add_by_listing<S: SessionStore + ?Sized>(
     Ok(meta.name)
 }
 
+/// A change of a stored meta; `false`: leave it as it is.
+pub type MetaChange<'a> = dyn Fn(&mut SessionMeta) -> bool + Sync + 'a;
+
 /// Persistence interface for sessions.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
@@ -255,7 +258,7 @@ pub trait SessionStore: Send + Sync {
     async fn change_meta(
         &self,
         session_id: &str,
-        change: &(dyn Fn(&mut SessionMeta) -> bool + Sync),
+        change: &MetaChange<'_>,
     ) -> Result<Option<SessionMeta>, StoreError> {
         let Some(mut meta) = self.get_meta(session_id).await? else {
             return Ok(None);
