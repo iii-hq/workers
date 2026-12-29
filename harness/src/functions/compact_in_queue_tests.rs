@@ -89,6 +89,30 @@ async fn alone_it_starts_no_turn() {
     assert!(!ended.queue_next && ended.compacting.is_none());
 }
 
+// Prevents: a chat that goes on, or ends, before it says that its `/compact` came to nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_holds_the_queue_until_its_end_is_in_the_chat() {
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<bool>>>;
+    fn look(compactions: crate::compaction::Compactions, seen: Seen) -> Meanwhile {
+        Box::new(move |data| {
+            let (_, row) = data.calls.last().unwrap();
+            if row["entry_id"].as_str().unwrap().ends_with("_outcome") {
+                seen.lock().unwrap().push(compactions.holds_the_queue("s"));
+            }
+            data.meanwhile = Some(("session::append", look(compactions, seen)));
+        })
+    }
+    let stack = waiting(&[("/compact", "compact")]).await;
+    let seen = Seen::default();
+    let look = look(stack.deps.compactions.clone(), seen.clone());
+    stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+
+    end_turn(&stack.deps, "s").await;
+    over(&stack).await;
+
+    assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
 // Prevents: a Stop that does nothing while the conversation is compacted, or after which
 // the queue goes on by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
