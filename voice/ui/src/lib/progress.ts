@@ -17,6 +17,8 @@ export function useModelProgress(host: Host, onDone?: (event: ModelProgressEvent
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
 
   useEffect(() => {
+    // A download may have finished while the observer was away.
+    setProgress({})
     const localFn = `${PROGRESS_FN}::${instance}`
     const offHandler = host.iii.on<ModelProgressEvent>(localFn, (event) => {
       setProgress((prev) => ({ ...prev, [event.id]: event }))

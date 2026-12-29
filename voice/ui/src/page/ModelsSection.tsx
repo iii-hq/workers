@@ -19,7 +19,7 @@ import { voiceSetupTranscriptionOptions } from '../lib/setup'
 import type { DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import type { Notice } from './Overview'
-import { Fact, Facts, formatBytes, LoadingRows, PanelBody, PanelEmpty, SectionCard, useBusyAction } from './shared'
+import { Fact, Facts, formatBytes, LoadingRows, PanelBody, PanelEmpty, SectionCard, useBusyAction, useVoiceFresh } from './shared'
 import { CustomModelsSection } from './CustomModelsSection'
 
 export function ModelsSection({
@@ -31,12 +31,13 @@ export function ModelsSection({
   onChanged,
 }: {
   host: Host
-  report: DoctorResponse
+  report?: DoctorResponse
   models: ModelsListResponse | null
   progress: ProgressById
   onNotice: (notice: Notice) => void
   onChanged: () => void
 }) {
+  const fresh = useVoiceFresh()
   const [busy, run] = useBusyAction(onNotice, onChanged)
   const [removing, setRemoving] = useState<ModelInfo | null>(null)
   const [piperLanguage, setPiperLanguage] = useState('')
@@ -63,6 +64,7 @@ export function ModelsSection({
     : reading.filter((m) => m.installed)
 
   const roleOf = (m: ModelInfo): 'transcripts' | 'live words' | 'read aloud' | null => {
+    if (!report) return null
     if (m.kind === 'piper_onnx' && report.tts.backend === 'piper' && report.tts.model === m.id) return 'read aloud'
     if (report.stt.backend === 'whisper_cpp' && m.kind === 'whisper_ggml' && m.id === report.stt.model)
       return 'transcripts'
@@ -142,7 +144,7 @@ export function ModelsSection({
               model={m}
               progress={progress[m.id]}
               busy={busy === `download:${m.id}`}
-              disabled={busy !== null}
+              disabled={!fresh || busy !== null}
               onDownload={() =>
                 run(`download:${m.id}`, modelsDownload(host.iii, { id: m.id }), `${m.name} is installed.`)
               }
@@ -153,7 +155,7 @@ export function ModelsSection({
                       variant={m.installed ? 'default' : 'secondary'}
                       size="sm"
                       aria-label={`${modelUseLabel(m)}: ${m.name}`}
-                      disabled={busy !== null || downloading}
+                      disabled={!fresh || busy !== null || downloading}
                       onClick={() => pickModel(m)}
                     >
                       <Check />
@@ -166,7 +168,7 @@ export function ModelsSection({
                       size="sm"
                       className="voice-model-remove"
                       aria-label={`Remove ${m.name}`}
-                      disabled={busy !== null || downloading}
+                      disabled={!fresh || busy !== null || downloading}
                       onClick={() => setRemoving(m)}
                     >
                       <Trash2 />
@@ -227,7 +229,7 @@ export function ModelsSection({
       </SectionCard>
 
       <CustomModelsSection host={host} models={models?.custom_models ?? []}
-        activePath={report.stt.backend === 'whisper_cpp' ? report.stt.model : undefined}
+        activePath={report?.stt.backend === 'whisper_cpp' ? report.stt.model : undefined}
         onNotice={onNotice} onChanged={onChanged} />
 
       <SectionCard
@@ -273,7 +275,7 @@ export function ModelsSection({
             hint="Every file is checked against its SHA-256 before it is used; a failed download is discarded."
             stack
           >
-            <span className="voice-mono voice-wrap">{models?.models_dir ?? report.stt.models_dir}</span>
+            <span className="voice-mono voice-wrap">{models?.models_dir ?? report?.stt.models_dir}</span>
           </Fact>
         </Facts>
       </SectionCard>
@@ -286,7 +288,7 @@ export function ModelsSection({
         description={removingDescription}
         confirmLabel="Remove"
         onConfirm={() => {
-          if (!removing) return
+          if (!removing || !fresh) return
           const target = removing
           setRemoving(null)
           run(target.id, modelsRemove(host.iii, { id: target.id }), `${target.id} was removed.`)

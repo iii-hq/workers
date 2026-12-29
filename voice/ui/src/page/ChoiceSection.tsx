@@ -41,7 +41,7 @@ import { useBrowserPlayback } from '../lib/playback'
 import { VoicePicker } from '../lib/VoicePicker'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
-import { Fact, Facts, LoadingRows, PanelBody, SectionCard } from './shared'
+import { Fact, Facts, LoadingRows, PanelBody, SectionCard, useVoiceFresh } from './shared'
 
 const TITLES: Record<Side, { title: string; description: string; name: string; key: string }> = {
   listening: {
@@ -63,7 +63,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
   host: Host
   side: Side
   data: SideChoices | null
-  onChanged: () => Promise<void>
+  onChanged: () => void
   onConfigureRouter: () => void
 }) {
   const text = TITLES[side]
@@ -125,13 +125,14 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   side: Side
   data: SideChoices
   option: Choice
-  onChanged: () => Promise<void>
+  onChanged: () => void
   onConfigureRouter: () => void
 }) {
   // Only what the person changed: the rest follows the worker, which may learn of models after a key.
   const [edits, setEdits] = useState<Partial<Draft>>({})
   const draft: Draft = { ...draftOf(data, option), ...edits }
-  const [busy, setBusy] = useState<string | null>(null)
+  const [working, setBusy] = useState<string | null>(null)
+  const busy = useVoiceFresh() ? working : 'updating'
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   const alive = useRef(true)
@@ -147,11 +148,12 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
     setEdits((current) => ({ ...current, ...next }))
   }
   const run = async (what: string, work: () => Promise<unknown>) => {
+    if (busy !== null) return
     setBusy(what)
     setError(null)
     try {
       await work()
-      await onChanged()
+      onChanged()
     } catch (err) {
       if (alive.current) setError(problemMessage(err))
     } finally {
@@ -180,6 +182,8 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
 
   return (
     <>
+      {working || report?.sample || option.types_model || blocking.some((need) => need.kind === 'key')
+        ? <span hidden data-unmount-when-left="" /> : null}
       <Facts>
         {option.goes_to ? <Fact label="Where it goes" hint={option.goes_to.says} /> : null}
         {data.cleanup && option.kind !== 'off' ? (
@@ -384,7 +388,11 @@ function KeyStep({ host, Field, keyName, provider, says, disabled, onKey }: {
 }) {
   const existed = useRef(true)
   useEffect(() => {
-    void secretExists(host.iii, keyName).then((exists) => { existed.current = exists })
+    let active = true
+    void secretExists(host.iii, keyName).then((exists) => {
+      if (active) existed.current = exists
+    })
+    return () => { active = false }
   }, [host.iii, keyName])
   return (
     <>

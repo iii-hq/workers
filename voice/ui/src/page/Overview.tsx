@@ -29,7 +29,7 @@ import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import type { DictationListEntry, DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
-import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction } from './shared'
+import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction, useVoiceFresh } from './shared'
 
 export type Notice = { kind: 'error' | 'success'; text: string } | null
 const REMOTE_MODEL = '__remote_model__'
@@ -64,6 +64,7 @@ export function Overview({
 }) {
   const { stt, tts } = report
   const computeDevice = stt.whisper_device ?? stt.final_device
+  const fresh = useVoiceFresh()
   const [busy, run] = useBusyAction(onNotice, onChanged)
   const live: ModelInfo | undefined = models?.models.find((m) => m.id === stt.live_model)
   const streaming = (models?.models ?? []).filter((m) => m.kind === 'streaming_transducer')
@@ -124,7 +125,7 @@ export function Overview({
         <OptionSelect
           aria-label="live speech model"
           value={stt.live_model}
-          disabled={busy !== null || models === null}
+          disabled={!fresh || busy !== null || models === null}
           onChange={(next) => choose(['stt', 'model'], next, `Live words use ${next}.`)}
           options={modelOptions(streaming, stt.live_model)}
         />
@@ -133,7 +134,7 @@ export function Overview({
             model={live}
             progress={progress[live.id]}
             busy={busy === live.id}
-            disabled={busy !== null}
+            disabled={!fresh || busy !== null}
             onDownload={() => download(live.id)}
           />
         ) : models ? (
@@ -169,7 +170,7 @@ export function Overview({
               <OptionSelect
                 aria-label="Transcription model"
                 value={selected}
-                disabled={busy !== null || models === null}
+                disabled={!fresh || busy !== null || models === null}
                 onChange={chooseTranscriptionModel}
                 options={transcriptionOptions}
               />
@@ -178,7 +179,7 @@ export function Overview({
                   model={selectedModel}
                   progress={progress[selectedModel.id]}
                   busy={busy === selectedModel.id || stt.final_state === 'downloading'}
-                  disabled={busy !== null}
+                  disabled={!fresh || busy !== null}
                   onDownload={() => download(selectedModel.id)}
                 />
               ) : models && selected !== NONE && selected !== REMOTE_MODEL ? (
@@ -214,7 +215,7 @@ export function Overview({
                 <OptionSelect
                   aria-label="router speech to text model"
                   value={report.stt.model === 'router picks' ? '' : report.stt.model}
-                  disabled={busy !== null || routerStt.models === null}
+                  disabled={!fresh || busy !== null || routerStt.models === null}
                   onChange={(next) =>
                     choose(
                       ['stt', 'router', 'model'],
@@ -251,7 +252,7 @@ export function Overview({
               <OptionSelect
                 aria-label="read aloud engine"
                 value={tts.backend}
-                disabled={busy !== null}
+                disabled={!fresh || busy !== null}
                 onChange={(next) =>
                   choose(['tts', 'backend'], next, `Read aloud uses ${next === 'off' ? 'nothing' : next}.`)
                 }
@@ -293,7 +294,7 @@ export function Overview({
               <PiperVoicePicker
                 models={models?.models ?? null}
                 selected={tts.model ?? ''}
-                disabled={busy !== null}
+                disabled={!fresh || busy !== null}
                 progress={progress}
                 busyId={busy}
                 onSelect={(next) => choose(['tts', 'piper', 'model'], next, 'Neural voice selected.')}
@@ -308,7 +309,7 @@ export function Overview({
                 <OptionSelect
                   aria-label="router text to speech model"
                   value={routerTtsModel}
-                  disabled={busy !== null || routerTts.models === null}
+                  disabled={!fresh || busy !== null || routerTts.models === null}
                   onChange={(next) => {
                     const providerChanged = providerOf(next) !== providerOf(routerTtsModel)
                     setRouterTtsModel(next)
@@ -347,7 +348,7 @@ export function Overview({
             title="No dictation running"
             description="Hold the mic in the chat composer to talk, or start a session to watch the recognizer work."
             action={
-              <ShadcnButton variant="secondary" size="sm" onClick={onDictate}>
+              <ShadcnButton variant="secondary" size="sm" disabled={!fresh} onClick={onDictate}>
                 <Mic />
                 Start dictation
               </ShadcnButton>
