@@ -205,6 +205,9 @@ export function ItemsList({
               text={typed.text}
               selectedId={selectedId}
               serviceOf={serviceOf}
+              // By what was asked for, not by the rows: a search doesn't make
+              // the name come and go.
+              showScope={view.places.length !== 1}
               onSelect={openThis}
             />
             {hasMore ? (

@@ -492,3 +492,18 @@ it('shows every one of 500 rows and opens the one that is pressed', async () => 
   await act(async () => rows[0].click())
   expect(onSelect.mock.calls[0][0]).toMatchObject({ worker: 'harbor' })
 })
+
+it('shows the branch, and the repository unless only one was chosen', async () => {
+  const branch = { head: 'fix/high-water', base: 'main', head_sha: 'a' }
+  const lists = { harbor: () => answer({ items: [item('1', { branch })] }) }
+  const words = () => host.querySelector('[data-item-id]')?.textContent
+  await show(lists)
+  expect(words()).toContain('fix/high-water')
+  expect(words()).toContain('quay/tide')
+  act(() => root.unmount())
+  root = createRoot(host)
+  keep({ places: [{ host: 'harbor.example.com', scope: 'quay/tide' }] })
+  await show(lists)
+  expect(words()).toContain('fix/high-water')
+  expect(words()).not.toContain('quay/tide')
+})

@@ -39,6 +39,7 @@ export function ItemGroups({
   text,
   selectedId,
   serviceOf,
+  showScope,
   onSelect,
 }: {
   groups: readonly Group[]
@@ -47,6 +48,7 @@ export function ItemGroups({
   selectedId: string | null
   /** The service's name, or nothing when there is only one. */
   serviceOf: (row: ItemRow) => string | undefined
+  showScope: boolean
   onSelect: (row: ItemRow) => void
 }) {
   // A first screenful, and the rest right after: opening the page doesn't
@@ -81,6 +83,7 @@ export function ItemGroups({
                     age={formatRelative(Date.parse(row.updated_at), now)}
                     selected={row.id === selectedId}
                     service={serviceOf(row)}
+                    showScope={showScope}
                     foundElsewhere={
                       text !== '' && matchScore(row, text) <= FOUND_ELSEWHERE
                     }
