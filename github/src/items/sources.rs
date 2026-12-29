@@ -75,6 +75,9 @@ pub struct Source {
     /// only for pull requests.
     pub filters: Vec<String>,
     pub sorts: Vec<String>,
+    /// github::items::reports reads what is attached to its pull requests, and
+    /// says for each whether GitHub has that there.
+    pub reports: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
 }
@@ -103,6 +106,7 @@ pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
             states: names(["open", "closed", "merged", "all"]),
             filters: names(FILTERS),
             sorts: names(["updated", "created", "oldest"]),
+            reports: true,
             problem: me.err().map(|e| Problem::of(cfg, &asked, &e, None)),
         });
     }

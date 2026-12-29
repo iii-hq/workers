@@ -66,7 +66,7 @@ pub(super) async fn find_pull(cfg: &Config, id: &str) -> Result<(Host, Repo, u64
     let found = find(cfg, id).await?;
     if id.split(':').next() != Some(Kind::PullRequest.name()) {
         return Err(invalid(
-            "Only a pull request changes files, and this is an issue.",
+            "Only a pull request has files and reports, and this is an issue.",
         ));
     }
     Ok(found)

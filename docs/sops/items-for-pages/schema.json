@@ -340,6 +340,7 @@
                   "properties": { "id": { "$ref": "#/definitions/text" }, "name": { "$ref": "#/definitions/text" } }
                 }
               },
+              "reports": { "type": "boolean" },
               "problem": { "$ref": "#/definitions/problem" }
             }
           }
@@ -620,6 +621,95 @@
         },
         "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
         "more": { "type": "boolean" }
+      }
+    },
+    "reports_request": {
+      "description": "What `reports` takes.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "report_kind": {
+      "description": "`page` is one made of HTML, which opens at the service.",
+      "type": "string",
+      "enum": ["report", "page"]
+    },
+    "reports": {
+      "description": "The answer of `reports`.",
+      "type": "object",
+      "required": ["available", "reports", "problems", "read_at"],
+      "properties": {
+        "available": { "type": "boolean" },
+        "why": { "$ref": "#/definitions/text" },
+        "head_sha": { "$ref": "#/definitions/text" },
+        "reports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["report", "name", "kind", "url", "by", "updated_at"],
+            "properties": {
+              "report": { "$ref": "#/definitions/text" },
+              "name": { "$ref": "#/definitions/text" },
+              "kind": { "$ref": "#/definitions/report_kind" },
+              "url": { "$ref": "#/definitions/text" },
+              "by": { "$ref": "#/definitions/person" },
+              "updated_at": { "type": "string", "format": "date-time" },
+              "commit": { "$ref": "#/definitions/text" },
+              "behind": { "type": "integer", "minimum": 0 },
+              "pictures": { "type": "integer", "minimum": 0 },
+              "videos": { "type": "integer", "minimum": 0 },
+              "excerpt": { "$ref": "#/definitions/text" }
+            }
+          }
+        },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "read_at": { "type": "string", "format": "date-time" },
+        "late": { "$ref": "#/definitions/late" }
+      }
+    },
+    "report_request": {
+      "description": "What `report` takes.",
+      "type": "object",
+      "required": ["id", "report"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "report": { "$ref": "#/definitions/text" },
+        "version": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "report": {
+      "description": "The answer of `report`. `text` is null for a page, and always there.",
+      "type": "object",
+      "required": ["report", "name", "kind", "url", "version", "versions", "text", "read_at"],
+      "properties": {
+        "report": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "kind": { "$ref": "#/definitions/report_kind" },
+        "url": { "$ref": "#/definitions/text" },
+        "version": { "$ref": "#/definitions/text" },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["version", "at", "by"],
+            "properties": {
+              "version": { "$ref": "#/definitions/text" },
+              "at": { "type": "string", "format": "date-time" },
+              "by": { "$ref": "#/definitions/person" },
+              "commit": { "$ref": "#/definitions/text" },
+              "behind": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "text": { "anyOf": [{ "$ref": "#/definitions/written" }, { "type": "null" }] },
+        "read_at": { "type": "string", "format": "date-time" },
+        "late": { "$ref": "#/definitions/late" }
       }
     },
     "on_change_args": {

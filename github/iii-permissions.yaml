@@ -82,3 +82,5 @@ rules:
   - github::items::files
   - github::items::file
   - github::items::choices
+  - github::items::reports
+  - github::items::report

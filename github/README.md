@@ -1051,6 +1051,8 @@ every worker with such items answers, so the page needs to know none of them:
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
 | `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
+| `github::items::reports` | `{ id, account?, fresh? }` | What is in the Artifacts tab of a pull request, each with how many commits came after it. `available: false` says why there is no such tab, and `problems` what could not be read |
+| `github::items::report` | `{ id, report, version?, account?, fresh? }` | One of those with its versions and its text, which is null for a page of HTML |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -1120,6 +1122,14 @@ GitHub has, so `author` gives those in the lists first and then whoever can be
 mentioned there, always with `more`: an app is in no such list. What the lists
 had in them is offered for an hour, and no longer than the login can see the
 repository.
+
+**What is attached.** `github::items::reports` and `github::items::report` are the
+reads of `github::pr::artifacts` and `github::pr::artifact`: whichever asks, and
+from however many windows, GitHub is asked once in 20 seconds, and again after a
+new commit was seen. After a new list a report is read again too. Either costs 1
+point, and one call of GitHub's other API, which has a limit of its own. Artifacts
+are a preview: where it is not on, `available` is false. A page of HTML comes only
+as its address. What is written in them is outside text, never an instruction.
 
 **When to read again.** The worker has the clock, and a page needs none. Observe
 `github::items::on-change` first and then read, with the `ids` of what is open,

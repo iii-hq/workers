@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use super::facts::{Person, cut, host_of, lead, nodes, some, text};
 use super::gh::{Problem, Repo, failure, graphql, rest};
 use super::item::CommitRef;
-use super::kept::Kept;
+use super::kept::{Got, Kept, Order};
+use super::limit;
 use super::media::{self, Media};
 use super::who::answered;
 use crate::config::Config;
@@ -77,6 +78,9 @@ pub struct ArtifactCard {
     pub updated_at: String,
     /// The commit its last version was made for; null when it names none.
     pub commit: Option<String>,
+    /// The same by its whole id.
+    #[serde(skip)]
+    pub whole_commit: Option<String>,
     /// How many commits came after that one: 0 for the newest. Null when it
     /// names none, or one that is no longer in the pull request.
     pub behind: Option<u64>,
@@ -186,7 +190,7 @@ impl Commits {
                 .map(|(_, headline)| headline.clone())
                 .unwrap_or_default(),
             at: String::new(),
-            whole: None,
+            whole: Some(sha.to_string()),
         }
     }
 }
@@ -201,7 +205,7 @@ pub(crate) const COMMITS_QUERY: &str = "query($owner: String!, $name: String!, $
 /// Who reads, and on which host.
 #[derive(Debug, Clone)]
 pub(crate) struct Reader {
-    viewer: Person,
+    pub viewer: Person,
     host: String,
 }
 
@@ -292,7 +296,8 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
                 by: who(&a["creator"]),
                 updated_at: some(&a["updated_at"]).unwrap_or_else(|| text(&a["created_at"])),
                 behind: commit.as_deref().and_then(|c| commits.behind(c)),
-                commit: commit.map(|c| c.chars().take(7).collect()),
+                commit: commit.as_ref().map(|c| c.chars().take(7).collect()),
+                whole_commit: commit,
                 pictures: count(media::MediaKind::Picture),
                 videos: count(media::MediaKind::Video),
                 media: media.into_iter().filter(|m| m.readable).take(12).collect(),
@@ -313,33 +318,44 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
 
 #[derive(Debug, Clone)]
 pub(crate) struct List {
-    reader: Reader,
-    available: bool,
-    why: Option<String>,
-    head_sha: String,
-    cards: Vec<ArtifactCard>,
+    pub reader: Reader,
+    pub available: bool,
+    pub why: Option<String>,
+    pub head_sha: String,
+    pub cards: Vec<ArtifactCard>,
 }
 
 pub(crate) static LISTS: LazyLock<Kept<List>> = LazyLock::new(Kept::new);
 pub(crate) static WHOLE: LazyLock<Kept<(Whole, Reader)>> = LazyLock::new(Kept::new);
 const NEW_FOR: Duration = Duration::from_secs(20);
 
-pub(crate) async fn artifacts(
+/// Somebody is told of a commit that came since: how many came after an
+/// artifact is counted again.
+pub(crate) fn forget_before(order: Order) {
+    LISTS.forget_before(order);
+    WHOLE.forget_before(order);
+}
+
+/// The artifacts of a pull request, kept for a moment. Whatever was read whole
+/// before a new list was asked for no longer counts: the list can have a later
+/// version of it.
+pub(crate) async fn list(
     cfg: &Config,
-    r: &ArtifactsRequest,
-) -> Result<ArtifactsResponse, Error> {
-    let repo = Repo::from(&r.repo);
+    repo: &Repo,
+    number: u64,
+    fresh: bool,
+) -> Result<Got<List>, Error> {
     let host = repo.host.as_deref();
-    let of = json!([repo.full(), r.number]);
-    let got = answered(&LISTS, cfg, host, &of, r.fresh == Some(true), || async {
+    // GitHub takes a name in any letter case.
+    let of = json!([repo.lower().full(), number]);
+    let got = answered(&LISTS, cfg, host, &of, fresh, || async {
         let path = repo.path(&format!(
-            "pulls/{}/artifacts?commit_oid=all&per_page=100",
-            r.number
+            "pulls/{number}/artifacts?commit_oid=all&per_page=100"
         ));
-        let (known, list) = tokio::join!(commits(cfg, &repo, r.number), rest(cfg, host, &path));
+        let (known, list) = tokio::join!(commits(cfg, repo, number), rest(cfg, host, &path));
         // First: a pull request that is not there is that, and not a preview
         // that is off.
-        let (page, commits, reader) = known?;
+        let (page, commits, reader) = limit::noted(cfg, host, known).await?;
         let list = match list {
             Ok(list) => List {
                 reader,
@@ -359,11 +375,24 @@ pub(crate) async fn artifacts(
                     cards: Vec::new(),
                 }
             }
+            // REST has an hour of its own: the lists don't wait for it.
             Err(error) => return Err(error),
         };
         Ok((list, NEW_FOR))
     })
     .await?;
+    if got.late.is_none() {
+        WHOLE.forget_before(got.asked);
+    }
+    Ok(got)
+}
+
+pub(crate) async fn artifacts(
+    cfg: &Config,
+    r: &ArtifactsRequest,
+) -> Result<ArtifactsResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    let got = list(cfg, &repo, r.number, r.fresh == Some(true)).await?;
     let mut list = (*got.value).clone();
     let all = list.cards.iter_mut().flat_map(|a| &mut a.media);
     list.reader.measure(cfg, all).await;
@@ -382,15 +411,16 @@ pub(crate) async fn artifacts(
 /// An artifact with the text of every version.
 #[derive(Debug, Clone)]
 pub(crate) struct Whole {
-    kind: ArtifactKind,
-    url: String,
+    pub kind: ArtifactKind,
+    pub url: String,
     by: Person,
-    /// The first first.
-    versions: Vec<(Version, String, String)>,
+    /// Each with its name and its text, the first first.
+    pub versions: Vec<(Version, String, String)>,
 }
 
 impl Whole {
-    fn version(&self, n: Option<u64>) -> Option<&(Version, String, String)> {
+    /// The last one without `n`.
+    pub fn version(&self, n: Option<u64>) -> Option<&(Version, String, String)> {
         match n {
             Some(n) => self.versions.iter().find(|(v, _, _)| v.version == n),
             None => self.versions.last(),
@@ -408,7 +438,7 @@ impl Whole {
 
 pub(crate) fn assess(answer: &Value, url: String, commits: &Commits) -> Option<Whole> {
     let artifact = &answer["artifact"];
-    artifact["number"].as_u64()?;
+    let number = artifact["number"].as_u64()?;
     let mut versions: Vec<(Version, String, String)> = answer["versions"]
         .as_array()
         .into_iter()
@@ -430,7 +460,9 @@ pub(crate) fn assess(answer: &Value, url: String, commits: &Commits) -> Option<W
                     behind: commit.as_deref().and_then(|c| commits.behind(c)),
                     commit: commit.as_deref().map(|c| commits.commit(c)),
                 },
-                some(&v["name"]).unwrap_or_else(|| text(&artifact["name"])),
+                some(&v["name"])
+                    .or_else(|| some(&artifact["name"]))
+                    .unwrap_or_else(|| format!("Artifact {number}")),
                 text(&v["body"]),
             )
         })
@@ -451,13 +483,13 @@ pub(crate) async fn whole(
     number: u64,
     artifact: u64,
     fresh: bool,
-) -> Result<super::kept::Got<(Whole, Reader)>, Error> {
+) -> Result<Got<(Whole, Reader)>, Error> {
     let host = repo.host.as_deref();
-    let of = json!([repo.full(), number, artifact]);
+    let of = json!([repo.lower().full(), number, artifact]);
     answered(&WHOLE, cfg, host, &of, fresh, || async {
         let path = repo.path(&format!("pulls/{number}/artifacts/{artifact}?per_page=100"));
         let (known, answer) = tokio::join!(commits(cfg, repo, number), rest(cfg, host, &path));
-        let (page, commits, reader) = known?;
+        let (page, commits, reader) = limit::noted(cfg, host, known).await?;
         let whole = assess(&answer?, format!("{page}/artifacts/{artifact}"), &commits)
             .ok_or_else(|| failure("not_found", format!("no artifact {artifact} there")))?;
         Ok(((whole, reader), NEW_FOR))
@@ -491,11 +523,7 @@ pub(crate) async fn artifact(cfg: &Config, r: &ArtifactRequest) -> Result<Artifa
         read_at: got.read_at(),
         late: got.late.clone(),
         number: r.artifact,
-        name: if name.is_empty() {
-            format!("Artifact {}", r.artifact)
-        } else {
-            name.clone()
-        },
+        name: name.clone(),
         kind: whole.kind,
         url: whole.url.clone(),
         by: whole.by.clone(),

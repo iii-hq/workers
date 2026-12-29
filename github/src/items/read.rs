@@ -377,12 +377,7 @@ async fn answered(
         let who = host.me(cfg).await;
         let asked = host.asked(who.as_ref().ok().map(|me| &**me));
         let me = who.map_err(|e| Problem::of(cfg, &asked, &e, None).into_error())?;
-        if let Some(account) = r.account.as_deref().filter(|a| *a != me.login) {
-            return Err(invalid(format!(
-                "The worker is signed in to {} as {}, not as {account}.",
-                me.host, me.login
-            )));
-        }
+        me.answers_for(r.account.as_deref())?;
         let place = format!("{}/{}#{number}", repo.owner, repo.name);
         let got = whole(cfg, &repo, number, before, asks).await;
         let got = got.map_err(|e| Problem::of(cfg, &asked, &e, Some(&place)).into_error())?;

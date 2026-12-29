@@ -123,6 +123,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::items::files",
             "github::items::file",
             "github::items::choices",
+            "github::items::reports",
+            "github::items::report",
         ]
     );
 }

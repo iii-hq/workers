@@ -155,6 +155,10 @@
             "description": "`github`.",
             "type": "string"
           },
+          "reports": {
+            "description": "github::items::reports reads what is attached to its pull requests, and says for each whether GitHub has that there.",
+            "type": "boolean"
+          },
           "sorts": {
             "items": {
               "type": "string"
@@ -176,6 +180,7 @@
           "kinds",
           "name",
           "provider",
+          "reports",
           "sorts",
           "states"
         ],

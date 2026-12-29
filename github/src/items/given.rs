@@ -17,6 +17,7 @@ use super::format::MergeState;
 use super::on_change::{By, ItemsChanged, concerns};
 use super::read::ReadResponse;
 use super::shown::JUST;
+use crate::reads::artifacts;
 use crate::reads::kept::Order;
 use crate::reads::who::digest;
 
@@ -243,9 +244,12 @@ pub(super) fn gave(id: &str, answer: &ReadResponse, asked: Order, to_page: bool)
     let stands = Duration::from_millis(answer.refresh_after_ms);
     let mut now = None;
     let mut moved = false;
+    let mut first = false;
     for id in &ids {
         let mut given = given();
         let before = given.items.get_mut(&id.to_ascii_lowercase());
+        // Nothing to compare it with, so nobody knows whether it moved.
+        first |= before.as_ref().is_none_or(|before| before.said.is_none());
         if let Some(same) = before.filter(|before| before.asked == Some(asked)) {
             // The answer that everybody has. It is due when it was, unless GitHub
             // said since that it still stands.
@@ -275,6 +279,10 @@ pub(super) fn gave(id: &str, answer: &ReadResponse, asked: Order, to_page: bool)
             ..Given::default()
         };
         moved |= keep(id, next, to_page);
+    }
+    if moved || first {
+        // It can be a new commit, and a page asks for the reports again then.
+        artifacts::forget_before(asked);
     }
     if moved {
         tell(News { ids });

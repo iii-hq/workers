@@ -31,6 +31,8 @@ pub(super) const ANSWERS: &[&str] = &[
     "files",
     "file",
     "choices",
+    "reports",
+    "report",
 ];
 
 /// The cases of one table. Without any its test would be green for nothing.
@@ -48,6 +50,7 @@ fn is(kind: &str, value: &Value) -> bool {
         "array" => value.is_array(),
         "string" => value.is_string(),
         "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
         "integer" => value.is_u64() || value.is_i64(),
         other => panic!("teach this test the type {other}"),
     }
@@ -69,6 +72,11 @@ fn fits(root: &Value, rule: &Value, value: &Value, at: &str, wrong: &mut Vec<Str
             }
             "type" => is(says.as_str().unwrap(), value),
             "enum" => list().contains(value),
+            "anyOf" => list().iter().any(|one| {
+                let mut misfits = Vec::new();
+                fits(root, one, value, at, &mut misfits);
+                misfits.is_empty()
+            }),
             "minLength" => value
                 .as_str()
                 .is_none_or(|text| text.chars().count() as u64 >= says.as_u64().unwrap()),

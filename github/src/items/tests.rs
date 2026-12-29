@@ -351,7 +351,7 @@ async fn the_sources_say_what_they_take_and_what_is_wrong() {
         ("github.com", Some("ana"))
     );
     assert_eq!(source.me.as_deref(), Some("ana"));
-    assert!(source.problem.is_none());
+    assert!(source.problem.is_none() && source.reports);
     sources(&day.cfg).await.unwrap();
     assert_eq!(spent(&day), (1, 1), "who somebody is stays");
 

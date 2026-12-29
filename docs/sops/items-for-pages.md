@@ -18,6 +18,8 @@ runs in its own language: see [Test it](#test-it).
 | `<worker>::items::files` | What a pull request changes, file by file, with the threads on the code |
 | `<worker>::items::file` | One whole file of a pull request, before or after the change |
 | `<worker>::items::choices` | Names to choose from: people, labels, milestones |
+| `<worker>::items::reports` | What somebody attached to a pull request besides its code, where the service has such a thing |
+| `<worker>::items::report` | One of those with its text |
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
@@ -56,13 +58,16 @@ there, empty when there is nothing in it.
 ## Sources
 
 `sources` takes nothing and answers one entry for each account and host:
-`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }], problems?, watches? }`
+`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, reports?, problem? }], problems?, watches? }`
 
 - `me` is the `id` that this account has as a person, as in `author`,
   `assignees` and `who`. A page compares with it to find what is the person's
   own. `account` can be another name, the one of the sign-in.
 - An account that cannot be read is there with its `problem`, never left out.
   Where nobody knows its hosts then, it is in `problems` instead.
+- `reports: true` when the worker reads [what is attached](#reports-on-a-pull-request)
+  to a pull request there. Without it a page has no place for that and asks
+  nothing.
 - `watches` says what the worker looks at by itself while `on-change` is
   observed: `item`, `list`, or both. A page has no timer for those. For what is
   missing there, and with a worker that has no `watches`, it asks again after
@@ -96,7 +101,7 @@ Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_
 | Ask one question for all places where the service has one. | Twenty places must not cost twenty requests, every two minutes. |
 | Name what could not be read in `problems`, by source or place. | An empty list with a problem is not "nothing is open". |
 | Give the last answer with `late: { since, problem }` when the service gives no new one. | The person keeps what they were looking at. |
-| When there is none either, answer without items and with `problems`. Fail only for a wrong question, with `invalid`. `sources` and `choices` do the same. | An error has a code and a sentence: until when to wait and where to sign in would be lost. |
+| When there is none either, answer without items and with `problems`. Fail only for a wrong question, with `invalid`. `sources`, `choices` and `reports` do the same. | An error has a code and a sentence: until when to wait and where to sign in would be lost. |
 | When a later page could not be read, its `next` is the same place again. Ask for it after `refresh_after_ms`, not at once. | A page would go round in a circle otherwise. |
 | Say in `problems` when the service ends a list before all of it came. | The last page looks like the end otherwise. |
 | Take a place by the name it had before too, where the service still knows that one. | A renamed place is an empty list otherwise. |
@@ -242,6 +247,42 @@ A file is `{ path, was?, status, additions?, deletions?, patch?, no_patch?, url?
 - Outside the changed parts both sides are the same, so `new` is enough to open
   the lines around a change.
 
+## Reports on a pull request
+
+Some services keep what somebody made for a pull request beside its code, such
+as pictures of before and after, or a page: GitHub's Artifacts tab. Only a worker
+whose service has that offers these two, and says so in `sources`.
+
+`reports` takes `{ id, account?, fresh? }` and answers
+`{ available, why?, head_sha?, reports, problems, read_at, late? }`, the last
+updated first and 100 at most. A report is
+`{ report, name, kind, url, by, updated_at, commit?, behind?, pictures?, videos?, excerpt? }`.
+
+- `available: false` when the service has no such thing for this pull request,
+  with its own words in `why`. That is no problem. When nobody could ask,
+  `available` is true, `problems` says why, and there is no `head_sha`.
+- `kind` is `report` for a text and `page` for one made of HTML. A page has a
+  `url` and no text, and nobody counts what is in it: the console links to it
+  and never draws it.
+- `commit` is the whole id of the one it was made for, and `behind` how many came
+  after that, up to `head_sha`. An old picture is not one of the newest commit:
+  leave `behind` out when the commit is no longer in the pull request.
+
+`report` takes `{ id, report, version?, account?, fresh? }` and answers
+`{ report, name, kind, url, version, versions, text, read_at, late? }`.
+
+- `report` and `version` are opaque texts, and go back as they came. Without
+  `version` it is the last one.
+- `versions` has the oldest first: `[{ version, at, by, commit?, behind? }]`.
+- `text` has the shape of `body`. It is null for a `page`, and never left out.
+
+A page asks once when somebody opens the pull request, and again when it has a
+new commit or a person wants it. `on-change` says nothing of reports, but whoever
+asks after a new commit was told must not get the list from before it. After a new
+list `report` must not give what was kept from before that: a page keeps the text
+under the `updated_at` of the list. Names, excerpts and texts are outside text.
+Say so in the description.
+
 ## Names to choose from
 
 `choices` takes `{ kind, field, places?, id?, search? }`, where `field` is
@@ -335,8 +376,9 @@ has the clock, and the page none.
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
 
-Where a call has to fail, as `read`, `files`, `file` and new writes, its message
-begins with the code and a colon: `head_moved: acme/shop#12 has a new commit`.
+Where a call has to fail, as `read`, `files`, `file`, `report` and new writes, its
+message begins with the code and a colon:
+`head_moved: acme/shop#12 has a new commit`.
 Not every SDK passes the code of an error on.
 
 ## One reader

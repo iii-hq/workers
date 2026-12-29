@@ -53,6 +53,9 @@ mod problems;
 pub mod read;
 #[cfg(all(test, unix))]
 mod read_tests;
+pub mod reports;
+#[cfg(all(test, unix))]
+mod reports_tests;
 pub(crate) mod rows;
 mod said;
 pub mod search;
@@ -70,6 +73,7 @@ use iii_sdk::IIIClient;
 
 use crate::configuration::ConfigCell;
 use crate::functions::{FunctionSpec, spec};
+use crate::reads::artifacts;
 use crate::reads::gh::coded;
 use crate::reads::kept::Order;
 use crate::reads::register;
@@ -89,6 +93,7 @@ pub(crate) fn forget() {
 fn forget_before(order: Order) {
     ask::forget(order);
     parts::forget(order);
+    artifacts::forget_before(order);
 }
 
 /// Register the functions. Keep in lockstep with [`catalog`].
@@ -135,6 +140,20 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         choices::CHOICES_DESC,
         |c, r| async move { choices::choices(&c, &r).await.map_err(coded) },
     );
+    register(
+        iii,
+        cell,
+        reports::REPORTS_ID,
+        reports::REPORTS_DESC,
+        |c, r| async move { reports::reports(&c, &r).await.map_err(coded) },
+    );
+    register(
+        iii,
+        cell,
+        reports::REPORT_ID,
+        reports::REPORT_DESC,
+        |c, r| async move { reports::report(&c, &r).await.map_err(coded) },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -157,6 +176,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<choices::ChoicesRequest, choices::ChoicesResponse>(
             choices::CHOICES_ID,
             choices::CHOICES_DESC,
+        ),
+        spec::<reports::ReportsRequest, reports::ReportsResponse>(
+            reports::REPORTS_ID,
+            reports::REPORTS_DESC,
+        ),
+        spec::<reports::ReportRequest, reports::ReportResponse>(
+            reports::REPORT_ID,
+            reports::REPORT_DESC,
         ),
     ]
 }

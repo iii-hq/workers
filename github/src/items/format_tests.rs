@@ -21,6 +21,7 @@ use super::on_change::{ItemsChanged, OnChangeArgs, event};
 use super::on_change_tests::{PACE, shop};
 use super::read::ReadRequest;
 use super::read_tests::PULL;
+use super::reports::{ReportRequest, ReportsRequest, report, reports};
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, reset};
 use super::vectors::{
@@ -163,6 +164,32 @@ async fn the_files_and_the_names_hold() {
     }
 }
 
+/// What is attached to #482, where nothing is, and where GitHub has no such tab.
+#[tokio::test]
+async fn the_reports_hold() {
+    let day = day(|_| {}).await;
+    let all = async |id: &str| {
+        let ask = asked(json!({ "id": id }));
+        value(reports(&day.cfg, &ask).await.unwrap())
+    };
+    tells_right_from_wrong("reports", &all(PULL).await);
+    for id in [
+        "pull_request:github.com/acme/shop#481",
+        "pull_request:github.com/acme/shop#9999",
+    ] {
+        holds("reports", &all(id).await);
+    }
+    let one = async |report_id: &str| {
+        let ask = asked(json!({ "id": PULL, "report": report_id }));
+        value(report(&day.cfg, &ask).await.unwrap())
+    };
+    tells_right_from_wrong("report", &one("1").await);
+    holds("report", &one("2").await);
+    day.change(|state| state["no_artifacts"] = json!(true));
+    crate::reads::forget();
+    holds("reports", &all(PULL).await);
+}
+
 #[tokio::test]
 async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
     for case in cases("lines") {
@@ -274,6 +301,14 @@ fn a_question_has_the_fields_of_the_format() {
         (
             value(schemars::schema_for!(ChoicesRequest)),
             "choices_request",
+        ),
+        (
+            value(schemars::schema_for!(ReportsRequest)),
+            "reports_request",
+        ),
+        (
+            value(schemars::schema_for!(ReportRequest)),
+            "report_request",
         ),
     ] {
         let wants = names(&shared[name]["properties"]);
