@@ -1253,7 +1253,8 @@ carries an `idempotency_key` (every app, ADE and terminal-client send does),
 has no session stamp (the harness stamps every call an agent makes), is no
 observer's activation, and its engine-stamped caller is not a worker that
 sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
-`iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
+`iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`, nor `queue`, whose
+calls don't say who queued them. `/compact`, a
 message without text and the harness's own in-process sends never are; a
 deduplicated retry answers nothing itself, but closes the card its first send
 answered when the harness died before that; an unkeyed send (the iii CLI, a
@@ -1264,10 +1265,10 @@ object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency
 record `person: true`. The legacy `harness::ask::settle` (the console's record
 for cards from before ask entries) closes a card's entry too, with nothing
-delivered: `answered` (`by.channel` `chat`) or `dismissed`. At boot the harness
-closes, in the background, every open card of the iii model that the console's
-`harness::ask::settle` record names, or whose transcript after the card's
-result holds a later user message (no origin, not a card's delivered answer,
+delivered: `answered` (`by.channel` `chat`) or `dismissed`; agents cannot call
+it. At boot the harness closes, in the background, every open card of the iii
+model that the console's `harness::ask::settle` record names, or whose
+transcript after the card's result holds a later user message (no origin, not a card's delivered answer,
 sent after the card was asked) marked a person's or, sent before the harness
 began marking, made of the card's own option labels (one `Header: label` line
 per question, a multi-select's labels in option order joined with `, `): a
@@ -1793,8 +1794,8 @@ queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runne
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
-**Deny**. Only that answer runs it: `harness::function::resolve` with `execute` leaves it
-waiting. "Always" is kept for this conversation and that exact function (and its machine),
+**Deny**. Only that answer settles it: `harness::function::resolve` leaves it waiting.
+"Always" is kept for this conversation and that exact function (and its machine),
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
@@ -1806,6 +1807,13 @@ policy the conversation has when it fires. If its turn can't be read then, an ob
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
+
+**A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
+other: `harness::function::resolve` with `execute` (and its `fs_scope.grants`) or `deliver`
+must come from the connection that registers the holding function, in the harness's
+namespace. The engine stamps that connection on the call. Any other caller gets
+`harness/rejected` with code `function.resolve_not_holder`, and the call keeps waiting. A
+pending call that no hook holds takes its result from any worker.
 
 **With approval-gate**, or any other `pre_call` hook, the hooks come first, and are told
 that the conversation has limits (`limited: true`, as `approval::evaluate` is). What they
@@ -3001,7 +3009,7 @@ These internal functions serve the owning worker:
   last state's, then the answer's first choice; `choice` and `detail` at most
   2,048 bytes), then `harness::on-ask-relay` fires. Only the worker the answer
   went to may call it: the engine stamps the calling connection on the call
-  (`caller.worker_id`, `caller.worker_name`, iii 0.27+), and the worker
+  (`caller.worker_id`, `caller.worker_name`), and the worker
   `engine::workers::info` finds under that name in the harness's namespace
   must be that same connection and register `<deliver_to>::harness::answer`;
   the call must be its own (not an observer's activation), for a card that is
