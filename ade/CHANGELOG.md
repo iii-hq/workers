@@ -91,6 +91,10 @@
   Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
   "Carry on after a usage limit" in Settings › Chat turns that on or off. Needs a harness with
   `harness::usage-limits::list`; with an older one the row says "Limited", or "Failed", as before.
+- **A chat that is tried again because its provider was away doesn't look failed in the list.** Its row
+  says "Waits until 12:15" in grey, and resting on it "No answer came through. Tries again at 12:15",
+  also while a try is under way. Where a new sign-in is needed the row says "Failed", since that is
+  yours to do. Needs a harness whose `harness::usage-limits::list` answers `provider_waits`.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

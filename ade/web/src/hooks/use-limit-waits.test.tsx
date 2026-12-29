@@ -104,7 +104,7 @@ describe('useLimitWait', () => {
 
   // Prevents: a chat that waits for its provider missing after a reload, taken for one
   // at its limit in the list of chats, or calm for a reason nobody here knows.
-  it('has the chats that wait for their provider too, apart from the limits', async () => {
+  it('has the chats that wait for their provider too, each with its reason', async () => {
     const away = { ...raw('a', 1), reason: 'provider_away' }
     const odd = { ...raw('b', 1), reason: 'under_water' }
     answer = async () => ({ waits: [], provider_waits: [away, odd] })
@@ -127,10 +127,23 @@ describe('useLimitWait', () => {
       'provider_away',
       null,
     ])
+    expect([...list]).toEqual([
+      ['a', { untilMs: away.due_at_ms, reason: 'provider_away' }],
+    ])
     const provider_wait = { ...raw('b', 2), reason: 'signed_out' }
     await act(async () => event({ session_id: 'b', wait: null, provider_wait }))
     expect(shown.get('b')?.reason).toBe('signed_out')
-    expect(list.size).toBe(0)
+    // A new sign-in is the person's to do: that chat goes on as failed.
+    expect([...list.keys()]).toEqual(['a'])
+    // The next try is under way: no failure until the harness says so.
+    await act(async () =>
+      event({
+        session_id: 'a',
+        wait: null,
+        provider_wait: { ...away, trying: 'harness' },
+      }),
+    )
+    expect([...list.keys()]).toEqual(['a'])
     await act(async () => event({ session_id: 'a', wait: null }))
     expect(shown.get('a')).toBeNull()
   })

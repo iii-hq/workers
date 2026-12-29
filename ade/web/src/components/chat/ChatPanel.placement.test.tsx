@@ -272,6 +272,7 @@ it('knows what waits on the person with the list out of sight too', async () => 
 
 const wait = (sessionId: string) => ({
   sessionId,
+  reason: 'limit' as const,
   turnId: 't',
   state: 'waiting' as const,
   resetsAtMs: 9,

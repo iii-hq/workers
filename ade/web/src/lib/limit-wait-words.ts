@@ -25,6 +25,8 @@ export const CARRIES_ON_LATER =
 export const DONT_WAIT = "Don't wait"
 export const TRY_NOW = 'Try now'
 
+/** Maybe nobody asked the provider: the router or an agent can be away too. */
+const NO_ANSWER = 'No answer came through'
 const REACHED = 'Usage limit reached'
 const IS_BACK = 'The limit is back'
 
@@ -62,6 +64,11 @@ function waitLine(
   return `${REACHED}. ${verb} ${until(untilMs, style)}`
 }
 
+function triesAgainLine(why: string, at: number, style: TimeStyle): string {
+  const when = at <= style.now ? 'as soon as it can' : until(at, style)
+  return `${why}. Tries again ${when}`
+}
+
 /** Null for a chat that no longer waits: its failure says what is wrong. */
 function providerWaitWords(
   { reason, state, dueAtMs }: LimitWait,
@@ -69,12 +76,12 @@ function providerWaitWords(
 ): LimitWaitWords | null {
   if (state !== 'waiting') return null
   const signedOut = reason === 'signed_out'
-  // Maybe nobody asked the provider: the router or an agent can be away too.
-  const why = signedOut ? 'A new sign-in is needed' : 'No answer came through'
-  const at = dueAtMs ?? 0
-  const when = at <= style.now ? 'as soon as it can' : until(at, style)
   return {
-    line: `${why}. Tries again ${when}`,
+    line: triesAgainLine(
+      signedOut ? 'A new sign-in is needed' : NO_ANSWER,
+      dueAtMs ?? 0,
+      style,
+    ),
     actions: [
       { action: 'dont-wait', label: DONT_WAIT },
       { action: 'try-now', label: TRY_NOW },
@@ -138,12 +145,17 @@ export function limitWaitWords(
 export function limitWaitRowWords(
   untilMs: number,
   style: TimeStyle,
+  reason: LimitWait['reason'] = 'limit',
 ): { short: string; long: string } {
   const short =
     untilMs <= style.now
       ? 'Waits to carry on'
       : `Waits until ${resetCompact(untilMs, style)}`
-  return { short, long: waitLine(untilMs, style) }
+  const long =
+    reason === 'limit'
+      ? waitLine(untilMs, style)
+      : triesAgainLine(NO_ANSWER, untilMs, style)
+  return { short, long }
 }
 
 const QUARTER_HOUR = 15 * 60_000

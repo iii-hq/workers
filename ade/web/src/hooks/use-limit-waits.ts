@@ -36,6 +36,8 @@ const listeners = new Set<() => void>()
  *  it is trying: that is no failure either, until the harness says so. */
 export interface CarriesOn {
   untilMs: number
+  /** What it waits for: its limit, or an answer of its provider. */
+  reason: Exclude<LimitWait['reason'], 'signed_out'>
 }
 
 /** `before` itself, when nothing in it changed. */
@@ -46,12 +48,14 @@ function thoseThatCarryOn(
   const next = new Map<string, CarriesOn>()
   let same = true
   for (const { sessionId, reason, state, dueAtMs } of all.values()) {
-    if (reason !== 'limit') continue
+    // A new sign-in is the person's to do.
+    if (reason === 'signed_out') continue
     if (state !== 'waiting' || dueAtMs === null) continue
     const was = before.get(sessionId)
-    const kept = was?.untilMs === dueAtMs ? was : undefined
+    const kept =
+      was?.untilMs === dueAtMs && was.reason === reason ? was : undefined
     if (!kept) same = false
-    next.set(sessionId, kept ?? { untilMs: dueAtMs })
+    next.set(sessionId, kept ?? { untilMs: dueAtMs, reason })
   }
   return same && next.size === before.size ? before : next
 }
@@ -196,8 +200,8 @@ function useStore(enabled: boolean): void {
 const getCarryingOn = () => carryingOn
 
 /**
- * Every chat that waits for its limit and will carry on by itself, for a list
- * of chats: nothing failed there and nobody is needed. The map and its entries
+ * Every chat that waits for its limit or its provider and will carry on by
+ * itself, for a list of chats: nothing failed there and nobody is needed. The map and its entries
  * stay the same objects while nothing about them changes.
  */
 export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
@@ -207,7 +211,7 @@ export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
 
 const getSaid = () => said
 
-/** What the harness has said of the chats at a limit, beside {@link useLimitWaits}. */
+/** What the harness has said of these chats, beside {@link useLimitWaits}. */
 export function useLimitsSaid(): LimitsSaid {
   return useSyncExternalStore(subscribe, getSaid, getSaid)
 }
