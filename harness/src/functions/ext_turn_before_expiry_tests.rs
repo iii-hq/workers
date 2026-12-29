@@ -178,7 +178,13 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
         ("a saved send", true, day, send, true),
         ("a person", false, day, own.clone(), false),
         ("a person joined", true, day, own.clone(), false),
-        ("within the hour", true, Some(HOUR / 2), own.clone(), false),
+        (
+            "while it is cached",
+            true,
+            Some(LEAD / 2),
+            own.clone(),
+            false,
+        ),
         ("the last run", true, None, own, false),
     ] {
         let stack = agent(IdleCompaction::OnReturn).await;
@@ -207,9 +213,7 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
         let turn = stack.record("s1").await.turn_id;
         if case == "a person joined" {
             let key = (SCOPE.to_string(), "s1".to_string());
-            let mut data = stack.data.lock().unwrap();
-            data.state.get_mut(&key).unwrap()["steer"] = json!(true);
-            drop(data);
+            stack.data.lock().unwrap().state.get_mut(&key).unwrap()["steer"] = json!(true);
             assert_eq!(send_text(&stack, "and the docs").await.merged, Some(true));
         }
         complete_turn(&stack, &turn).await;
