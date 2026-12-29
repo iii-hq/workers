@@ -2256,8 +2256,10 @@ goes back to the time it waited for: no `step` is used up, and no refusal counte
 unless the provider names a later time. `check` is `ready` then too.
 
 The clock on the wall counts, at least once a minute, so a time that passed
-while the computer slept or the harness was down is noticed. Several chats due
-at once start three seconds apart, the one that has waited longest first. A
+while the computer slept or the harness was down is noticed. A try the harness
+went down in (`trying`) is settled when it starts again, from how that turn
+ended. Several chats due at once start three seconds apart, the one that has
+waited longest first. A
 failed `/compact` makes no wait and changes none; one that can't be read counts
 in a waiting chat as any other message.
 

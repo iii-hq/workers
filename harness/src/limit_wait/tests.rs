@@ -243,6 +243,23 @@ async fn a_sign_in_is_known_whatever_its_code() {
     assert_eq!(failure.code, "invalid_api_key");
 }
 
+// Prevents: a chat in another harness that a list calls failed, and that rings, for the
+// moment until the harness has noted that it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_waits_is_known_to_before_its_status_says_error() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let noted = calls.iter().position(|(function, payload)| {
+        function == "harness::state::compare-and-set" && payload["scope"] == SCOPE
+    });
+    let failed = calls.iter().position(|(function, payload)| {
+        function == "session::set-status" && payload["status"] == "error"
+    });
+    let (noted, failed) = (noted.expect("noted"), failed.expect("its status"));
+    assert!(noted < failed, "noted at {noted}, failed at {failed}");
+}
+
 // Prevents: a run closed as failed by whoever goes by its events, while the chat
 // carries on, and one that nobody closes when it does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

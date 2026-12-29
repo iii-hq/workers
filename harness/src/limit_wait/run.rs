@@ -47,11 +47,27 @@ enum Look {
     Later,
 }
 
+/// A waiting chat beside its last turn.
+enum Beside {
+    /// The turn its record names, and the chat's metadata.
+    Same(ChildTurn, Map<String, Value>),
+    /// A turn runs: its end says what becomes of the wait.
+    Runs,
+    /// The harness went down between a later turn's end and noting it. Now it is noted.
+    CaughtUp,
+    /// The chat is gone, or nothing starts there any more, and neither is there a wait.
+    Gone,
+}
+
 /// For the life of the worker, from when the harness is ready.
 pub async fn run(deps: Arc<Deps>) {
     let waits = &deps.limit_waits;
     let mut later = HashMap::new();
+    let mut left = true;
     loop {
+        if left {
+            left = !settle_left(&deps).await;
+        }
         if waits.freed.swap(false, Ordering::SeqCst) {
             later.clear();
         }
@@ -60,8 +76,100 @@ pub async fn run(deps: Arc<Deps>) {
         if waits.holds.load(Ordering::SeqCst) && waits.freed.load(Ordering::SeqCst) {
             continue;
         }
+        let again = left.then(|| AgentMessage::now_ms() + LOOK_AGAIN_MS);
+        let next = next.into_iter().chain(again).min();
         sleep_until(&waits.changed, next, AgentMessage::now_ms).await;
     }
+}
+
+/// The tries that were under way when the harness went down, and are not any
+/// more: without this a chat would say that it tries again until it is due, in
+/// days for a week's limit, and one that does not wait until its next message.
+/// False when some of them can't be told yet.
+async fn settle_left(deps: &Deps) -> bool {
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read which chats tried a usage limit as the harness went down");
+            return false;
+        }
+    };
+    let mut all = true;
+    for wait in waits.iter().filter(|wait| wait.shown.trying.is_some()) {
+        let session_id = &wait.shown.session_id;
+        all &= settle_try(deps, session_id).await.unwrap_or_else(|error| {
+            tracing::warn!(session_id, %error, "could not settle a try of a usage limit the harness went down in; looking again in a minute");
+            false
+        });
+    }
+    all
+}
+
+/// [`settle_left`] for one chat.
+async fn settle_try(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    let Some(_guard) = deps.locks.try_guard(session_id) else {
+        return Ok(false);
+    };
+    let Some(wait) = store::get(deps, session_id).await? else {
+        return Ok(true);
+    };
+    match beside(deps, &wait).await? {
+        Beside::Runs | Beside::Gone => {}
+        // A record that could not be written is only logged there.
+        Beside::CaughtUp => {
+            let now = store::get(deps, session_id).await?;
+            return Ok(now.is_none_or(|now| now.shown.trying.is_none()));
+        }
+        // It went down before the turn was there: nothing was tried.
+        Beside::Same(..) => {
+            store::update(deps, session_id, |now| {
+                Ok(now.cloned().map(|mut now| {
+                    now.shown.trying = None;
+                    now
+                }))
+            })
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// What the chat's last turn says about its wait. Under the chat's lock.
+async fn beside(deps: &Deps, wait: &Wait) -> Result<Beside, HarnessError> {
+    let session_id = wait.shown.session_id.as_str();
+    let Some(metadata) = deps.session().await.metadata_of(session_id).await? else {
+        drop_wait(deps, session_id).await?;
+        return Ok(Beside::Gone);
+    };
+    if crate::functions::send::is_read_only(&metadata) {
+        drop_wait(deps, session_id).await?;
+        // The failure of one that did not wait was told as the end at once.
+        if wait.shown.state == WaitState::Waiting {
+            crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id.clone()));
+        }
+        return Ok(Beside::Gone);
+    }
+    let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
+        drop_wait(deps, session_id).await?;
+        return Ok(Beside::Gone);
+    };
+    let (turn_id, runs) = match &last {
+        ChildTurn::Iii(turn) => {
+            let goes_on = turn.continues || turn.owes_completion;
+            (&turn.turn_id, !turn.status.is_terminal() || goes_on)
+        }
+        ChildTurn::Foreign(turn) => (&turn.turn_id, turn.status == TurnStatus::Running),
+    };
+    if runs {
+        return Ok(Beside::Runs);
+    }
+    if *turn_id != wait.shown.turn_id {
+        turns::missed_end(deps, &last).await;
+        // Nor could the conversation that started it as a sub-agent be told.
+        crate::child_report::tell_held_end(deps, session_id, None);
+        return Ok(Beside::CaughtUp);
+    }
+    Ok(Beside::Same(last, metadata))
 }
 
 /// Wait until `next` on the clock `now`, or until a record changes. Without a
@@ -161,39 +269,15 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if !decide::is_due(&wait, now) {
         return Ok(Look::Settled);
     }
-    let Some(metadata) = deps.session().await.metadata_of(session_id).await? else {
-        return drop_wait(deps, session_id).await;
+    let (last, metadata) = match beside(deps, &wait).await? {
+        Beside::Same(last, metadata) => (last, metadata),
+        Beside::Runs | Beside::CaughtUp => return Ok(Look::Later),
+        Beside::Gone => return Ok(Look::Settled),
     };
-    if crate::functions::send::is_read_only(&metadata) {
-        let dropped = drop_wait(deps, session_id).await?;
-        crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id));
-        return Ok(dropped);
-    }
-    let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
-        return drop_wait(deps, session_id).await;
+    let status = match &last {
+        ChildTurn::Iii(turn) => turn.status,
+        ChildTurn::Foreign(turn) => turn.status,
     };
-    let (turn_id, status, runs) = match &last {
-        ChildTurn::Iii(turn) => {
-            let goes_on = turn.continues || turn.owes_completion;
-            let runs = !turn.status.is_terminal() || goes_on;
-            (turn.turn_id.as_str(), turn.status, runs)
-        }
-        ChildTurn::Foreign(turn) => {
-            let runs = turn.status == TurnStatus::Running;
-            (turn.turn_id.as_str(), turn.status, runs)
-        }
-    };
-    if runs {
-        // Its end says what becomes of the wait.
-        return Ok(Look::Later);
-    }
-    if turn_id != wait.shown.turn_id {
-        // The harness went down between that turn's end and noting it.
-        turns::missed_end(deps, &last).await;
-        // Nor could the conversation that started it as a sub-agent be told.
-        crate::child_report::tell_held_end(deps, session_id, None);
-        return Ok(Look::Later);
-    }
     if status != TurnStatus::Failed {
         return drop_wait(deps, session_id).await;
     }
