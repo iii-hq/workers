@@ -717,6 +717,7 @@ impl Turn {
             Some(AsksBy::Rules) => {
                 let version = self.manager.agent_version(&self.entry.key);
                 let spec = SpawnSpec {
+                    short: true,
                     command: &self.entry.command,
                     args: &[],
                     env: &env,
