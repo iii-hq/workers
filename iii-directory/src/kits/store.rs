@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::plan::{Plan, PlanContents};
+use super::plan::{Plan, PlanContents, replaces_own_words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -81,13 +81,27 @@ pub fn save(dir: &Path, record: &PlanRecord) -> Result<(), String> {
     crate::sources::write_file_atomic(&path, &json)
 }
 
+/// A stored plan, as this version would have made it: an earlier one's still
+/// says to replace what a person wrote ([`replaces_own_words`]), and it lives
+/// on after the worker is updated. That holds for a file its interrupted
+/// apply already replaced: the person may have put theirs back since.
+fn read_record(bytes: &[u8]) -> serde_json::Result<PlanRecord> {
+    let mut record: PlanRecord = serde_json::from_slice(bytes)?;
+    let plan = &mut record.plan;
+    for file in plan.files.iter_mut().filter(|f| replaces_own_words(f)) {
+        file.default = None;
+        plan.counts.decisions_required += 1;
+    }
+    Ok(record)
+}
+
 /// Load a plan; `Ok(None)` when it does not exist.
 pub fn load(dir: &Path, plan_id: &str) -> Result<Option<PlanRecord>, String> {
     let Some(path) = record_path(dir, plan_id) else {
         return Ok(None);
     };
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
+        Ok(bytes) => read_record(&bytes)
             .map(Some)
             .map_err(|e| format!("plan {plan_id} is unreadable: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -132,7 +146,7 @@ fn records(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        match serde_json::from_slice::<PlanRecord>(&bytes) {
+        match read_record(&bytes) {
             Ok(record) if is_expired(&record.plan, now) => {
                 let _ = std::fs::remove_file(&path);
             }
