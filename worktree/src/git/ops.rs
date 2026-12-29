@@ -1,9 +1,9 @@
 //! Git operations composed from the hardened runner. Every caller-supplied
 //! value is validated before it reaches an argv.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{WError, codes};
@@ -171,10 +171,21 @@ pub async fn branch_delete(repo: &Path, branch: &str, force: bool, timeout_ms: u
 /// each one's own settings in there. One with changes counts as an unstaged
 /// path, as it does for git, unless its `ignore` setting passes them over.
 pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
-    status_in(dir, true, timeout_ms).await
+    let mut seen = dir.canonicalize().into_iter().collect();
+    status_in(dir, true, 0, &mut seen, timeout_ms).await
 }
 
-async fn status_in(dir: &Path, untracked: bool, timeout_ms: u64) -> Result<StatusV2, WError> {
+/// How deep in each other submodules are asked.
+const MAX_DEPTH: usize = 16;
+
+/// `dir` is `depth` submodules down, and `seen` has the folders asked so far.
+async fn status_in(
+    dir: &Path,
+    untracked: bool,
+    depth: usize,
+    seen: &mut HashSet<PathBuf>,
+    timeout_ms: u64,
+) -> Result<StatusV2, WError> {
     let mut args = vec![
         "-c",
         "core.quotePath=false",
@@ -228,8 +239,14 @@ async fn status_in(dir: &Path, untracked: bool, timeout_ms: u64) -> Result<Statu
             ));
         }
         let submodule = dir.join(path);
-        match std::fs::symlink_metadata(submodule.join(".git")) {
-            Ok(_) => {}
+        // git does not go behind a link: the path was counted above.
+        let mut below = submodule.ancestors().take_while(|folder| *folder != dir);
+        if below.any(Path::is_symlink) {
+            continue;
+        }
+        let there = std::fs::symlink_metadata(submodule.join(".git"));
+        let folder = match there.and_then(|_| submodule.canonicalize()) {
+            Ok(folder) => folder,
             // Not checked out, or a file has its place and was counted above.
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 continue;
@@ -240,9 +257,22 @@ async fn status_in(dir: &Path, untracked: bool, timeout_ms: u64) -> Result<Statu
                     format!("look at the submodule {}: {e}", submodule.display()),
                 ));
             }
+        };
+        if !seen.insert(folder) {
+            continue;
+        }
+        if depth == MAX_DEPTH {
+            return Err(WError::new(
+                codes::BAD_PATH,
+                format!(
+                    "submodules are more than {MAX_DEPTH} deep in each other at {}",
+                    submodule.display()
+                ),
+            ));
         }
         let untracked = untracked && ignore != "untracked";
-        let inside = Box::pin(status_in(&submodule, untracked, timeout_ms)).await?;
+        let inside = status_in(&submodule, untracked, depth + 1, seen, timeout_ms);
+        let inside = Box::pin(inside).await?;
         // At another commit it is in the first status already.
         if !inside.clean() && inside.oid.as_deref().is_none_or(|oid| oid == commit) {
             st.unstaged += 1;
@@ -802,4 +832,29 @@ async fn patch_id_match(
     } else {
         Integration::no()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_status_asks_each_folder_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, sub) = (tmp.path(), tmp.path().join("sub"));
+        let git = async |dir: &Path, args: &[&str]| run_git_ok(dir, args, 10_000).await.unwrap();
+        git(dir, &["init", "-q", "sub"]).await;
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+        git(&sub, &[&user[..], &commit].concat()).await;
+        git(dir, &["init", "-q"]).await;
+        git(dir, &["add", "sub"]).await;
+        std::fs::write(sub.join("new.txt"), "work\n").unwrap();
+
+        let mut seen = HashSet::new();
+        for unstaged in [1, 0] {
+            let st = status_in(dir, true, 0, &mut seen, 10_000).await.unwrap();
+            assert_eq!(st.unstaged, unstaged);
+        }
+    }
 }

@@ -5,8 +5,8 @@
 //!
 //! A worktree is a folder agents write in, and its settings can name
 //! programs. [`run_git`] starts none of them. [`run_git_writing`] is for what
-//! changes files or fetches: filters, merge drivers and the way to a remote
-//! work as set up there, but no hook runs.
+//! changes files or fetches: filters, merge drivers, the signature program and
+//! the way to a remote work as set up there, but no hook runs.
 
 pub mod ops;
 pub mod porcelain;

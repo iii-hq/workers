@@ -12,6 +12,7 @@ use support::{
 };
 use worktree::error::{WError, codes};
 use worktree::functions::{create, get, land, list, prune, remove, status};
+use worktree::git::ops;
 use worktree::land::run_step;
 use worktree::state;
 use worktree::types::{LandPhase, WorktreeStatus};
@@ -386,6 +387,52 @@ async fn a_file_in_place_of_a_submodule_is_a_change() {
     assert_eq!(phase, LandPhase::Preflight);
     assert_eq!(blocked.as_deref(), Some(codes::DIRTY));
     assert_eq!(remove(&env, id).await.unwrap_err().code, codes::DIRTY);
+}
+
+/// As for git, the link is the change and what is behind it is not looked at,
+/// nor behind one in the place of a folder above.
+#[tokio::test]
+async fn a_link_in_place_of_a_submodule_is_a_change_and_is_not_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = make_env(tmp.path(), test_config(tmp.path()));
+    let (_, made) = with_submodule(tmp.path(), &env).await;
+    let (wt, id) = (Path::new(&made.path), &made.worktree_id);
+    let lib = tmp.path().join("lib");
+    let second = format!("160000,{},folder/lib", head_sha(&lib));
+    git(wt, &["update-index", "--add", "--cacheinfo", &second]);
+    git(wt, &["commit", "-q", "-m", "second"]);
+    // Without this git refuses to go on once the folder is a link.
+    git(wt, &["update-index", "--assume-unchanged", "folder/lib"]);
+    std::fs::remove_dir_all(wt.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&lib, wt.join("sub")).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), wt.join("folder")).unwrap();
+
+    for text in ["hello\n", "work\n"] {
+        std::fs::write(lib.join("README.md"), text).unwrap();
+        assert_eq!(status_of(&env, id).await.unstaged, 1, "{text}");
+    }
+    assert_eq!(remove(&env, id).await.unwrap_err().code, codes::DIRTY);
+}
+
+/// Work further down than a status goes must not pass for none.
+#[tokio::test]
+async fn submodules_too_deep_in_each_other_fail_the_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folders: Vec<PathBuf> = (0..18)
+        .map(|depth| tmp.path().join("sub/".repeat(depth)))
+        .collect();
+    for (depth, folder) in folders.iter().enumerate().rev() {
+        init_repo(folder);
+        if depth < 17 {
+            git(folder, &["add", "sub"]);
+            git(folder, &["commit", "-q", "-m", "sub"]);
+        }
+    }
+    std::fs::write(folders[17].join("new.txt"), "work\n").unwrap();
+    let error = ops::status(&folders[0], 10_000).await.unwrap_err();
+    assert_eq!(error.code, codes::BAD_PATH, "{error}");
+    let seen = ops::status(&folders[1], 10_000).await.unwrap();
+    assert_eq!(seen.unstaged, 1, "{seen:?}");
 }
 
 /// git compares a file again that was committed in the second it was written,
