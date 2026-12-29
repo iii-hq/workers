@@ -324,7 +324,8 @@ mod tests {
         assert!(error(&gone).await.contains("isn't installed"));
         let folder = std::env::temp_dir();
         let said = error(&pin(folder.to_str().unwrap(), &sha256(ELF))).await;
-        assert!(said.contains("can't be read"), "{said}");
+        // Windows says of a folder that no such file is there.
+        assert!(said.contains("can't be read") || cfg!(windows), "{said}");
         // Also with a checksum of its own.
         for script in [&b"#!/bin/sh\nexec chrome --no-sandbox"[..], b""] {
             let program = Program::new(script);
@@ -358,8 +359,9 @@ mod tests {
         }
         let program = Program::new(ELF);
         assert!(changeable(&program.0).is_some());
-        // Root's, like the folders above it.
-        assert_eq!(changeable(Path::new("/usr/bin/env")), None);
+        // The kernel's, like the folders above it. A folder of programs may
+        // hold some of the user's own.
+        assert_eq!(changeable(Path::new("/sys/kernel/notes")), None);
     }
 
     #[tokio::test]
