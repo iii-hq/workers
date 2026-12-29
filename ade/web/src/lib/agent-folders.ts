@@ -12,34 +12,49 @@ const FOLDERS = 4
 const CALLS = 100
 
 const OPERAND = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()"'<>]+))`
-/** `cd /repo`, also as `sh -c "cd /repo && …"`, and `git -C /repo status`. */
-const CHANGES = new RegExp(
-  String.raw`(?:^|[\s;&|("'])(?:cd|git(?:\s+-c\s+\S+)*\s+-C)\s+(?:--\s+)?${OPERAND}`,
+/** `cd` and `git -C` where a command begins, also in `sh -c "cd /repo && …"`. */
+const MOVES = new RegExp(
+  String.raw`(?:^|[;&|(\n]|\b(?:ba|da|z)?sh\s+-\w*c\s+["']?)\s*(cd|git(?:\s+-c\s+\S+)*\s+-C)\s+(?:--\s+)?${OPERAND}`,
   'g',
 )
+/** Folders in such a command are on another machine, or in a container. */
+const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl|chroot)\b/
 
-/** An absolute path as it is written: only the shell knows what a variable or
-    a pattern in it stands for. */
-function literal(path: string | undefined): path is string {
-  return path !== undefined && /^\/(?!\/)[^$`*?[\]{}\\\n]*$/.test(path)
+/** Where `path` leads from `from`. Null when only the shell knows: a variable,
+    a pattern, or a relative path from an unknown folder. */
+function resolve(path: string, from: string | null): string | null {
+  if (/[$`*?[\]{}\\\n~]|^-|^\/\//.test(path)) return null
+  if (!path.startsWith('/') && from === null) return null
+  const names: string[] = []
+  const whole = path.startsWith('/') ? path : `${from}/${path}`
+  for (const name of whole.split('/')) {
+    if (name === '..') names.pop()
+    else if (name !== '' && name !== '.') names.push(name)
+  }
+  return `/${names.join('/')}`
 }
 
-/** The folders a call's arguments name, in the order they are used. */
+/** The folders a call's arguments lead to: where its commands end up, and
+    where Git ran. */
 export function foldersOfCall(input: unknown, depth = 0): string[] {
   if (!input || typeof input !== 'object' || depth > 3) return []
   const { cwd, command, cmd, args } = input as Record<string, unknown>
+  // The arguments of a recorded call may be wrapped in those of another.
+  const inner = Object.values(input).flatMap((value) =>
+    Array.isArray(value) ? [] : foldersOfCall(value, depth + 1),
+  )
+  let at = typeof cwd === 'string' ? resolve(cwd, null) : null
   const words = [command ?? cmd, args].flat()
   const script = words.filter((word) => typeof word === 'string').join(' ')
-  const changed = [...script.matchAll(CHANGES)].map(
-    ([, double, single, bare]) => double ?? single ?? bare,
-  )
-  return [
-    // The arguments of a recorded call may be wrapped in those of another.
-    ...Object.values(input).flatMap((value) =>
-      Array.isArray(value) ? [] : foldersOfCall(value, depth + 1),
-    ),
-    ...[typeof cwd === 'string' ? cwd : undefined, ...changed].filter(literal),
-  ]
+  const git: (string | null)[] = []
+  if (!ELSEWHERE.test(script)) {
+    for (const [, move, double, single, bare] of script.matchAll(MOVES)) {
+      const to = resolve(double ?? single ?? bare, at)
+      if (move === 'cd') at = to
+      else git.push(to)
+    }
+  }
+  return [...inner, ...git, at].filter((folder) => folder !== null)
 }
 
 /**
@@ -72,8 +87,5 @@ export async function agentFolders(
       call.unloaded ? loaded?.get(call.functionCallId ?? '') : call.input,
     ),
   )
-  const latest = folders
-    .reverse()
-    .map((folder) => folder.replace(/(?<=.)\/+$/, ''))
-  return [...new Set(latest)].slice(0, FOLDERS)
+  return [...new Set(folders.reverse())].slice(0, FOLDERS)
 }

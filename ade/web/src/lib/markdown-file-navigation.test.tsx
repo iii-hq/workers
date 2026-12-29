@@ -14,10 +14,20 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
-const { findChatFile } = vi.hoisted(() => ({
-  findChatFile: vi.fn<(path: string, folder: string) => Promise<string>>(),
+const { findChatFile, fetchCallArguments } = vi.hoisted(() => ({
+  findChatFile:
+    vi.fn<
+      (
+        path: string,
+        folder: string,
+        invoke?: undefined,
+        worked?: () => Promise<string[]>,
+      ) => Promise<string>
+    >(),
+  fetchCallArguments: vi.fn(),
 }))
 vi.mock('./find-chat-file', () => ({ findChatFile }))
+vi.mock('./sessions/api', () => ({ fetchCallArguments }))
 
 let container: HTMLDivElement
 let root: Root
@@ -443,6 +453,36 @@ describe('chat file navigation', () => {
       '/repo',
     ])
     expectFile('/repo/packages/api/src/gate.ts', 12, 12)
+  })
+
+  it('tells where the agent worked, also from calls the page left out', async () => {
+    fetchCallArguments.mockResolvedValue(new Map([['c1', { cwd: '/other' }]]))
+    const messages: Message[] = [
+      {
+        id: 'e1:0',
+        role: 'function-call',
+        functionId: 'shell::exec',
+        functionCallId: 'c1',
+        input: undefined,
+        unloaded: true,
+        createdAt: 0,
+      },
+      { id: 'e2', role: 'assistant', content: 'See `gate.ts`', createdAt: 0 },
+    ]
+    await render(
+      <ChatFileNavigation
+        chatId="chat"
+        workingDir="/repo"
+        enabled
+        messages={messages}
+        historyComplete
+      >
+        <MessageList messages={messages} />
+      </ChatFileNavigation>,
+    )
+    await click('button[title^="open gate.ts"]')
+    expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual(['/other'])
+    expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
   })
 
   it('says beside the link which files fit', async () => {

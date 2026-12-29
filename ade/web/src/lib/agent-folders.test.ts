@@ -5,16 +5,27 @@ import { agentFolders, foldersOfCall } from './agent-folders'
 describe('foldersOfCall', () => {
   it.each<[unknown, string[]]>([
     [{ command: 'cd /repo && ls' }, ['/repo']],
-    [{ command: 'cd "/my repo"; cd \'/b\'' }, ['/my repo', '/b']],
+    [{ command: 'cd "/my repo"' }, ['/my repo']],
     [{ command: ['bash', '-lc', 'cd /repo\nmake'] }, ['/repo']],
     [{ command: 'sh -c "cd /repo && ls"' }, ['/repo']],
     [{ command: 'git -c a=b -C /repo status' }, ['/repo']],
     [{ command: 'git', args: ['-C', '/repo', 'log'] }, ['/repo']],
-    [{ command: 'cd /b', cwd: '/a' }, ['/a', '/b']],
-    [{ function: 'shell::exec', payload: { cwd: '/repo' } }, ['/repo']],
+    [{ function: 'shell::exec', payload: { cwd: '/repo/' } }, ['/repo']],
+    // Where it ends up counts, not what it came through.
+    [{ command: 'cd /b; make', cwd: '/a' }, ['/b']],
+    [{ command: 'cd /repo && cd api/src/..' }, ['/repo/api']],
+    [
+      { command: 'cd api; git -C ../web log', cwd: '/repo' },
+      ['/repo/web', '/repo/api'],
+    ],
     // Only the shell knows what these stand for, or where they start.
-    [{ command: 'cd $HOME/x; cd /a/*; cd src; cd -; cd //host/x' }, []],
-    [{ command: 'gcd /repo; grep -C /repo' }, []],
+    [{ command: 'cd /repo && cd $X' }, []],
+    [{ command: 'cd /a/*; cd src' }, []],
+    [{ command: 'cd -' }, []],
+    [{ command: 'cd ~/repo' }, []],
+    // No change of folder on this machine.
+    [{ command: 'ssh host "cd /srv && ls"' }, []],
+    [{ command: 'echo cd /repo; gcd /repo; grep -C /repo' }, []],
     [undefined, []],
   ])('reads %j', (input, folders) => {
     expect(foldersOfCall(input)).toEqual(folders)

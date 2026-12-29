@@ -2,10 +2,11 @@
  * The file a reply means by a short path. Agents write `gate.ts`, or a path
  * from their package or repository, where the chat's folder is another one.
  * The path as it is written always wins. When nothing is there, it is tried in
- * the folders the agent worked in, and then the one file that ends in it is
- * looked for.
+ * the folders the agent worked in, and a file that ends in it is looked for.
+ * One that fits is opened; of several, none.
  */
 import { type CallFn, callOr } from './attachments/shared'
+import { errText } from './errors'
 import { SEARCH_FUNCTION_ID } from './file-search'
 import { workspaceScope } from './fs-scope'
 
@@ -13,7 +14,12 @@ import { workspaceScope } from './fs-scope'
 const MATCHES = 4
 
 interface StatWire {
-  results?: { success?: boolean; error?: { code?: string } | null }[]
+  /** `path` is the real one, with no symlink left in it. */
+  results?: {
+    path?: string
+    success?: boolean
+    error?: { code?: string } | null
+  }[]
 }
 interface SearchWire {
   path_matches?: { path: string; kind?: string }[]
@@ -62,53 +68,63 @@ export async function findChatFile(
     })) as StatWire
     return places.map((place, i) => ({
       place,
+      real: results[i]?.path ?? place,
       there: results[i]?.success === true,
       missing: results[i]?.error?.code === 'C211',
     }))
   }
   const search = async (where: string) => {
-    const { path_matches = [], truncated = false } = (await call(
-      SEARCH_FUNCTION_ID,
-      {
-        query: '',
-        path: '.',
-        fs_scope: workspaceScope(where),
-        include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
-        search_content: false,
-        search_paths: true,
-        respect_gitignore: true,
-        max_matches: MATCHES,
-      },
-    )) as SearchWire
-    return {
-      files: path_matches
-        .filter((match) => match.kind !== 'dir')
-        .map((match) => match.path),
-      truncated,
-    }
+    const { path_matches = [], truncated } = (await call(SEARCH_FUNCTION_ID, {
+      query: '',
+      path: '.',
+      fs_scope: workspaceScope(where),
+      include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
+      search_content: false,
+      search_paths: true,
+      respect_gitignore: true,
+      max_matches: MATCHES,
+    })) as SearchWire
+    const files = path_matches
+      .filter((match) => match.kind !== 'dir')
+      .map((match) => match.path)
+    // Cut off before a second one: there can be another.
+    if (truncated && files.length <= 1) throw new Error('unclear')
+    return files
+  }
+  /** The files `path` names in a folder the agent worked in, and whether the
+      folder is a checkout. */
+  const lookWhereItWorked = async (where: string) => {
+    const places = placesIn(where, path)
+    // By itself: one folder the IDE may not read refuses the whole call.
+    const looked = await look([...places, `${where}/.git`]).catch((error) => {
+      if (errText(error).includes('C215')) return null
+      throw error
+    })
+    if (looked === null) return { where, hit: undefined, checkout: false }
+    // A folder answers that it is no file; in a linked worktree it is one.
+    const checkout = looked.pop()?.missing === false
+    const first = looked.find((at) => !at.missing)
+    if (first && !first.there) throw new Error('unclear')
+    return { where, hit: first?.real, checkout }
   }
   let found: string[] = []
-  // Only a clear "nothing here" leads to the next place. Whatever else a place
-  // answers is for the IDE to say, about the path as written.
+  // Whatever isn't clear is for the IDE to say, about the path as written. The
+  // worker answers alike for a file that isn't there and one it protects.
   try {
     const own = (await look(placesIn(root, path))).find((at) => !at.missing)
     if (own) return own.there ? own.place : written
     const folders = (await worked?.().catch(() => [])) ?? []
-    const places = folders.flatMap((f) => placesIn(f, path))
-    const looked = folders.length > 0 ? await look([...places, ...folders]) : []
-    const first = looked.slice(0, places.length).find((at) => !at.missing)
-    if (first) return first.there ? first.place : written
-    const outside = looked
-      .slice(places.length)
-      .filter((at) => !at.missing && !`${at.place}/`.startsWith(`${root}/`))
-    // One after the other: each of them walks a tree.
-    for (const where of [root, ...outside.map((at) => at.place)]) {
-      const { files, truncated } = await search(where)
-      // Cut off before a second one: there can be another.
-      if (truncated && files.length <= 1) return written
-      found = files
-      if (found.length > 0) break
+    const looked = await Promise.all(folders.map(lookWhereItWorked))
+    found = [...looked.flatMap(({ hit }) => hit ?? []), ...(await search(root))]
+    if (found.length === 0) {
+      // Another checkout is worth a walk; `/tmp` or a home folder isn't.
+      const outside = looked.filter(
+        ({ where, checkout }) =>
+          checkout && !`${where}/`.startsWith(`${root}/`),
+      )
+      found = (await Promise.all(outside.map((at) => search(at.where)))).flat()
     }
+    found = [...new Set(found)]
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written
