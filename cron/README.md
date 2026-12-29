@@ -399,8 +399,10 @@ earlier unread answer stays unread. Cron writes `metadata.cron_quiet` with
 `session::patch-meta` (`touch: false`). Its `previous` is the time to show in the
 list, carried over consecutive quiet runs, or the creation time of a new chat.
 Its `through` is the finished session's `updated_at`, both in epoch milliseconds.
-A later update makes the mark stale. If either read or the patch fails, the
-list treats the run as usual.
+If the chat was waiting for an answer, `awaiting_answer: true` keeps that
+question visible. Cron waits briefly for the chat to finish and checks the
+answer again if it had to wait. A later update makes the mark stale. If the
+chat never finishes or a read or the patch fails, the list behaves as usual.
 
 Every other answer is a finding: the sentence with something around it, one in
 another language, one that cannot be read, and one to anything else that reached

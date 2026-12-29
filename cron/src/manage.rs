@@ -42,7 +42,7 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
-     OUTCOME_UNKNOWN. quiet: a run that finds nothing keeps its place and read mark in the chat list. \
+     OUTCOME_UNKNOWN. quiet: a run that finds nothing keeps its place, read mark and earlier question in the chat list. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \

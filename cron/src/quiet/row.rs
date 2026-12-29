@@ -30,8 +30,8 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
     }
     let through = after["updated_at"].as_i64()?;
     let created = after["created_at"].as_i64()?;
-    let (previous, count) = if before.is_null() {
-        (created, 0)
+    let (previous, count, awaiting) = if before.is_null() {
+        (created, 0, false)
     } else {
         if before["metadata"]["cron_schedule"] != schedule
             || before["created_at"] != created
@@ -41,12 +41,15 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
         }
         let updated = before["updated_at"].as_i64()?;
         let quiet = &before["metadata"]["cron_quiet"];
-        let previous = if quiet["through"] == updated && before["status"] == "done" {
+        let carried = quiet["through"] == updated && before["status"] == "done";
+        let previous = if carried {
             quiet["previous"].as_i64()?
         } else {
             updated
         };
-        (previous, before["message_count"].as_u64()?)
+        let awaiting = (before["status"] == "done" && before["status_reason"] == "awaiting answer")
+            || (carried && quiet["awaiting_answer"] == true);
+        (previous, before["message_count"].as_u64()?, awaiting)
     };
     // The last user message was our prompt (answered checked that). If
     // someone wrote between the first read and the send, keep their place.
@@ -63,7 +66,11 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
     {
         return None;
     }
-    Some(json!({ "previous": previous, "through": through }))
+    let mut mark = json!({ "previous": previous, "through": through });
+    if awaiting {
+        mark["awaiting_answer"] = json!(true);
+    }
+    Some(mark)
 }
 
 pub(crate) async fn remember(
@@ -107,7 +114,17 @@ mod tests {
         next["updated_at"] = json!(10);
         next["message_count"] = json!(4);
         assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 1);
+        chat["status_reason"] = json!("awaiting answer");
+        let question = mark(&chat, &next, &messages).unwrap();
+        assert_eq!(question["awaiting_answer"], true);
+        chat["status_reason"] = Value::Null;
+        chat["metadata"]["cron_quiet"]["awaiting_answer"] = json!(true);
+        assert_eq!(
+            mark(&chat, &next, &messages).unwrap()["awaiting_answer"],
+            true
+        );
         chat["updated_at"] = json!(7);
+        assert!(mark(&chat, &next, &messages).unwrap()["awaiting_answer"].is_null());
         assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 7);
         next["message_count"] = json!(5);
         assert!(mark(&chat, &next, &messages).is_none());
