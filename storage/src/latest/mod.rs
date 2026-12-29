@@ -33,7 +33,7 @@ use futures_util::FutureExt;
 use index::{File, Folder, Index, is_hidden};
 use page::{Cursor, Entry, Query};
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::BuildHasher;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -166,9 +166,9 @@ struct Reading {
     index: Index,
     /// The objects seen, folder markers included.
     visited: usize,
-    /// What the worker wrote since the reading began, by the key's
-    /// fingerprint: the version, or `None` for a delete.
-    writes: HashMap<u64, Option<String>>,
+    /// What was written or deleted since the reading began, by the key's
+    /// fingerprint.
+    writes: HashSet<u64>,
     task: tokio::task::AbortHandle,
 }
 
@@ -320,7 +320,7 @@ impl Latest {
             id,
             index: Index::new(max_files, self.hasher.clone()),
             visited: 0,
-            writes: HashMap::new(),
+            writes: HashSet::new(),
             task: task.abort_handle(),
         });
         table.readings = id;
@@ -364,11 +364,11 @@ impl Latest {
                 break;
             }
             reading.visited += 1;
-            match reading.writes.get(&self.hasher.hash_one(&*object.key)) {
-                // Written since: the listing may be older than that, unless
-                // it shows the very version that was written.
-                Some(version) if version.as_ref() != Some(&object.etag) => continue,
-                _ => {}
+            // Written since, and in the index already: the listing may be
+            // older than that. An equal version says nothing: the same bytes
+            // written again keep it.
+            if reading.writes.contains(&self.hasher.hash_one(&*object.key)) {
+                continue;
             }
             reading.index.put(File {
                 key: object.key.into(),
@@ -621,12 +621,8 @@ impl Bucket {
         }
         if let Some(reading) = &mut self.reading {
             put_into(&mut reading.index, change);
-            if reading.writes.len() < WRITES_KEPT || reading.writes.contains_key(&key) {
-                let version = match change {
-                    Change::Put(file) => Some(file.etag.clone()),
-                    Change::Gone { .. } => None,
-                };
-                reading.writes.insert(key, version);
+            if reading.writes.len() < WRITES_KEPT {
+                reading.writes.insert(key);
             }
         }
         changed

@@ -1946,7 +1946,7 @@ impl From<StoredMetadata> for ObjectSummary {
 
 fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
     let mut out = Vec::new();
-    // A directory that cannot be read lists as empty.
+    // What cannot be read is left out of a listing.
     let _ = each_metadata(root, &mut |metadata| {
         out.push(metadata);
         ControlFlow::Continue(())
@@ -1955,46 +1955,55 @@ fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
 }
 
 /// Show `visit` the metadata of every object under `root`, until it answers
-/// `Break`. A failure is that of reading `root` itself.
+/// `Break`. A folder that cannot be read leaves its objects out; the others
+/// are shown all the same, and the failure is the answer in the end.
 fn each_metadata(
     root: &Path,
     visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
 ) -> std::io::Result<()> {
-    for shard in std::fs::read_dir(root)?.flatten() {
-        let Ok(kind) = shard.file_type() else {
-            continue;
-        };
-        if !kind.is_dir() {
+    let mut whole = Ok(());
+    for shard in std::fs::read_dir(root)? {
+        match shard.and_then(|shard| each_in_shard(&shard, visit)) {
+            Ok(ControlFlow::Continue(())) => {}
+            Ok(ControlFlow::Break(())) => return Ok(()),
+            // Removed since the directory above it was read.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => whole = Err(error),
+        }
+    }
+    whole
+}
+
+fn each_in_shard(
+    shard: &std::fs::DirEntry,
+    visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
+) -> std::io::Result<ControlFlow<()>> {
+    if !shard.file_type()?.is_dir() {
+        return Ok(ControlFlow::Continue(()));
+    }
+    for file in std::fs::read_dir(shard.path())? {
+        let path = file?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(shard.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
+        match std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                serde_json::from_slice::<StoredMetadata>(&bytes).map_err(|error| error.to_string())
+            }) {
+            Ok(metadata) => {
+                if visit(metadata).is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
-            match std::fs::read(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    serde_json::from_slice::<StoredMetadata>(&bytes)
-                        .map_err(|error| error.to_string())
-                }) {
-                Ok(metadata) => {
-                    if visit(metadata).is_break() {
-                        return Ok(());
-                    }
-                }
-                // Removed since the directory was read.
-                Err(_) if !path.exists() => {}
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), error = %error, "skipping corrupt local object metadata")
-                }
+            // Removed since the directory was read.
+            Err(_) if !path.exists() => {}
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "skipping corrupt local object metadata")
             }
         }
     }
-    Ok(())
+    Ok(ControlFlow::Continue(()))
 }
 
 /// Remove the staging files (`*.upload`) older than [`STALE_UPLOAD_AGE`]
@@ -2172,6 +2181,67 @@ mod tests {
                     .await,
                 Err(BackendError::PresignUnsupported(_))
             ));
+        }
+    }
+
+    /// A reading for the newest files says it could not see them all; a
+    /// listing still answers what it can.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_read_fails_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, backend, prepared) = backend(false).await;
+        for n in 0..20 {
+            backend
+                .put(PutReq {
+                    key: format!("{n}.txt"),
+                    body: b"x".to_vec(),
+                    content_type: "text/plain".into(),
+                    cache_control: None,
+                    metadata: HashMap::new(),
+                    if_none_match: false,
+                })
+                .await
+                .unwrap();
+        }
+        let scan = async || {
+            let mut seen = 0;
+            let mut visit = |objects: Vec<ObjectSummary>| {
+                seen += objects.len();
+                ControlFlow::Continue(())
+            };
+            let done = backend.scan(&mut visit).await;
+            (done, seen)
+        };
+        assert!(matches!(scan().await, (Ok(()), 20)));
+        let objects = backend.directory().unwrap().join(OBJECTS_DIR);
+        let shards = std::fs::read_dir(objects).unwrap().flatten();
+        let shard = shards.map(|shard| shard.path()).find(|path| path.is_dir());
+        let shard = shard.unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        // Root reads it all the same.
+        let closed = std::fs::read_dir(&shard).is_err();
+        let (done, _) = scan().await;
+        let listed = backend
+            .list(ListReq {
+                limit: 100,
+                prefix: String::new(),
+                cursor: None,
+                delimiter: None,
+            })
+            .await;
+        mode(0o755);
+        drop(prepared);
+        if closed {
+            assert!(
+                matches!(done, Err(BackendError::Provider { .. })),
+                "{done:?}"
+            );
+            let listed = listed.unwrap().objects.len();
+            assert!((1..20).contains(&listed), "{listed}");
         }
     }
 

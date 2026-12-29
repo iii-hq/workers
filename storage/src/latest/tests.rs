@@ -623,6 +623,32 @@ async fn writes_during_a_reading_win_over_its_older_pages() {
     }
 }
 
+/// The same bytes written again keep their version and not their instant.
+#[tokio::test(start_paused = true)]
+async fn the_same_bytes_written_again_during_a_reading_are_news() {
+    let shelf = MemoryBackend::with(files(4));
+    let (state, _) = plain(&[("a", &shelf)]).await;
+    let hold = Hold::default();
+    *shelf.hold_list.lock().unwrap() = Some(hold.clone());
+    let question = ask(&state, json!({}));
+    tokio::pin!(question);
+    tokio::select! {
+        _ = &mut question => unreachable!("it waits for the reading"),
+        () = hold.reached() => {}
+    }
+    let mut again = event(EventKind::Created, "in/00000.txt", MemoryBackend::at(20));
+    again.etag = "0".repeat(32);
+    state.latest.heard(&again);
+    hold.release();
+    let answer = question.await;
+    assert_eq!(keys(&answer)[..2], ["in/00000.txt", "in/00003.txt"]);
+    assert_eq!(
+        answer["objects"][0]["etag"],
+        format!("\"{}\"", "0".repeat(32)),
+        "the list has the very same version"
+    );
+}
+
 /// Every function that writes, on a bucket whose writes only its client can
 /// tell. The bucket is read once, before all of them.
 #[tokio::test(start_paused = true)]
@@ -689,16 +715,25 @@ async fn every_write_of_this_worker_enters_at_once() {
     newest("relay.txt", 4).await;
 
     let part = json!({
-        "part_number": 1, "size": 9, "etag": "\"0123456789abcdef0123456789abcdef\"",
+        "part_number": 1, "size": 1, "etag": "\"0123456789abcdef0123456789abcdef\"",
         "checksum_sha256": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
     });
-    let request = json!({ "bucket": "a", "key": "parts.bin", "upload_id": "u", "parts": [part] });
-    // The mock proves no integrity, which the function then says; the object
-    // is there all the same.
-    let _ = multipart::complete(&state, req(request)).await;
+    let complete = async |key: &str| {
+        let request = json!({ "bucket": "a", "key": key, "upload_id": "u", "parts": [part] });
+        // The mock proves no integrity, which the function then says; the
+        // object is there all the same.
+        let _ = multipart::complete(&state, req(request)).await;
+    };
+    complete("parts.bin").await;
     newest("parts.bin", 5).await;
     let answer = ask(&state, json!({ "buckets": ["a"], "limit": 1 })).await;
-    assert_eq!(answer["objects"][0]["size"], 9);
+    assert_eq!(answer["objects"][0]["size"], 9, "not what the call said");
+    // Who may write and not read has the file there with what the call said.
+    *shelf.fail_head.lock().unwrap() = Some(BackendError::AuthFailed("no".into()));
+    complete("unseen.bin").await;
+    newest("unseen.bin", 6).await;
+    let answer = ask(&state, json!({ "buckets": ["a"], "limit": 1 })).await;
+    assert_eq!(answer["objects"][0]["size"], 1);
 
     assert_eq!(shelf.readings(), 1, "none of it read the bucket again");
     tokio::time::sleep(Duration::from_secs(2)).await;

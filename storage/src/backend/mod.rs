@@ -1114,6 +1114,8 @@ pub mod mock {
         pub hold_get: Mutex<Option<Hold>>,
         /// How long each read takes.
         pub get_takes: Mutex<std::time::Duration>,
+        /// What asking for one object's size answers instead.
+        pub fail_head: Mutex<Option<BackendError>>,
         /// How many reads there were.
         pub gets: std::sync::atomic::AtomicUsize,
         /// How many times the first page was asked for.
@@ -1229,6 +1231,7 @@ pub mod mock {
             self.0
                 .gets
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_ne!(req.key, "panic.jpg", "a client that breaks");
             let takes = *self.0.get_takes.lock().unwrap();
             tokio::time::sleep(takes).await;
             let hold = self.0.hold_get.lock().unwrap().clone();
@@ -1251,6 +1254,9 @@ pub mod mock {
         }
 
         async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+            if let Some(error) = self.0.fail_head.lock().unwrap().clone() {
+                return Err(error);
+            }
             let (summary, _) = self.0.body(&req.key)?;
             Ok(HeadResp {
                 metadata: None,
@@ -1348,12 +1354,12 @@ pub mod mock {
             }))
         }
 
+        /// Its parts held nine bytes, whatever the call says.
         async fn multipart_complete(
             &self,
             req: &crate::handlers::multipart::CompleteReq,
         ) -> Result<crate::handlers::multipart::CompleteResp, BackendError> {
-            let size: u64 = req.parts.iter().map(|part| part.size).sum();
-            let done = self.0.store(&req.key, vec![0; size as usize], Utc::now());
+            let done = self.0.store(&req.key, vec![0; 9], Utc::now());
             Ok(crate::handlers::multipart::CompleteResp {
                 etag: done.etag,
                 checksum_sha256: None,

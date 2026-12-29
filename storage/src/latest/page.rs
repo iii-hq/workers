@@ -73,7 +73,8 @@ impl Cursor {
     /// `None` when `text` is not something [`Cursor::encode`] wrote.
     pub fn decode(text: &str) -> Option<Self> {
         let cursor: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(text).ok()?).ok()?;
-        cursor.at().map(|_| cursor)
+        let sound = cursor.run < most(cursor.pictures) && cursor.at().is_some();
+        sound.then_some(cursor)
     }
 
     fn at(&self) -> Option<DateTime<Utc>> {
@@ -104,13 +105,14 @@ impl Kind {
             && self.folder == folder_of(&file.key)
             && self.pictures == is_picture(file)
     }
+}
 
-    fn most(&self) -> u32 {
-        if self.pictures {
-            PICTURES_IN_A_RUN
-        } else {
-            OTHERS_IN_A_RUN
-        }
+/// The pieces a run may take.
+fn most(pictures: bool) -> u32 {
+    if pictures {
+        PICTURES_IN_A_RUN
+    } else {
+        OTHERS_IN_A_RUN
     }
 }
 
@@ -234,7 +236,7 @@ pub fn page(sources: &[(&str, &Index)], query: &Query) -> (Vec<Entry>, Option<Cu
         };
         let mut end = file;
         let mut rest = index.behind(file);
-        if pieces >= kind.most() {
+        if pieces >= most(kind.pictures) {
             // The last piece a run gets: it stands for the others.
             while let Some(more) = walk.next_of(&kind) {
                 rest += 1 + index.behind(more);
@@ -252,7 +254,7 @@ pub fn page(sources: &[(&str, &Index)], query: &Query) -> (Vec<Entry>, Option<Cu
                 files: rest,
             }),
         });
-        walk.0[at].pieces += 1;
+        walk.0[at].pieces = walk.0[at].pieces.saturating_add(1);
         walk.0[at].stop_at(query.per_bucket);
     }
     let more = walk.first().is_some();
@@ -624,5 +626,29 @@ mod tests {
         for text in ["", "nonsense", "e30", "eyJzIjoxfQ"] {
             assert_eq!(Cursor::decode(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_cursor_with_numbers_no_page_gives_is_refused_or_harmless() {
+        let index = run("in/", "txt", 10);
+        let (_, next) = page(&[("a", &index)], &all(2));
+        let mut cursor = next.unwrap();
+        let decode = |cursor: &Cursor| Cursor::decode(&cursor.encode());
+        for (pictures, most) in [(false, OTHERS_IN_A_RUN), (true, PICTURES_IN_A_RUN)] {
+            cursor.pictures = pictures;
+            cursor.run = most - 1;
+            assert!(decode(&cursor).is_some());
+            for run in [most, u32::MAX] {
+                cursor.run = run;
+                assert_eq!(decode(&cursor), None, "{run}");
+            }
+        }
+        cursor.run = 0;
+        cursor.counts = BTreeMap::from([("a".to_string(), u32::MAX)]);
+        let query = Query {
+            before: decode(&cursor),
+            ..all(3)
+        };
+        assert_eq!(page(&[("a", &index)], &query).0.len(), 3);
     }
 }

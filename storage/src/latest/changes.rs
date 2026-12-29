@@ -20,8 +20,10 @@ pub trait Announce: Send + Sync {
 }
 
 struct Beat {
+    /// When the last call began.
     last: Instant,
-    /// A call is waiting for [`EVERY`] to pass.
+    /// A call is on its way, at once or when [`EVERY`] has passed. It tells
+    /// of every change until it begins.
     due: bool,
 }
 
@@ -57,7 +59,7 @@ impl Changes {
                     beats.retain(|_, beat| beat.due || now.duration_since(beat.last) < EVERY);
                     let beat = Beat {
                         last: now,
-                        due: false,
+                        due: true,
                     };
                     beats.insert(bucket.to_string(), beat);
                     None
@@ -68,11 +70,14 @@ impl Changes {
         tokio::spawn(async move {
             if let Some(wait) = wait {
                 tokio::time::sleep_until(wait).await;
-                let mut beats = beats.lock().expect("latest beats poisoned");
-                if let Some(beat) = beats.get_mut(&bucket) {
-                    beat.last = Instant::now();
-                    beat.due = false;
-                }
+            }
+            if let Some(beat) = beats
+                .lock()
+                .expect("latest beats poisoned")
+                .get_mut(&bucket)
+            {
+                beat.last = Instant::now();
+                beat.due = false;
             }
             out.announce(bucket).await;
         });
@@ -134,6 +139,24 @@ mod tests {
         assert!(photos.windows(2).all(|two| two[1] - two[0] >= 1_000));
         assert!(photos[3] >= 2_490, "the last change is told");
         assert_eq!(heard.of("logs"), 1);
+    }
+
+    /// The thread stands still between a change and its call, on real time:
+    /// a paused clock would let the call go first.
+    #[tokio::test]
+    async fn a_call_that_starts_late_is_not_followed_by_another_at_once() {
+        let heard = Arc::new(Heard::default());
+        let changes = Changes::new(heard.clone());
+        changes.touch("photos");
+        std::thread::sleep(EVERY + Duration::from_millis(50));
+        changes.touch("photos");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(heard.of("photos"), 1, "it tells of both");
+        changes.touch("photos");
+        tokio::time::sleep(EVERY).await;
+        let calls = heard.0.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].1 - calls[0].1 >= EVERY);
     }
 
     #[tokio::test(start_paused = true)]

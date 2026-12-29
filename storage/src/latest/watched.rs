@@ -14,6 +14,10 @@ use chrono::Utc;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long the end of a multipart upload waits for the object's own size.
+const LONGEST_HEAD: Duration = Duration::from_secs(2);
 
 pub struct Watched {
     inner: Arc<dyn Backend>,
@@ -144,8 +148,24 @@ impl Backend for Watched {
         req: &multipart::CompleteReq,
     ) -> Result<multipart::CompleteResp, BackendError> {
         let done = self.inner.multipart_complete(req).await?;
-        let size = req.parts.iter().map(|part| part.size).sum();
-        self.writes.put(&req.key, &done.etag, size, None);
+        // The sizes in the call are the caller's word: no provider looks at
+        // them. The object says its own.
+        let head = self.inner.head(HeadReq {
+            key: req.key.clone(),
+            ..HeadReq::default()
+        });
+        match tokio::time::timeout(LONGEST_HEAD, head).await {
+            Ok(Ok(head)) => {
+                self.writes
+                    .put(&req.key, &head.etag, head.size, Some(&head.content_type));
+            }
+            // No answer, or no right to ask: what the call said, until the
+            // next reading.
+            _ => {
+                let size = req.parts.iter().map(|part| part.size).sum();
+                self.writes.put(&req.key, &done.etag, size, None);
+            }
+        }
         Ok(done)
     }
 
