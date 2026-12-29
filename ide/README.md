@@ -495,7 +495,7 @@ It answers `{ path, branch, commit?, commit_failure? }`:
 
 - `path`: the new folder. Its name is a plain form of `name`: small letters, digits and dashes, at most 64 of them ("Größe & Büro" is `grosse-buro`), or `project` when nothing is left. When that is taken, `-2`, `-3` … up to `-100` follows.
 - `branch`: what `init.defaultBranch` says on this computer, otherwise `main`.
-- `commit`: the first commit, or `commit_failure`: `{ reason, message }` when there is none. The rest is there all the same, with the README staged. `message` is for a person. `reason` is `no_identity` (git has no `user.name` and `user.email`; none is made up, and git's settings are not changed), `timed_out` (given up after 30 seconds, as when a key asks for a password) or `refused` (by a hook, by the program that signs, or by git; the message has its last lines).
+- `commit`: the first commit, or `commit_failure`: `{ reason, message }` when there is none. The rest is there all the same, with the README staged. `message` is for a person. `reason` is `no_identity` (git has no `user.name` and `user.email`; none is made up, and git's settings are not changed), `timed_out` (given up after 30 seconds, as when a key asks for a password) or `refused` (by a hook, by the program that signs, or by git). What they said is not in the answer, as a login or a token can be in it: `git commit` in the new folder shows it.
 
 The repository is the person's own, so their templates, hooks and signing count for that commit. Git gets the environment every command of this worker gets: a signing key in an ssh agent needs `SSH_AUTH_SOCK` in `env.allow`.
 

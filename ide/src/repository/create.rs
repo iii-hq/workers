@@ -18,7 +18,6 @@ use super::begun::{Key, New, README, has_a_left_lock, only_ours, readme, write_r
 use super::guard::{FORGOTTEN, person};
 use super::name::folder_name;
 use super::place::{self, Made};
-use super::text::shown;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::worktree::git::{At, Output, QUICK, command, run, run_gently};
@@ -30,9 +29,6 @@ const COMMIT_LIMIT: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(1);
 /// So many folders of one name are tried.
 const NAMES: usize = 100;
-/// So much is passed on of what git or a hook said: its last lines.
-const LINES: usize = 5;
-const LINE: usize = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateRequest {
@@ -306,8 +302,8 @@ async fn first_commit(at: At<'_>, limit: Duration) -> Option<CommitFailure> {
                         .into(),
                 });
             }
-            Ok(out) => return Some(refused(&out.stderr)),
-            Err(e) => return Some(refused(&e.message)),
+            Ok(_) => return Some(refused()),
+            Err(e) => return Some(not_tried(&e)),
         }
     }
     let began = Instant::now();
@@ -326,24 +322,27 @@ async fn first_commit(at: At<'_>, limit: Duration) -> Option<CommitFailure> {
                 limit.as_secs()
             ),
         }),
-        Ok(out) => Some(refused(&out.stderr)),
-        Err(e) => Some(refused(&e.message)),
+        Ok(_) => Some(refused()),
+        Err(e) => Some(not_tried(&e)),
     }
 }
 
-/// `said` is git's own and what a hook printed.
-fn refused(said: &str) -> CommitFailure {
-    let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
-    let mut last: Vec<String> = lines.rev().take(LINES).map(|l| shown(l, LINE)).collect();
-    last.reverse();
-    let message = if last.is_empty() {
-        "The first commit was refused without a reason, as a hook can do.".into()
-    } else {
-        format!("The first commit was refused:\n{}", last.join("\n"))
-    };
+/// Without what git, a hook or the program that signs said: a login or a token
+/// can be in it, and this is passed on and noted.
+fn refused() -> CommitFailure {
     CommitFailure {
         reason: NoCommit::Refused,
-        message,
+        message: "The first commit was refused by a hook, by the program that signs, or by git. \
+                  `git commit` in the new folder shows why."
+            .into(),
+    }
+}
+
+/// For an error of this worker's own.
+fn not_tried(error: &FsError) -> CommitFailure {
+    CommitFailure {
+        reason: NoCommit::Refused,
+        message: format!("The first commit was not made: {}", error.message),
     }
 }
 

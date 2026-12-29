@@ -192,11 +192,10 @@ async fn the_persons_hooks_run_and_can_refuse_the_commit() {
     assert!(made(&w, ask(&w, "one")).await.commit.is_some());
     assert!(ran.exists());
 
-    w.person(&hook(&w, "pre-commit", "echo 'no ticket' >&2\nexit 1"));
+    w.person(&hook(&w, "pre-commit", "exit 1"));
     let new = made(&w, ask(&w, "two")).await;
     let failure = new.commit_failure.unwrap();
     assert_eq!((new.commit, failure.reason), (None, NoCommit::Refused));
-    assert!(failure.message.contains("no ticket"), "{failure:?}");
     assert!(w.projects.join("two/README.md").exists());
 
     // Nor does it go round their signing.
@@ -210,6 +209,46 @@ async fn the_persons_hooks_run_and_can_refuse_the_commit() {
     let new = made(&w, ask(&w, "three")).await;
     let failure = new.commit_failure.unwrap();
     assert_eq!((new.commit, failure.reason), (None, NoCommit::Refused));
+}
+
+/// Whatever is in this worker's own folder, as one text.
+#[cfg(unix)]
+fn noted(dir: &Path) -> String {
+    let mut all = String::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            all += &noted(&path);
+        } else {
+            all += &String::from_utf8_lossy(&fs::read(&path).unwrap());
+        }
+    }
+    all
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_hook_prints_is_neither_passed_on_nor_noted() {
+    let w = world();
+    let secret = "https://ada:hunter2@example.com/web.git";
+    let ran = w.top.join("ran");
+    let print = format!("echo '{secret}' | tee '{}' >&2\nexit 1", ran.display());
+    w.person(&hook(&w, "pre-commit", &print));
+    let mut req = ask(&w, "web");
+    req.key = Some("one".into());
+    let new = made(&w, req).await;
+    assert!(fs::read_to_string(&ran).unwrap().contains(secret));
+
+    let answer = serde_json::to_string(&new).unwrap();
+    assert!(
+        answer.contains("refused") && !answer.contains("hunter2"),
+        "{answer}"
+    );
+    let noted = noted(&w.data);
+    assert!(
+        noted.contains("refused") && !noted.contains("hunter2"),
+        "{noted}"
+    );
 }
 
 #[cfg(unix)]
