@@ -40,7 +40,8 @@ program.
    that side refuses the package, or the connection breaks off, the program shows
    the words too, and says to sign out of those sites: it may have been read.
 
-It runs only with a terminal on both ends, so a script or an agent can't start
+`--version` and `--notices` only print something, and look at nothing. Otherwise it
+runs only with a terminal on both ends, so a script or an agent can't start
 it through a pipe. A program that brings a terminal of its own can still pose as
 a person: this keeps accidents out, not an attacker who already runs programs
 as that person.

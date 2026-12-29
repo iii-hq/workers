@@ -26,11 +26,31 @@ fn it_refuses_to_run_without_a_terminal() {
 #[test]
 fn no_argument_leads_around_the_questions() {
     let home = tempfile::tempdir().unwrap();
-    for argument in ["--yes", "chrome", "--help"] {
-        let output = program(home.path()).arg(argument).output().unwrap();
-        assert_eq!(output.status.code(), Some(2), "{argument}");
-        assert!(output.stdout.is_empty(), "{argument}");
+    for arguments in [
+        &["--yes"][..],
+        &["chrome"],
+        &["--help"],
+        &["--version", "chrome"],
+    ] {
+        let output = program(home.path()).args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
     }
+}
+
+/// Without a home folder it knows of no browser to look for.
+#[test]
+fn it_says_its_version_and_looks_at_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let output = program(home.path())
+        .env_remove("HOME")
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let version = concat!("copy-sign-ins ", env!("CARGO_PKG_VERSION"), "\n");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), version);
+    assert!(output.stderr.is_empty());
 }
 
 #[test]

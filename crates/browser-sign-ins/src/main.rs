@@ -7,11 +7,12 @@ use iii_browser_sign_ins::front::{self, Ended, RealTerminal};
 use iii_browser_sign_ins::{Console, Host, NOTICES, SystemKeys, no_crash_dumps};
 
 const USAGE: &str = "\
-Usage: copy-sign-ins [--notices]
+Usage: copy-sign-ins [--version | --notices]
 
 Copies your sign-ins for the sites you pick from a browser on this computer to
 iii's browser. It asks for everything it needs.
 
+  --version  print the version
   --notices  print the third-party notices
 ";
 
@@ -21,6 +22,10 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     match arguments.as_slice() {
         [] => {}
+        [only] if only == "--version" => {
+            println!("copy-sign-ins {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         [only] if only == "--notices" => {
             print!("{NOTICES}");
             return ExitCode::SUCCESS;
