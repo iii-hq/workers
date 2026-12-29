@@ -10,8 +10,10 @@ import { errText } from './errors'
 import { SEARCH_FUNCTION_ID } from './file-search'
 import { workspaceScope } from './fs-scope'
 
-/** What a menu shows at a glance, and one to know that there are more. */
-const MATCHES = 9
+/** What a menu shows at a glance. */
+const SHOWN = 8
+/** Enough to put them in order first. */
+const MATCHES = 50
 
 /** Several files could be meant: the person knows which. */
 export class SeveralFilesError extends Error {
@@ -21,6 +23,8 @@ export class SeveralFilesError extends Error {
     /** The chat's folder. */
     readonly root: string,
     readonly more: boolean,
+    /** The path as the reply has it. */
+    readonly path: string,
   ) {
     super('Several files fit.')
   }
@@ -154,12 +158,16 @@ export async function findChatFile(
       const at = folders.findIndex((folder) => file.startsWith(`${folder}/`))
       return at < 0 ? folders.length : at
     }
-    found.sort((a, b) => place(a) - place(b))
+    found.sort(
+      (a, b) =>
+        place(a) - place(b) || a.localeCompare(b, 'en', { numeric: true }),
+    )
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written
   }
   if (found.length <= 1) return found[0] ?? written
-  const shown = found.slice(0, MATCHES - 1)
-  throw new SeveralFilesError(shown, root, cut || found.length > shown.length)
+  const shown = found.slice(0, SHOWN)
+  const more = cut || found.length > shown.length
+  throw new SeveralFilesError(shown, root, more, path)
 }

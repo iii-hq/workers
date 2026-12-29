@@ -1,10 +1,11 @@
-import { type RefObject, useId } from 'react'
+import { type RefObject, useRef } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
 } from '@/components/ui/DropdownMenu'
 import type { SeveralFilesError } from '@/lib/find-chat-file'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 
 /** The files a link can mean, at the link: one press opens one. */
 export function FileChoiceMenu({
@@ -20,14 +21,18 @@ export function FileChoiceMenu({
   link: RefObject<HTMLButtonElement | null>
   onChoose: (path: string) => void
 }) {
-  const moreId = useId()
+  const searches = useRef(false)
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuContent
         anchor={link}
-        finalFocus={link}
+        // The search has the keyboard then.
+        finalFocus={() => {
+          const elsewhere = searches.current
+          searches.current = false
+          return elsewhere ? false : link.current
+        }}
         aria-label="Files this link can mean"
-        aria-describedby={choice.more ? moreId : undefined}
         className="max-w-[min(32rem,calc(100vw-20px))]"
       >
         {choice.files.map((path) => {
@@ -48,9 +53,15 @@ export function FileChoiceMenu({
           )
         })}
         {choice.more ? (
-          <p id={moreId} className="px-2 py-1 text-xs text-ink-faint">
-            More files fit
-          </p>
+          <DropdownMenuItem
+            className="text-xs text-ink-faint"
+            onSelect={() => {
+              searches.current = true
+              requestPaletteOpen({ query: `#${choice.path}` })
+            }}
+          >
+            More files fit: search them all
+          </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

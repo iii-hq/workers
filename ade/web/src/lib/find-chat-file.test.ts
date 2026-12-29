@@ -177,7 +177,9 @@ describe('findChatFile', () => {
 
   it('names eight, and says that there are more', async () => {
     const files = Array.from({ length: 12 }, (_, i) => `/repo/${i}/x.ts`)
-    const { files: named, more } = await find('x.ts', files).catch((e) => e)
+    // As the disk has them: 1, 10, 11, 2.
+    const onDisk = [...files].sort()
+    const { files: named, more } = await find('x.ts', onDisk).catch((e) => e)
     expect([named, more]).toEqual([files.slice(0, 8), true])
     const few = findChatFile(
       'x.ts',

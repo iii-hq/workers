@@ -12,6 +12,7 @@ import {
 } from './file-navigation'
 import { SeveralFilesError } from './find-chat-file'
 import { Markdown } from './markdown'
+import { onPaletteOpenRequest } from './palette/open-request'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
@@ -497,7 +498,7 @@ describe('chat file navigation', () => {
     /** Clicks the link and waits for the menu. */
     async function ask(more = false) {
       findChatFile.mockRejectedValue(
-        new SeveralFilesError(files, '/repo', more),
+        new SeveralFilesError(files, '/repo', more, 'x.ts'),
       )
       await render(
         <ChatFileNavigation workingDir="/repo" enabled>
@@ -505,7 +506,7 @@ describe('chat file navigation', () => {
         </ChatFileNavigation>,
       )
       await click()
-      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+      await vi.waitFor(() => expect(rows()).toHaveLength(more ? 3 : 2))
     }
 
     it('shows them in a menu, with their folders, and opens the chosen one', async () => {
@@ -517,7 +518,7 @@ describe('chat file navigation', () => {
       ])
       // Nothing is put into the reply.
       expect(container.textContent).toBe(before)
-      expect(document.body.textContent).not.toContain('More files fit')
+      expect(document.body.textContent).not.toContain('More files')
       expect(opened).not.toHaveBeenCalled()
       await act(async () => rows()[1].click())
       expectFile('/repo/api/x.ts', 7, 7)
@@ -525,18 +526,23 @@ describe('chat file navigation', () => {
       expect(container.querySelector('[role="alert"]')).toBeNull()
     })
 
-    it('says when there are more', async () => {
+    it('leads to the search when there are more', async () => {
+      const searched = vi.fn()
+      const stop = onPaletteOpenRequest(searched)
       await ask(true)
-      const menu = document.querySelector('[role="menu"]')
-      const said = menu?.getAttribute('aria-describedby') ?? ''
-      expect(document.getElementById(said)?.textContent).toBe('More files fit')
+      expect(rows()[2].textContent).toBe('More files fit: search them all')
+      await act(async () => rows()[2].click())
+      expect(searched).toHaveBeenCalledWith({ query: '#x.ts' })
+      expect(opened).not.toHaveBeenCalled()
+      expect(rows()).toHaveLength(0)
+      stop()
     })
 
     it('opens no menu under the hands of somebody who writes by now', async () => {
       const box = document.body.appendChild(document.createElement('textarea'))
       findChatFile.mockImplementationOnce(async () => {
         box.focus()
-        throw new SeveralFilesError(files, '/repo', false)
+        throw new SeveralFilesError(files, '/repo', false, 'x.ts')
       })
       await render(
         <ChatFileNavigation workingDir="/repo" enabled>
@@ -565,7 +571,7 @@ describe('chat file navigation', () => {
       await click('button:nth-of-type(2)')
       expectFile('/repo/y.ts')
       await act(async () =>
-        refuse(new SeveralFilesError(files, '/repo', false)),
+        refuse(new SeveralFilesError(files, '/repo', false, 'x.ts')),
       )
       expect(rows()).toHaveLength(0)
       expect(container.querySelector('[role="alert"]')).toBeNull()
