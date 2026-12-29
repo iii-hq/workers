@@ -730,7 +730,7 @@ async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
         cfg: &config,
     };
     let folder = folder_for(&r.repo, "a");
-    let refused = add(at, &folder, "a", Some(&start), None).await;
+    let refused = add(at, at, &folder, "a", Some(&start), None).await;
     assert_eq!(refused.unwrap_err().code, "S216");
     assert!(!folder.exists());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
@@ -943,6 +943,28 @@ async fn only_a_worktree_with_the_very_branch_is_ours() {
     assert!(!is_ours(&all, folder, "a/b"));
 }
 
+// Prevents: a disk that is filled up by an ordinary checkout, made after a fast
+// one that was to take nothing did not work out.
+#[tokio::test]
+async fn without_a_fast_checkout_there_has_to_be_room() {
+    let r = repos();
+    let mut full = ShellConfig::clone(&cfg());
+    full.worktrees.keep_free_mb = u64::MAX;
+    let repo = At {
+        dir: &r.repo,
+        cfg: &full,
+    };
+    let start = base::resolve(repo, None, false).await.unwrap();
+    let before = state(&r);
+    let folder = folder_for(&r.repo, "a");
+    // Nothing is kept yet.
+    let kept = tempfile::tempdir().unwrap();
+    let cache = CheckoutCache::new(kept.path().join("kept"));
+    let made = add(repo, repo, &folder, "a", Some(&start), Some(&cache)).await;
+    assert_eq!(made.unwrap_err().code, "S227");
+    assert_eq!(state(&r), before);
+}
+
 /// Git makes the branch first and finds the folder taken after that.
 #[tokio::test]
 async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
@@ -961,7 +983,8 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         dir: &r.repo,
         cfg: &cfg,
     };
-    assert!(add(repo, &folder, "a", Some(&start), None).await.is_err());
+    let made = add(repo, repo, &folder, "a", Some(&start), None).await;
+    assert!(made.is_err());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");

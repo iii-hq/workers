@@ -174,6 +174,33 @@ async fn left_behind(w: &World, name: &str) -> (String, Made) {
     (id, made)
 }
 
+// Prevents: another worker's clone taken for interrupted because its lock could
+// not be asked, and an empty folder deleted that only has the name.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_cannot_be_told_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    let (id, made) = left_behind(&w, "theirs").await;
+    let lock = w.notes.join(format!("{id}.lock"));
+    fs::write(&lock, "").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+    // Whoever may do everything can open it all the same.
+    if fs::File::options().write(true).open(&lock).is_err() {
+        let next = Clones::new(w.data.clone(), Feed::new(None));
+        let (left, busy) = next.read_back();
+        assert!(left.is_empty() && !busy);
+        let note = super::super::note::one(&w.notes, &id).unwrap();
+        assert_eq!(note.status.state, State::Running);
+    }
+
+    let elsewhere = w.top.join("elsewhere");
+    fs::rename(&made.place, &elsewhere).unwrap();
+    fs::create_dir(&made.place).unwrap();
+    made.remove().unwrap();
+    assert!(made.place.exists() && elsewhere.join("half.txt").exists());
+}
+
 #[tokio::test]
 async fn a_restart_clears_what_was_left_and_offers_another_try() {
     let w = world();

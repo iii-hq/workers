@@ -51,6 +51,11 @@ pub fn all(dir: &Path) -> Vec<Record> {
     notes(dir).filter_map(|note| read(&note).ok()).collect()
 }
 
+/// The one record, as it is by now.
+pub fn one(dir: &Path, id: &str) -> io::Result<Record> {
+    read(&note_of(dir, id))
+}
+
 /// The records in `dir` that cannot be read, and why.
 pub fn unreadable(dir: &Path) -> Vec<(PathBuf, io::Error)> {
     let failed = notes(dir).filter_map(|note| {
@@ -115,7 +120,10 @@ pub fn unlock(dir: &Path, id: &str) {
     let _ = fs::remove_file(lock_of(dir, id));
 }
 
-pub fn forget(dir: &Path, id: &str) {
-    let _ = fs::remove_file(note_of(dir, id));
-    unlock(dir, id);
+pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
+    match fs::remove_file(note_of(dir, id)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => unlock(dir, id),
+    }
+    Ok(())
 }

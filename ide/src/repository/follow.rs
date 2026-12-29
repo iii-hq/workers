@@ -26,6 +26,8 @@ const MEASURE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5_0
 /// For one look at every file, and for the last one, which has to see all.
 const SOME: Duration = Duration::from_secs(120);
 const ALL: Duration = Duration::from_secs(1_800);
+/// Between git's end and that of what it started, when that says nothing.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 /// So long an answer is read. Longer ones are counted, not kept.
 const ANSWER: usize = 64 * 1024;
 
@@ -92,6 +94,12 @@ pub fn room(folder: &Path, cfg: &ShellConfig) -> Result<(), Failure> {
 
 fn too_slow(message: String) -> Failure {
     Failure::new(Reason::TooSlow, message)
+}
+
+fn too_long(total: u64) -> Failure {
+    too_slow(format!(
+        "It took longer than {total} seconds (setting repositories.max_secs)."
+    ))
 }
 
 fn too_large(bytes: u64, cfg: &ShellConfig) -> Option<Failure> {
@@ -189,7 +197,8 @@ impl<'a> Follow<'a> {
             None
         });
         let pid = child.id();
-        if let Some(process) = Process::of(pid)
+        let process = Process::of(pid);
+        if let Some(process) = process.clone()
             && let Err(e) = (self.note)(process)
         {
             kill_process_group(pid);
@@ -232,18 +241,35 @@ impl<'a> Follow<'a> {
                 return Err(why);
             }
         };
-        // The rest, unless something git started holds the pipe.
+        // The rest, unless something git started holds the pipe and is silent.
+        let mut silent = tokio::time::Instant::now() + LAST_WORDS;
         while open {
-            let read = tokio::time::timeout(Duration::from_secs(1), pipe.read(&mut chunk)).await;
-            match read {
-                Ok(Ok(n @ 1..)) => {
-                    if let Some(why) = hear(&chunk[..n]).over {
-                        return Err(why);
+            let over = tokio::select! {
+                read = pipe.read(&mut chunk) => match read {
+                    Ok(n @ 1..) => {
+                        silent = tokio::time::Instant::now() + LAST_WORDS;
+                        hear(&chunk[..n]).over
                     }
+                    _ => {
+                        open = false;
+                        None
+                    }
+                },
+                () = tokio::time::sleep_until(silent) => {
+                    open = false;
+                    (to == Listen::Answer).then(unheard)
                 }
-                Ok(_) => open = false,
-                Err(_) if to == Listen::Answer => return Err(unheard()),
-                Err(_) => open = false,
+                _ = look.tick() => self.over(),
+                why = stopped(self.stop) => Some(why),
+            };
+            if let Some(why) = over {
+                // Git has ended, so its number alone says nothing any more.
+                if let Some(process) = process {
+                    let place = self.place.to_path_buf();
+                    let end = move || process.end(&place);
+                    let _ = tokio::task::spawn_blocking(end).await;
+                }
+                return Err(why);
             }
         }
         Ok(status.is_ok_and(|status| status.success()))
@@ -320,9 +346,7 @@ impl<'a> Follow<'a> {
         let limits = &self.cfg.repositories;
         let (stall, total) = (limits.stall_secs, limits.max_secs);
         if total > 0 && self.began.elapsed() > Duration::from_secs(total) {
-            return Some(too_slow(format!(
-                "It took longer than {total} seconds (setting repositories.max_secs)."
-            )));
+            return Some(too_long(total));
         }
         if let Err(full) = room(self.place, self.cfg) {
             return Some(full);
@@ -360,9 +384,12 @@ impl<'a> Follow<'a> {
     /// The size of all of it, at the end.
     pub async fn whole(&mut self) -> Result<(), Failure> {
         let measured = self.measure(ALL);
+        let total = self.cfg.repositories.max_secs;
+        let left = Duration::from_secs(total).saturating_sub(self.began.elapsed());
         tokio::select! {
             biased;
             why = stopped(self.stop) => Err(why),
+            () = tokio::time::sleep(left), if total > 0 => Err(too_long(total)),
             usage = measured => match usage {
                 Ok(usage) => judged(&usage, self.cfg),
                 Err(_) => Err(Failure::failed("its size cannot be told")),
@@ -402,5 +429,54 @@ mod tests {
         say.send(Some(Stop::Asked)).unwrap();
         let stopped = follow.whole().await.unwrap_err();
         assert_eq!(stopped.reason, Reason::Stopped);
+
+        let (_say, mut stop) = watch::channel(None);
+        let mut cfg = cfg;
+        cfg.repositories.max_secs = 1;
+        let mut follow = Follow::new(dir.path(), &cfg, &mut stop, &note);
+        follow.began = follow.began.checked_sub(Duration::from_secs(2)).unwrap();
+        let late = follow.whole().await.unwrap_err();
+        assert_eq!(late.reason, Reason::TooSlow);
+    }
+
+    /// Git has ended, but something it started goes on talking.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_helper_that_talks_on_is_ended_too() {
+        let mut cfg = super::super::testing::cfg();
+        for asked in [true, false] {
+            cfg.repositories.max_secs = if asked { 0 } else { 2 };
+            let dir = tempfile::tempdir().unwrap();
+            let (say, mut stop) = watch::channel(None);
+            let note = |_: Process| Ok(());
+            let at = crate::worktree::git::At {
+                dir: dir.path(),
+                cfg: &cfg,
+            };
+            let mut git = crate::worktree::git::command(at).unwrap();
+            let talk = "!(while :; do echo on >&2; echo on >> talked; sleep 0.1; done) & exit 0";
+            git.args(["-c", &format!("alias.talk={talk}"), "talk"]);
+            let mut follow = Follow::new(dir.path(), &cfg, &mut stop, &note);
+            let mut hear = |_: &[u8]| Heard::default();
+            if asked {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let _ = say.send(Some(Stop::Asked));
+                });
+            }
+            let ended = follow.git(git, Listen::Words, &mut hear);
+            let limit = Duration::from_secs(20);
+            let why = tokio::time::timeout(limit, ended).await.unwrap();
+            let reason = if asked {
+                Reason::Stopped
+            } else {
+                Reason::TooSlow
+            };
+            assert_eq!(why.unwrap_err().reason, reason);
+            let talked = || std::fs::read(dir.path().join("talked")).unwrap().len();
+            let until_now = talked();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(talked(), until_now);
+        }
     }
 }

@@ -235,6 +235,10 @@ impl Made {
                 return Ok(());
             }
             if !self.is_at(&self.place) {
+                // Another folder has the name by now, and ours is elsewhere.
+                if self.is.is_some() && on_disk(&self.place).is_some() {
+                    return Ok(());
+                }
                 // Never noted as made: it can only be empty.
                 return fs::remove_dir(&self.place);
             }

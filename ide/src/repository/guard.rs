@@ -120,14 +120,7 @@ impl Guard {
             ("GIT_ASKPASS", String::new()),
             ("SSH_ASKPASS_REQUIRE", "never".into()),
             ("GCM_INTERACTIVE", "never".into()),
-            // Fails where it would ask, also for a key it does not know.
-            (
-                "GIT_SSH_COMMAND",
-                format!(
-                    "{ssh} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
-                     -o PermitLocalCommand=no"
-                ),
-            ),
+            ("GIT_SSH_COMMAND", guarded(ssh)),
             ("GIT_LFS_SKIP_SMUDGE", "1".into()),
             ("GIT_PROGRESS_DELAY", "0".into()),
             ("LC_ALL", "C".into()),
@@ -247,6 +240,38 @@ async fn printed(mut command: Command) -> io::Result<(Option<i32>, String)> {
     Ok((code, String::from_utf8_lossy(&text).into_owned()))
 }
 
+/// `ssh` as the person has it, but it fails where it would ask, also for a key it
+/// does not know, and hands their keys on to nobody. Of what it is told twice it
+/// keeps the first, so this comes right behind the program. Only `-A` counts
+/// wherever it stands, until `-a`.
+fn guarded(ssh: &str) -> String {
+    const OURS: &str = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
+                        -o PermitLocalCommand=no";
+    // A program of another name does with them what it wants.
+    let (program, rest) = ssh.split_at(end_of_ssh(ssh).unwrap_or(ssh.len()));
+    format!("{program} {OURS}{rest} -a")
+}
+
+/// Where the word ends that names the program `ssh`, as a shell reads it.
+fn end_of_ssh(command: &str) -> Option<usize> {
+    let (mut word, mut quote) = (String::new(), None);
+    for (at, c) in command.char_indices().chain([(command.len(), ' ')]) {
+        match quote {
+            Some(end) if c == end => quote = None,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None if c.is_whitespace() => {
+                let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+                if matches!(&*name.to_ascii_lowercase(), "ssh" | "ssh.exe") {
+                    return Some(at);
+                }
+                word.clear();
+            }
+            _ => word.push(c),
+        }
+    }
+    None
+}
+
 fn allowed(through: Option<&Through>) -> &'static str {
     through.map_or("https:ssh", |through| through.transport)
 }
@@ -320,6 +345,36 @@ mod tests {
             .collect()
     }
 
+    // Prevents: a setting of the person's for ssh that wins over the clone's.
+    #[test]
+    fn what_ssh_is_told_for_a_clone_comes_first() {
+        for (ssh, program, rest) in [
+            ("ssh", "ssh", ""),
+            (
+                "ssh -A -o StrictHostKeyChecking=no",
+                "ssh",
+                " -A -o StrictHostKeyChecking=no",
+            ),
+            (
+                "env A='b c' /usr/bin/ssh -v",
+                "env A='b c' /usr/bin/ssh",
+                " -v",
+            ),
+            (
+                r#""C:\Program Files\OpenSSH\ssh.exe" -v"#,
+                r#""C:\Program Files\OpenSSH\ssh.exe""#,
+                " -v",
+            ),
+            // Not a word of its own, and a program nobody knows.
+            ("my-ssh -i ~/.ssh/id", "my-ssh -i ~/.ssh/id", ""),
+        ] {
+            let told = guarded(ssh);
+            let ours = format!("{program} -o BatchMode=yes -o StrictHostKeyChecking=yes ");
+            assert!(told.starts_with(&ours), "{told}");
+            assert!(told.ends_with(&format!("=no{rest} -a")), "{told}");
+        }
+    }
+
     #[tokio::test]
     async fn git_asks_nobody_and_goes_nowhere_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -341,7 +396,8 @@ mod tests {
             ("0", "")
         );
         let ssh = &env["GIT_SSH_COMMAND"];
-        assert!(ssh.starts_with("ssh -i mine -o BatchMode=yes"), "{ssh}");
+        assert!(ssh.starts_with("ssh -o BatchMode=yes"), "{ssh}");
+        assert!(ssh.ends_with(" -i mine -a"), "{ssh}");
         for no in [
             "StrictHostKeyChecking=yes",
             "ForwardAgent=no",

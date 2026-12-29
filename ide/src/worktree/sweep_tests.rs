@@ -285,6 +285,24 @@ async fn one_in_use_through_a_link_stays_after_a_removal_that_broke_off() {
     assert!(folder.join("web/app.txt").exists());
 }
 
+/// The link is in one worktree and leads into another, which comes later.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_in_use_through_another_worktree_keeps_both() {
+    let r = repos();
+    ignore(&r, "node_modules/\n");
+    let (a, b) = (made(&r, "a").await, made(&r, "b").await);
+    let link = a.join("node_modules/link");
+    fs::create_dir(a.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let answer = sweep_in(31, unused(&r.repo, &[&link], false)).await;
+    assert!(answer.removed.is_empty(), "{answer:?}");
+    assert!(answer.kept.iter().all(|kept| kept.why == "it is in use"));
+    // Without it, both go.
+    let answer = sweep_in(31, unused(&r.repo, &[], false)).await;
+    assert_eq!(paths(&answer.removed), [a.as_path(), b.as_path()]);
+}
+
 /// The link is in another worktree, and that one is aside.
 #[cfg(unix)]
 #[tokio::test]

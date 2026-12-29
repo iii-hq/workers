@@ -27,7 +27,7 @@ mod status;
 mod testing;
 mod text;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 mod work;
 
 use iii_sdk::errors::Error;

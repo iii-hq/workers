@@ -110,8 +110,8 @@ pub async fn run(cmd: tokio::process::Command, limit: Duration) -> Result<Output
 }
 
 /// The same, but at `limit` git is asked to end and has `grace` for it, in
-/// which it takes its locks away. Where there are no process groups it is
-/// killed at once, and what it started is not.
+/// which it takes its locks away. On Windows it is killed at once, with what it
+/// started.
 pub async fn run_gently(
     mut cmd: tokio::process::Command,
     limit: Duration,
@@ -122,6 +122,8 @@ pub async fn run_gently(
         _ => FsError::new("S216", format!("git failed to start: {e}")),
     };
     let mut child = cmd.spawn().map_err(failed)?;
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let stdout = Pipe::read(child.stdout.take(), ANSWER);
     let stderr = Pipe::read(child.stderr.take(), PART);
     match tokio::time::timeout(limit, child.wait()).await {
@@ -139,6 +141,10 @@ pub async fn run_gently(
             }
             #[cfg(not(unix))]
             let _ = grace;
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
             // Where there are no groups, at least git itself.
             let _ = child.start_kill();
             let _ = child.wait().await;

@@ -403,9 +403,9 @@ It answers `{ path, folder, branch, created, base?, commit?, note?, disk? }`. `f
 
 ### Disk space of worktrees
 
-On most Linux disks (ext4) every worktree takes its full size. Before `create` fetches or writes anything it works out what the new one will take: the files of the checkout `path` is in, by the sizes in git's index, each rounded up to 4 KiB. When a kept checkout can share its files (see Fast checkout), that is nothing; the first worktree of a repository always takes its full size. In a bare repository it is not known: then it is not counted, and `note` says so. If less than `worktrees.keep_free_mb` (default 10240, `0` turns this off) would be left free on the disk, `create` refuses with `S227` and says what is needed, what is free and what has to stay free. A disk that does not say what is free is no reason to refuse; then `note` says that the limit was not looked at. A checkout is only kept for the next worktree when the disk has room for it by the same rule.
+On most Linux disks (ext4) every worktree takes its full size. Before `create` fetches or writes anything it works out what the new one will take: the files of the checkout `path` is in, by the sizes in git's index, each rounded up to 4 KiB. When a kept checkout can share its files (see Fast checkout), that is nothing; the first worktree of a repository always takes its full size, and when a fast checkout does not work out after all, it is asked again whether there is room for an ordinary one. In a bare repository it is not known: then it is not counted, and `note` says so. If less than `worktrees.keep_free_mb` (default 10240, `0` turns this off) would be left free on the disk, `create` refuses with `S227` and says what is needed, what is free and what has to stay free. A disk that does not say what is free is no reason to refuse; then `note` says that the limit was not looked at. A checkout is only kept for the next worktree when the disk has room for it by the same rule.
 
-`create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` is 0). It is left out for a worktree that was there already, and when it is not known.
+`create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` counts only the files in which it differs from the kept checkout, often 0). It is left out for a worktree that was there already, and when it is not known.
 
 `shell::worktree::list` takes `path`, any folder in the repository, and gives the worktrees this worker's `create` made there (see the mark below): `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. `last_used_at` is in milliseconds since 1970 and is what `sweep` goes by. It does not look at the worktrees' files.
 
@@ -415,7 +415,7 @@ On most Linux disks (ext4) every worktree takes its full size. Before `create` f
 |-------|---------|
 | `frees_bytes` | The disk space removing it would free. Blocks count, not lengths. |
 | `linked_bytes` | The space of files that also have a name outside the worktree, as with pnpm's store. Not freed, and not in `frees_bytes`. |
-| `at_most` | `true` on a disk that lets files share their space (APFS, Btrfs, XFS, ZFS, bcachefs): it does not say which do, so `frees_bytes` is a limit. |
+| `at_most` | `true` on a disk that lets files share their space (APFS, Btrfs, XFS, ZFS, bcachefs): it does not say which do, so `frees_bytes` is a limit. Also on Windows, where files with a second name outside, as with pnpm's store, are not told apart. |
 | `complete` | `false` when it took longer than 30 s or a folder could not be read; the numbers are then too low. |
 
 It follows no links and does not leave the disk.
@@ -865,7 +865,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. `shell::repository::create`: git is missing, or older than 2.28. |
 | `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
-| `S227` | `shell::worktree::create`, `shell::repository::clone` or `shell::repository::create` would leave less free on the disk than `worktrees.keep_free_mb`. Nothing was fetched or written. |
+| `S227` | `shell::worktree::create`, `shell::repository::clone` or `shell::repository::create` would leave less free on the disk than `worktrees.keep_free_mb`. Nothing of it is left. |
 | `S228` | `shell::repository::clone`: the folder is a clone of this very repository already. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 

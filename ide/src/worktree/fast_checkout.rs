@@ -18,15 +18,18 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
+use super::disk::on_disk;
 use super::git::{At, command, hooks_of};
 use super::index_stat::{Index, os_path};
 use super::list::listed;
 use crate::config::ShellConfig;
+use crate::exec::host::kill_process_group;
 
 /// Moving a clone over fewer files than this is cheaper than keeping, and
 /// later deleting, one more checkout.
@@ -51,8 +54,9 @@ const QUIET: [&str; 2] = ["core.hooksPath=/dev/null", "submodule.recurse=false"]
 /// Whether [`CheckoutCache::fill`] did the checkout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filled {
-    /// Every file is there and git's index matches.
-    Yes,
+    /// Every file is there and git's index matches. So many bytes are the
+    /// worktree's own, as the kept checkout had these files otherwise.
+    Yes { own: u64 },
     /// The worktree is unusable now: take it back and use plain git.
     No,
 }
@@ -103,7 +107,7 @@ impl CheckoutCache {
     /// the caller's.
     pub async fn fill(&self, worktree: &Path, cfg: &ShellConfig) -> Filled {
         match self.try_fill(At { dir: worktree, cfg }).await {
-            Some(()) => Filled::Yes,
+            Some(own) => Filled::Yes { own },
             None => Filled::No,
         }
     }
@@ -128,7 +132,7 @@ impl CheckoutCache {
             .join(digest([common.as_os_str().as_encoded_bytes()]))
     }
 
-    async fn try_fill(&self, worktree: At<'_>) -> Option<()> {
+    async fn try_fill(&self, worktree: At<'_>) -> Option<u64> {
         // Never a main checkout, whose `.git` is the repository.
         if !worktree.dir.join(".git").symlink_metadata().ok()?.is_file() {
             return None;
@@ -146,7 +150,7 @@ impl CheckoutCache {
             return None;
         }
         let Some(changes) = changes else {
-            return Some(());
+            return Some(0);
         };
         if clashes_before(worktree.dir, &staged.index, &changes.added)
             || writes_with_filter(worktree, &changes.written).await?
@@ -156,7 +160,12 @@ impl CheckoutCache {
         let mut args: Vec<&str> = QUIET.iter().flat_map(|set| ["-c", *set]).collect();
         args.extend(["read-tree", "-m", "-u", &base.tree, &target.tree]);
         git(worktree, &args, None, None).await?;
-        (!target.hook.exists() && !clash_after(worktree.dir, &changes.added)).then_some(())
+        if target.hook.exists() || clash_after(worktree.dir, &changes.added) {
+            return None;
+        }
+        let files = changes.written.iter().map(|path| os_path(path));
+        let files = files.filter_map(|path| worktree.dir.join(path).symlink_metadata().ok());
+        Some(files.map(|file| on_disk(file.len())).sum())
     }
 
     async fn keep(&self, worktree: At<'_>) -> Option<()> {
@@ -475,10 +484,17 @@ async fn run<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
 ) -> Option<(i32, Vec<u8>)> {
     let mut command = command(at).ok()?;
-    command
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null());
+    command.args(args);
+    run_for(GIT_LIMIT, command, index, input).await
+}
+
+async fn run_for(
+    limit: Duration,
+    mut command: Command,
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Option<(i32, Vec<u8>)> {
+    command.env("GIT_OPTIONAL_LOCKS", "0").stderr(Stdio::null());
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -486,6 +502,7 @@ async fn run<S: AsRef<OsStr>>(
         command.env("GIT_INDEX_FILE", index);
     }
     let mut child = command.spawn().ok()?;
+    let pid = child.id();
     let stdin = child.stdin.take();
     // Both at once: git answers while it still reads.
     let feed = async move {
@@ -493,14 +510,42 @@ async fn run<S: AsRef<OsStr>>(
             let _ = stdin.write_all(input).await;
         }
     };
-    let ended = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let out = tokio::time::timeout(GIT_LIMIT, ended).await.ok()?.ok()?;
+    let mut ended = std::pin::pin!(async { tokio::join!(feed, child.wait_with_output()).1 });
+    let Ok(out) = tokio::time::timeout(limit, &mut ended).await else {
+        // With what git started, such as a file watcher. Git itself is still
+        // held by `ended`.
+        kill_process_group(pid);
+        return None;
+    };
+    let out = out.ok()?;
     Some((out.status.code()?, out.stdout))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a file watcher that goes on writing after git was given up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_git_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let mut git = command(at).unwrap();
+        git.args([
+            "-c",
+            "alias.w=!sh -c 'sleep 2; echo late > late' & wait",
+            "w",
+        ]);
+        let limit = Duration::from_millis(500);
+        assert!(run_for(limit, git, None, None).await.is_none());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!dir.path().join("late").exists());
+    }
 
     #[test]
     fn only_git_that_names_its_attributes_files_is_used() {
