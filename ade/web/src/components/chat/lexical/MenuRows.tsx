@@ -3,6 +3,7 @@
 
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
+  type CSSProperties,
   Fragment,
   type ReactNode,
   type RefObject,
@@ -90,8 +91,8 @@ function LongRows({
   return (
     <div
       role="presentation"
-      className="relative"
-      style={{ height: list.getTotalSize() }}
+      className="relative h-(--menu-rows)"
+      style={{ '--menu-rows': `${list.getTotalSize()}px` } as CSSProperties}
     >
       {rows.map(({ index, key, start }) => (
         <div
@@ -100,8 +101,8 @@ function LongRows({
           data-index={index}
           // A heading makes a row taller.
           ref={list.measureElement}
-          className="absolute inset-x-0 top-0 flow-root"
-          style={{ transform: `translateY(${start - LIST_PADDING}px)` }}
+          className="absolute inset-x-0 top-0 flow-root translate-y-(--menu-row)"
+          style={{ '--menu-row': `${start - LIST_PADDING}px` } as CSSProperties}
         >
           {children(index, count)}
         </div>
