@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::after;
 use crate::board::{self, BoardContext};
 use crate::events;
 use crate::functions::{self, Ctx};
@@ -545,6 +546,13 @@ fn admit(board: &mut Board, mut ticket: Ticket, context: &BoardContext, at: &str
         let step = milestones::live(board, id);
         step.is_some_and(|step| Some(&step.project_id) == ticket.project_id.as_ref())
     });
+    // The rest of a big project is still on its way: one that isn't here stays.
+    let mut named = HashSet::new();
+    ticket
+        .after_ids
+        .retain(|id| *id != ticket.id && named.insert(id.clone()));
+    ticket.after_ids = after::restored(board, &ticket);
+    ticket.after_ids.truncate(after::MAX_AFTER);
     let machine = members::acting().map(|member| member.machine);
     for comment in &mut ticket.comments {
         comment.ticket_id = ticket.id.clone();
@@ -753,6 +761,26 @@ mod tests {
         assert_eq!(first.key, "TEAM-9", "TEAM-7 is another ticket's");
         assert_eq!((&first.project_id, &first.parent_id), (&None, &None));
         assert_eq!(there.tickets["b"].key, "TEAM-10");
+    }
+
+    #[test]
+    fn an_import_closes_no_circle() {
+        let mut there = Board::empty();
+        let many: Vec<String> = (0..20).map(|n| format!("n{n}")).collect();
+        let source = board(json!([
+            { "id": "a", "key": "TEAM-1", "after_ids": ["a", "b", "b"] },
+            { "id": "b", "key": "TEAM-2", "after_ids": ["c"] },
+            { "id": "c", "key": "TEAM-3", "after_ids": ["a", "d"] },
+            { "id": "e", "key": "TEAM-4", "after_ids": many },
+        ]));
+        // "a" comes in before the one it names, as in a project of several calls.
+        for id in ["a", "b", "c", "e"] {
+            admit(&mut there, source.tickets[id].clone(), &team(), AT);
+        }
+        assert_eq!(there.tickets["a"].after_ids, ["b"]);
+        assert_eq!(there.tickets["b"].after_ids, ["c"]);
+        assert_eq!(there.tickets["c"].after_ids, ["d"]);
+        assert_eq!(there.tickets["e"].after_ids, many[..after::MAX_AFTER]);
     }
 
     #[test]
