@@ -30,7 +30,7 @@ vi.mock('../src/ImportDialog', () => ({ ImportDialog: () => null }))
 vi.mock('../src/ServerContents', () => ({ ServerContents: () => null }))
 vi.mock('../src/ConnectionView', () => ({ ConnectionView: () => null }))
 
-it('keeps the selected server through Activity and recalls only names and states on a new visit', async () => {
+it('keeps the selected server through Activity and recalls only names on a new visit', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
   const root = createRoot(container)
@@ -71,7 +71,7 @@ it('keeps the selected server through Activity and recalls only names and states
     await act(async () => root.render(null))
     reading = new Promise(() => {})
     await show('visible')
-    expect(row().textContent).toBe('linearNeeds sign-in')
+    expect(row().textContent).toBe('linear')
     expect(container.textContent).toContain('Updating…')
     expect(container.querySelector('.mcp-ui-fix')).toBeNull()
     expect(container.querySelector('[data-unmount-when-left]')).toBeNull()
@@ -81,7 +81,7 @@ it('keeps the selected server through Activity and recalls only names and states
     }
     await act(async () => root.render(<ReadAgain />))
     const recalled = JSON.parse(container.textContent ?? '')
-    expect(recalled.overview).toEqual([{ name: 'linear', state: 'needs_login' }])
+    expect(recalled.overview).toEqual(['linear'])
     expect(recalled).toMatchObject({ list: null, config: null, functions: {}, fresh: false })
   } finally {
     act(() => root.unmount())

@@ -4,13 +4,13 @@ import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useMemo, useRef, useState } from 'react'
 import { createApi } from './api'
 import { holdSnapshot } from './presentation'
-import type { EngineFunction, Server, ServersList } from './types'
+import type { EngineFunction, ServersList } from './types'
 
 /** Per-tab handler id (the host namespaces it `::<browserId>`). */
 const EVENTS_FN = 'iii::mcp-client-ui::events'
 const SOURCES = ['mcp-client::on-servers-changed', 'engine::on-functions-changed'] as const
 
-type Overview = Pick<Server, 'name' | 'state'>[]
+type Overview = string[]
 
 export interface ServersData {
   overview: Overview | null
@@ -46,7 +46,7 @@ export function useServers(host: Host): ServersData {
     iii: host.iii,
     sources: SOURCES,
     handlerId: EVENTS_FN,
-    remember: ['mcp-client::servers::list', 'name-and-state'],
+    remember: ['mcp-client::servers::list', 'names'],
     fetch: async () => {
       const mine = ++order.current
       // Each read fails alone, and a failed one keeps its last good read. The entry's id comes from the worker,
@@ -70,7 +70,7 @@ export function useServers(host: Host): ServersData {
         prev && prev.order > mine ? prev : { order: mine, snapshot: holdSnapshot(prev?.snapshot ?? null, next) },
       )
       if (list.status === 'rejected') throw list.reason
-      return list.value.servers.map(({ name, state }) => ({ name, state }))
+      return list.value.servers.map(({ name }) => name)
     },
   })
   const data = held?.snapshot

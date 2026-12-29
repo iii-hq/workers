@@ -4,7 +4,7 @@ import { Download, Plus } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'
-import { byName, pageState, presentServer, type RowActionId, STATE_WORD, type Tone } from './presentation'
+import { byName, pageState, presentServer, type RowActionId, type Tone } from './presentation'
 import type { Selection } from './types'
 import type { ServersData } from './use-servers'
 
@@ -117,9 +117,7 @@ export function ServerList({
           </Fragment>
         ))}
         {!data.list && data.overview && !data.fresh
-          ? [...data.overview]
-              .sort((a, b) => byName(a.name, b.name))
-              .map(({ name, state }) => row(name, 'ghost', false, STATE_WORD[state]))
+          ? [...data.overview].sort(byName).map((name) => row(name, 'ghost'))
           : state === 'loading'
           ? SKELETON_ROWS.map((n) => (
               <ListItem
