@@ -378,6 +378,7 @@ impl SessionService {
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
             harness,
+            earlier_harnesses: None,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -436,6 +437,7 @@ impl SessionService {
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
             harness,
+            earlier_harnesses: None,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -931,6 +933,7 @@ impl SessionService {
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
                 harness: meta.harness.clone(),
+                earlier_harnesses: meta.earlier_harnesses.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -969,6 +972,7 @@ impl SessionService {
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
                 harness: meta.harness.clone(),
+                earlier_harnesses: meta.earlier_harnesses.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -1031,6 +1035,7 @@ impl SessionService {
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
                 harness: meta.harness.clone(),
+                earlier_harnesses: meta.earlier_harnesses.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -1038,8 +1043,9 @@ impl SessionService {
         Ok((PatchMetaResponse { meta }, vec![event]))
     }
 
-    /// Store a new harness and remove the `unset` metadata keys in one write
-    /// under the session's write lock. One `session::on-meta-updated`
+    /// Store a new harness, record the one it replaces in
+    /// `earlier_harnesses` when it ran, and remove the `unset` metadata keys,
+    /// in one write under the session's write lock. One `session::on-meta-updated`
     /// carrying the new harness; nothing is written (and nothing emitted)
     /// when the call changes nothing.
     pub async fn set_harness(&self, req: SetHarnessRequest) -> ServiceResult<SetHarnessResponse> {
@@ -1052,7 +1058,7 @@ impl SessionService {
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let mut next = meta.clone();
-        next.harness = Some(req.harness);
+        next.move_to_harness(req.harness);
         if !unset.is_empty() {
             let mut metadata = next.metadata.take().unwrap_or_default();
             for key in &unset {
@@ -1078,6 +1084,7 @@ impl SessionService {
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
                 harness: meta.harness.clone(),
+                earlier_harnesses: meta.earlier_harnesses.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -2361,6 +2368,7 @@ impl SessionService {
             kind: source.kind,
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
+            earlier_harnesses: source.earlier_harnesses_for_fork(message_count),
             // Tenancy propagates: the fork belongs to the same owner. A fork
             // is a new conversation, so it never starts archived.
             metadata: source.metadata.clone().map(|mut metadata| {
@@ -2745,6 +2753,7 @@ pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
             status: meta.status,
             forked_from: meta.forked_from.clone(),
             harness: meta.harness.clone(),
+            earlier_harnesses: meta.earlier_harnesses.clone(),
             created_at: meta.created_at,
         }),
         session_metadata: meta.metadata.clone(),
