@@ -24,8 +24,6 @@ export type Cadence =
   | { kind: 'once'; at: number }
   | { kind: 'custom' }
 
-export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed'
-
 /** A saved schedule. */
 export interface Schedule {
   id: string
@@ -42,8 +40,8 @@ export interface Schedule {
   running: number
   /** The runs in progress, the latest last. */
   runningIds: string[]
-  /** How its latest run went. */
-  last?: { status: RunStatus; error?: string; quiet?: boolean; chat?: string }
+  /** How its latest run went, as the worker calls it: a newer one may have a word this page doesn't know. */
+  last?: { status: string; error?: string; quiet?: boolean; chat?: string }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
   /** Somebody chose that chat; otherwise it is its own, made by its first run. */
@@ -58,7 +56,6 @@ export interface Schedule {
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
-const RUN_STATUSES: readonly string[] = ['running', 'ok', 'failed', 'blocked', 'interrupted', 'skipped', 'missed']
 
 function readCadence(value: unknown): Cadence {
   const raw = asRecord(value)
@@ -86,13 +83,8 @@ function readCadence(value: unknown): Cadence {
 function readLast(value: unknown): Schedule['last'] {
   const raw = asRecord(value)
   const status = asText(raw?.status)
-  if (!status || !RUN_STATUSES.includes(status)) return undefined
-  return {
-    status: status as RunStatus,
-    error: asText(raw?.error),
-    quiet: raw?.quiet === true,
-    chat: asText(raw?.session_id),
-  }
+  if (!status) return undefined
+  return { status, error: asText(raw?.error), quiet: raw?.quiet === true, chat: asText(raw?.session_id) }
 }
 
 /** The saved schedules of a `cron::schedules::list` answer, the next to run first. */
@@ -218,10 +210,10 @@ export function scheduleLine(schedule: Schedule, viewer: string, now: number): s
 }
 
 /** Whether a run did not do its work. */
-export const wentWrong = (status: RunStatus | undefined): boolean =>
+export const wentWrong = (status: string | undefined): boolean =>
   status === 'failed' || status === 'blocked' || status === 'interrupted'
 
-const RUN_WORDS: Record<RunStatus, string> = {
+const RUN_WORDS: Record<string, string> = {
   running: 'Running now',
   ok: 'Last run went well',
   failed: 'Last run failed',
@@ -237,5 +229,6 @@ export function runWords(schedule: Schedule): string {
   if (!schedule.last) return 'Has not run yet'
   const { status, error, quiet } = schedule.last
   if (quiet) return 'Last run had nothing to report'
-  return error ? `${RUN_WORDS[status]}: ${error}` : RUN_WORDS[status]
+  const words = RUN_WORDS[status] ?? `Last run: ${status}`
+  return error ? `${words}: ${error}` : words
 }
