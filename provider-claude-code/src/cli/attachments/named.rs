@@ -415,6 +415,7 @@ mod tests {
                 entry_id: "e1".into(),
                 turn_id: "t1".into(),
                 text: Some(typed.clone()),
+                typed: None,
                 held: false,
             })];
             let (taken, rest) = take_matching(&mut steers, &written);
