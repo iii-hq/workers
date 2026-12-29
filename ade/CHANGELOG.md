@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,17 +22,10 @@
 
 ### Added
 
-- **↑ in an empty box brings back what you sent (rich text composer).** ↑ again goes further back in
-  this chat, ↓ forward, and past the newest the box is empty again.
-- **Put a prompt aside, and get it back in any chat (rich text composer).** ⌘S, or Ctrl+S, keeps the
-  draft with its files in this browser; in an empty box it brings it back. A prompt leaves the stash
-  only once its chat has saved it.
-- **Type or paste from anywhere, and it lands in the chat.** A letter or a paste that no field takes
-  goes to the end of the draft of the chat used last. A worker's page keeps keys of its own with
-  `data-page-keys` or `aria-keyshortcuts` and marks a card for a secret with `data-private-entry`
-  (`ade/injectable-ui`).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **↑ in an empty box brings back what you sent (rich text composer).** ↑ again goes further back in
+  this chat, ↓ forward, and past the newest the box is empty again.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -45,6 +40,9 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Put a prompt aside, and get it back in any chat (rich text composer).** ⌘S, or Ctrl+S, keeps the
+  draft with its files in this browser; in an empty box it brings it back. A prompt leaves the stash
+  only once its chat has saved it.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -65,6 +63,10 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Type or paste from anywhere, and it lands in the chat.** A letter or a paste that no field takes
+  goes to the end of the draft of the chat used last. A worker's page keeps keys of its own with
+  `data-page-keys` or `aria-keyshortcuts` and marks a card for a secret with `data-private-entry`
+  (`ade/injectable-ui`).
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -79,11 +81,9 @@
 
 ### Fixed
 
-- **What you write in a new chat while its first message is still on its way is kept.** It was only
-  on the page until the next change, so a reload lost it.
-- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
-  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
-  back in the composer after a reload.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -93,6 +93,9 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -126,6 +129,8 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **What you write in a new chat while its first message is still on its way is kept.** It was only
+  on the page until the next change, so a reload lost it.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
