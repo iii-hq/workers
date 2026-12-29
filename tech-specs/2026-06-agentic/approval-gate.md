@@ -103,15 +103,16 @@ Under every mode sits the deployment's **floor**, two optional lists of function
 call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
 matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
 `allow` rule or policy answer lifts either. A third list, **`needs_no_human`**, makes the gate ignore
-a worker's own mark and allows nothing by itself. The mark is `metadata.needs_human`: `true` is held
-in every mode unless an `approved_always` grant covers it, `"each_time"` also past such a grant, and
-any other value but `false` and `null` counts as `"each_time"`. With
-`ask_unmarked_in_full`, mode `full` also holds a function without a mark, unless an `allow` rule, an
-`approved_always` grant or `needs_no_human` covers it. The pending record of a function
-with the `"each_time"` mark carries `each_time: true`, so a surface offers no "always", and `summary`,
-the first paragraph of the function's description. When a function's metadata names an
-`approval_describe` (a `read_only` function of the same worker), the gate asks it about each call it
-holds, for at most two seconds, and its answer is the record's `summary`. The metadata of `approval::gate` lists the marks
+a worker's own mark and allows nothing by itself. The mark is `metadata.needs_human`, and `full`
+does not read it, unless `ask_unmarked_in_full` is on. In `manual` and `auto`, `true` is held unless
+an `approved_always` grant covers it, `"each_time"` also past such a grant, and any other value but
+`false` and `null` counts as `"each_time"`. With `ask_unmarked_in_full`, mode `full` does the same
+and also holds a function without a mark, unless an `allow` rule, an `approved_always` grant or
+`needs_no_human` covers it. The pending record of a function with the `"each_time"` mark carries
+`each_time: true`, so a surface offers no "always", and `summary`, the first paragraph of the
+function's description. When a function's metadata names an `approval_describe` (a `read_only`
+function of the same worker), the gate asks it about each call it holds, for at most two seconds,
+and its answer is the record's `summary`. The metadata of `approval::gate` lists the marks
 it heeds (`marks`). While any of the three is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
@@ -449,7 +450,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
-| `ask_unmarked_in_full` | `boolean` | Mode `full` also holds a call of a function whose worker does not say whether a person must allow it. An `allow` rule, an `approved_always` grant and `needs_no_human` let it run. Default `false`. |
+| `ask_unmarked_in_full` | `boolean` | Mode `full` holds a call of a function whose worker marks it, as the other modes do, and of one whose worker does not say whether a person must allow it. An `allow` rule, an `approved_always` grant and `needs_no_human` let it run. Default `false`. |
 | `allow_listing_commands` | `boolean` | A `shell::exec` or `shell::exec_bg` command that only lists names, sizes, counts or dates (`ls`, `find`, `du`, `wc`, `stat`), inside the chat's folder, runs where no rule matches it, before the `policy` is asked, and where `ask_unmarked_in_full` would hold it. One that shows what is in a file, or cannot be taken apart for sure, is decided as without the setting. Default `false`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
