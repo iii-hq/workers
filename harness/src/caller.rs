@@ -4,6 +4,11 @@
 //!
 //! A worker that asks on somebody's behalf hands on the [`Stamp`] of the call
 //! that it answers itself, and [`who`] reads that one the same way.
+//!
+//! A name is what a program says of itself when it connects: it tells who means
+//! to be known, and proves nothing. So `Person` and `Agent` decide what a search
+//! shows, never an approval, a secret, a write, or anything the caller could
+//! not reach anyway. Only `Worker` is checked against the connection.
 
 use std::future::Future;
 use std::time::Duration;
