@@ -43,6 +43,7 @@ clap = { version = "4", features = ["derive", "env"] }
 iii-function-titles = { path = "../crates/function-titles" }
 wiremock = "0.6"
 tempfile = "3"
+tokio = { version = "1", features = ["process"] }
 
 [profile.release]
 opt-level = "z"

@@ -85,13 +85,17 @@ fn is_screen(name: &str) -> bool {
         || after("ide-apple-").is_some_and(device)
 }
 
-/// `iii call` is `iii-cli:call`, or `<host>:<process id>` with telemetry off, as any program without a name.
+/// `iii call` is `iii-cli:call`, or without a name when telemetry is off.
 fn is_terminal(name: &str) -> bool {
-    let Some((program, rest)) = name.split_once(':') else {
-        return false;
-    };
-    let pid = (1..=7).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit());
-    !program.is_empty() && !rest.is_empty() && (program == "iii-cli" || pid)
+    let command = name.strip_prefix("iii-cli:");
+    command.is_some_and(|command| !command.is_empty()) || is_nameless(name)
+}
+
+/// `<host>:<process id>`: what the SDK calls any program that gives itself no name.
+fn is_nameless(name: &str) -> bool {
+    name.split_once(':').is_some_and(|(host, pid)| {
+        !host.is_empty() && (1..=7).contains(&pid.len()) && pid.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// What the engine says of the call being served.
@@ -199,8 +203,8 @@ impl Callers {
         }
     }
 
-    /// Refuses whatever is not one of the person's screens or the terminal.
-    pub async fn person(&self, call: &Call) -> Res<()> {
+    /// The name of the person's screen or terminal that calls. Refuses whatever is not one of those.
+    pub async fn person(&self, call: &Call) -> Res<String> {
         if call.chat || call.observer.is_some() {
             return Err(person_only());
         }
@@ -218,11 +222,13 @@ impl Callers {
         if let Some(holder) = self.holder(json!({ "name": name })).await {
             let itself = call.worker_id.as_ref() == Some(&holder.id);
             let relay = itself && holder.functions.iter().any(|f| is_relays(f));
-            if relay || (screen && !itself) {
+            // The terminal offers nothing. A program that does is a worker nobody gave a name.
+            let worker = is_nameless(&name) && !holder.functions.is_empty();
+            if relay || worker || (screen && !itself) {
                 return Err(person_only());
             }
         }
-        Ok(())
+        Ok(name)
     }
 
     /// Where the http worker listens on this machine: it takes the next port when its own is taken.

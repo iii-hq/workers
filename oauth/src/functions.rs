@@ -313,8 +313,9 @@ pub fn row(token: &Token, look: Look, now: i64) -> TokenRow {
 }
 
 async fn remove(ctx: Arc<Ctx>, request: TokenRequest) -> Res<RemoveResponse> {
-    ctx.callers.person(&Call::now()).await?;
+    let who = ctx.callers.person(&Call::now()).await?;
     let ended_at_provider = ctx.worker.remove(&request.token).await?;
+    tracing::info!(token = ?request.token, ?who, "a sign-in was removed");
     Ok(RemoveResponse {
         removed: true,
         ended_at_provider,
@@ -322,12 +323,13 @@ async fn remove(ctx: Arc<Ctx>, request: TokenRequest) -> Res<RemoveResponse> {
 }
 
 async fn start(ctx: Arc<Ctx>, request: TokenRequest) -> Res<StartResponse> {
-    ctx.callers.person(&Call::now()).await?;
+    let who = ctx.callers.person(&Call::now()).await?;
     let front = match &ctx.worker.live.get().public_url {
         Some(url) => url.clone(),
         None => ctx.callers.http_here().await?,
     };
     let begun = ctx.worker.start(&request.token, &front).await?;
+    tracing::info!(token = ?request.token, ?who, "a sign-in was started");
     Ok(StartResponse {
         login_id: begun.id,
         url: begun.url,

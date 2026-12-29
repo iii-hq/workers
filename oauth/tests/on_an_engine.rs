@@ -264,6 +264,23 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
     assert_eq!(list["tokens"][0]["state"], "works", "{list}");
     assert!(!list.to_string().contains(MARK), "{list}");
 
+    // `iii call` without telemetry has no name, and is the terminal all the same. A program without one that offers
+    // functions is a worker: it neither removes a sign-in nor starts one.
+    let said = engine.nameless_cli(ids::LIST).await;
+    assert!(said.contains("\"tokens\""), "{said}");
+    let worker = engine.client("laptop:4711", None).await;
+    worker.register_function(
+        "made-up::function",
+        RegisterFunction::new(|payload: Value| Ok::<Value, Error>(payload)),
+    );
+    wait_for(&probe, "made-up::function").await;
+    for id in [ids::REMOVE, ids::START, ids::LIST] {
+        let refused = call(&worker, id, json!({ "token": "mail" })).await;
+        assert_eq!(code(refused), codes::PERSON_ONLY, "{id}");
+    }
+    let still = call(&email, ids::GET_TOKEN, ask.clone()).await.unwrap();
+    assert_eq!(still["access_token"], format!("access-{MARK}-1"));
+
     // Nobody observes any of it.
     email.register_function(
         "email::sink",
