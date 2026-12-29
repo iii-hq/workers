@@ -44,12 +44,17 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { fenceTitle, LINES } from '@/lib/fence-title'
 import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { useOpenMessageFile } from '@/lib/file-navigation'
-import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
+import {
+  inlineCodeKind,
+  inlineFileIcon,
+  inlineFileIconSvg,
+} from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
@@ -240,7 +245,7 @@ function FileReferenceButton({
 }: {
   reference?: FileMentionRef | null
   problem?: string | null
-  look: 'link' | 'inline-file' | 'mention'
+  look: 'link' | 'inline-file' | 'mention' | 'code-head'
   className?: string
   children: ReactNode
   title: string
@@ -255,6 +260,8 @@ function FileReferenceButton({
           look === 'link' &&
             'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
+          look === 'code-head' &&
+            'min-w-0 cursor-pointer text-left hover:text-ink',
           look === 'mention' &&
             'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
@@ -580,6 +587,35 @@ function InlineCode({
 function markAll(event: MouseEvent<HTMLElement>) {
   if (event.currentTarget.closest('a, button')) return
   document.getSelection()?.selectAllChildren(event.currentTarget)
+}
+
+/** The file a code block is from, over the code: a click opens it. */
+function FenceFile({ title }: { title: string }) {
+  const openFile = useOpenMessageFile()
+  const icon = inlineFileIcon(title.replace(LINES, ''))
+  const ref = parseMarkdownFileLink(title)
+  // Too long for the head: the folders are cut, not the file's own name.
+  const base = title.slice(title.lastIndexOf('/') + 1)
+  const folders = title.slice(0, title.length - base.length)
+  const name = (
+    <>
+      {icon ? <InlineFileMark icon={icon} /> : null}
+      <span className="flex min-w-0">
+        <span className="truncate">{folders}</span>
+        <span className="shrink-0">{base}</span>
+      </span>
+    </>
+  )
+  if (!openFile || !ref) return <span title={title}>{name}</span>
+  return (
+    <FileReferenceButton
+      reference={ref}
+      look="code-head"
+      title={`open ${title} in the IDE (current file on disk)`}
+    >
+      {name}
+    </FileReferenceButton>
+  )
 }
 
 /** Make transcript file mentions actionable without turning folder pills into file opens. */
@@ -928,7 +964,16 @@ const components: Components = {
       if (language === 'mermaid') {
         return <MermaidDiagram source={source} />
       }
-      return <CodeBlock code={source} language={language || undefined} />
+      const title = fenceTitle(
+        (codeChild.data as { meta?: unknown } | undefined)?.meta,
+      )
+      return (
+        <CodeBlock
+          code={source}
+          language={language || undefined}
+          file={title ? <FenceFile title={title} /> : undefined}
+        />
+      )
     }
     return (
       <pre

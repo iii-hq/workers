@@ -44,6 +44,21 @@
   white-space: nowrap;
 }
 
+/* Why the file could not be opened, in full. */
+.chat-code-block__lang:has([role="alert"]) {
+  overflow: visible;
+  white-space: normal;
+}
+
+/* A file's name: its symbol, then the name, which is cut and not the symbol. */
+.chat-code-block__lang > :is(button, span:not([role="alert"])) {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  vertical-align: top;
+}
+
 /* Both icons share one cell; the inactive one is small, blurred and clear. */
 .chat-code-block__copy-icons {
   display: grid;
