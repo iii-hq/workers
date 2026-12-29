@@ -19,6 +19,7 @@ use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
 use crate::handlers::{AppState, Catalog};
+use crate::latest::watched::Watched;
 use crate::material::{self, BucketError, Material, Stage};
 use crate::secrets::Refetch;
 use async_trait::async_trait;
@@ -313,6 +314,7 @@ impl StorageRuntime {
         // the multi-resource publication atomic from their perspective.
         let _publish = state.reconfigure_gate.write().await;
         self.local.commit(local_update).await;
+        state.latest.configure(&cfg, &errors, &new_backends);
         *state.backends.write().await = new_backends;
         *self.wired_buckets.write().await = new_wired_buckets;
         // Under the gate: an observer admitted from here on sees the new set.
@@ -495,6 +497,16 @@ async fn build_buckets(
             )
             .await
             .map_err(|error| BucketError::from_build(error, &material))?;
+            // A local bucket's commits report themselves.
+            let backend: Arc<dyn Backend> = match bucket {
+                BucketConfig::Local(_) => backend,
+                _ => Arc::new(Watched::new(
+                    name.clone(),
+                    cfg.generation(name),
+                    backend,
+                    state.latest.clone(),
+                )),
+            };
             if current.contains_key(name) {
                 tracing::debug!(bucket = %name, provider = backend.provider(), "backend rebuilt");
             } else {
@@ -1221,7 +1233,10 @@ mod tests {
 
     fn test_runtime(state: &AppState) -> Arc<StorageRuntime> {
         StorageRuntime::new(
-            Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1"))),
+            Arc::new(EngineDispatcher::new(
+                IIIClient::new("ws://127.0.0.1:1"),
+                state.latest.clone(),
+            )),
             state,
             Arc::new(RwLock::new(HashSet::new())),
         )
@@ -1310,7 +1325,10 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let state = AppState::new(HashMap::new());
         let wired = Arc::new(RwLock::new(HashSet::new()));
-        let dispatcher = Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1")));
+        let dispatcher = Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        ));
         let runtime = StorageRuntime::new(dispatcher, &state, wired.clone());
         let configured = WorkerConfig::from_json(&serde_json::json!({
             "providers": {
@@ -1398,7 +1416,10 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let state = AppState::new(HashMap::new());
         let wired = Arc::new(RwLock::new(HashSet::new()));
-        let dispatcher = Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1")));
+        let dispatcher = Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        ));
         let runtime = StorageRuntime::new(dispatcher, &state, wired);
         let initial = WorkerConfig::from_json(&serde_json::json!({
             "providers": {

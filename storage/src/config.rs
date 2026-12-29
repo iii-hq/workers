@@ -15,6 +15,12 @@ pub struct WorkerConfig {
     pub providers: ProvidersConfig,
     #[serde(default)]
     pub buckets: HashMap<String, BucketConfig>,
+    /// How many files of each bucket `storage::latestObjects` counts, and
+    /// finds the newest among: 50,000 when absent, 0 turns the function off.
+    /// Reading a bucket costs one list request per 1,000 files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1_000_000))]
+    pub latest_max_files: Option<u32>,
     /// Stored bucket entries that did not parse or validate, by name (only
     /// [`WorkerConfig::from_json_isolating`] fills it). Each one is listed
     /// with its error and answers `BUCKET_UNAVAILABLE`; the other buckets
@@ -67,6 +73,10 @@ pub struct LocalHttpConfig {
     /// reverse proxy, or another machine provides access.
     pub public_url: Option<String>,
 }
+
+/// The most `latest_max_files` can ask for: the worker holds a few bytes for
+/// each file it counts.
+const LATEST_MAX_FILES_MOST: u32 = 1_000_000;
 
 fn default_local_data_dir() -> String {
     iii_worker_paths::default_path("data/storage")
@@ -779,6 +789,30 @@ impl WorkerConfig {
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("WorkerConfig serializes")
+    }
+
+    /// The files `storage::latestObjects` counts in each bucket; 0 is off.
+    pub fn latest_max_files(&self) -> usize {
+        self.latest_max_files
+            .map_or(crate::latest::DEFAULT_MAX_FILES, |files| {
+                files.min(LATEST_MAX_FILES_MOST) as usize
+            })
+    }
+
+    /// A fingerprint of `bucket`'s configuration (and, for a local bucket, of
+    /// the local provider's): it changes when the bucket is reconfigured.
+    /// `None` when the bucket is not configured.
+    pub fn generation(&self, bucket: &str) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let entry = self.buckets.get(bucket)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(entry).ok()?.hash(&mut hasher);
+        if let BucketConfig::Local(_) = entry {
+            serde_json::to_string(&self.providers.local)
+                .ok()?
+                .hash(&mut hasher);
+        }
+        Some(hasher.finish())
     }
 
     pub fn json_schema() -> Value {

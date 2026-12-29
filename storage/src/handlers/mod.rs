@@ -4,6 +4,8 @@ use crate::backend::Backend;
 use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
+use crate::latest::Latest;
+use crate::latest::changes::Announce;
 use crate::material::BucketError;
 use crate::secrets::SecretCache;
 use std::collections::HashMap;
@@ -16,6 +18,7 @@ pub mod delete_object;
 pub mod delete_objects;
 pub mod get_object;
 pub mod head_object;
+pub mod latest_objects;
 pub mod list_buckets;
 pub mod list_objects;
 pub mod move_object;
@@ -77,6 +80,8 @@ pub struct AppState {
     /// The engine connection `provider: worker` buckets call through;
     /// `None` leaves them unavailable (tests that need none).
     pub caller: Option<Arc<dyn FunctionCaller>>,
+    /// The newest files of every bucket (`storage::latestObjects`).
+    pub latest: Arc<Latest>,
 }
 
 /// The applied configuration, as `storage::listBuckets` reports it.
@@ -108,7 +113,14 @@ impl AppState {
             secrets,
             uploads: Arc::new(upload::Sessions::default()),
             caller: None,
+            latest: Arc::default(),
         }
+    }
+
+    /// Tell `out` when a bucket's newest files change.
+    pub fn with_announcer(mut self, out: Arc<dyn Announce>) -> Self {
+        self.latest = Arc::new(Latest::new(out));
+        self
     }
 
     /// With these limits on relay upload sessions.

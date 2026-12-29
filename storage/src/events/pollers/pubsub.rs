@@ -120,7 +120,10 @@ pub async fn run_loop<D>(
             let acked = poller
                 .dispatch_one(&envelope, Duration::from_secs(60), |ev| {
                     let d = dispatcher.clone();
-                    async move { d.dispatch(ev).await }
+                    async move {
+                        d.heard(&ev);
+                        d.dispatch(ev).await
+                    }
                 })
                 .await;
             if acked {

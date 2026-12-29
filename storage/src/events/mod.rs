@@ -5,6 +5,7 @@
 //! each call to the observers of its bucket.
 
 pub mod dispatcher;
+pub mod latest_changed;
 pub mod normalize;
 pub mod object_created;
 pub mod object_deleted;

@@ -6,7 +6,7 @@ use crate::backend::BackendError;
 use serde::Serialize;
 use thiserror::Error;
 
-#[derive(Debug, Error, Serialize)]
+#[derive(Debug, Clone, Error, Serialize)]
 #[serde(tag = "code")]
 pub enum StorageError {
     #[serde(rename = "CONFIG_ERROR")]
@@ -155,8 +155,9 @@ pub enum StorageError {
         retry_after_seconds: u64,
     },
 
-    /// A copy or move's source (`bucket`, `key`) was replaced while it was
-    /// being copied: nothing was written. Retry to copy the new object.
+    /// A copy or move's source (`bucket`, `key`), or a thumbnail's, was
+    /// replaced while it was being read: nothing was written. Retry with the
+    /// new object.
     #[serde(rename = "SOURCE_CHANGED")]
     #[error("the source {bucket}/{key} changed during the copy; retry")]
     SourceChanged { bucket: String, key: String },
@@ -166,6 +167,12 @@ pub enum StorageError {
     #[serde(rename = "UPLOAD_ABORTED")]
     #[error("upload {upload_id} was aborted: {reason}")]
     UploadAborted { upload_id: String, reason: String },
+
+    /// `storage::latestObjects` with `latest_max_files: 0` in the
+    /// configuration.
+    #[serde(rename = "LATEST_OFF")]
+    #[error("the newest files are turned off (`latest_max_files: 0` in the storage configuration)")]
+    LatestOff {},
 }
 
 impl StorageError {

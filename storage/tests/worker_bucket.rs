@@ -67,7 +67,10 @@ async fn state_with(config: Value, engine: Engine) -> AppState {
 async fn runtime_with(config: Value, engine: Engine) -> (AppState, Arc<StorageRuntime>) {
     let state = AppState::new(HashMap::new()).with_caller(Arc::new(engine));
     let runtime = StorageRuntime::new(
-        Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1"))),
+        Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        )),
         &state,
         Arc::new(RwLock::new(HashSet::new())),
     );

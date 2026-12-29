@@ -7,6 +7,7 @@ pub mod configuration;
 pub mod error;
 pub mod events;
 pub mod handlers;
+pub mod latest;
 pub mod manifest;
 pub mod material;
 pub mod redaction;

@@ -251,7 +251,7 @@ async fn an_event_reaches_its_bucket_and_answers_whether_its_targets_acked() {
     .await;
     assert!(!iii.is_observed_for(ON_OBJECT_DELETED_FN, &probe("archive")));
 
-    let dispatcher = EngineDispatcher::new(iii.clone());
+    let dispatcher = EngineDispatcher::new(iii.clone(), Arc::default());
     let created = |bucket: &str, key: &str| object(EventKind::Created, bucket, key);
 
     // Each bucket's observers get its events, and only those.
