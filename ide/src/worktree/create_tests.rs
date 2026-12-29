@@ -668,7 +668,6 @@ async fn the_remotes_default_branch_counts_before_a_local_main() {
     assert_eq!(made.commit, Some(develop));
 }
 
-/// Git makes the branch first and finds the folder taken after that.
 // Prevents: a new branch left behind because its base moved on just before.
 #[tokio::test]
 async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
@@ -697,6 +696,7 @@ async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
 }
 
+/// Git makes the branch first and finds the folder taken after that.
 #[tokio::test]
 async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
     let r = repos();
