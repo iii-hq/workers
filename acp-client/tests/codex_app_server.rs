@@ -12,6 +12,7 @@ use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
+use acp_client::preview::PreviewRequest;
 use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
@@ -220,4 +221,124 @@ async fn without_a_codex_that_has_it_the_adapter_runs_the_turn() {
     let lab = Lab::new(None).await;
     std::fs::write(lab.bin.path().join("fake-codex"), "no program").unwrap();
     assert_eq!(lab.says("t1").await, "adapter");
+}
+
+/// The app server of [`app_server`] with one stored thread in `folder`.
+fn with_a_past(version: &str, folder: &Path) -> Value {
+    let mut script = app_server(version);
+    let thread = json!({"id": THREAD, "cwd": folder, "name": null, "preview": "Fix the build",
+        "updatedAt": 1_798_547_074});
+    let turn = |id: &str, items: Value| json!({"id": id, "items": items, "status": "completed"});
+    let first = turn(
+        "t1",
+        json!([
+            {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "Fix the build"}]},
+            {"type": "commandExecution", "id": "c1", "command": "/bin/bash -lc 'make'", "cwd": folder,
+             "status": "completed", "commandActions": [], "aggregatedOutput": "built\n", "exitCode": 0},
+            {"type": "agentMessage", "id": "m1", "text": "It builds again."},
+        ]),
+    );
+    for (method, page) in [
+        ("thread/list", json!([thread])),
+        ("thread/turns/list", json!([first])),
+    ] {
+        script["answers"][method] = json!({"result": {"data": page, "nextCursor": null}});
+    }
+    script
+}
+
+async fn listed(lab: &Lab) -> Value {
+    let id = "acp-found::harness::sessions";
+    lab.host.invoke(id, json!({})).await.unwrap()
+}
+
+async fn previewed(lab: &Lab) -> Value {
+    let asked =
+        json!({"harness": "acp-found", "agent_session_id": THREAD, "cwd": lab.folder.path()});
+    let asked: PreviewRequest = serde_json::from_value(asked).unwrap();
+    serde_json::to_value(lab.manager.preview(asked).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn old_sessions_are_listed_and_read_without_the_adapter() {
+    let lab = Lab::new(Some(app_server("0.180.0"))).await;
+    lab.codex.rewrite(with_a_past("0.180.0", lab.folder.path()));
+    let before = lab.adapter.log().len();
+
+    let list = listed(&lab).await;
+    assert_eq!(list["status"], "ok", "{list}");
+    assert_eq!(
+        list["sessions"],
+        json!([{"agent_session_id": THREAD, "cwd": lab.folder.path(), "title": "Fix the build",
+                "updated_at": "2026-12-29T12:24:34Z"}])
+    );
+    let preview = previewed(&lab).await;
+    assert_eq!(preview["status"], "ok", "{preview}");
+    let messages = preview["messages"].to_string();
+    for part in ["Fix the build", "make", "It builds again."] {
+        assert!(messages.contains(part), "{part}: {messages}");
+    }
+    // Read, not opened: another Codex may be at work in it.
+    assert_eq!(sent(&lab.codex, "thread/resume"), Vec::<Value>::new());
+    assert_eq!(lab.adapter.log().len(), before, "the adapter was started");
+}
+
+#[tokio::test]
+async fn an_older_codex_leaves_old_sessions_to_the_adapter() {
+    let lab = Lab::new(Some(app_server("0.155.0"))).await;
+    let mut script = adapter();
+    script["answers"]["initialize"]["result"]["agentCapabilities"]["sessionCapabilities"] =
+        json!({"list": {}});
+    let row = json!({"sessionId": "old", "cwd": lab.folder.path(), "title": "From the adapter"});
+    script["answers"]["session/list"] = json!({"result": {"sessions": [row]}});
+    lab.adapter.rewrite(script);
+    let list = listed(&lab).await;
+    assert_eq!(list["sessions"][0]["title"], "From the adapter", "{list}");
+
+    // Its messages too: this adapter replays none.
+    let preview = previewed(&lab).await;
+    assert_eq!(preview["messages"], json!([]), "{preview}");
+    assert_eq!(sent(&lab.adapter, "session/load").len(), 1);
+
+    // And with the setting off nobody asks the app server.
+    lab.set(false).await;
+    let before = lab.codex.log().len();
+    assert_eq!(listed(&lab).await["status"], "ok");
+    assert_eq!(lab.codex.log().len(), before);
+}
+
+#[tokio::test]
+async fn without_a_codex_the_adapter_lists() {
+    let lab = Lab::new(None).await;
+    let mut script = adapter();
+    script["answers"]["initialize"]["result"]["agentCapabilities"]["sessionCapabilities"] =
+        json!({"list": {}});
+    script["answers"]["session/list"] = json!({"result": {"sessions": []}});
+    lab.adapter.rewrite(script);
+    let list = listed(&lab).await;
+    assert_eq!(list["status"], "ok", "{list}");
+    assert_eq!(sent(&lab.adapter, "session/list").len(), 1);
+}
+
+#[tokio::test]
+async fn a_long_past_is_read_from_its_end_and_told_in_order() {
+    let lab = Lab::new(Some(app_server("0.180.0"))).await;
+    let mut script = with_a_past("0.180.0", lab.folder.path());
+    let turn = |text: &str| {
+        json!({"id": text, "status": "completed", "items": [
+            {"type": "userMessage", "id": text, "content": [{"type": "text", "text": text}]}]})
+    };
+    script["answers"]["thread/turns/list"] = json!([
+        {"result": {"data": [turn("third"), turn("second")], "nextCursor": "more"}},
+        {"result": {"data": [turn("first")], "nextCursor": null}},
+    ]);
+    lab.codex.rewrite(script);
+    let preview = previewed(&lab).await;
+    let texts: Vec<&str> = (preview["messages"].as_array().unwrap().iter())
+        .map(|message| message["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["first", "second", "third"]);
+    assert_eq!(preview["truncated"], false);
+    let asked = sent(&lab.codex, "thread/turns/list");
+    assert_eq!((asked.len(), &asked[1]["cursor"]), (2, &json!("more")));
 }

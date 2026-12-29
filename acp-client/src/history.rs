@@ -30,7 +30,7 @@ use crate::wire::{self, Wire};
 use crate::writer::{WRITE_TIMEOUT_MS, now_ms};
 
 pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
-const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 2_000;
 const BATCH_ROWS: usize = 200;
 const BATCH_BYTES: usize = 1024 * 1024;
@@ -48,6 +48,10 @@ const EARLIER_CLOSE: &str = "</earlier_conversation>";
 const LEFT_OUT: &str = "Items left out for size:";
 /// How the block of what was said aloud begins (harness/src/said.rs, `HEAD`).
 pub const SAID_ALOUD: &str = "[Said aloud here since ";
+
+/// The update that says older messages were not even read (the bridge to
+/// Codex's app server sends it).
+pub(crate) const REPLAY_CUT: &str = "replay_cut";
 
 /// The replayed updates kept so far, newest last, with their sizes.
 #[derive(Debug, Default)]
@@ -79,6 +83,10 @@ impl Replay {
                 }
             }
             Some("tool_call" | "tool_call_update" | "plan") => {}
+            Some(REPLAY_CUT) => {
+                self.cut = true;
+                return;
+            }
             _ => return,
         }
         let mut size = bytes(&update);
@@ -553,6 +561,8 @@ impl Manager {
         if let Some(missing) = missing_adapter(self.options.builtins, entry) {
             return Loaded::Failed(missing.to_string());
         }
+        // As for a turn: cleared where this computer's Codex can't do it.
+        let mut direct = self.app_server_of(entry);
         let timings = &self.options.probe;
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
@@ -570,8 +580,9 @@ impl Manager {
         let (budget, grace) = (timings.history, timings.stop_grace);
         let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));
         let (mut agent, replay, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn(&spec) {
+            let (agent, mut inbound) = match process::spawn_direct(&spec, direct) {
                 Ok(started) => started,
+                Err(_) if direct.take().is_some() => continue,
                 Err(SpawnError::NotFound(_)) => {
                     return Loaded::Failed(format!(
                         "`{}` was not found on the worker's PATH.",
@@ -583,7 +594,7 @@ impl Manager {
             let mut replay = Replay::default();
             let outcome = async {
                 let (session, replay) = (agent_session_id, &mut replay);
-                let params = wire::initialize_params(offer);
+                let params = wire::initialize_params(direct.map_or(offer, |_| Wire::V2));
                 let init = fenced(
                     &agent,
                     &mut inbound,
@@ -620,6 +631,14 @@ impl Manager {
                 Ok(true)
             }
             .await;
+            if direct.is_some() {
+                if outcome.is_err() && agent.rpc.wire() != Wire::V2 {
+                    agent.stop(grace).await;
+                    direct = None;
+                    continue;
+                }
+                break (agent, replay, outcome);
+            }
             if outcome.is_err() && agent.rpc.refused_v2() {
                 self.record_v2(&entry.key, &entry.fingerprint(), true).await;
                 agent.stop(grace).await;

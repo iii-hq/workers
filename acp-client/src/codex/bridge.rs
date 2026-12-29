@@ -23,6 +23,8 @@ use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::server::{self, OpenError};
+use super::stored;
+use crate::history::{MAX_REPLAY_BYTES, REPLAY_CUT};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
@@ -42,6 +44,11 @@ const STOP_AGAIN: Duration = Duration::from_millis(50);
 const TURN_OVER: [&str; 2] = ["no active turn", "expected active turn id"];
 /// More pages than any list has: a cursor that never ends.
 const MAX_PAGES: usize = 20;
+/// Threads in a page of the list.
+const LIST_ROWS: u32 = 100;
+/// Turns in a page of a thread's, few since one can hold many pictures.
+const REPLAY_TURNS: u32 = 5;
+const REPLAY_PAGE: Duration = Duration::from_secs(60);
 
 const INTERNAL: i64 = -32603;
 /// No version both sides speak: the worker then starts the agent another way.
@@ -263,7 +270,9 @@ impl Bridge {
         match method {
             "initialize" => self.initialize().await,
             "session/new" => self.start(params).await,
+            "session/resume" if !params["replayFrom"].is_null() => self.replay(params).await,
             "session/resume" => self.resume(params).await,
+            "session/list" => self.list(params).await,
             "session/set_config_option" => self.pick(params),
             "session/prompt" => self.prompt(params).await,
             "session/close" => {
@@ -367,6 +376,66 @@ impl Bridge {
             .request("thread/start", self.thread(params), START)
             .await?;
         self.opened(params, &opened)
+    }
+
+    /// A page of the threads Codex has stored, the latest first. Not only of
+    /// `cwd`: Codex compares it letter by letter, the worker by the real folder.
+    async fn list(&self, params: &Value) -> Result<Value, Refusal> {
+        let asked = json!({
+            "cursor": params["cursor"],
+            "limit": LIST_ROWS,
+            "sortKey": "recency_at",
+            "sourceKinds": stored::SOURCES,
+            "modelProviders": [],
+            "useStateDbOnly": true,
+        });
+        let page = self.peer.request("thread/list", asked, SHORT).await?;
+        let rows = page["data"].as_array().into_iter().flatten();
+        let rows: Vec<Value> = rows.map(stored::row).collect();
+        Ok(json!({"sessions": rows, "nextCursor": page["nextCursor"]}))
+    }
+
+    /// Tells the earlier messages of a session. It is only read for that, not
+    /// opened: no message can follow on this connection.
+    ///
+    /// The latest are read first, and no more than are kept: a thread can
+    /// hold far more than that.
+    async fn replay(&mut self, params: &Value) -> Result<Value, Refusal> {
+        let thread = &params["sessionId"];
+        let id = thread.as_str().unwrap_or_default().to_string();
+        let mut asked = json!({"threadId": thread, "itemsView": "full",
+            "sortDirection": "desc", "limit": REPLAY_TURNS});
+        let (mut turns, mut size, mut cut) = (Vec::new(), 0, false);
+        loop {
+            let page = self
+                .peer
+                .request("thread/turns/list", asked.clone(), REPLAY_PAGE)
+                .await?;
+            for turn in page["data"].as_array().into_iter().flatten() {
+                let updates = stored::updates(turn);
+                size += json!(updates).to_string().len();
+                turns.push(updates);
+            }
+            let next = &page["nextCursor"];
+            if next.is_null() || *next == asked["cursor"] {
+                break;
+            }
+            // Twice as much: what is kept of an update can be shorter.
+            if size > 2 * MAX_REPLAY_BYTES {
+                cut = true;
+                break;
+            }
+            asked["cursor"] = next.clone();
+        }
+        if cut {
+            self.update(&id, json!({"sessionUpdate": REPLAY_CUT})).await;
+        }
+        for update in turns.into_iter().rev().flatten() {
+            self.update(&id, update).await;
+        }
+        self.update(&id, json!({"sessionUpdate": "replay_complete"}))
+            .await;
+        Ok(json!({"sessionId": thread}))
     }
 
     async fn resume(&mut self, params: &Value) -> Result<Value, Refusal> {
