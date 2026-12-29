@@ -19,21 +19,27 @@ const left = vi.hoisted(() => ({
 vi.mock('@/lib/outbox', () => ({
   takeOverMessages: async () => left.messages.splice(0),
   takeOverEdits: async () => left.edits.splice(0),
+  hasKeptEdits: async () => left.edits.length > 0,
 }))
 
 const steps: string[] = []
 let draft = { text: '', attachments: [] as Attachment[] }
 const hasMessage = vi.fn()
+let saves = true
 const options: KeptMessagesOptions = {
   conversationId: 's-1',
   isNew: false,
+  isThere: () => false,
   hasMessage,
   draft: () => draft,
   putBack: (_id, copy) => {
     steps.push(`back: ${copy.text}|${copy.attachments.map((a) => a.id)}`)
   },
   clearDraft: () => steps.push('cleared'),
-  saveDraft: async () => steps.push('saved'),
+  saveDraft: async () => {
+    steps.push(saves ? 'saved' : 'not saved')
+    return saves
+  },
   tell: (_id, _copy, unsure) => steps.push(unsure ? 'may be sent' : 'not sent'),
 }
 const plan = { id: 'local', name: 'plan.pdf', size: 3, type: 'application/pdf' }
@@ -62,8 +68,12 @@ beforeEach(() => {
   steps.length = 0
   draft = { text: '', attachments: [] }
   hasMessage.mockReset()
+  saves = true
 })
-afterEach(() => act(async () => root.render(null)))
+afterEach(async () => {
+  await act(async () => root.render(null))
+  vi.useRealTimers()
+})
 
 it('one whose files still uploaded comes back with them, also when nobody answers', async () => {
   hasMessage.mockResolvedValue(undefined)
@@ -108,6 +118,35 @@ it('one nobody can tell about comes back with a warning', async () => {
   expect(steps[1]).toBe('may be sent')
 })
 
+it('one the harness is still storing is asked for again', async () => {
+  vi.useFakeTimers()
+  hasMessage.mockResolvedValueOnce(false).mockResolvedValue(true)
+  left.messages = [message('out')]
+  await open()
+  expect(steps).toEqual([])
+  await act(async () => vi.advanceTimersByTimeAsync(3_000))
+  expect(steps).toEqual(['saved', 'forgotten'])
+})
+
+it('its copy stays until the draft is saved, files and all', async () => {
+  vi.useFakeTimers()
+  saves = false
+  left.messages = [message('preparing', [plan])]
+  await open()
+  expect(steps).toEqual(['back: And the plums|local', 'not sent', 'not saved'])
+  saves = true
+  await act(async () => vi.advanceTimersByTimeAsync(500))
+  expect(steps.slice(3)).toEqual(['saved', 'forgotten'])
+})
+
+it('files already picked for the next message stay when a message of files arrived', async () => {
+  hasMessage.mockResolvedValue(true)
+  left.messages = [{ ...message('out', [plan]), text: '' }]
+  draft = { text: '', attachments: [{ ...plan, id: 'another' }] }
+  await open()
+  expect(steps).toEqual(['saved', 'forgotten'])
+})
+
 it('words and files that the saved draft still has stand there once', async () => {
   left.messages = [message('preparing', [{ ...plan, attachmentId: 'a-1' }])]
   draft = { text: 'And the plums', attachments: [{ ...plan, id: 'a-1' }] }
@@ -121,52 +160,82 @@ const edit = (row: string, text: string) => ({
   editOf: row,
   text,
 })
-function Edits(props: Pick<KeptEditOptions, 'editable' | 'listQueued'>) {
+type Shown = Pick<KeptEditOptions, 'editable' | 'listQueued'>
+const removeQueued = vi.fn(async (_chat: string, id: string) => {
+  steps.push(`out of the queue: ${id}`)
+  return true
+})
+function Edits(props: Shown) {
   useKeptEdit({
     conversationId: 's-1',
     open: (id, { text }) => steps.push(`open ${id}: ${text}`),
-    keepAsDraft: (_id, { text }) => steps.push(`draft: ${text}`),
+    keepAsDraft: (_id, { text }, unsure) =>
+      steps.push(`draft: ${text}${unsure ? ' (unsure)' : ''}`),
+    saveDraft: async () => true,
+    removeQueued,
     ...props,
   })
   return null
 }
-const waits = (id: string, plain = true) => ({
+const waits = (id: string, change = {}) => ({
   id,
   text: 'And the plums',
   queuedAt: 1,
   held: true,
-  plain,
+  plain: true,
+  ...change,
 })
+const show = (props: Shown) =>
+  act(async () => root.render(<Edits {...props} />))
 
 it('an unsaved edit opens again once its message is on screen', async () => {
   left.edits = [edit('e_9', 'And the pears')]
-  const show = (editable: { id: string }[]) =>
-    act(async () =>
-      root.render(
-        <Edits editable={editable} listQueued={async () => [waits('e_9')]} />,
-      ),
-    )
-  await show([])
+  const listQueued = async () => [waits('e_9')]
+  await show({ editable: [], listQueued })
   expect(steps).toEqual([])
-  await show([{ id: 'e_9' }])
-  await show([{ id: 'e_9' }])
-  expect(steps).toEqual(['open e_9: And the pears'])
+  await show({ editable: [{ id: 'e_9' }], listQueued })
+  await show({ editable: [{ id: 'e_9' }], listQueued })
+  expect(steps).toEqual(['open e_9: And the pears', 'forgotten'])
 })
 
-it('an edit whose message has gone, or has files, goes to the draft', async () => {
-  left.edits = [edit('e_8', 'And the pears'), edit('e_9', 'And the figs')]
-  await act(async () =>
-    root.render(
-      <Edits
-        editable={[{ id: 'e_9' }]}
-        listQueued={async () => [waits('e_9', false)]}
-      />,
-    ),
-  )
-  expect(steps).toEqual([
-    'draft: And the figs',
-    'forgotten',
-    'draft: And the pears',
-    'forgotten',
-  ])
+// Prevents: the edit in the composer and the message as it was in the queue, both sent.
+it('one that cannot be opened goes to the draft, and its message out of the queue', async () => {
+  for (const change of [{ plain: false }, { text: 'See /skill:plan' }]) {
+    steps.length = 0
+    left.edits = [edit('e_9', 'And the pears')]
+    await show({
+      editable: [],
+      listQueued: async () => [waits('e_9', change)],
+    })
+    await act(async () => root.render(null))
+    expect(steps).toEqual([
+      'out of the queue: e_9',
+      'draft: And the pears',
+      'forgotten',
+    ])
+  }
+})
+
+it('one whose message has gone goes to the draft', async () => {
+  left.edits = [edit('e_9', 'And the pears')]
+  await show({ editable: [], listQueued: async () => [] })
+  expect(steps).toEqual(['draft: And the pears', 'forgotten'])
+})
+
+it('one that still waits when the chat is left goes to the draft', async () => {
+  left.edits = [edit('e_9', 'And the pears')]
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await show({ editable: [], listQueued: async () => [waits('e_9')] })
+  await act(async () => root.render(null))
+  expect(steps).toEqual(['draft: And the pears (unsure)', 'forgotten'])
+})
+
+it('nothing is taken over while the queue cannot be read', async () => {
+  left.edits = [edit('e_9', 'And the pears')]
+  await show({
+    editable: [],
+    listQueued: async () => Promise.reject(new Error('starting')),
+  })
+  expect(steps).toEqual([])
+  expect(left.edits).toHaveLength(1)
 })

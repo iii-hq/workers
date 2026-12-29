@@ -133,11 +133,14 @@ let alive: Promise<void> | null = null
 /** Resolves once this tab holds its lock, which it does until it is gone. */
 function saysItLives(): Promise<void> {
   if (testStore) return Promise.resolve()
-  alive ??= new Promise((resolve) => {
-    void navigator.locks.request(`${LOCK}${tab}`, () => {
-      resolve()
-      return new Promise<never>(() => {})
-    })
+  alive ??= new Promise((resolve, reject) => {
+    // Refused, nothing is kept: another tab would take it for left behind.
+    navigator.locks
+      .request(`${LOCK}${tab}`, () => {
+        resolve()
+        return new Promise<never>(() => {})
+      })
+      .catch(reject)
   })
   return alive
 }
@@ -214,7 +217,8 @@ export function keepMessage(
   }
 }
 
-const idOfEdit = (queuedId: string) => `edit of ${queuedId}`
+/** Another tab can have the same message open. */
+const idOfEdit = (queuedId: string) => `edit of ${queuedId} in ${tab}`
 
 /** Keeps how a queued message is changed right now, in place of what was kept before. */
 export function keepEdit(
@@ -227,30 +231,51 @@ export function keepEdit(
   keepMessage({ id, conversationId, text, attachments, editOf: queuedId })
 }
 
-/** The edit is saved, given up, or back in the composer. */
+/** This tab's edit is saved, given up, or back in the composer. */
 export function forgetEdit(queuedId: string): void {
   store()
     ?.remove(idOfEdit(queuedId))
     .catch(() => {})
 }
 
+/** The chat is deleted: what it still kept goes with it. */
+export async function forgetChat(conversationId: string): Promise<void> {
+  const at = store()
+  const all = (await at?.all().catch(() => [])) ?? []
+  const own = all.filter((message) => message.conversationId === conversationId)
+  await Promise.all(own.map((message) => at?.remove(message.id)))
+}
+
 type Left = KeptMessage & { done: () => Promise<void> }
 
 /**
  * The messages that a page that is gone left behind in this chat, in the order they were
- * sent, or, for a `newChat`, those of chats that never got a session. They are this tab's
- * from now on: call `done` for each once it is settled.
+ * sent. Those of a chat that never got a session go to any new one, unless `isThere` says
+ * that theirs is still open. They are this tab's from now on: call `done` for each once it
+ * is settled.
  */
 export function takeOverMessages(
   conversationId: string,
   newChat = false,
+  isThere: (conversationId: string) => boolean = () => false,
 ): Promise<Left[]> {
   return takeOver(
     (message) =>
       message.editOf === undefined &&
-      (newChat
-        ? message.newChat === true
-        : !message.newChat && message.conversationId === conversationId),
+      (message.newChat === true) === newChat &&
+      (message.conversationId === conversationId ||
+        (newChat && !isThere(message.conversationId))),
+  )
+}
+
+/** Whether edits of this chat's queued messages are kept, by whichever tab. */
+export async function hasKeptEdits(conversationId: string): Promise<boolean> {
+  const all = (await store()?.all()) ?? []
+  return all.some(
+    (message) =>
+      message.editOf !== undefined &&
+      message.conversationId === conversationId &&
+      message.tab !== tab,
   )
 }
 

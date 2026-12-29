@@ -1,17 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
-import { type KeptMessage, takeOverEdits, takeOverMessages } from '@/lib/outbox'
+import {
+  hasKeptEdits,
+  type KeptMessage,
+  takeOverEdits,
+  takeOverMessages,
+} from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
+import { editsInPlace } from './held-queue'
+import { cameBack } from './kept-sends'
 import { missingFromComposer, type QueuedRow } from './stop-queued'
 import type { QueuedEditPayload } from './use-queued-edits'
 
 type Copy = QueuedRow & { attachments: Attachment[] }
 
+/** The harness was asked right before the page went away: it may be storing it still. */
+const ASK_AGAIN_MS = 3_000
+/** A message that is not on screen by then is not opened for its edit any more. */
+const OPEN_WITHIN_MS = 10_000
+
 export interface KeptMessagesOptions {
   /** The chat to look in; `null` while it can't take anything back. */
   conversationId: string | null
-  /** It has no session yet: it takes what other such chats never sent. */
+  /** It has no session yet: it takes what such a chat that is gone never sent. */
   isNew: boolean
+  /** Whether this page shows the chat. */
+  isThere: (conversationId: string) => boolean
   /** Whether the harness has the message, `undefined` when nobody can tell. */
   hasMessage?: (
     conversationId: string,
@@ -22,15 +36,16 @@ export interface KeptMessagesOptions {
   putBack: (conversationId: string, copy: Copy) => void
   /** The draft still showed a message that was sent. */
   clearDraft: (conversationId: string) => void
-  saveDraft: (conversationId: string) => Promise<unknown>
+  /** Answers whether the draft is saved, files and all. */
+  saveDraft: (conversationId: string) => Promise<boolean>
   /** `unsure`: it may have arrived. */
   tell: (conversationId: string, copy: Copy, unsure: boolean) => void
 }
 
 /**
  * Brings back what a page that is gone was still sending: into the composer when the
- * harness never got it, or when nobody can tell. The draft is saved before the copy goes,
- * so another reload loses nothing.
+ * harness never got it, or when nobody can tell. The copy goes once the draft is saved, so
+ * another reload loses nothing.
  */
 export function useKeptMessages(options: KeptMessagesOptions): void {
   const latest = useRef(options)
@@ -39,10 +54,10 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
   useEffect(() => {
     if (conversationId === null) return
     const bringBack = async () => {
-      const left = await takeOverMessages(conversationId, isNew)
+      const { isThere } = latest.current
+      const left = await takeOverMessages(conversationId, isNew, isThere)
       for (const message of left) {
         await settle(latest.current, conversationId, message)
-        await message.done()
       }
     }
     bringBack().catch((error) => {
@@ -51,89 +66,153 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
   }, [conversationId, isNew])
 }
 
+const storedId = (a: Attachment) => a.attachmentId ?? a.id
+
 async function settle(
-  {
-    hasMessage,
-    draft,
-    putBack,
-    clearDraft,
-    saveDraft,
-    tell,
-  }: KeptMessagesOptions,
+  options: KeptMessagesOptions,
   conversationId: string,
-  { id, state, text, attachments }: KeptMessage,
+  message: KeptMessage & { done: () => Promise<void> },
 ): Promise<void> {
-  // Asked in any case. Nobody can tell, and it never went out: then it did not arrive.
-  const answer = await hasMessage?.(conversationId, id)
+  const { hasMessage, draft, putBack, clearDraft, saveDraft, tell } = options
+  const { id, state, text } = message
+  let answer = await hasMessage?.(conversationId, id)
+  if (answer === false && state === 'out') {
+    await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
+    answer = await hasMessage?.(conversationId, id)
+  }
+  // Nobody can tell, and it never went out: then it did not arrive.
   const arrived = answer ?? (state === 'preparing' ? false : undefined)
+  // A file that was stored with the draft stands there under its stored id.
+  const attachments = message.attachments.map((a) => ({
+    ...a,
+    id: storedId(a),
+  }))
   const now = draft(conversationId)
   if (arrived) {
     // The saved draft can lag behind the send.
-    if (now.text.trim() === text.trim()) clearDraft(conversationId)
-  } else {
-    // A file that was stored with the draft stands there under its stored id.
-    const files = attachments.map((a) => ({ ...a, id: a.attachmentId ?? a.id }))
-    const copy = { id, text, attachments: files }
-    const missing = missingFromComposer(copy, now.text, now.attachments)
-    if (missing) putBack(conversationId, missing)
-    tell(conversationId, copy, arrived === undefined)
+    const own = new Set(attachments.map((a) => a.id))
+    const isOld =
+      now.text.trim() === text.trim() &&
+      now.attachments.every((a) => own.has(storedId(a)))
+    if (isOld) clearDraft(conversationId)
+    await saveDraft(conversationId)
+    await message.done()
+    return
   }
-  await saveDraft(conversationId)
+  const copy = { id, text, attachments }
+  const missing = missingFromComposer(copy, now.text, now.attachments)
+  if (missing) putBack(conversationId, missing)
+  tell(conversationId, copy, arrived === undefined)
+  void cameBack(conversationId, message, () => saveDraft(conversationId))
 }
 
 export interface KeptEditOptions {
   /** The chat to look in; `null` while it can't open an edit. */
   conversationId: string | null
   listQueued?: (conversationId: string) => Promise<QueuedMessagePreview[]>
+  /** True when the message left the queue unsent. */
+  removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /** The queued messages that can be opened for an edit now. */
   editable: readonly { id: string }[]
+  /** Keeps it as this page's edit first: what was left behind goes then. */
   open: (id: string, edit: QueuedEditPayload) => void
-  /** Its message has gone, or can't be edited from here. */
-  keepAsDraft: (conversationId: string, edit: QueuedEditPayload) => void
+  /** `unsure`: its message may still wait in the queue as it was. */
+  keepAsDraft: (
+    conversationId: string,
+    edit: QueuedEditPayload,
+    unsure: boolean,
+  ) => void
+  saveDraft: (conversationId: string) => Promise<boolean>
+}
+
+/** An edit that waits until its message is on screen. */
+interface Waiting {
+  conversationId: string
+  id: string
+  edit: QueuedEditPayload
+  done: () => Promise<void>
 }
 
 /**
  * Opens the edit of a queued message again that a page that is gone left unsaved. The
- * message itself is still held in the queue for it.
+ * message itself is still held in the queue for it. An edit that can't be opened goes to
+ * the draft, and its message out of the queue, or both would be sent.
  */
 export function useKeptEdit(options: KeptEditOptions): void {
   const latest = useRef(options)
   latest.current = options
   const { conversationId, editable } = options
-  const [waiting, setWaiting] = useState<{
-    conversationId: string
-    id: string
-    edit: QueuedEditPayload
-  } | null>(null)
+  const waitingRef = useRef<Waiting | null>(null)
+  const [waiting, setWaiting] = useState<Waiting | null>(null)
   useEffect(() => {
     if (conversationId === null) return
+    let gone = false
+    const toDraft = async (
+      { id, edit, done }: Omit<Waiting, 'conversationId'>,
+      isQueued: boolean,
+    ) => {
+      const { removeQueued, keepAsDraft, saveDraft } = latest.current
+      // Not in the queue any more: the agent has it as it was, or somebody took it out.
+      const unsure =
+        isQueued &&
+        (await removeQueued?.(conversationId, id).then(
+          () => false,
+          () => true,
+        )) !== false
+      keepAsDraft(conversationId, edit, unsure)
+      await cameBack(conversationId, { done }, () => saveDraft(conversationId))
+    }
+    /** Takes the edit that waits, for whoever settles it. */
+    const take = () => {
+      const edit = waitingRef.current
+      waitingRef.current = null
+      return edit
+    }
     const look = async () => {
-      const left = await takeOverEdits(conversationId)
-      const { listQueued, keepAsDraft } = latest.current
-      if (left.length === 0 || !listQueued) return
-      const rows = await listQueued(conversationId)
+      if (!(await hasKeptEdits(conversationId))) return
+      // Read first: an edit that is taken over has to be settled.
+      const rows = await latest.current.listQueued?.(conversationId)
+      if (!rows || gone) return
       // The composer holds one at a time: the last one is what they were at.
-      let last = true
-      for (const { editOf: id, text, attachments, done } of left.reverse()) {
+      for (const left of (await takeOverEdits(conversationId)).reverse()) {
+        const { editOf: id = '', text, attachments, done } = left
         const edit = { text, attachments }
         const row = rows.find((row) => row.id === id)
-        if (id && last && row?.plain && (row.held || row.afterTurn)) {
-          last = false
-          setWaiting({ conversationId, id, edit })
+        const opens =
+          row?.plain &&
+          (row.held || row.afterTurn) &&
+          editsInPlace(
+            { content: row.text },
+            { text: row.text, attachments: [] },
+          )
+        if (!opens || gone || waitingRef.current) {
+          await toDraft({ id, edit, done }, row !== undefined)
           continue
         }
-        keepAsDraft(conversationId, edit)
-        await done()
+        const next = { conversationId, id, edit, done }
+        waitingRef.current = next
+        setWaiting(next)
+        setTimeout(() => {
+          if (waitingRef.current !== next) return
+          take()
+          void toDraft(next, true)
+        }, OPEN_WITHIN_MS)
       }
     }
     look().catch((error) => {
       if (import.meta.env.DEV) console.warn('[outbox]', error)
     })
+    return () => {
+      gone = true
+      const edit = take()
+      if (edit) void toDraft(edit, true)
+    }
   }, [conversationId])
   useEffect(() => {
-    if (!waiting || waiting.conversationId !== conversationId) return
+    if (!waiting || waitingRef.current !== waiting) return
     if (!editable.some((row) => row.id === waiting.id)) return
-    setWaiting(null)
+    waitingRef.current = null
     latest.current.open(waiting.id, waiting.edit)
-  }, [waiting, conversationId, editable])
+    void waiting.done().catch(() => {})
+  }, [waiting, editable])
 }

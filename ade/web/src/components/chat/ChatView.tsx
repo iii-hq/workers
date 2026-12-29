@@ -311,6 +311,7 @@ import {
   sentNowNotice,
 } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
+import { askWhetherArrived, cameBack, composerEmptied } from './kept-sends'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -1506,12 +1507,14 @@ export function ChatView({
   const holdQueued = chatCaps.holdQueued ? backend.holdQueued : undefined
   // How a queued message is changed right now, for a page that comes back after a
   // reload: only the editor has it.
+  const reopenedEditsRef = useRef(new Set<string>())
   const keepingEditRef = useRef<{ id: string; timer: number } | null>(null)
   const forgetQueuedEdit = useCallback((id: string) => {
     if (keepingEditRef.current?.id === id) {
       window.clearTimeout(keepingEditRef.current.timer)
       keepingEditRef.current = null
     }
+    reopenedEditsRef.current.delete(id)
     forgetEdit(id)
   }, [])
   const keepQueuedEdit = useCallback(
@@ -1520,11 +1523,12 @@ export function ChatView({
       const timer = window.setTimeout(() => {
         const row = queuedDraftsRef.current.find((d) => d.id === id)
         const original = row
-          ? { text: row.content, files: row.attachments?.length ?? 0 }
-          : { text: storedOriginal(id)?.text, files: 0 }
+          ? { text: row.content, files: row.attachments ?? [] }
+          : { text: storedOriginal(id)?.text, files: [] }
         const changed =
           edit.text.trim() !== original.text?.trim() ||
-          edit.attachments.length !== original.files
+          edit.attachments.map((a) => a.id).join() !==
+            original.files.map((a) => a.id).join()
         if (changed) keepEdit(conversation.id, id, edit)
         else forgetEdit(id)
       }, KEEP_EDIT_AFTER_MS)
@@ -1539,9 +1543,11 @@ export function ChatView({
         const row = serverQueuedRef.current.find((r) => r.id === id)
         // Held for an edit, it can't go out in the middle of that: not when the
         // limit is over, and not when the question is answered.
-        // One held for an edit, which a reload cut off say, goes on after it.
         if (holdQueued) {
-          return heldQueue.isHeld(id) && !row?.forLimit && !row?.forEdit
+          // One that a reload held for the edit this page opened again goes on after it.
+          // Any other that is held for an edit is somebody else's to let go.
+          const own = row?.forEdit && reopenedEditsRef.current.has(id)
+          return heldQueue.isHeld(id) && !row?.forLimit && !own
         }
         return (
           heldQueue.isHeld(id) || (idleRef.current && row?.afterTurn === true)
@@ -2955,11 +2961,20 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // What came back into the composer was sent from there, or thrown away.
+  const onDraftChange = useCallback(() => {
+    const id = conversation.id
+    const empty =
+      !conversationsCtx?.getDraftText(id)?.trim() &&
+      !conversationsCtx?.getDraftAttachments(id)?.length
+    if (empty) composerEmptied(id)
+  }, [conversationsCtx, conversation.id])
   const handleComposerTextChange = useCallback(
     (text: string) => {
       conversationsCtx?.setDraftText(conversation.id, text)
+      onDraftChange()
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, onDraftChange],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -2991,8 +3006,9 @@ export function ChatView({
         attachments,
         change,
       )
+      onDraftChange()
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, onDraftChange],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -3047,7 +3063,7 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
-  const restoreDraft = useCallback(
+  const putDraftBack = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
       // A send the composer still has to make clears the draft: that comes
@@ -3072,8 +3088,26 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  const isNewChat = conversation.draft === true
+  /** Whether the draft is saved, files and all: those of a new chat wait for its session. */
+  const saveDraftWhole = useCallback(
+    async (id: string) =>
+      !(isNewChat && conversationsCtx?.getDraftAttachments(id)?.length) &&
+      (await conversationsCtx?.saveDraftNow(id)) !== false,
+    [isNewChat, conversationsCtx],
+  )
   const sendKept = useCallback(
-    async (payload: ComposerSubmitPayload, messageId: string, kept: Kept) => {
+    async (
+      payload: ComposerSubmitPayload,
+      messageId: string,
+      kept: Kept,
+      isBack: () => void,
+    ) => {
+      const restoreDraft = (back: ComposerSubmitPayload) => {
+        const copy = putDraftBack(back)
+        isBack()
+        return copy
+      }
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -3263,7 +3297,10 @@ export function ChatView({
       const notSent = async (notice: string) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
-        if (backInComposer.has(userMsg.id)) return true
+        if (backInComposer.has(userMsg.id)) {
+          isBack()
+          return true
+        }
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
@@ -3324,6 +3361,13 @@ export function ChatView({
         const answered = beginSend(conversationId, userMsg.id)
         try {
           await kept.out()
+          // A Stop pressed meanwhile did not find it in the queue.
+          if (stopped()) {
+            setQueuedDrafts((drafts) =>
+              drafts.filter((d) => d.id !== userMsg.id),
+            )
+            return
+          }
           await send()
           kept.done()
           markQuoteSent()
@@ -3693,6 +3737,14 @@ export function ChatView({
 
       try {
         await kept.out()
+        if (controller.signal.aborted) {
+          conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+            keepRow: false,
+          })
+          restoreDraft(payload)
+          onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
+          return
+        }
         for await (const event of backend.stream(
           payload.text || '(attachments only)',
           model,
@@ -4052,7 +4104,7 @@ export function ChatView({
     [
       imported,
       conversationsCtx,
-      restoreDraft,
+      putDraftBack,
       conversation.id,
       conversation.agentProfile,
       conversation.model,
@@ -4083,31 +4135,42 @@ export function ChatView({
       harnessSwitch.followMove,
     ],
   )
-  const isNewChat = conversation.draft === true
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
       const conversationId = conversation.id
       const messageId = newMessageId()
       // The composer is empty from here on, and files can upload for long: a reload
       // meanwhile brings the message back.
+      const id = predictedUserEntryId(messageId)
+      const quote = sendingQuoteRef.current?.prefix
+      const lead = quote && payload.text.startsWith(quote) ? quote.length : 0
       const kept = keepMessage({
-        id: predictedUserEntryId(messageId),
+        id,
         conversationId,
-        text: payload.text,
-        attachments: payload.attachments,
+        text: payload.text.slice(lead),
+        attachments: shiftOffsets(payload.attachments, -lead),
         newChat: isNewChat,
       })
+      let back = false
+      const isBack = () => {
+        if (back || !kept.open) return
+        back = true
+        void cameBack(conversationId, kept, () =>
+          saveDraftWhole(conversationId),
+        )
+      }
       try {
-        await sendKept(payload, messageId, kept)
+        await sendKept(payload, messageId, kept, isBack)
       } finally {
-        if (kept.open) {
-          // It is back in the composer.
-          await conversationsCtx?.saveDraftNow(conversationId)
-          kept.done()
+        if (!back && kept.open) {
+          void askWhetherArrived(
+            kept,
+            async () => await backend.hasMessage?.(conversationId, id),
+          )
         }
       }
     },
-    [sendKept, conversation.id, isNewChat, conversationsCtx],
+    [sendKept, conversation.id, isNewChat, backend, saveDraftWhole],
   )
   useKeptEdit({
     conversationId:
@@ -4115,14 +4178,20 @@ export function ChatView({
         ? conversation.id
         : null,
     listQueued: backend.listQueued,
+    removeQueued: heldQueue.takeOut,
     editable: queuedForEdit,
-    open: (id, edit) =>
+    saveDraft: saveDraftWhole,
+    open: (id, edit) => {
+      reopenedEditsRef.current.add(id)
+      keepEdit(conversation.id, id, edit)
       setEditQueuedRequest((last) => ({
         id,
         nonce: (last?.nonce ?? 0) + 1,
         edit,
-      })),
-    keepAsDraft: (id, edit) => keepQueuedAsDraft(id, edit, 'edit'),
+      }))
+    },
+    keepAsDraft: (id, edit, unsure) =>
+      keepQueuedAsDraft(id, edit, unsure ? 'unsure' : 'edit'),
   })
   useKeptMessages({
     conversationId:
@@ -4132,6 +4201,8 @@ export function ChatView({
         ? conversation.id
         : null,
     isNew: isNewChat,
+    isThere: (id) =>
+      conversationsCtx?.conversationRecords.some((c) => c.id === id) === true,
     hasMessage: backend.hasMessage,
     draft: (id) => ({
       text: conversationsCtx?.getDraftText(id) ?? '',
@@ -4146,7 +4217,7 @@ export function ChatView({
       conversationsCtx?.setDraftAttachments(id, [], { reason: 'submit' })
       refillComposers(id)
     },
-    saveDraft: async (id) => conversationsCtx?.saveDraftNow(id),
+    saveDraft: saveDraftWhole,
     tell: (id, copy, unsure) => {
       if (unsure) rememberUnsure(copy)
       // A chat with nothing in it has no place for a notice.

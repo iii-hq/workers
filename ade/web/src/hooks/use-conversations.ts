@@ -85,6 +85,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { forgetChat } from '@/lib/outbox'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -4232,6 +4233,7 @@ export function useConversations(
         revisionsRef.current.delete(deletedId)
         draftTextsRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
+        void forgetChat(deletedId).catch(() => {})
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)

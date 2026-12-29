@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import {
+  forgetChat,
   forgetEdit,
   type KeptMessage,
   keepEdit,
@@ -81,8 +82,17 @@ it('leaves what this page still sends alone', async () => {
 it('finds the first message of a chat that never got its session', async () => {
   rows.set('e_1', left({ conversationId: 'never', newChat: true }))
   expect(await takeOverMessages('never')).toEqual([])
+  const isThere = (id: string) => id === 'never'
+  expect(await takeOverMessages('another', true, isThere)).toEqual([])
   const taken = await takeOverMessages('another', true)
   expect(taken.map((message) => message.text)).toEqual(['And the plums'])
+})
+
+it('forgets a chat that is deleted, and no other', async () => {
+  rows.set('e_1', left({}))
+  rows.set('e_2', left({ id: 'e_2', conversationId: 's-2' }))
+  await forgetChat('s-1')
+  expect([...rows.keys()]).toEqual(['e_2'])
 })
 
 it('forgets what nobody came back for in a month', async () => {
@@ -101,7 +111,10 @@ it('keeps the last words of an edit, apart from what was sent', async () => {
   expect(await takeOverMessages('s-1')).toEqual([])
   const [edit] = await takeOverEdits('s-1')
   expect(edit).toMatchObject({ editOf: 'e_9', text: 'And the pears' })
+  // Opened again, and given up: only what this tab keeps goes.
+  rows.set('elsewhere', left({ id: 'elsewhere', editOf: 'e_9' }))
   forgetEdit('e_9')
+  await edit.done()
   await settled()
-  expect(rows.size).toBe(0)
+  expect([...rows.keys()]).toEqual(['elsewhere'])
 })
