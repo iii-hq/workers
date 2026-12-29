@@ -166,13 +166,6 @@ export function $isAttachmentNode(
 
 export type AttachmentPlacement = 'caret' | 'start' | 'end'
 
-/**
- * Put chips for `attachments` into the draft, each followed by a space so
- * typing carries on after it. `caret` lands them where the person is
- * writing (a code block excepted: a chip there would read as code), `start`
- * at the head of the draft (a restored draft, a browsed queue message),
- * `end` after everything.
- */
 /** Puts an attachment's chip where another's stands, by that one's id. */
 export function $replaceAttachmentNodes(
   newer: ReadonlyMap<string, Attachment>,
@@ -186,6 +179,13 @@ export function $replaceAttachmentNodes(
   visit($getRoot())
 }
 
+/**
+ * Put chips for `attachments` into the draft, each followed by a space so
+ * typing carries on after it. `caret` lands them where the person is
+ * writing (a code block excepted: a chip there would read as code), `start`
+ * at the head of the draft (a restored draft, a browsed queue message),
+ * `end` after everything.
+ */
 export function $insertAttachmentNodes(
   attachments: readonly Attachment[],
   placement: AttachmentPlacement = 'caret',
