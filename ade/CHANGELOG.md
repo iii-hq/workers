@@ -6,6 +6,9 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
+- A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -28,11 +31,18 @@
 - **What the agent did reads as quiet lines.** One call is one line without a card around it; several
   are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
   What waits for your approval keeps its card, so it stands out.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -97,6 +107,8 @@
   storage link is one too.
 - **Many rows at once no longer leave the chat empty for a moment.** After a reconnect, or in a tab
   that was away, a chat that follows its end showed a frame or more without any row.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -105,6 +117,7 @@
   agent's name to an older one.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
@@ -112,6 +125,9 @@
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
@@ -119,6 +135,9 @@
 - **A question for your approval stands at its own call.** A call that was approved on another device
   asked again when the chat was opened. When a model used a call's id again, or a
   sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
@@ -129,8 +148,12 @@
   opened. A row whose arguments are not fetched either still shows the function id.
 - **A finished call keeps its row when a later one has the same id.** Some models use the ids of an
   earlier turn again. The later call then took the earlier one's row away and showed its result.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -139,6 +162,9 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
@@ -152,6 +178,12 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
