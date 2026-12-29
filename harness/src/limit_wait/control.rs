@@ -82,12 +82,17 @@ pub(crate) async fn waiting_after(
     turn_id: &str,
     status: TurnStatus,
 ) -> Option<WaitingForLimit> {
-    store::persistently(|| waiting(deps, session_id, turn_id, status))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
-            None
-        })
+    let mut tries = store::Tries::new();
+    loop {
+        match waiting(deps, session_id, turn_id, status).await {
+            Ok(waits) => return waits,
+            Err(error) if tries.again(&error).await => {}
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
+                return None;
+            }
+        }
+    }
 }
 
 /// Whether what a failed turn left behind can be told already.
@@ -266,7 +271,7 @@ pub(super) async fn leave(
 ) -> Result<Option<Wait>, HarnessError> {
     let mut waited = false;
     let mut after = String::new();
-    let wait = store::update(deps, session_id, |wait| {
+    let wait = store::update_for_sure(deps, session_id, |wait| {
         let Some(mut wait) = wait.cloned() else {
             return Ok(None);
         };

@@ -126,7 +126,7 @@ pub(crate) enum ChildTurn {
 }
 
 impl ChildTurn {
-    fn turn_id(&self) -> &str {
+    pub(crate) fn turn_id(&self) -> &str {
         match self {
             ChildTurn::Iii(r) => &r.turn_id,
             ChildTurn::Foreign(r) => &r.turn_id,
