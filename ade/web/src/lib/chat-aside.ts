@@ -1451,7 +1451,8 @@ export interface ChatImageSource {
   image: Attachment
   /** The transcript row that holds it, for "Show in conversation". */
   messageId: string
-  /** Sent with a user message, or received from a function or the agent. */
+  /** Sent with the person's message, or received from a function, the agent
+   *  or another chat. */
   direction: 'sent' | 'received'
 }
 
@@ -1470,7 +1471,8 @@ export function collectChatImageSources(
       out.push({
         image,
         messageId: message.id,
-        direction: message.role === 'user' ? 'sent' : 'received',
+        direction:
+          message.role === 'user' && !message.sender ? 'sent' : 'received',
       })
     }
   }

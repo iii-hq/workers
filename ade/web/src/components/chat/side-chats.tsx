@@ -29,6 +29,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
+import { type MessageSender, senderKind } from '@/lib/sessions/sender'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
@@ -105,15 +106,22 @@ export function lockPresentation(
 export function forkStripText({
   at,
   fromUser,
+  sender,
   parentTitle,
   compact,
 }: {
   at: number
   fromUser: boolean
+  /** What sent the message, when it is not the person's. */
+  sender?: MessageSender
   parentTitle: string
   compact: boolean
 }): string {
-  const point = fromUser ? 'your message' : "the agent's reply"
+  const point = sender
+    ? `a message from ${senderKind(sender).toLowerCase()}`
+    : fromUser
+      ? 'your message'
+      : "the agent's reply"
   // The time never breaks across lines ("03:50 / AM"), and the dot after
   // it never starts one.
   const time = clockTime(at).replace(/\s/g, '\u00a0')

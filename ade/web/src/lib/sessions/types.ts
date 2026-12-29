@@ -138,6 +138,8 @@ export type TranscriptItem = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  /** What sent it (`parseMessageSender`); absent when nothing is known. */
+  sender?: unknown
   elided?: boolean
 }
 
@@ -171,6 +173,7 @@ export type MessageAddedEvent = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  sender?: unknown
   timestamp: number
 }
 

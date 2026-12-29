@@ -330,6 +330,7 @@ function hasStoppedMarker(conversation: Conversation): boolean {
   ) {
     const message = conversation.messages[index]
     if (message.id.endsWith('_stopped')) return true
+    if (message.role === 'system' && message.turnStopped) return true
     if (message.role === 'assistant' && message.stopReason === 'aborted') {
       return true
     }
