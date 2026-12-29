@@ -28,6 +28,7 @@ pub struct TracesFilter {
     /// The page's search field. Not together with `operation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+    /// `error` for what failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<TraceStatus>,
     /// A worker's name.
@@ -39,7 +40,8 @@ pub struct TracesFilter {
     /// Only the last so many minutes, up to 7 days (10080).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_minutes: Option<u32>,
-    /// Open this trace: 32 hex digits.
+    /// Open this one trace: 32 hex digits. To show several, leave it out and
+    /// filter for what they have in common.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
 }

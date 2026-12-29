@@ -823,11 +823,15 @@ pub struct OpenInput {
     /// conversation, and while `tabs.follow_chat` is off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
-    /// Only with `screen: "traces"`: open Traces as the calling
-    /// conversation's own panel, with this filter. That panel lists what this
-    /// conversation did: for something that ran elsewhere every filter comes
-    /// up empty, and only `trace_id` opens it. The person sees that it is
-    /// yours and can go back to their own. While they use the panel, or after
+    /// Only with `screen: "traces"`, and without `placement` and
+    /// `belongs_to`: open Traces as the calling conversation's own panel, with
+    /// this filter. For when the person wants to see for themselves what this
+    /// conversation did, or a part of it: what failed, what one worker did,
+    /// everything since a certain time. One call shows all of it together; the
+    /// next call replaces this filter. The panel lists what this conversation
+    /// did: for something that ran elsewhere every filter comes up empty, and
+    /// only `trace_id` opens it. The person sees that it is yours and can go
+    /// back to their own. While they use the panel, or after
     /// they changed or turned down one of yours, it is only offered to them:
     /// say what to look for, too. With another page in front in your panel,
     /// Traces waits behind it as a tab. Not for an agent in a shell: the
@@ -1395,9 +1399,11 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              The browser, the IDE and other pages that belong to a conversation open as \
              yours alone, seen beside it (a \
              sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that. \
-             With a `traces` filter, Traces opens as your conversation's own, lists what your \
-             conversation did and says that the filter is yours; while the person uses it, the \
-             filter is only offered.",
+             When the person wants to see for themselves what you did, or a part of it (what \
+             failed, what one worker did, everything since a certain time), open Traces once \
+             with a `traces` filter instead of opening traces one by one or writing a list. It \
+             opens as your conversation's own, lists what your conversation did and says that the \
+             filter is yours; while the person uses it, the filter is only offered.",
         ),
     );
 
