@@ -83,6 +83,29 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # chat-client: who may read a person's private messages (machines, keys, the
+  # recovery code, the team) is that person's to say; the worker refuses an
+  # agent's call by itself, too. Reading and writing messages has no rule, so it
+  # waits for the person. chat-server's doors are for the members' machines.
+  - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
+  - '!chat-client::on-config-change'
+  - '!chat-client::on-team-change'
+  - '!chat-client::typing'
+  - '!chat-client::setup::*'
+  - '!chat-client::machine::*'
+  - '!chat-client::recovery::*'
+  - '!chat-client::person::verify'
+  - '!chat-client::person::trust'
+  - '!chat-client::team::*'
+  - chat-client::status
+  - chat-client::person::list
+  - '!chat-server::team::*'
+  - '!chat-server::host::*'
+  - '!chat-server::on-config-change'
+  - '!chat-server::on-team-change'
+  - chat-server::status
   # identity: who comes into a team and who goes is the person's to say, and an
   # invite or a token opens the team to whoever reads it. The two reads name
   # people and servers, no token and no code.

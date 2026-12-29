@@ -44,7 +44,9 @@ for small values).
   and the agent-policy hard-denied classes (session writes/`approval::*`,
   credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
   `secrets::list`/`get`/`status`/`detect`), who is on a team via `identity::*`
-  (but `identity::team::get` and `identity::servers::list`), model spend via
+  (but `identity::team::get` and `identity::servers::list`), the team chat via
+  `chat-client::*`/`chat-server::*` (but `chat-client::status`/`person::list` and
+  `chat-server::status`), model spend via
   `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
   and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
   internals (with `queue::publish` and what changes a queue), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::talk::*`, `voice::models::download`/`remove`, terminals and console UI, and every
