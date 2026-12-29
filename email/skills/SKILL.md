@@ -3,6 +3,7 @@ name: email
 description: >-
   Send and read email from the iii engine — SMTP send, IMAP read, and
   real-time `IDLE` push as the observable `email::on-new-mail` function.
+  Tells a chat when a reply, or any mail from somebody, arrives.
   Credentials live in `harness/auth-credentials`; this worker fetches them
   on every connect.
 ---
@@ -41,10 +42,12 @@ every IMAP login and every `email::send` calls `auth::get_token` against
   `UID MOVE` (`email::move`).
 - You need to stream an attachment's raw bytes onto a response channel
   with no in-memory buffering (`email::attachment::get`).
-- You need to react to inbound mail the instant it lands in a configured
-  `(account, folder)` (observe `email::on-new-mail`).
-- Somebody says "tell me when the reply arrives" or "watch this mailbox"
-  (`email::message::watch`, see "Watching for one thing").
+- A person in a chat wants to be told of mail that has not come yet: "tell me
+  when the reply arrives", "tell me about every mail from Anna until Friday",
+  "watch this mailbox" (`email::message::watch`, see "Watching for one thing").
+- A function should run on each inbound message in a configured
+  `(account, folder)`, with no chat waiting for it (observe
+  `email::on-new-mail`).
 
 ## Boundaries
 
@@ -97,9 +100,12 @@ path lands.
 
 ## Watching for one thing
 
-For "tell me when the reply from Anna arrives" or "watch this mailbox". What
-the calls take and return is in their live descriptions; the order is what
-matters:
+For "tell me when the reply from Anna arrives", "tell me about every mail from
+Anna until Friday" or "watch this mailbox". This is about mail still to come, so
+looking at the folder once is not enough. In a chat use this and not
+`email::on-new-mail`: that one loses what arrives while the chat has no observer,
+the watch keeps it for a while (`limits.watch_grace_minutes`). What the calls
+take and return is in their live descriptions; the order is what matters:
 
 1. Observe first, with a `watch_id` you make up: nothing is replayed.
 
@@ -139,12 +145,12 @@ the sender instead, or that folder.
 
 Observe `email::on-new-mail` when a function should run automatically the
 moment a new message arrives in a configured `(account, folder)`, without
-polling with `email::list`.
+polling with `email::list`. To tell a person in a chat, see "Watching for one
+thing" instead.
 
 Reach for it when:
 
 - A support workflow should kick off the instant a ticket email lands.
-- A harness session should ingest new mail as an additional turn.
 - An archival worker should mirror inbound mail into a database.
 
 Do not observe it when:
