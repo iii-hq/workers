@@ -552,6 +552,53 @@ async fn a_url_secret_is_scrubbed_in_its_normalized_form() {
     assert!(!listed.contains("SENTINEL-KEY"), "{listed}");
 }
 
+/// What is registered for a server with an app, written down for whoever reads
+/// it: the harness's `tests/app_picture_engine.rs` registers just this in its
+/// place. `UPDATE_GOLDENS=1` writes it anew.
+#[tokio::test]
+async fn what_the_harness_reads_of_a_server_with_an_app() {
+    let mock = McpMock::start().await;
+    mock.with_resources().await;
+    mock.tools(json!([
+        {"name": "beds", "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"resourceUri": "ui://garden/beds.html"}}},
+        {"name": "water", "inputSchema": {"type": "object"}}
+    ]))
+    .await;
+    let host = FakeHost::new();
+    let config = cfg(json!({"garden": {"type": "http", "url": mock.url()}}));
+    let manager = connect(&host, config).await;
+    assert!(manager.wait_for("garden", State::Ready, WAIT).await);
+    let identity = host.def("mcp::garden::beds").unwrap().metadata["mcp"]["identity"].clone();
+    let registered: Vec<Value> = host
+        .registered_ids()
+        .iter()
+        .map(|id| {
+            let mut def = host.def(id).unwrap();
+            // The hash is this installation's own.
+            if let Some(said) = def.metadata["mcp"].get_mut("identity") {
+                assert_eq!(*said, identity, "{id}");
+                *said = json!("IDENTITY");
+            }
+            json!({"id": id, "request_format": def.request_format, "metadata": def.metadata})
+        })
+        .collect();
+    let written = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/server_with_an_app.json"
+    );
+    let now = format!("{:#}\n", Value::Array(registered));
+    if std::env::var_os("UPDATE_GOLDENS").is_some() {
+        std::fs::write(written, &now).unwrap();
+    }
+    let kept = std::fs::read_to_string(written).unwrap_or_default();
+    assert_eq!(
+        kept.replace("\r\n", "\n"),
+        now,
+        "UPDATE_GOLDENS=1 writes it"
+    );
+}
+
 #[tokio::test]
 async fn a_server_nobody_can_name_gives_no_page_to_who_asks_for_one_by_name() {
     let mock = McpMock::start().await;

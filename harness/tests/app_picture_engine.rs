@@ -18,6 +18,9 @@ use iii_sdk::{RegisterFunction, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
+/// What mcp-client registers for a server with an app.
+const AS_REGISTERED: &str = include_str!("../../mcp-client/tests/fixtures/server_with_an_app.json");
+
 /// `browser::render-html`'s schema as schemars writes it, with the two fields
 /// or without them.
 fn schema(knows_apps: bool) -> Value {
@@ -84,43 +87,41 @@ async fn drawn_by(
         "session::put-attachment",
         json!({ "attachment": { "attachment_id": "p1" } }),
     );
-    // What mcp-client registers for a server beside its tools.
-    for (id, metadata) in [
-        (
-            "mcp::garden::ui::read",
-            json!({ "mcp": { "server": "garden", "views": true, "identity": "two" },
-                "internal": true }),
-        ),
-        (
-            "mcp::garden::resources::read",
-            json!({ "mcp": { "server": "garden", "resource": "read" } }),
-        ),
-    ] {
+    // The server's functions as mcp-client registers them, by its own test.
+    let registered: Vec<Value> = serde_json::from_str(AS_REGISTERED).unwrap();
+    for function in registered {
+        let id = function["id"].as_str().unwrap().to_string();
+        let mut metadata = function["metadata"].clone();
+        if let Some(identity) = metadata["mcp"].get_mut("identity") {
+            *identity = json!(if id == "mcp::garden::water" {
+                another
+            } else {
+                "two"
+            });
+        }
+        let takes = function["request_format"].clone();
         let page = json!({ "uri": "ui://garden/beds.html", "text": "<p>Beds" });
+        let answer = move |asked: Value| {
+            // As mcp-client does: only what it says it takes, and no page of
+            // another server than the one asked for.
+            let known = takes["properties"].as_object().cloned().unwrap_or_default();
+            let asked = asked.as_object().cloned().unwrap_or_default();
+            // The engine adds who calls, as `_caller_worker_id`.
+            let mut given = asked.keys().filter(|field| !field.starts_with('_'));
+            let unknown = given.find(|field| !known.contains_key(*field));
+            match (unknown, asked.get("identity")) {
+                (Some(field), _) => Err(iii_sdk::Error::Handler(format!("unknown: {field}"))),
+                (None, Some(identity)) if identity == "two" => Ok(page.clone()),
+                _ => Err(iii_sdk::Error::Handler("another_server".into())),
+            }
+        };
         others.register_function(
-            id,
-            // As mcp-client does: no page of another server than the one asked for.
-            RegisterFunction::new(move |asked: Value| match asked["identity"] == "two" {
-                true => Ok::<Value, iii_sdk::Error>(page.clone()),
-                false => Err(iii_sdk::Error::Handler("another_server".into())),
-            })
-            .metadata(metadata),
+            &id,
+            RegisterFunction::new(answer)
+                .request_format(function["request_format"].clone())
+                .metadata(metadata),
         );
     }
-    others.register_function(
-        "mcp::garden::beds",
-        RegisterFunction::new(|_: Value| Ok::<Value, iii_sdk::Error>(json!({}))).metadata(
-            json!({ "mcp": { "server": "garden", "tool": "beds", "identity": "two" },
-                "ui": { "resourceUri": "ui://garden/beds.html" },
-                "ui_read": "mcp::garden::ui::read" }),
-        ),
-    );
-    others.register_function(
-        "mcp::garden::water",
-        RegisterFunction::new(|_: Value| Ok::<Value, iii_sdk::Error>(json!({}))).metadata(
-            json!({ "mcp": { "server": "garden", "tool": "water", "identity": another } }),
-        ),
-    );
     let seen = asked.clone();
     others.register_function(
         "browser::render-html",
