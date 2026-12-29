@@ -312,6 +312,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { SettlesWhen } from './SettlesWhen'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
@@ -5296,6 +5297,16 @@ export function ChatView({
                   {!workingDirEnabled &&
                     ' The working-directory picker requires the shell worker.'}
                 </p>
+              )}
+              {/* A settled one says so, and is done. */}
+              {conversation.settled ? null : (
+                <SettlesWhen
+                  observers={mergedObservers}
+                  onRemove={async (id, keyboard) => {
+                    await handleDisposeObserver(id)
+                    if (keyboard) requestComposerFocus(composerId)
+                  }}
+                />
               )}
               {statusLine}
               {/* The harness holds the session to the functions it was opened

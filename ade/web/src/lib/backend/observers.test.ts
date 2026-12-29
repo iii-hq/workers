@@ -71,6 +71,8 @@ describe('listSessionObservers', () => {
               },
               label: 'gate',
               action: 'run completion received',
+              rule: { text: 'Settle this once all ten are merged' },
+              progress: { have: 7, of: 10 },
               once: true,
               fires: 0,
               created_at: 10,
@@ -107,8 +109,12 @@ describe('listSessionObservers', () => {
       delivery: { kind: 'notify' },
       label: 'gate',
       action: 'run completion received',
+      rule: 'Settle this once all ten are merged',
+      progress: { have: 7, of: 10 },
       once: true,
     })
+    // An older harness says neither, and that isn't "0 of …".
+    expect(rows[1]).not.toHaveProperty('progress')
     expect(rows[1].delivery).toEqual({
       kind: 'call',
       functionId: 'state::set',

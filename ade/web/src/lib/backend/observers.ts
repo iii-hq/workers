@@ -32,6 +32,13 @@ export interface SessionObserverInfo {
   label?: string
   /** Human-readable event text declared as the observe call's `action`. */
   action?: string
+  /** The rule it carries out, in the words the agent wrote down. */
+  rule?: string
+  /** How far it is while it waits for several things: 7 of 10 arrived. Absent
+   *  before the first, and on a harness that doesn't say. */
+  progress?: { have: number; of: number }
+  /** It set itself off again and again, and the harness stopped it. */
+  stopped?: boolean
   once?: boolean
   fires?: number
   maxFires?: number
@@ -64,6 +71,9 @@ interface ObserverRow {
   conditions?: unknown[]
   label?: string
   action?: string
+  rule?: unknown
+  progress?: unknown
+  stopped?: unknown
   once: boolean
   max_fires?: number
   expires_at?: number
@@ -75,6 +85,13 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined
+
+function progressOf(value: unknown): SessionObserverInfo['progress'] {
+  const { have, of } = recordOf(value) ?? {}
+  return typeof have === 'number' && typeof of === 'number'
+    ? { have, of }
+    : undefined
+}
 
 /**
  * Map a raw delivery target to its kind. Live rows carry the target function
@@ -106,6 +123,8 @@ export async function listSessionObservers(
   return (response?.observers ?? []).map((row) => {
     const args = recordOf(row.args)
     const filters = recordOf(row.filters)
+    const rule = recordOf(row.rule)?.text
+    const progress = progressOf(row.progress)
     return {
       id: row.observer_id,
       functionId: row.function_id ?? 'observer',
@@ -116,6 +135,9 @@ export async function listSessionObservers(
       conditions: row.conditions,
       label: row.label ?? undefined,
       action: row.action ?? undefined,
+      ...(typeof rule === 'string' ? { rule } : {}),
+      ...(progress ? { progress } : {}),
+      ...(row.stopped ? { stopped: true } : {}),
       once: row.once,
       fires: row.fires,
       maxFires: row.max_fires ?? undefined,
