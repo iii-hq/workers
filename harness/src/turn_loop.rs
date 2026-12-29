@@ -3345,10 +3345,8 @@ async fn finish_step(
                 crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
             )
             .await;
-            let own = namespace == implicit;
-            let moved_root = moved_root.or_else(|| {
-                crate::functions::move_to_worktree::folder_of(&call.function_id, own, &data)
-            });
+            // What the call itself said: a hook can have rewritten the answer.
+            let moved_root = moved_root.or_else(|| went.map(|(folder, _)| folder));
             let moved_from = adopt_moved_root(&mut record, &mut data, moved_root);
             if let Some(from) = moved_from {
                 filesystem_root = record.options.filesystem_root().map(str::to_string);

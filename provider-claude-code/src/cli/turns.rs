@@ -840,8 +840,8 @@ impl Worker {
             return Err(EnsureError::Failed(why));
         }
         // Nor does anything stop for a folder that is not there.
-        if let Some(to) = goes_to.as_deref().filter(|to| !Path::new(to).is_dir()) {
-            return Err(EnsureError::Failed(crate::cli::goes_to::gone(to)));
+        if let Some(why) = goes_to.as_deref().and_then(crate::cli::goes_to::no_way) {
+            return Err(EnsureError::Failed(why));
         }
         if skipping {
             // Where Claude Code would not run without questions, the turn
@@ -1009,6 +1009,10 @@ impl Worker {
                 }
                 self.restart_still_wanted(id, restart)?;
             }
+            // Neither for a turn that ended while the one before was stopped.
+            if restart.is_none() {
+                self.launch_still_wanted(id, owner, asking.as_deref())?;
+            }
             // Run to its end (never cut mid-copy); a Stop meanwhile ends
             // the turn at once, and nothing starts after.
             let (moved, ended) = self
@@ -1028,6 +1032,8 @@ impl Worker {
             moved.map_err(EnsureError::Failed)?;
         }
         if let Some(to) = &goes_to {
+            // A newer turn can have named another folder during the waits.
+            self.launch_still_wanted(id, owner, asking.as_deref())?;
             // Run to its end as well.
             let (went, ended) = self
                 .watching_stop(

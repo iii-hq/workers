@@ -531,10 +531,8 @@ pub async fn resolve(
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
             )
             .await;
-            let own = namespace == implicit;
-            let moved_root = moved_root.or_else(|| {
-                crate::functions::move_to_worktree::folder_of(&function_id, own, &data)
-            });
+            // What the call itself said: a hook can have rewritten the answer.
+            let moved_root = moved_root.or_else(|| went.map(|(folder, _)| folder));
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
             if let Some(from) = moved_from {
                 // Before the answer that says so: a restart between the two would

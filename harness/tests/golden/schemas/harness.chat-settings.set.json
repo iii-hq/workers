@@ -209,7 +209,8 @@
             "default": null,
             "description": "Worktrees made for chats that nobody used for this many days are removed, once a day, when nothing gets lost with them. A whole number from 1 to 365; `null`, the default, removes none.",
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 365.0,
+            "minimum": 1.0,
             "type": [
               "integer",
               "null"

@@ -313,7 +313,8 @@ async fn name_branch(deps: &Deps, record: &TurnRecord) {
     let known = |key: &str| summary.metadata.as_ref().and_then(|m| m.get(key));
     let title = summary.title.trim();
     // A provisional one is only the beginning of the first message.
-    let for_now = known("title_by").and_then(Value::as_str) == Some(CLIENT);
+    let for_now = known("title_by").and_then(Value::as_str) == Some(CLIENT)
+        && known("title_manual") != Some(&json!(true));
     let (Some(folder), false, None, false) = (
         crate::functions::projects::session_root(&summary),
         title.is_empty() || for_now,

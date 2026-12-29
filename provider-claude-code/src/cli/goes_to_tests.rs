@@ -27,10 +27,10 @@ async fn a_turn_names_the_folder() {
     assert_eq!(named(json!("/w/shop.fix"), true), None);
 }
 
-// Prevents: the folder picked last that is forgotten, because the conversation
-// was still in it while it was being taken to another one.
+// Prevents: the folder picked last that is forgotten while the conversation is
+// being taken to one: it is still in the first, and may never get to the second.
 #[tokio::test]
-async fn one_on_its_way_counts_as_there() {
+async fn what_is_named_on_the_way_is_kept() {
     let mut s = Sess::new("c1", "/w/shop");
     s.going_to = Some("/w/shop.fix".into());
     let mut named = |cwd: &str| {
@@ -38,7 +38,7 @@ async fn one_on_its_way_counts_as_there() {
         s.goes_to.clone()
     };
     assert_eq!(named("/w/shop"), Some("/w/shop".into()));
-    assert_eq!(named("/w/shop.fix"), None);
+    assert_eq!(named("/w/shop.fix"), Some("/w/shop.fix".into()));
 }
 
 // Prevents: a Claude Code that starts in the old folder again, with what its last
@@ -54,11 +54,16 @@ async fn what_the_last_start_recorded_is_not_for_the_new_folder() {
     assert_eq!(launch(&yard), Some(false));
     // As if the daemon had kept it: nothing is forgotten there.
     let to = yard.at("shop.fix").to_string_lossy().into_owned();
-    yard.w.with("c1", |s| s.bg = None);
+    yard.w.with("c1", |s| {
+        s.bg = None;
+        s.goes_to = Some(to.clone());
+    });
     yard.w.goes_to("c1", &to, None).await.unwrap();
     assert_eq!(launch(&yard), Some(true));
-    let now = yard.w.with("c1", |s| (s.cwd.clone(), s.going_to.clone()));
-    assert_eq!(now, Some((to, None)));
+    let now = yard.w.with("c1", |s| {
+        (s.cwd.clone(), s.going_to.clone(), s.goes_to.clone())
+    });
+    assert_eq!(now, Some((to, None, None)));
 }
 
 // Prevents: a folder that another chat's agent named, which an older harness
@@ -243,7 +248,7 @@ async fn nothing_ends_for_a_folder_that_is_not_there() {
     let crate::cli::turns::EnsureError::Failed(why) = failed.err().unwrap() else {
         panic!("another error");
     };
-    assert_eq!(why, gone(&to));
+    assert_eq!(Some(why), no_way(&to));
     assert_eq!(yard.calls().len(), 1);
 }
 
@@ -253,11 +258,32 @@ async fn one_that_still_runs_goes_nowhere() {
     let yard = Yard::new();
     yard.turn(1, "shop", "first").await;
     let to = yard.at("shop.fix").to_string_lossy().into_owned();
+    yard.w.with("c1", |s| s.goes_to = Some(to.clone()));
     let refused = yard.w.goes_to("c1", &to, None).await.unwrap_err();
     assert!(refused.contains("still runs"), "{refused}");
     assert!(!yard.transcript("shop.fix").exists());
     let cwd = yard.w.with("c1", |s| s.cwd.clone());
     assert_eq!(cwd.as_deref(), yard.at("shop").to_str());
+    // The next turn tries again.
+    let still = yard
+        .w
+        .with("c1", |s| (s.going_to.clone(), s.goes_to.clone()));
+    assert_eq!(still, Some((None, Some(to))));
+}
+
+// Prevents: a Claude Code that is ended for a folder whose path makes a name no
+// disk takes.
+#[test]
+fn a_path_too_long_for_the_transcript_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = dir.path().to_path_buf();
+    assert_eq!(no_way(&deep.to_string_lossy()), None);
+    for _ in 0..3 {
+        deep.push("a".repeat(100));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    let why = no_way(&deep.to_string_lossy()).unwrap();
+    assert!(why.contains("too long"), "{why}");
 }
 
 // Prevents: Claude Code at work in a folder nobody trusted yet, because the chat

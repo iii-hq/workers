@@ -632,6 +632,34 @@ async fn only_the_persons_own_message_picks_another_folder() {
     assert_eq!(went(), "/elsewhere");
 }
 
+// Prevents: a message that waited through two moves and starts in the folder
+// before both.
+#[test]
+fn a_message_goes_along_however_often_its_chat_moved() {
+    let stored = StoredSession {
+        harness: None,
+        metadata: serde_json::from_value(
+            json!({ "fs_scope": { "root": "/w/c", "moved_from": "/w/b" } }),
+        )
+        .unwrap(),
+    };
+    let goes = |cwd: &str, follow_folder: bool, parent: Option<&str>| {
+        let mut opts = TurnOpts {
+            cwd: Some(cwd.into()),
+            follow_folder,
+            parent_session_id: parent.map(str::to_string),
+            ..Default::default()
+        };
+        opts.go_along(Some(&stored));
+        opts.cwd.unwrap()
+    };
+    assert_eq!(goes("/w/a", true, None), "/w/c");
+    assert_eq!(goes("/w/b", false, None), "/w/c");
+    // Not the chat's own: a default folder, and a sub-agent's.
+    assert_eq!(goes("/w/a", false, None), "/w/a");
+    assert_eq!(goes("/w/a", true, Some("s0")), "/w/a");
+}
+
 // Prevents: the hole where a send without `harness` to a foreign session
 // runs iii's loop there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

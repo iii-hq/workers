@@ -938,6 +938,13 @@ async fn a_chats_branch_is_named_once_after_its_title() {
     name_branch(&fake.deps, &turn()).await;
     assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
 
+    // The person's own, over the console's provisional one.
+    let mut own = meta("Retry delays", "client");
+    own["metadata"]["title_manual"] = json!(true);
+    let fake = Fake::new(own).await;
+    name_branch(&fake.deps, &turn()).await;
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+
     // One that works in no worktree is not asked about again either.
     let fake = Fake::new(meta("Retry delays", "harness")).await;
     fake.data.lock().unwrap().branch = Some(Err("S210"));

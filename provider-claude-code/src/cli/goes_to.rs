@@ -26,9 +26,9 @@ pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
     let Some(to) = named.filter(|to| Path::new(to).is_absolute()) else {
         return;
     };
-    // While it is being taken to one, that one is where it will be.
-    let at = s.going_to.as_deref().unwrap_or(&s.cwd);
-    let to = (!crate::cli::bg::same_dir(to, at)).then(|| to.to_string());
+    // Kept while it is being taken to one, whichever that is: it may not get there.
+    let there = s.going_to.is_none() && crate::cli::bg::same_dir(to, &s.cwd);
+    let to = (!there).then(|| to.to_string());
     if to != s.goes_to {
         s.goes_to_told = false;
     }
@@ -38,9 +38,19 @@ pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
     s.goes_to = to;
 }
 
-pub(crate) fn gone(to: &str) -> String {
-    format!("this chat's folder {to} is not there")
+/// Why Claude Code can't go on in `to`, before anything of it ends.
+pub(crate) fn no_way(to: &str) -> Option<String> {
+    if !Path::new(to).is_dir() {
+        return Some(format!("this chat's folder {to} is not there"));
+    }
+    // The transcript goes into a folder with all of that path in its name.
+    (slug_for(to).len() > LONGEST_NAME).then(|| {
+        format!("the path of this chat's folder {to} is too long for Claude Code's transcripts")
+    })
 }
+
+/// Of one file or folder, on every system Claude Code runs on.
+const LONGEST_NAME: usize = 255;
 
 impl Worker {
     /// Says once in the Chat that Claude Code is at work and goes to `to` later.

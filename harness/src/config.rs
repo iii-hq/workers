@@ -462,6 +462,7 @@ pub struct WorktreesConfig {
     /// removed, once a day, when nothing gets lost with them. A whole number
     /// from 1 to 365; `null`, the default, removes none.
     #[serde(default, deserialize_with = "tidy_days")]
+    #[schemars(range(min = 1, max = 365))]
     pub tidy_after_days: Option<u16>,
 }
 

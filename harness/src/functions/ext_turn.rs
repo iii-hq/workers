@@ -142,9 +142,9 @@ impl TurnOpts {
         self.limits = in_force(last.limits.as_ref(), self.limits.as_ref()).cloned();
     }
 
-    /// A turn meant for the folder its chat has left meanwhile
-    /// (`turn_loop::name_folder`) goes on in the new one. One for any other
-    /// folder stays as it was sent.
+    /// A turn meant for its chat's own folder, or for the one the chat has just
+    /// left (`turn_loop::name_folder`), goes on where the chat is now, however
+    /// often it moved meanwhile. One for any other folder stays as it was sent.
     fn go_along(&mut self, stored: Option<&StoredSession>) {
         let scope = stored.and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY));
         let named = |key: &str| scope?.get(key)?.as_str();
@@ -152,7 +152,7 @@ impl TurnOpts {
             return;
         };
         let left = named("moved_from").is_some_and(|left| self.cwd.as_deref() == Some(left));
-        if left && self.parent_session_id.is_none() {
+        if (left || self.follow_folder) && self.parent_session_id.is_none() {
             self.cwd = Some(root.to_string());
             self.follow_folder = true;
         }
@@ -677,7 +677,7 @@ pub async fn send(
     deps: &Deps,
     req: SendRequest,
     target: ForeignTarget,
-    stored: Option<StoredSession>,
+    mut stored: Option<StoredSession>,
     person: bool,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
@@ -696,6 +696,13 @@ pub async fn send(
         Some(id) => Some(deps.locks.guard(id).await),
         None => None,
     };
+    // Another message can have taken the chat to another folder during the wait.
+    if let Some(id) = req.session_id.as_deref().filter(|_| stored.is_some())
+        && let Some(now) = deps.session().await.stored(id).await?
+    {
+        super::send::ensure_writable(&now.metadata, id)?;
+        stored = Some(now);
+    }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
