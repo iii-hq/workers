@@ -10,6 +10,7 @@ use crate::events::source::{self, Delivery};
 use crate::latest::Latest;
 use iii_sdk::{Call, CallRequest, IIIClient};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,11 +34,27 @@ pub trait EventDispatcher: Send + Sync {
 pub struct EngineDispatcher {
     pub iii: IIIClient,
     latest: Arc<Latest>,
+    /// The buckets a notifications source serves, each with what tells its
+    /// news ([`Latest::heard`]).
+    sources: HashMap<String, String>,
 }
 
 impl EngineDispatcher {
     pub fn new(iii: IIIClient, latest: Arc<Latest>) -> Self {
-        Self { iii, latest }
+        Self {
+            iii,
+            latest,
+            sources: HashMap::new(),
+        }
+    }
+
+    /// The one of a notifications source, which serves these buckets.
+    pub fn of(&self, sources: HashMap<String, String>) -> Self {
+        Self {
+            iii: self.iii.clone(),
+            latest: self.latest.clone(),
+            sources,
+        }
     }
 }
 
@@ -48,7 +65,9 @@ impl EventDispatcher for EngineDispatcher {
     }
 
     fn heard(&self, event: &ObjectEventNormalized) {
-        self.latest.heard(event);
+        if let Some(source) = self.sources.get(&event.bucket) {
+            self.latest.heard(source, event);
+        }
     }
 
     async fn dispatch(&self, event: ObjectEventNormalized) -> bool {

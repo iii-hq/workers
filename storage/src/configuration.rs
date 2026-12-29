@@ -277,6 +277,8 @@ impl StorageRuntime {
         // unchanged, prepare the new ones; a source that cannot be prepared
         // leaves its buckets working without object events.
         let specs = poller_specs(&cfg, &materials);
+        let sources: HashMap<String, String> =
+            specs.iter().flat_map(|spec| spec.buckets.clone()).collect();
         let running: HashSet<String> = self
             .pollers
             .lock()
@@ -296,10 +298,10 @@ impl StorageRuntime {
             match spec.source.prepare().await {
                 Ok(poller) => {
                     live_sources.insert(spec.key.clone());
-                    prepared.push((spec.key, poller));
+                    prepared.push((spec.key, spec.buckets, poller));
                 }
                 Err(error) => {
-                    for bucket in spec.buckets {
+                    for bucket in spec.buckets.into_keys() {
                         if previous.notification_errors.get(&bucket) != Some(&error) {
                             tracing::warn!(bucket = %bucket, error = %error, "notifications source unavailable; object events will not be called");
                         }
@@ -318,7 +320,7 @@ impl StorageRuntime {
         self.local.commit(local_update).await;
         state
             .latest
-            .configure(&cfg, &errors, &new_backends, &identities);
+            .configure(&cfg, &errors, &new_backends, &identities, &sources);
         *state.backends.write().await = new_backends;
         *self.wired_buckets.write().await = new_wired_buckets;
         // Under the gate: an observer admitted from here on sees the new set.
@@ -332,8 +334,8 @@ impl StorageRuntime {
                 }
                 keep
             });
-            for (key, poller) in prepared {
-                pollers.insert(key, poller.spawn(self.dispatcher.clone()));
+            for (key, buckets, poller) in prepared {
+                pollers.insert(key, poller.spawn(Arc::new(self.dispatcher.of(buckets))));
             }
         }
         *self.fingerprints.lock().await = new_fingerprints;
@@ -608,7 +610,9 @@ struct PollerSpec {
     /// Cloudflare token only as a hash): an unchanged key keeps the running
     /// poller.
     key: String,
-    buckets: Vec<String>,
+    /// Each with what tells its news: this source, and its bucket there. One
+    /// that comes or goes changes the key and not the others' news.
+    buckets: HashMap<String, String>,
     source: PollerSource,
 }
 
@@ -743,10 +747,11 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
         }
     }
 
-    let served = |reverse: &BTreeMap<String, String>| {
-        let mut buckets: Vec<String> = reverse.values().cloned().collect();
-        buckets.sort();
-        buckets
+    let served = |source: &str, reverse: &BTreeMap<String, String>| {
+        reverse
+            .iter()
+            .map(|(underlying, name)| (name.clone(), format!("{source}|{underlying}")))
+            .collect()
     };
     let reverse_key = |reverse: &BTreeMap<String, String>| {
         reverse
@@ -757,9 +762,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
     };
     let mut specs = Vec::new();
     for (queue_url, (region, reverse)) in sqs_queues {
+        let source = format!("sqs|{queue_url}|{region}");
         specs.push(PollerSpec {
-            key: format!("sqs|{queue_url}|{region}|{}", reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::Sqs {
                 queue_url,
                 region,
@@ -768,9 +774,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
         });
     }
     for (subscription, reverse) in pubsub_subs {
+        let source = format!("pubsub|{subscription}");
         specs.push(PollerSpec {
-            key: format!("pubsub|{subscription}|{}", reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::Pubsub {
                 subscription,
                 reverse,
@@ -780,9 +787,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
     for ((account_id, queue_id, api_token), reverse) in cf_queues {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (&account_id, &queue_id, &api_token).hash(&mut hasher);
+        let source = format!("cf|{:016x}", hasher.finish());
         specs.push(PollerSpec {
-            key: format!("cf|{:016x}|{}", hasher.finish(), reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::CfQueue {
                 account_id,
                 queue_id,
@@ -1229,7 +1237,10 @@ mod tests {
             "one SQS queue, one CF queue; `down` did not build"
         );
         let sqs = specs.iter().find(|s| s.key.starts_with("sqs|")).unwrap();
-        assert_eq!(sqs.buckets, vec!["a".to_string(), "b".to_string()]);
+        let queue = "sqs|https://sqs.test/q|eu-west-1";
+        let told = [("a", "ua"), ("b", "b")]
+            .map(|(name, there)| (name.to_string(), format!("{queue}|{there}")));
+        assert_eq!(sqs.buckets, HashMap::from(told));
         assert!(
             sqs.key.contains("eu-west-1"),
             "the first bucket's region: {}",

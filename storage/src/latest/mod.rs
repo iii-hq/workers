@@ -136,6 +136,8 @@ struct Bucket {
     /// Which bucket it is, its references resolved; `None` while it cannot be
     /// used.
     identity: Option<u64>,
+    /// What tells its news: a queue or a subscription, and the bucket there.
+    source: Option<String>,
     /// A local bucket's directory. Two names may share one.
     directory: Option<PathBuf>,
     /// Why it cannot be used at all.
@@ -254,13 +256,15 @@ impl Latest {
     /// The configuration being published, under the reconfigure gate: a
     /// bucket that changed is forgotten and its reading ends. `identities`
     /// tells one bucket from another for each that can be used, the values
-    /// its references hold included.
+    /// its references hold included; `sources` names what tells the news of
+    /// each that has a notifications source.
     pub fn configure(
         &self,
         config: &WorkerConfig,
         errors: &HashMap<String, BucketError>,
         backends: &HashMap<String, Arc<dyn Backend>>,
         identities: &HashMap<String, u64>,
+        sources: &HashMap<String, String>,
     ) {
         let mut touched = Vec::new();
         {
@@ -294,6 +298,7 @@ impl Latest {
                     bucket.unavailable = unavailable;
                     bucket.failed = None;
                 }
+                bucket.source = sources.get(name).cloned();
                 bucket.directory = backends
                     .get(name)
                     .and_then(|backend| backend.directory().map(Path::to_path_buf));
@@ -549,10 +554,12 @@ impl Latest {
         });
     }
 
-    /// What a notifications source tells. It may come late or twice, so it
+    /// What a notifications `source` tells. It may come late or twice, so it
     /// loses against anything newer. An old version's end is no file's: when
-    /// it was the last one after all, the next reading says so.
-    pub fn heard(&self, event: &ObjectEventNormalized) {
+    /// it was the last one after all, the next reading says so. A source may
+    /// be stopped in the middle of its news: they are of the bucket the name
+    /// was then.
+    pub fn heard(&self, source: &str, event: &ObjectEventNormalized) {
         if event.old_version {
             return;
         }
@@ -563,7 +570,7 @@ impl Latest {
         self.apply(
             change_of(event),
             Told::Event(at.unwrap_or_else(Utc::now)),
-            |name, _| name == event.bucket,
+            |name, entry| name == event.bucket && entry.source.as_deref() == Some(source),
         );
     }
 

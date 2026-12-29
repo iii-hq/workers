@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 
 type Bucket<'a> = (&'a str, &'a Arc<MemoryBackend>);
 
+/// What tells the news of every bucket, unless a test says otherwise.
+const SOURCE: &str = "queue";
+
 fn files(count: usize) -> impl Iterator<Item = (String, i64)> {
     (0..count).map(|n| (format!("in/{n:05}.txt"), n as i64))
 }
@@ -41,6 +44,10 @@ fn entry(bucket: &str) -> Value {
 
 /// What the runtime does when it publishes a configuration.
 async fn publish(state: &AppState, config: Value, buckets: &[Bucket<'_>]) {
+    publish_with(state, config, buckets, SOURCE).await;
+}
+
+async fn publish_with(state: &AppState, config: Value, buckets: &[Bucket<'_>], source: &str) {
     let config = WorkerConfig::from_json_isolating(&config).unwrap();
     let unbuilt = |name: &&String| !buckets.iter().any(|(built, _)| built == name);
     let mut errors: HashMap<String, BucketError> = config
@@ -69,9 +76,13 @@ async fn publish(state: &AppState, config: Value, buckets: &[Bucket<'_>]) {
             (name.to_string(), Arc::new(watched) as Arc<dyn Backend>)
         })
         .collect();
+    let sources = backends
+        .keys()
+        .map(|name| (name.clone(), source.to_string()))
+        .collect();
     let _gate = state.reconfigure_gate.write().await;
     let latest = &state.latest;
-    latest.configure(&config, &errors, &backends, &identities);
+    latest.configure(&config, &errors, &backends, &identities, &sources);
     *state.backends.write().await = backends;
     *state.catalog.write().await = Catalog {
         config,
@@ -641,7 +652,7 @@ async fn the_same_bytes_written_again_during_a_reading_are_news() {
     }
     let mut again = event(EventKind::Created, "in/00000.txt", MemoryBackend::at(20));
     again.etag = "0".repeat(32);
-    state.latest.heard(&again);
+    state.latest.heard(SOURCE, &again);
     hold.release();
     let answer = question.await;
     assert_eq!(keys(&answer)[..2], ["in/00000.txt", "in/00003.txt"]);
@@ -670,10 +681,10 @@ async fn the_listing_completes_the_type_of_what_was_written_during_it() {
     }
     let mut same = event(EventKind::Created, "in/copy", MemoryBackend::at(20));
     same.etag = "0".repeat(32);
-    state.latest.heard(&same);
+    state.latest.heard(SOURCE, &same);
     // Another version than the one the listing has.
     let other = event(EventKind::Created, "in/other", MemoryBackend::at(10));
-    state.latest.heard(&other);
+    state.latest.heard(SOURCE, &other);
     hold.release();
     let answer = question.await;
     assert_eq!(
@@ -693,22 +704,32 @@ async fn a_write_answered_late_does_not_bring_back_what_was_deleted_since() {
     type Told = fn(&AppState);
     let cases: [(Told, bool); 4] = [
         (
-            |state| state.latest.heard(&event(Deleted, "new.txt", Utc::now())),
+            |state| {
+                state
+                    .latest
+                    .heard(SOURCE, &event(Deleted, "new.txt", Utc::now()))
+            },
             false,
         ),
         // Before the write began.
         (
             |state| {
                 let before = Utc::now() - chrono::Duration::seconds(60);
-                state.latest.heard(&event(Deleted, "new.txt", before));
+                state
+                    .latest
+                    .heard(SOURCE, &event(Deleted, "new.txt", before));
             },
             true,
         ),
         // The write came after that delete, and its own news says so.
         (
             |state| {
-                state.latest.heard(&event(Deleted, "new.txt", Utc::now()));
-                state.latest.heard(&event(Created, "new.txt", Utc::now()));
+                state
+                    .latest
+                    .heard(SOURCE, &event(Deleted, "new.txt", Utc::now()));
+                state
+                    .latest
+                    .heard(SOURCE, &event(Created, "new.txt", Utc::now()));
             },
             true,
         ),
@@ -900,7 +921,7 @@ async fn what_a_notifications_source_tells_enters_unless_it_is_old_news() {
     let latest = &state.latest;
     let now = Utc::now();
     let ago = |seconds: i64| now - chrono::Duration::seconds(seconds);
-    latest.heard(&event(Created, "direct.png", ago(60)));
+    latest.heard(SOURCE, &event(Created, "direct.png", ago(60)));
     let answer = ask(&state, json!({})).await;
     assert_eq!(keys(&answer)[0], "direct.png");
     assert_eq!(
@@ -910,25 +931,53 @@ async fn what_a_notifications_source_tells_enters_unless_it_is_old_news() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let calls = heard.of("a");
     // Again, word for word; and a delete from before it was written.
-    latest.heard(&event(Created, "direct.png", ago(60)));
-    latest.heard(&event(Deleted, "direct.png", ago(90)));
+    latest.heard(SOURCE, &event(Created, "direct.png", ago(60)));
+    latest.heard(SOURCE, &event(Deleted, "direct.png", ago(90)));
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(heard.of("a"), calls, "nothing changed");
     // Deleted, and then the news of its writing comes once more.
-    latest.heard(&event(Deleted, "direct.png", ago(30)));
-    latest.heard(&event(Created, "direct.png", ago(60)));
+    latest.heard(SOURCE, &event(Deleted, "direct.png", ago(30)));
+    latest.heard(SOURCE, &event(Created, "direct.png", ago(60)));
     // Told in the other order: the delete first.
-    latest.heard(&event(Deleted, "short.png", ago(20)));
-    latest.heard(&event(Created, "short.png", ago(21)));
+    latest.heard(SOURCE, &event(Deleted, "short.png", ago(20)));
+    latest.heard(SOURCE, &event(Created, "short.png", ago(21)));
     let answer = ask(&state, json!({})).await;
     assert_eq!(
         keys(&answer),
         ["in/00002.txt", "in/00001.txt", "in/00000.txt"]
     );
     // Written again after all that.
-    latest.heard(&event(Created, "short.png", ago(10)));
+    latest.heard(SOURCE, &event(Created, "short.png", ago(10)));
     assert_eq!(keys(&ask(&state, json!({})).await)[0], "short.png");
     assert_eq!(shelf.readings(), 1);
+}
+
+/// A source that was stopped may still tell one thing more: of the bucket the
+/// name was, not of the one it is.
+#[tokio::test(start_paused = true)]
+async fn news_of_the_bucket_a_name_was_do_not_reach_the_one_it_is() {
+    let (old, new) = (
+        MemoryBackend::with([("theirs.txt".to_string(), 0)]),
+        MemoryBackend::with([("mine.txt".to_string(), 0)]),
+    );
+    let config = |bucket: &str| json!({ "buckets": { "a": entry(bucket) } });
+    let (state, _) = worker(config("old"), &[("a", &old)]).await;
+    ask(&state, json!({})).await;
+    publish_with(&state, config("new"), &[("a", &new)], "another queue").await;
+    ask(&state, json!({})).await;
+    let created = |key: &str| event(EventKind::Created, key, Utc::now());
+    let latest = &state.latest;
+    latest.heard(SOURCE, &created("ghost.txt"));
+    latest.heard(SOURCE, &event(EventKind::Deleted, "mine.txt", Utc::now()));
+    assert_eq!(keys(&ask(&state, json!({})).await), ["mine.txt"]);
+    latest.heard("another queue", &created("new.txt"));
+    let shown = ["new.txt", "mine.txt"];
+    assert_eq!(keys(&ask(&state, json!({})).await), shown);
+    // A new key for the bucket: the source goes on, and so do its news.
+    publish_with(&state, config("newer"), &[("a", &new)], "another queue").await;
+    ask(&state, json!({})).await;
+    latest.heard("another queue", &created("last.txt"));
+    assert_eq!(keys(&ask(&state, json!({})).await)[0], "last.txt");
 }
 
 /// A bucket with three files, read, and what `tell` told of it after that.
@@ -948,7 +997,7 @@ async fn keys_after(tell: impl FnOnce(&dyn Fn(Value))) -> Vec<String> {
             vec![normalize_r2(&message, &bucket).unwrap()]
         };
         for event in &events {
-            state.latest.heard(event);
+            state.latest.heard(SOURCE, event);
         }
     });
     let answer = ask(&state, json!({})).await;
