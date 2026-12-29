@@ -1,0 +1,59 @@
+{
+  "function_id": "browser::sign-ins::offer",
+  "description": "Make a code for copying sign-ins from another browser into a browser profile that agents can't use. It works for five minutes, once, and ends the code before it. For the console's page.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "OfferInput",
+    "type": "object",
+    "required": [
+      "address",
+      "profile"
+    ],
+    "properties": {
+      "address": {
+        "description": "Where the page is open, as its `location.origin` says it.",
+        "type": "string"
+      },
+      "new_profile": {
+        "description": "Make the profile first, by this name and closed to agents. Cancelled before anything arrived, it is removed again. Default false.",
+        "default": false,
+        "type": "boolean"
+      },
+      "profile": {
+        "description": "The id or the name of the browser profile they go into. Agents must not be allowed to use it.",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "OfferOutput",
+    "type": "object",
+    "required": [
+      "profile",
+      "seconds",
+      "secret_code",
+      "ticket"
+    ],
+    "properties": {
+      "profile": {
+        "description": "The id of the profile they go into.",
+        "type": "string"
+      },
+      "seconds": {
+        "description": "How long it works.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "secret_code": {
+        "description": "What the person pastes into the program. Shown once.",
+        "type": "string"
+      },
+      "ticket": {
+        "description": "Names this copying in the other calls. It opens nothing.",
+        "type": "string"
+      }
+    }
+  }
+}

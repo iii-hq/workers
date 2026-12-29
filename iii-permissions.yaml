@@ -458,6 +458,14 @@ rules:
   - '!browser::profiles::rename'
   - '!browser::profiles::set-agents'
   - '!browser::profiles::remove'
+  # Copying sign-ins from another browser: the worker takes the first four from
+  # a page of the console only, and the other two from a person's own program.
+  - '!browser::sign-ins::offer'
+  - '!browser::sign-ins::status'
+  - '!browser::sign-ins::load'
+  - '!browser::sign-ins::cancel'
+  - '!browser::sign-ins::knows'
+  - '!browser::sign-ins::receive'
   - '!browser::on-config-change'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents

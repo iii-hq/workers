@@ -23,6 +23,9 @@ path = "src/lib.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
+# The format of copied sign-ins alone: without its default feature the crate has
+# nothing that looks for a browser, a keychain or a keyring.
+iii-browser-sign-ins = { path = "../crates/browser-sign-ins", default-features = false }
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
@@ -92,6 +95,8 @@ sha2 = "0.10"
 tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
+# What the SDK leaves out of a recorded call, for the code of copied sign-ins.
+iii-helpers = "=0.27.0"
 serde_json = "1"
 which = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "test-util"] }

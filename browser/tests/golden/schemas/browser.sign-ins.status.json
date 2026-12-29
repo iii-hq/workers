@@ -1,0 +1,158 @@
+{
+  "function_id": "browser::sign-ins::status",
+  "description": "Say how far the copying of sign-ins is: the four words, the sites and counts that arrived, never a name or a value. For the console's page.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TicketInput",
+    "type": "object",
+    "required": [
+      "ticket"
+    ],
+    "properties": {
+      "ticket": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StatusOutput",
+    "type": "object",
+    "required": [
+      "seconds",
+      "sites",
+      "step"
+    ],
+    "properties": {
+      "ended": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Ended"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "replaces_known": {
+        "description": "Whether `replaces` is known: absent while the profile is looked at, false when it could not be.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "seconds": {
+        "description": "How long this step lasts at most.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "sites": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SiteOutput"
+        }
+      },
+      "step": {
+        "$ref": "#/definitions/Step"
+      },
+      "words": {
+        "description": "The program shows the same four. If not, cancel.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "definitions": {
+      "Ended": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "loaded",
+              "failed",
+              "cancelled",
+              "time_over",
+              "wrong_packages"
+            ]
+          },
+          {
+            "description": "Another code was made since, or the worker started again.",
+            "type": "string",
+            "enum": [
+              "gone"
+            ]
+          }
+        ]
+      },
+      "SiteOutput": {
+        "type": "object",
+        "required": [
+          "cookies",
+          "left_out",
+          "other_hosts",
+          "replaces",
+          "site"
+        ],
+        "properties": {
+          "cookies": {
+            "description": "How many cookies arrived for it.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "left_out": {
+            "description": "How many stayed on the other computer, by reason.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "other_hosts": {
+            "description": "The hosts of those that stayed as `other_host`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "replaces": {
+            "description": "How many the profile has for it, which these replace.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "site": {
+            "type": "string"
+          }
+        }
+      },
+      "Step": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "over"
+            ]
+          },
+          {
+            "description": "For the program.",
+            "type": "string",
+            "enum": [
+              "waiting"
+            ]
+          },
+          {
+            "description": "For the person to compare the words and load.",
+            "type": "string",
+            "enum": [
+              "arrived"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

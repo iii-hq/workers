@@ -99,6 +99,12 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::profiles::rename",
             "browser::profiles::set-agents",
             "browser::profiles::remove",
+            "browser::sign-ins::offer",
+            "browser::sign-ins::status",
+            "browser::sign-ins::load",
+            "browser::sign-ins::cancel",
+            "browser::sign-ins::knows",
+            "browser::sign-ins::receive",
         ]
     );
 }

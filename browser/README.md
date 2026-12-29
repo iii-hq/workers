@@ -231,6 +231,46 @@ observer's target is told nothing of its tabs. A handler's name is no proof
 either: whoever has a connection of their own can register one, the same limit as
 `iii call`.
 
+### Copying sign-ins from another browser
+
+**Not offered yet:** there is no release of the program, so the menu entry is
+hidden (`PROGRAM_RELEASED` in `ui/src/lib/sign-ins.ts`).
+
+"Copy sign-ins from another browser…" in the ⋮ menu brings them from a browser on
+your own computer into a profile here, for the sites you pick there:
+
+1. The page makes a code for a profile that agents can't use, or for a new one.
+   It works for five minutes, once, and ends the code before it. A new profile
+   goes again when you cancel before anything arrived.
+2. On the other computer, [`copy-sign-ins`](../crates/browser-sign-ins) asks for
+   the address of this iii, then for the code, and lets you pick the sites. It
+   encrypts their cookies to this worker. Whoever only reads along can't read them.
+   Whoever can change this page or the engine can.
+3. The page shows four words, the same as the program, with each site, how many
+   cookies came, how many of the profile's own they replace, and what stayed on
+   the other computer. Nothing is in the profile before "Load".
+
+Loading goes site by site. If it breaks off, the page names the one site that may
+have some of the old cookies and some of the new ones: sign in there again. The
+sites after it are as they were, and those before it are done. Only when Chromium
+itself ended there, check those before it too: it writes cookies to the disk a
+while after it took them. The page names them then.
+
+The entry is only where the page shows the iii at its own address. On an engine
+saved in the console's switcher it is left out: the program would ask that
+address, and another iii answers there.
+
+What arrived is in memory only, and is wiped when it is loaded or cancelled,
+when something fails, after ten minutes, and when the worker ends. Two kinds of
+copies are freed, not overwritten: the one the parser of the package makes of a
+value with an escaped character in it, and those made for Chromium while
+loading. The console's page alone may call `browser::sign-ins::offer`, `status`,
+`load` and `cancel`, known by the name it connects with. A program that takes
+such a name passes for it. `browser::sign-ins::knows` and `receive` answer the
+program alone, by its name too (`copy-sign-ins:` and eight random digits).
+`allow_cookie_import: false` switches all of it off, also for a code that was
+made before, and it needs the Chromium engine.
+
 ## Install
 
 ```bash
@@ -561,7 +601,8 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (a whole profile),
 `browser::profiles::list` / `create` / `rename` / `set-agents` / `remove`
-([Profiles](#profiles)), `browser::resize`
+([Profiles](#profiles)), `browser::sign-ins::*`
+([Copying sign-ins from another browser](#copying-sign-ins-from-another-browser)), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`

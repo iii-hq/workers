@@ -1,0 +1,61 @@
+{
+  "function_id": "browser::sign-ins::receive",
+  "description": "Take the encrypted sign-ins the program copy-sign-ins made for a code. They wait in memory until a person loads them.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ReceiveInput",
+    "type": "object",
+    "required": [
+      "package"
+    ],
+    "properties": {
+      "package": {
+        "description": "The package, as a stream of bytes.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/InputStream"
+          }
+        ]
+      }
+    },
+    "definitions": {
+      "InputStream": {
+        "title": "InputStream",
+        "description": "A stream the function reads: the ref of the read end of an engine pipe ({channel_id, access_key, direction: \"read\"}). The SDK opens it on first read.",
+        "type": "object",
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "const": "read"
+          }
+        },
+        "x-iii-stream": "read"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AnswerOutput",
+    "description": "`yes`, or why not, in the words of the format.",
+    "type": "object",
+    "required": [
+      "answer"
+    ],
+    "properties": {
+      "answer": {
+        "type": "string"
+      }
+    }
+  }
+}

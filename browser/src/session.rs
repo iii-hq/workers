@@ -58,6 +58,7 @@ mod own_downloads;
 mod own_files;
 mod profiles;
 mod saved_tabs;
+mod sign_ins;
 pub use own_browsers::OwnBrowsers;
 pub use profiles::AsleepBecause;
 
@@ -2107,6 +2108,8 @@ pub struct Sessions {
     own_ports: own_browsers::Ports,
     /// The browser profiles there are.
     pub profiles: Profiles,
+    /// Sign-ins on their way from another browser.
+    pub sign_ins: crate::sign_ins::Desk,
     /// The ids of the tabs that were closed to agents when they closed, and of
     /// their handoffs; see `hidden_from_agents`.
     unseen_by_agents: Mutex<std::collections::HashSet<String>>,
@@ -2152,6 +2155,7 @@ impl Sessions {
                 data_dir.join("profiles.json"),
                 &data_dir.join(profiles::OWN_PROFILES),
             ),
+            sign_ins: crate::sign_ins::Desk::default(),
             unseen_by_agents: Mutex::new(std::collections::HashSet::new()),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
@@ -4454,6 +4458,8 @@ impl Sessions {
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
         self.stopping.store(true, Ordering::SeqCst);
+        // First: no key and no cookie of somebody's waits for the rest.
+        self.sign_ins.wipe();
         // Side by side: the pages drawn for `render-html` must not use up the
         // time Chromium needs to write its profile.
         tokio::join!(self.html_renderer.close(), self.stop_tabs());

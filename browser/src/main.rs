@@ -11,6 +11,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use browser::config::{BrowserEngine, WorkerConfig};
 use browser::events::{self, Emitter};
@@ -64,6 +66,8 @@ async fn run() -> Result<()> {
     let rust_log = std::env::var("RUST_LOG").ok();
     tracing_subscriber::fmt()
         .with_env_filter(browser::logging::env_filter(rust_log.as_deref()))
+        .finish()
+        .with(browser::logging::no_messages())
         .init();
 
     let cli = Cli::parse();

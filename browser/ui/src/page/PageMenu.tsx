@@ -32,6 +32,7 @@ export interface PageMenuActions {
   clearSiteData: () => void
   toggleDeviceToolbar: () => void
   importCookies: () => void
+  copySignIns: () => void
   copyCookies: () => void
   showDiagnostics: () => void
   openSavedSets: () => void
@@ -42,6 +43,7 @@ interface PageMenuProps {
   zoom: number
   devtoolsOpen: boolean
   canSendToChat: boolean
+  canCopySignIns?: boolean
 }
 
 export function PageMenu({
@@ -49,6 +51,7 @@ export function PageMenu({
   zoom,
   devtoolsOpen,
   canSendToChat,
+  canCopySignIns,
 }: PageMenuProps) {
   const row = (
     label: string,
@@ -135,6 +138,7 @@ export function PageMenu({
         })}
         <DropdownMenuSeparator />
         {row('Import cookies…', 'importCookies')}
+        {canCopySignIns ? row('Copy sign-ins from another browser…', 'copySignIns') : null}
         {row('Copy cookies', 'copyCookies')}
         {row('Clear cookies and site data…', 'clearSiteData')}
         <DropdownMenuSeparator />

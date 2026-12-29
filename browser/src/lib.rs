@@ -25,6 +25,7 @@ pub mod profiles;
 pub mod scrapling;
 pub mod screen;
 pub mod session;
+pub mod sign_ins;
 pub mod snapshot;
 pub mod ssrf;
 pub mod ui;

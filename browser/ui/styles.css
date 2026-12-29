@@ -1346,6 +1346,90 @@
   gap: 8px;
 }
 
+/* ── sign-ins from another browser ─────────────────────────────────── */
+[data-iii-ui="browser"] .br-ui-sign-ins {
+  max-width: 520px;
+  width: 92vw;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  min-height: 0;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+  list-style: decimal;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-code {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-code code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-words {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-words strong {
+  font-size: 18px;
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-sites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-sites li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-site {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-sites li > .br-ui-sign-ins-note {
+  flex-shrink: 0;
+}
+[data-iii-ui="browser"] .br-ui-sign-ins-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* ── browser profiles ──────────────────────────────────────────────── */
 [data-iii-ui="browser"] .br-ui-profiles {
   max-width: 560px;

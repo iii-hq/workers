@@ -1,0 +1,85 @@
+{
+  "function_id": "browser::sign-ins::load",
+  "description": "Load the sign-ins that arrived into the profile the code was made for. For each site they replace what the profile had. For the console's page.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TicketInput",
+    "type": "object",
+    "required": [
+      "ticket"
+    ],
+    "properties": {
+      "ticket": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "LoadOutput",
+    "type": "object",
+    "required": [
+      "browser_ended",
+      "not_begun",
+      "profile",
+      "sites"
+    ],
+    "properties": {
+      "broke_off_at": {
+        "description": "The site at which loading broke off. It may have some cookies of before and some of the new ones: the person signs in there again.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "browser_ended": {
+        "description": "The browser itself ended there. It writes its cookies to the disk a while after it took them, so those in `sites` have to be checked too.",
+        "type": "boolean"
+      },
+      "not_begun": {
+        "description": "The sites that weren't begun then. They are as they were.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "profile": {
+        "description": "The name of the profile.",
+        "type": "string"
+      },
+      "sites": {
+        "description": "Those that got them, up to where it broke off.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/LoadedSite"
+        }
+      }
+    },
+    "definitions": {
+      "LoadedSite": {
+        "type": "object",
+        "required": [
+          "loaded",
+          "refused",
+          "site"
+        ],
+        "properties": {
+          "loaded": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "refused": {
+            "description": "How many the browser refused.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "site": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "function_id": "browser::sign-ins::knows",
+  "description": "Say whether a code with this id can be used. The program copy-sign-ins asks before it reads anything.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "KnowsInput",
+    "type": "object",
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "description": "The id of a code: base64url of 16 bytes.",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AnswerOutput",
+    "description": "`yes`, or why not, in the words of the format.",
+    "type": "object",
+    "required": [
+      "answer"
+    ],
+    "properties": {
+      "answer": {
+        "type": "string"
+      }
+    }
+  }
+}

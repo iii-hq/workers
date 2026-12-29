@@ -14,7 +14,31 @@
 //! recovering it needs chromiumoxide regenerated against the newer protocol
 //! (no such release yet; 0.9.1 is current).
 
+use tracing::{Level, Metadata};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{FilterFn, filter_fn};
+
+/// The connections to the browser and to the engine. The log has none of their
+/// messages: a cookie or a code can be in one.
+const WITH_MESSAGES: [&str; 4] = [
+    "chromiumoxide::conn",
+    "tungstenite",
+    "tokio_tungstenite",
+    "async_tungstenite",
+];
+
+/// Goes over the filter below, and nothing in RUST_LOG goes over this.
+pub fn no_messages() -> FilterFn {
+    filter_fn(is_no_message as fn(&Metadata<'_>) -> bool)
+}
+
+fn is_no_message(metadata: &Metadata<'_>) -> bool {
+    *metadata.level() <= Level::INFO
+        || !WITH_MESSAGES.iter().any(|module| {
+            let rest = metadata.target().strip_prefix(module);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        })
+}
 
 /// The worker's env filter: RUST_LOG (default `info`), with
 /// `chromiumoxide::handler` demoted to `error` unless RUST_LOG mentions
@@ -57,12 +81,21 @@ mod tests {
     fn captured(filter: EnvFilter) -> String {
         let buffer = Buffer::default();
         let writer = buffer.clone();
-        let subscriber = tracing_subscriber::registry().with(filter).with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(move || writer.clone())
-                .with_ansi(false),
-        );
+        let subscriber = tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(move || writer.clone())
+                    .with_ansi(false),
+            )
+            .with(no_messages());
         tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "chromiumoxide::conn", "Sending made-up-value");
+            tracing::debug!(target: "chromiumoxide::conn::raw_ws::parse_errors", "made-up-value");
+            tracing::trace!(target: "tungstenite::protocol::frame", "writing made-up-value");
+            tracing::trace!(target: "tungstenite", "made-up-value");
+            tracing::info!(target: "chromiumoxide::conn", "conn info passes");
+            tracing::trace!(target: "chromiumoxide::connected", "another module passes");
             tracing::warn!(target: "chromiumoxide::handler", "WS Invalid message");
             tracing::error!(target: "chromiumoxide::handler", "WS Connection error");
             tracing::warn!(target: "browser::session", "worker warn passes");
@@ -86,6 +119,22 @@ mod tests {
             out.contains("worker warn passes"),
             "worker warns lost:\n{out}"
         );
+    }
+
+    #[test]
+    fn no_setting_puts_messages_into_the_log() {
+        for directives in [
+            "trace",
+            "chromiumoxide=trace",
+            "info,chromiumoxide::conn=trace,tungstenite::protocol::frame=trace",
+            "chromiumoxide::conn::raw_ws::parse_errors=debug,tungstenite=trace",
+        ] {
+            let out = captured(env_filter(Some(directives)));
+            assert!(!out.contains("made-up-value"), "{directives}:\n{out}");
+        }
+        let out = captured(env_filter(Some("trace")));
+        assert!(out.contains("conn info passes"), "{out}");
+        assert!(out.contains("another module passes"), "{out}");
     }
 
     #[test]

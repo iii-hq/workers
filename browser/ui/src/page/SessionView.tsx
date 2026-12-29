@@ -197,6 +197,9 @@ const PANE_LABELS: Record<DevtoolsPane, string> = {
 interface SessionViewProps {
   /** Opens the saved-sets dialog (page-level; works without a tab). */
   onOpenSavedSets?: (key?: string | null) => void
+  /** Opens the dialog that copies sign-ins from another browser; absent when
+   * the worker has no profiles to copy them into. */
+  onCopySignIns?: () => void
   host: Host
   session: BrowserSessionInfo
   /** What waits for a person, over all tabs. */
@@ -216,6 +219,7 @@ interface SessionViewProps {
 export function SessionView({
   host,
   onOpenSavedSets,
+  onCopySignIns,
   session,
   waiting,
   enabled,
@@ -1298,6 +1302,7 @@ export function SessionView({
             zoom={zoom}
             devtoolsOpen={devtoolsOpen}
             canSendToChat={typeof host.chat?.compose === 'function'}
+            canCopySignIns={onCopySignIns !== undefined}
             actions={{
               newTab: () => onNewTab(false),
               newIncognitoTab: () => onNewTab(true),
@@ -1313,6 +1318,7 @@ export function SessionView({
               clearSiteData: () => setConfirmingClear(true),
               toggleDeviceToolbar,
               importCookies,
+              copySignIns: () => onCopySignIns?.(),
               copyCookies,
               showDiagnostics: () => setShowDoctor(true),
               openSavedSets: () => onOpenSavedSets?.(),

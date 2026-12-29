@@ -46,7 +46,9 @@ import {
   type TabNotices,
   useBrowserProfiles,
 } from '../lib/profiles'
+import { waysToCopySignIns } from '../lib/sign-ins'
 import { browserPageShows } from '../overlay/overlay-store'
+import { CopySignInsDialog } from './CopySignInsDialog'
 import { OtherTabBar } from './HandoffBar'
 import { ProfilesDialog } from './ProfilesDialog'
 import { SavedSetsDialog } from './SavedSetsDialog'
@@ -168,11 +170,16 @@ export function BrowserPage({
 
   const { list: profiles, refresh: refreshProfiles } = useBrowserProfiles(host.iii)
   const [managingProfiles, setManagingProfiles] = useState(false)
+  const [copyingSignIns, setCopyingSignIns] = useState(false)
   const profilesChanged = useCallback(() => {
     void refreshProfiles()
     refresh()
   }, [refreshProfiles, refresh])
   const hasProfiles = profiles !== null
+  const copySignIns = useMemo(
+    () => waysToCopySignIns(hasProfiles, () => setCopyingSignIns(true)),
+    [hasProfiles],
+  )
 
   // Tabs the worker put to sleep or closed that nobody left alone: said until
   // dismissed or until there is something newer to say.
@@ -418,6 +425,7 @@ export function BrowserPage({
           enabled: () => selected !== null && sessionActionsRef.current !== null,
           run: () => sessionActionsRef.current?.importCookies(),
         },
+        ...copySignIns.commands,
         {
           id: 'copy-cookies',
           title: 'Copy cookies',
@@ -470,7 +478,7 @@ export function BrowserPage({
           run: () => sessionActionsRef.current?.focusUrl(),
         },
       ]),
-    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host, hasProfiles],
+    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host, hasProfiles, copySignIns],
   )
 
   const banner = error ?? startError
@@ -564,6 +572,7 @@ export function BrowserPage({
             key={selected.session_id}
             host={host}
             onOpenSavedSets={openSavedSets}
+            onCopySignIns={copySignIns.menu}
             session={selected}
             waiting={waiting}
             enabled
@@ -625,6 +634,15 @@ export function BrowserPage({
           onOpenChange={setManagingProfiles}
           list={profiles}
           onChanged={profilesChanged}
+        />
+      ) : null}
+      {profiles && copyingSignIns ? (
+        <CopySignInsDialog
+          iii={host.iii}
+          profiles={profiles.profiles}
+          address={window.location.origin}
+          onProfiles={profilesChanged}
+          onClose={() => setCopyingSignIns(false)}
         />
       ) : null}
     </PageShell>

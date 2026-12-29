@@ -32,11 +32,17 @@ use tokio::time::{Instant, sleep, timeout};
 #[path = "support/required.rs"]
 mod required;
 
-/// What carries credentials, or somebody's documents.
-const CLOSED: [&str; 3] = [
+/// What carries credentials, or somebody's documents, and what leads to them.
+const CLOSED: [&str; 9] = [
     "browser::cookies::list",
     "browser::cookies::set",
     "browser::render-html",
+    "browser::sign-ins::offer",
+    "browser::sign-ins::status",
+    "browser::sign-ins::load",
+    "browser::sign-ins::cancel",
+    "browser::sign-ins::knows",
+    "browser::sign-ins::receive",
 ];
 
 /// An engine with only the worker manager, and the worker binary when a test

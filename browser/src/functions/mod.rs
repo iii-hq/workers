@@ -33,6 +33,7 @@ pub mod resize;
 pub mod run;
 pub mod screenshot;
 pub mod sessions;
+pub mod sign_ins;
 pub mod snapshot;
 pub mod stream;
 pub mod styles;
@@ -502,6 +503,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
     .into_iter()
     .chain(profiles::catalog())
+    .chain(sign_ins::catalog())
     .collect()
 }
 
@@ -558,6 +560,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_cookies_set(iii, sessions);
     register_cookies_clear(iii, sessions);
     profiles::register(iii, sessions);
+    sign_ins::register(iii, sessions);
     tracing::info!("all functions registered");
 }
 
@@ -3104,35 +3107,8 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     ));
                 }
                 session.touch();
-                let page_url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let sent = req.cookies.len();
-                let mut refused = Vec::new();
-                let mut params = Vec::with_capacity(sent);
-                for (at, c) in req.cookies.into_iter().enumerate() {
-                    let place =
-                        cookies::place(&c).filter(|_| !cookies::dropped_in_silence(&c, &page_url));
-                    let Some(place) = place else {
-                        refused.push(at);
-                        continue;
-                    };
-                    let mut param = cdp_network::CookieParam::new(c.name, c.value);
-                    match place {
-                        cookies::Place::Url(url) => param.url = Some(url),
-                        cookies::Place::Domain(domain) => param.domain = Some(domain),
-                        cookies::Place::Page if !page_url.is_empty() => {
-                            param.url = Some(page_url.clone());
-                        }
-                        cookies::Place::Page => {}
-                    }
-                    param.path = c.path;
-                    param.secure = c.secure;
-                    param.http_only = c.http_only;
-                    param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
-                    param.same_site = c.same_site.as_deref().and_then(same_site_from);
-                    params.push((at, param));
-                }
-                refused.extend(set_cookies(&session, params).await?);
-                refused.sort_unstable();
+                let refused = place_cookies(&session.page, req.cookies).await?;
                 Ok::<_, Error>(cookies::CookiesSetOutput {
                     ok: refused.is_empty(),
                     count: sent - refused.len(),
@@ -3146,12 +3122,48 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// Set the cookies on a page's profile, each where it belongs, and say which
+/// can't be set, by their place in the list.
+pub(crate) async fn place_cookies(
+    page: &chromiumoxide::Page,
+    list: Vec<cookies::CookieSpec>,
+) -> Result<Vec<usize>, Error> {
+    let page_url = page.url().await.ok().flatten().unwrap_or_default();
+    let mut refused = Vec::new();
+    let mut params = Vec::with_capacity(list.len());
+    for (at, c) in list.into_iter().enumerate() {
+        let place = cookies::place(&c).filter(|_| !cookies::dropped_in_silence(&c, &page_url));
+        let Some(place) = place else {
+            refused.push(at);
+            continue;
+        };
+        let mut param = cdp_network::CookieParam::new(c.name, c.value);
+        match place {
+            cookies::Place::Url(url) => param.url = Some(url),
+            cookies::Place::Domain(domain) => param.domain = Some(domain),
+            cookies::Place::Page if !page_url.is_empty() => {
+                param.url = Some(page_url.clone());
+            }
+            cookies::Place::Page => {}
+        }
+        param.path = c.path;
+        param.secure = c.secure;
+        param.http_only = c.http_only;
+        param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
+        param.same_site = c.same_site.as_deref().and_then(same_site_from);
+        params.push((at, param));
+    }
+    refused.extend(set_cookies(page, params).await?);
+    refused.sort_unstable();
+    Ok(refused)
+}
+
 /// Set the cookies and say which of them the browser refused, by their place
 /// in the caller's list. Chromium takes all of a list or none, so after a
 /// refusal each goes alone. Any other failure (a tab that hangs) is an error,
 /// in words of our own that name a cookie by its place only.
 async fn set_cookies(
-    session: &Session,
+    page: &chromiumoxide::Page,
     cookies: Vec<(usize, cdp_network::CookieParam)>,
 ) -> Result<Vec<usize>, Error> {
     // An empty list is left out of the message, which Chromium then refuses.
@@ -3159,7 +3171,7 @@ async fn set_cookies(
         return Ok(Vec::new());
     }
     let all = cookies.iter().map(|(_, param)| param.clone()).collect();
-    match took(session, all).await {
+    match took(page, all).await {
         Some(true) => return Ok(Vec::new()),
         Some(false) => {}
         None => {
@@ -3170,7 +3182,7 @@ async fn set_cookies(
     }
     let mut refused = Vec::new();
     for (at, param) in cookies {
-        match took(session, vec![param]).await {
+        match took(page, vec![param]).await {
             Some(true) => {}
             Some(false) => refused.push(at),
             None => {
@@ -3184,9 +3196,8 @@ async fn set_cookies(
 }
 
 /// Whether the browser took these cookies; `None` when it gave no answer.
-async fn took(session: &Session, cookies: Vec<cdp_network::CookieParam>) -> Option<bool> {
-    match session
-        .page
+async fn took(page: &chromiumoxide::Page, cookies: Vec<cdp_network::CookieParam>) -> Option<bool> {
+    match page
         .execute(cdp_network::SetCookiesParams::new(cookies))
         .await
     {
