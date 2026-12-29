@@ -1050,10 +1050,10 @@ async fn close_keeps_what_was_written_and_not_sent() {
         ("draft_attachments", json!([]), true),
     ] {
         let sid = fake.open().await.session_id;
-        let set = value.clone();
-        let mut data = fake.data.lock().unwrap();
-        data.sessions.get_mut(&sid).unwrap()[key] = set;
-        drop(data);
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions.get_mut(&sid).unwrap()[key] = value.clone();
+        }
         let request = SideChatRequest { session_id: sid };
         let closed = close(&fake.deps, request).await.unwrap();
         assert_eq!(closed.deleted, deleted, "{key}: {value}");
