@@ -18,14 +18,15 @@ import {
 
 export type OverState = Extract<OnceState, 'expired' | 'forgotten'>
 
+/** `unsure`: this value may have been saved, whatever became of it. */
 export type SaveResult =
   | { kind: 'saved'; note?: string }
   /** Nothing was saved, as far as anybody can tell: the text goes back. */
   | { kind: 'failed'; text: string; unsure?: boolean }
   /** The request is over in the store, so it can't take a value any more. */
-  | { kind: 'over'; state: OverState }
+  | { kind: 'over'; state: OverState; unsure: boolean }
   /** Nobody looks at the card any more. */
-  | { kind: 'left' }
+  | { kind: 'left'; unsure: boolean }
 
 const ASK_AGAIN_MS = 3000
 const NOT_ARRIVED = 'It did not arrive. Try again.'
@@ -54,6 +55,9 @@ export async function saveForOnce(
     code = failureCode(error)
   }
   if (refused(code)) return failed(code)
+  // Any other answer is about the way there, or came too late. This one says
+  // that the request had a value before, so ours wasn't taken.
+  const unsure = code !== 'ONCE_EXISTS'
   let state: OnceState | null
   for (;;) {
     try {
@@ -62,7 +66,7 @@ export async function saveForOnce(
     } catch {
       card.unsure()
       await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
-      if (!card.open()) return { kind: 'left' }
+      if (!card.open()) return { kind: 'left', unsure }
     }
   }
   switch (state) {
@@ -77,10 +81,10 @@ export async function saveForOnce(
       }
     case 'expired':
     case 'forgotten':
-      return { kind: 'over', state }
+      return { kind: 'over', state, unsure }
     case 'unknown':
       return { kind: 'failed', text: NOT_ARRIVED, unsure: true }
     case null:
-      return failed('function_not_found')
+      return { kind: 'failed', text: failureText('function_not_found'), unsure }
   }
 }

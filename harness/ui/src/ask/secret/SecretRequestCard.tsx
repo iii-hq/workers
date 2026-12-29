@@ -99,7 +99,7 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
   /** What the card showed when it refused a file while no form stood here to say so. */
   const [refusedAt, setRefusedAt] = useState('')
   const form = useRef<FileTaker>(null)
-  /** Whether the form holds text, never which. */
+  /** Whether the form holds text that surely wasn't saved, never which. */
   const [typed, setTyped] = useState(false)
   const [blocked, setBlocked] = useState<Blocked>('loading')
   /** What the harness answered for this card, and when its time is up here. */
@@ -387,12 +387,14 @@ function PendingSecretRequestForm(props: {
   const describedBy = [askerId, reasonId, commandId, goesToId, ...(alert === null ? [] : [errorId])].join(' ')
   const canSave = connected && blocked === null && answer !== null && !tooLong
 
+  const typedHere = () => Object.entries(values).some(([name, value]) => value !== '' && !filledIn.includes(name))
   const change = (next: Readonly<Record<string, string>>) => {
     setError(null)
     setFileRefused(false)
     setFilledIn([])
     setValues(next)
-    props.onTyped(Object.values(next).some((value) => value !== ''))
+    // Not after a try whose reply was lost: that one may still have counted.
+    if (!triedBefore.current) props.onTyped(Object.values(next).some((value) => value !== ''))
   }
 
   const formRef = useRef<HTMLFormElement>(null)
@@ -427,7 +429,7 @@ function PendingSecretRequestForm(props: {
         change({ ...values, ...Object.fromEntries(fills.map((name) => [name, secretRequestValue(kept, name)])) })
         setFilledIn([...new Set([...filledIn, ...fills])])
         // "What you typed" is only what the person typed here.
-        props.onTyped(Object.entries(values).some(([name, value]) => value !== '' && !filledIn.includes(name)))
+        if (!triedBefore.current) props.onTyped(typedHere())
       },
     }),
   )
@@ -496,11 +498,18 @@ function PendingSecretRequestForm(props: {
     event.preventDefault()
     if (!canSave || answer === null || target === null) return
     void attempt('Saving…', async () => {
+      // From here on it may have arrived, whatever this page hears of it.
+      const typed = typedHere()
+      props.onTyped(false)
       const result = await saveForOnce(iii, target, answer, {
         open: () => alive.current,
         unsure: () => setSubmitting('Not sure it arrived. Asking the secrets worker…'),
         triedBefore: triedBefore.current,
       })
+      if (result.kind !== 'saved') {
+        if (result.unsure) triedBefore.current = true
+        if (!triedBefore.current) props.onTyped(typed)
+      }
       switch (result.kind) {
         case 'saved':
           tellChat(formRef.current, { sessionId, names, state: 'saved' })
@@ -512,7 +521,6 @@ function PendingSecretRequestForm(props: {
         case 'left':
           return { done: true }
         case 'failed':
-          if (result.unsure) triedBefore.current = true
           props.onDoubt()
           return { done: false, text: result.text }
       }
