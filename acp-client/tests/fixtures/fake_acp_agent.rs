@@ -176,7 +176,12 @@ struct Agent {
     held: Mutex<Vec<(Value, Value)>>,
 }
 
+mod opencode_server;
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        return opencode_server::serve();
+    }
     let script = match std::env::var("FAKE_ACP_SCRIPT") {
         Ok(path) => {
             let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");

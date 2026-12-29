@@ -59,6 +59,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   installed pi (1.12.0 or later) directly, including for the probe. You can
   steer an answer while pi works and use `/compact`. Both ways use pi's own
   session id, so switching keeps the conversation. The default stays off.
+- **Send a message while OpenCode 2 works.** Set `opencode_server` to
+  `true` to run the chat through OpenCode's own server. The chat can also
+  show a sub-agent's work as it happens. The setting starts off, and
+  OpenCode 1 keeps using ACP.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
   0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro

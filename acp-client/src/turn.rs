@@ -136,8 +136,8 @@ enum Failure {
     Other(String),
     /// The agent has no such method: text a person reads.
     NoMethod(String),
-    /// Another client has the agent session open: text a person reads.
-    InUse(String),
+    /// The session may still be there. A later turn can try to reopen it.
+    KeepSession(String),
     /// The agent exited or stalled: the reply ends with `message`, the
     /// report carries the shorter `reason`.
     Agent {
@@ -183,7 +183,7 @@ impl From<RpcError> for Failure {
     fn from(error: RpcError) -> Self {
         // The reason decides before the code: an agent may reuse the sign-in code.
         if let Some(sentence) = error.in_use() {
-            Failure::InUse(sentence)
+            Failure::KeepSession(sentence)
         } else if error.is_auth_required() {
             Failure::SignIn
         } else if error.is_unknown_method() {
@@ -688,9 +688,13 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        // Keep the setting for reuse, even if this launch falls back.
+        let app_server = self.manager.app_server_of(&self.entry);
+        let mut route = self.manager.route(&self.entry);
+        let server = matches!(app_server, Some(crate::route::Direct::OpenCode(_)));
         let mut once_only = false;
         let asks_by = Habits::asks_by(&self.entry).filter(|_| asks);
-        if asks_by == Some(AsksBy::Rules) {
+        if asks_by == Some(AsksBy::Rules) || server {
             let version = self.manager.agent_version(&self.entry.key);
             let spec = SpawnSpec {
                 command: &self.entry.command,
@@ -704,7 +708,15 @@ impl Turn {
                 also: &[],
             };
             let settings = tokio::select! {
-                settings = opencode::settings(&spec, version.as_deref()) => settings,
+                settings = async {
+                    if asks {
+                        let given = opencode::settings(&spec, version.as_deref()).await?;
+                        let direct = server && !given.once_only;
+                        Ok::<_,String>((Some(given),direct))
+                    } else {
+                        Ok((None,opencode::installed(&spec).await))
+                    }
+                } => settings,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
                     return match event {
@@ -713,17 +725,19 @@ impl Turn {
                     };
                 }
             };
-            let given = settings.map_err(|why| self.asks_nobody(&why))?;
-            env.insert(opencode::SETTINGS.to_string(), given.settings);
-            once_only = given.once_only;
+            let (given, direct) = settings.map_err(|why| self.asks_nobody(&why))?;
+            if let Some(given) = given {
+                env.insert(opencode::SETTINGS.to_string(), given.settings);
+                once_only = given.once_only;
+            }
+            if direct {
+                route.direct = app_server;
+            }
         }
         if self.row.asks_from_start != asks {
             self.row.asks_from_start = asks;
             self.save().await;
         }
-        // Keep the setting for reuse, even if this launch falls back.
-        let mut route = self.manager.route(&self.entry);
-        let app_server = route.direct;
         let (process, inbound, opened, folder, pi_asks) = loop {
             // Each process gets its own copy of the extension.
             let mut launch;
@@ -1130,7 +1144,9 @@ impl Turn {
                 }
                 // The agent exited: the session it may still remember is kept.
                 Err(failure) if process.rpc.is_closed() => return Err(failure),
-                Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
+                Err(
+                    failure @ (Failure::SignIn | Failure::KeepSession(_) | Failure::Agent { .. }),
+                ) => {
                     return Err(failure);
                 }
                 Err(Failure::Other(error) | Failure::NoMethod(error)) => {
@@ -1185,6 +1201,19 @@ impl Turn {
                             self.write_replayed(&n).await;
                         }
                     }
+                }
+            }
+        }
+        if let Some(missing) = process.missing_session {
+            match &answer {
+                Ok(Ok(_)) => {}
+                Ok(Err(RpcError::Remote { code, .. })) if *code == missing => {}
+                Ok(Err(e)) if e.is_auth_required() => return Err(Failure::SignIn),
+                Ok(Err(e)) => return Err(Failure::KeepSession(e.to_string())),
+                Err(_) => {
+                    return Err(Failure::KeepSession(
+                        "The agent took too long to reopen this session. Try again.".into(),
+                    ));
                 }
             }
         }
@@ -3095,7 +3124,7 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::Other(text) | Failure::NoMethod(text) | Failure::InUse(text)) => {
+            Err(Failure::Other(text) | Failure::NoMethod(text) | Failure::KeepSession(text)) => {
                 (End::Error(text.clone()), Failed, Some(text), None)
             }
             Err(Failure::Agent {

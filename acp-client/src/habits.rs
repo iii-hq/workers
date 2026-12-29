@@ -178,6 +178,10 @@ impl Habits {
         }
     }
 
+    pub(crate) fn opencode_acp(entry: &AgentEntry) -> bool {
+        Self::of(entry) == &OPENCODE && entry.args == ["acp"]
+    }
+
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {
         self.writes.contains(&kind)
     }

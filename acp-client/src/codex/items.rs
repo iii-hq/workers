@@ -31,11 +31,11 @@ pub struct Items {
     spent: Spent,
 }
 
-fn text(text: &str) -> Value {
+pub(crate) fn text(text: &str) -> Value {
     json!({"type": "content", "content": {"type": "text", "text": text}})
 }
 
-fn call(id: &str, title: &str, kind: &str, input: Value) -> Value {
+pub(crate) fn call(id: &str, title: &str, kind: &str, input: Value) -> Value {
     json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": id,
@@ -46,7 +46,7 @@ fn call(id: &str, title: &str, kind: &str, input: Value) -> Value {
     })
 }
 
-fn ended(id: &str, failed: bool, content: Vec<Value>) -> Value {
+pub(crate) fn ended(id: &str, failed: bool, content: Vec<Value>) -> Value {
     let mut update = json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": id,
@@ -58,7 +58,7 @@ fn ended(id: &str, failed: bool, content: Vec<Value>) -> Value {
     update
 }
 
-fn chunk(kind: &str, id: &str, text: &str) -> Value {
+pub(crate) fn chunk(kind: &str, id: &str, text: &str) -> Value {
     json!({"sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text}})
 }
 

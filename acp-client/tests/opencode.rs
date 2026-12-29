@@ -157,8 +157,7 @@ async fn a_chat_that_asks_starts_opencode_with_its_rules_turned_to_ask() {
     }
 }
 
-#[tokio::test]
-async fn opencode_2_is_asked_for_its_rules_in_its_own_way() {
+fn opencode_2() -> Value {
     let rule =
         |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
     let listed = |rules: &[Value]| {
@@ -180,8 +179,34 @@ async fn opencode_2_is_asked_for_its_rules_in_its_own_way() {
     let mut given = [own.clone(), vec![rule("*", "ask")]].concat();
     given.extend(looks.map(|look| rule(look, "allow")));
     given.push(rule("shell", "deny"));
-    let script = script("2.4.1", listed(&own), listed(&given));
-    let (_dir, s) = opencode(script, json!({}), "manual").await;
+    script("2.4.1", listed(&own), listed(&given))
+}
+
+/// The adapter started after a failed server handshake has to receive the
+/// same rules as the server.
+#[tokio::test]
+async fn the_chats_mode_still_applies_after_fallback() {
+    let (_dir, mut entry) = as_program("opencode");
+    entry["args"] = json!(["acp"]);
+    entry["env"] = json!({"FAKE_OLD_SERVER":"1"});
+    let settings = json!({"auto_allow":"chat","opencode_server":true});
+    let s = boot_with(opencode_2(), entry, settings, fast_run(), None).await;
+    on(&s, "manual");
+    assert_eq!(run(&s, "t1").await["status"], "completed");
+    let methods = s.methods();
+    assert!(methods.iter().any(|m| m == "/api/info"));
+    assert!(methods.iter().any(|m| m == "session/prompt"));
+    let started = started_with(&s);
+    assert_eq!(started.len(), 1);
+    assert!(started[0].is_some());
+    s.manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn opencode_2_is_asked_for_its_rules_in_its_own_way() {
+    let rule =
+        |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
+    let (_dir, s) = opencode(opencode_2(), json!({}), "manual").await;
     run(&s, "t1").await;
     let started = started_with(&s);
     let settings = started[0].as_ref().unwrap();

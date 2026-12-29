@@ -14,12 +14,13 @@ use crate::wire::Wire;
 pub enum Direct {
     Codex(&'static str),
     Pi(&'static str),
+    OpenCode(&'static str),
 }
 
 impl Direct {
     pub(crate) fn program(self) -> &'static str {
         match self {
-            Self::Codex(program) | Self::Pi(program) => program,
+            Self::Codex(program) | Self::Pi(program) | Self::OpenCode(program) => program,
         }
     }
 
@@ -27,6 +28,7 @@ impl Direct {
         match self {
             Self::Codex(_) => settings.codex_app_server,
             Self::Pi(_) => settings.pi_rpc,
+            Self::OpenCode(_) => settings.opencode_server,
         }
     }
 
@@ -39,6 +41,7 @@ impl Direct {
         match self {
             Self::Codex(program) => format!("{program} app-server"),
             Self::Pi(program) => format!("{program} --mode rpc"),
+            Self::OpenCode(program) => format!("{program} serve"),
         }
     }
 }

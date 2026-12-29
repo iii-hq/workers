@@ -466,15 +466,15 @@ async fn a_sign_in_with_a_code_and_a_sign_out_need_no_adapter() {
     assert_eq!(sent(&lab.codex, "account/logout").len(), 1);
 }
 
-/// Enabling the pi bridge must leave Codex's protocol switch alone.
+/// The switches of pi and OpenCode must leave Codex's protocol switch alone.
 #[tokio::test]
 async fn codex_keeps_steering_off_when_protocol_v2_is_off() {
     let lab = Lab::new(Some(app_server("0.180.0"))).await;
-    let config =
-        json!({"agents": {}, "codex_app_server": true, "protocol_v2": false, "pi_rpc": true});
-    lab.manager
-        .apply_config(RawConfig::from_value(&config))
-        .await;
+    let raw = json!({
+        "agents": {}, "codex_app_server": true, "protocol_v2": false,
+        "pi_rpc": true, "opencode_server": true
+    });
+    lab.manager.apply_config(RawConfig::from_value(&raw)).await;
     assert!(
         !lab.host
             .registered_ids()
@@ -485,5 +485,6 @@ async fn codex_keeps_steering_off_when_protocol_v2_is_off() {
         lab.manager.describe("found").await.unwrap()["capabilities"]["steer"],
         false
     );
+    assert_eq!(lab.says("direct").await, "direct");
     lab.manager.shutdown().await;
 }

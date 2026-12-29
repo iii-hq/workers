@@ -737,6 +737,16 @@ impl Manager {
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
+        if matches!(
+            self.app_server_of(&entry),
+            Some(crate::route::Direct::OpenCode(_))
+        ) && crate::opencode::second(
+            cache
+                .as_ref()
+                .and_then(|c| c.agent_info.as_ref()?.version.as_deref()),
+        ) {
+            said["capabilities"]["steer"] = json!(true);
+        }
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
         if self.route(&entry).is_pi() {
             said["capabilities"]["steer"] = json!(cache.as_ref().is_some_and(|c| c.direct));
@@ -939,10 +949,13 @@ impl Manager {
             .filter(|direct| direct.enabled(&self.lock().settings))
     }
 
-    /// What to start for `entry`, for a turn as for a look at the agent.
+    /// OpenCode keeps its own ACP commands for discovery, sign-in and
+    /// stored sessions. Only the chat needs a long-lived server.
     pub(crate) fn route(&self, entry: &AgentEntry) -> Route {
         Route {
-            direct: self.app_server_of(entry),
+            direct: self
+                .app_server_of(entry)
+                .filter(|d| !matches!(d, crate::route::Direct::OpenCode(_))),
             missing: missing_adapter(self.options.builtins, entry),
         }
     }

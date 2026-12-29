@@ -145,6 +145,8 @@ pub struct Settings {
     pub codex_app_server: bool,
     /// Run the built-in pi through its own RPC, including the probe.
     pub pi_rpc: bool,
+    /// Use OpenCode 2's server for turns.
+    pub opencode_server: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -271,8 +273,20 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let opencode_server = match present(&raw.0, "opencode_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "opencode_server",
+                "Use OpenCode's server must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
+        opencode_server,
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
@@ -890,6 +904,16 @@ mod tests {
             let s = settings(raw.clone());
             assert_eq!((s.pi_rpc, s.issues.len()), (on, issues), "{raw}");
         }
+    }
+
+    #[test]
+    fn opencode_server_requires_an_explicit_true() {
+        for value in [Value::Null, json!("yes"), json!(false), json!(true)] {
+            let s = settings(json!({"opencode_server": value}));
+            assert_eq!(s.opencode_server, value == true);
+            assert_eq!(!s.issues.is_empty(), value == "yes");
+        }
+        assert!(!settings(json!({})).opencode_server);
     }
 
     #[test]
