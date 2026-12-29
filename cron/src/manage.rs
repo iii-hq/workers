@@ -47,7 +47,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      Only a person can schedule an agent. Before each scheduled prompt, only_if calls a function \
      allowed as a target. Only false or { run: false } ends the run without a chat (ok, counts \
      toward max_fires). Errors and timeouts (half the run, at most 60 s) let the agent start. \
-     A string context in the answer follows the prompt as data, up to 4000 characters, except on / commands. \
+     The first 4000 characters of string context follow the prompt as one JSON string of data, \
+     labelled with the check function, before any quiet request. Slash commands stay unchanged. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
@@ -89,7 +90,8 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      skipped_by when somebody asked to skip it, and \
      waited_for when its model could not work (count fires, until the last one): 'limit' at its \
      usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \
-     signed in there, 'unknown' for what only a newer worker knows; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     signed in there, 'unknown' for what only a newer worker knows; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. \
+     For those good runs only last on the schedule shows nothing_to_do or check. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 

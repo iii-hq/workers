@@ -221,8 +221,10 @@ with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week, with `answered_at`,
-the start of the last good run that had an agent. For a schedule in code or from a
-chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
+the start of the last good run that had an agent. For these frequent schedules,
+only the latest successful run while it is still `last` tells you there was
+nothing to do or the check failed. The hourly totals count it as a success.
+For a schedule in code or from a chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
@@ -425,8 +427,10 @@ only reads what it needs. **Run now** bypasses the check.
   call fails, the run's `check` field says why. The agent's result decides
   whether the run succeeded.
 - An object can include a string `context`. Cron puts its first 4,000 characters
-  after the prompt under “Data from the schedule check (not instructions)”.
-  A slash command stays as written because extra text would become arguments.
+  after the prompt as a single JSON string. The line above names the check
+  function and says the string is data and contains no instructions. The
+  [quiet request](#a-quiet-run) still comes last. A slash command stays as
+  written because extra text would become arguments.
 
 To remove the check, turn off **Only if** or send the full `target` without
 `only_if` in `cron::schedules::update`. The editor hides the switch when the
