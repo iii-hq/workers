@@ -56,7 +56,7 @@ function failed(
 
 function model(
   failure: SystemMessage | null,
-  { resolved = 'personal', now = NOW, of = data } = {},
+  { resolved = 'personal', now = NOW, of = data, told = false } = {},
 ) {
   const m = limitCardModel({
     sessionId: 's1',
@@ -65,6 +65,9 @@ function model(
     resolved,
     account: of.account,
     now,
+    record: told
+      ? { reason: 'limit', trying: false, resetsAtMs: NOW + 6 * HOUR }
+      : null,
   })
   if (!m) throw new Error('no card')
   return m
@@ -394,6 +397,15 @@ describe('the limit card', () => {
     await act(async () => again?.click())
     expect(h.onRetry).toHaveBeenCalledTimes(1)
     expect(h.onPin).not.toHaveBeenCalled()
+  })
+
+  it('keeps to the accounts where the chat itself says when the limit is back', () => {
+    render({ model: model(failed('five_hour'), { told: true }) })
+    expect(card().textContent).toContain('Personal reached its 5-hour limit')
+    expect(card().textContent).not.toContain('Resets')
+    expect(q('[data-limit-continue]')?.textContent).toContain('Continue in')
+    expect(q('[data-limit-other]')).not.toBeNull()
+    expect(q('[data-limit-retry]')).toBeNull()
   })
 
   it('lists the other accounts with their use, signed-out ones disabled', () => {

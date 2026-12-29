@@ -102,6 +102,39 @@ describe('useLimitWait', () => {
     expect(shown.get('a')).toBeNull()
   })
 
+  // Prevents: a chat that waits for its provider missing after a reload, taken for one
+  // at its limit in the list of chats, or calm for a reason nobody here knows.
+  it('has the chats that wait for their provider too, apart from the limits', async () => {
+    const away = { ...raw('a', 1), reason: 'provider_away' }
+    const odd = { ...raw('b', 1), reason: 'under_water' }
+    answer = async () => ({ waits: [], provider_waits: [away, odd] })
+    let list: ReadonlyMap<string, unknown> = new Map()
+    function List() {
+      list = useLimitWaits()
+      return null
+    }
+    await open()
+    await act(async () =>
+      root.render(
+        <>
+          <Chat id="a" />
+          <Chat id="b" />
+          <List />
+        </>,
+      ),
+    )
+    expect([shown.get('a')?.reason, shown.get('b')]).toEqual([
+      'provider_away',
+      null,
+    ])
+    const provider_wait = { ...raw('b', 2), reason: 'signed_out' }
+    await act(async () => event({ session_id: 'b', wait: null, provider_wait }))
+    expect(shown.get('b')?.reason).toBe('signed_out')
+    expect(list.size).toBe(0)
+    await act(async () => event({ session_id: 'a', wait: null }))
+    expect(shown.get('a')).toBeNull()
+  })
+
   it('shows what the harness says after a lost connection', async () => {
     await open()
     await act(async () => connection('disconnected'))

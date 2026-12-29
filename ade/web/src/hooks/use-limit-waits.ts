@@ -1,5 +1,6 @@
 /**
- * The chats at a usage limit, for the whole tab: listed once when the engine
+ * The chats at a usage limit, and those the harness tries again because their
+ * provider was away, for the whole tab: listed once when the engine
  * has them and again after a lost connection, kept current by
  * `harness::usage-limits::on-changed`. What a press did shows only through that
  * record, so two devices never say different things.
@@ -44,7 +45,8 @@ function thoseThatCarryOn(
 ): ReadonlyMap<string, CarriesOn> {
   const next = new Map<string, CarriesOn>()
   let same = true
-  for (const { sessionId, state, dueAtMs } of all.values()) {
+  for (const { sessionId, reason, state, dueAtMs } of all.values()) {
+    if (reason !== 'limit') continue
     if (state !== 'waiting' || dueAtMs === null) continue
     const was = before.get(sessionId)
     const kept = was?.untilMs === dueAtMs ? was : undefined
@@ -120,11 +122,15 @@ export async function readLimitWaitsAgain(): Promise<void> {
 }
 
 function changed(payload: unknown): void {
-  const event = payload as { session_id?: unknown; wait?: unknown } | null
+  const event = payload as {
+    session_id?: unknown
+    wait?: unknown
+    provider_wait?: unknown
+  } | null
   if (typeof event?.session_id !== 'string') return
   told.add(event.session_id)
   const next = new Map(waits)
-  const wait = parseLimitWait(event.wait)
+  const wait = parseLimitWait(event.wait ?? event.provider_wait)
   if (wait) next.set(event.session_id, wait)
   else next.delete(event.session_id)
   set(next)
@@ -206,7 +212,7 @@ export function useLimitsSaid(): LimitsSaid {
   return useSyncExternalStore(subscribe, getSaid, getSaid)
 }
 
-/** The chat's record, null when it stands at no limit. A change of another chat's draws nothing here. */
+/** The chat's record, null when it stands at no limit and waits for no provider. A change of another chat's draws nothing here. */
 export function useLimitWait(
   sessionId: string | null | undefined,
   enabled = true,
