@@ -45,6 +45,8 @@ struct Data {
     fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// A function that never answers for as long as it is named here.
+    unanswered: Option<&'static str>,
     /// The state scope that cannot be listed for as long as it is named here.
     unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
@@ -318,6 +320,13 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    {
+                        let mut data = shared.lock().unwrap();
+                        if data.unanswered == Some(function) {
+                            data.calls.push((function.into(), request["data"].clone()));
+                            continue;
+                        }
+                    }
                     let result =
                         shared
                             .lock()

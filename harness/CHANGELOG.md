@@ -17,6 +17,12 @@
   `options.after_turn` keeps a person's message out of the turn that runs: it gets
   one of its own afterwards, on the model it was sent with. Without the option a
   message joins the running turn, as before.
+- **`/compact` waits its turn.** Sent while the agent works, it takes its place in the
+  queue and runs when the turn has ended; what was sent after it is read when the compaction
+  is over. `harness::send` answers `queued: true` then, without `compaction`. "Send now"
+  runs it at once beside the turn, as every `/compact` did before, and a queued message can
+  be edited into one. A Stop ends a `/compact` that runs in a chat without a turn, and holds
+  what waits behind it.
 - **One queued message can be sent at once.** `harness::send_queued { session_id,
   entry_id }`, internal, puts it into the running turn or starts one with it, and
   leaves the rest of the queue as it is. When the agent doesn't confirm that it took

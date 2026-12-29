@@ -2,6 +2,8 @@
 //! queue. A running turn takes it in, past everything else that waits; an idle session
 //! starts a turn with it. What else waits stays as it is, paused or not.
 //!
+//! A `/compact` starts nothing and joins nothing: it runs at once, beside the turn.
+//!
 //! A turn that can't take it (its harness has no `steer`, it refuses, or the message is a
 //! command or starts a fresh session) goes on, and the message is the next one after it.
 //! When the worker doesn't say whether it took the message, nobody sends it again by
@@ -33,7 +35,7 @@ pub struct SendQueuedRequest {
 pub enum Sent {
     /// The running turn has it, or reads it at its next step.
     Joined,
-    /// No turn ran: one starts with it.
+    /// No turn ran: one starts with it. Or it is a `/compact`, which runs beside the turn.
     Started,
     /// The running turn can't take it: it goes first once that has ended.
     Next,
@@ -78,6 +80,17 @@ pub async fn handle(
     let Some((row, claimed)) = claim(deps, session_id, &req.entry_id, foreign).await? else {
         return Ok(SendQueuedResponse { sent: Sent::Gone });
     };
+    if row.alone.is_some_and(|alone| alone.compact) {
+        let ready = crate::compact_command::begin_queued(deps, &row).await?;
+        drop(claimed);
+        held_queue::announce(deps, std::slice::from_ref(&row)).await;
+        if let Some(ready) = ready {
+            crate::compact_command::run_later(deps, session_id, ready);
+        }
+        return Ok(SendQueuedResponse {
+            sent: Sent::Started,
+        });
+    }
     drop(claimed);
     let sent = release_one(deps, &row, foreign, asked_at).await?;
     if !foreign && row.voice.is_none() && matches!(sent, Sent::Joined | Sent::Started) {

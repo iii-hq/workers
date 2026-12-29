@@ -1,4 +1,5 @@
-//! Queued messages that stand alone: `/clear`, or a message that wants a fresh session.
+//! Queued messages that stand alone: `/clear`, a message that wants a fresh session, or
+//! `/compact`.
 //!
 //! A queued message normally joins the running turn, or the turn that follows it, with
 //! everything else that waits. One that starts a fresh session ([`crate::fresh`]) can't:
@@ -6,6 +7,9 @@
 //! one. So no turn reads past it. When the turn before it has ended, the fresh session
 //! starts, and only then does the queue go on. The answer to a card is for the session
 //! that asked, so it goes before ([`place_of_answer`]).
+//!
+//! `/compact` in the same way: what stands behind it was written to be read after it, so
+//! the queue goes on when the compaction is over ([`crate::compact_command`]).
 //!
 //! It is held like any other message, and one held message before it is enough: the
 //! queue waits for the person as a whole. When a fresh session is refused (a card is
@@ -35,7 +39,13 @@ pub struct Alone {
     /// The agent starts a fresh session before it reads the message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_session: bool,
-    /// Only the command (`/clear`): no turn follows from it.
+    /// The conversation is compacted ([`crate::compact_command`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
+    /// With `compact`: also when the conversation still fits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    /// Only the command (`/clear`, `/compact`): no turn follows from it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub command: bool,
 }
@@ -44,6 +54,16 @@ impl Alone {
     /// A bare `/clear`.
     pub const CLEAR: Alone = Alone {
         fresh_session: true,
+        compact: false,
+        force: false,
+        command: true,
+    };
+
+    /// A `/compact`, with or without words on what to keep.
+    pub const COMPACT: Alone = Alone {
+        fresh_session: false,
+        compact: true,
+        force: false,
         command: true,
     };
 }
@@ -170,6 +190,14 @@ pub(crate) async fn is_next(deps: &Deps, session_id: &str) -> Result<bool, Harne
     Ok(rows.first().is_some_and(has_own_turn))
 }
 
+/// Whether the next message of the session's queue is a `/compact`. An unreadable queue
+/// answers no.
+pub(crate) async fn is_compaction_next(deps: &Deps, session_id: &str) -> bool {
+    let rows = list_due(deps, session_id).await.unwrap_or_default();
+    rows.first()
+        .is_some_and(|row| row.alone.is_some_and(|alone| alone.compact))
+}
+
 /// Whether the queue goes on with a turn, not only with bare commands, nor while it waits
 /// for an open question ([`list_due`]). Unreadable counts as no: an end told early does less
 /// harm than one nobody hears of.
@@ -289,23 +317,46 @@ pub(crate) async fn hold_next(deps: &Deps, session_id: &str) -> Result<(), Harne
     }
 }
 
-/// Starts the fresh session `row` asks for and takes the mark, or the whole command, off
-/// the queue: what is left is an ordinary message. `target` as in [`crate::fresh::begin`],
-/// and the caller holds the session's lock. `false`: refused, said in the chat, and held.
-/// Safe to run again for the same row.
+/// What became of a message that stands alone when its turn came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Began {
+    /// It did its part, or somebody else took it: the queue goes on.
+    Done,
+    /// Refused, said in the chat, and held.
+    Held,
+    /// The conversation is being compacted, and the queue goes on after that.
+    Compacting,
+}
+
+/// Starts the fresh session or the compaction `row` asks for and takes the mark, or the
+/// whole command, off the queue: what is left is an ordinary message. `target` as in
+/// [`crate::fresh::begin`], and the caller holds the session's lock. Safe to run again for
+/// the same row.
 pub(crate) async fn begin(
     deps: &Deps,
     target: Option<&ForeignTarget>,
     row: &QueuedMessage,
-) -> Result<bool, HarnessError> {
+) -> Result<Began, HarnessError> {
     let session_id = row.session_id.as_str();
     let timeout = deps.cfg().await.session_timeout_ms;
     let alone = row.alone.unwrap_or_default();
     // Until it is done: an edit or a removal meanwhile would be told that it worked.
     let Some(claimed) = claim_queued(&deps.iii, row, timeout).await? else {
         // Taken back, edited or moved: the caller reads the queue again.
-        return Ok(true);
+        return Ok(Began::Done);
     };
+    if alone.compact {
+        let ready = crate::compact_command::begin_queued(deps, row).await?;
+        drop(claimed);
+        crate::held_queue::announce(deps, std::slice::from_ref(row)).await;
+        return Ok(match ready {
+            Some(ready) => {
+                crate::compact_command::run_later(deps, session_id, ready);
+                Began::Compacting
+            }
+            None => Began::Done,
+        });
+    }
     if alone.fresh_session
         && let Err(error) = begin_fresh(deps, target, row, alone.command).await
     {
@@ -314,7 +365,7 @@ pub(crate) async fn begin(
         // A release stamps it anew, so each try has its own number.
         let attempt = row.written_at.unwrap_or(row.queued_at);
         crate::fresh::say_refused(deps, session_id, &row.entry_id, attempt, &error).await?;
-        return Ok(false);
+        return Ok(Began::Held);
     }
     if alone.command {
         delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
@@ -328,7 +379,7 @@ pub(crate) async fn begin(
     }
     drop(claimed);
     crate::held_queue::announce(deps, std::slice::from_ref(row)).await;
-    Ok(true)
+    Ok(Began::Done)
 }
 
 async fn begin_fresh(

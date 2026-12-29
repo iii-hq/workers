@@ -3216,11 +3216,9 @@ export function ChatView({
       // Mid-stream sends are queued by the harness (MOT-3837): the message
       // waits above the composer instead of rendering mid-transcript, and pops
       // into the chat when its drained row arrives via session events.
-      // `/compact` is never parked: the harness compacts beside a live turn.
+      // `/compact` waits with them, and what is sent after it waits for it.
       const willQueue =
-        !isCompact &&
-        (isStreaming || serverWorking) &&
-        Boolean(backend.queueMessage)
+        (isStreaming || serverWorking) && Boolean(backend.queueMessage)
 
       // The send failed. Puts the message back in the composer and says why
       // (`notice`), unless the harness has it after all (`false`): offered
@@ -3276,7 +3274,7 @@ export function ChatView({
         markQuoteSent()
       }
 
-      if (compact) {
+      if (compact && !willQueue) {
         // A server-backed session sends the command through `harness::send`:
         // the harness keeps it as a `command` row under this row's entry id
         // (so this row and the harness's are one, live or re-read), and
@@ -3287,12 +3285,20 @@ export function ChatView({
         // waits on the summariser.
         if (backend.sendCompactCommand) {
           try {
-            await backend.sendCompactCommand(
+            const { queued } = await backend.sendCompactCommand(
               sessionId,
               model,
               trimmed,
               messageId,
             )
+            // The agent works after all: it stands in the queue, not in the chat.
+            if (queued) {
+              conversationsCtx?.settleUnsentMessage(
+                conversationId,
+                userMsg.id,
+                { keepRow: false },
+              )
+            }
           } catch (err) {
             await notSent(`compact failed: ${errText(err)}`)
           }

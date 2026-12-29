@@ -72,6 +72,7 @@ const AUTO_FAILED_LIMIT_TAIL: &str =
 /// busy. A later turn's end compacts at the threshold again.
 const AUTO_STOPPED: &str =
     "Auto-compact stopped. The conversation goes on and compacts again after a later turn.";
+const STOPPED: &str = "Compacting stopped. The conversation stays as it was.";
 /// How often an automatic compaction checks for a Stop that landed on
 /// another harness instance (the in-process signal covers this one).
 const STOP_POLL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -116,28 +117,72 @@ pub fn parse_message(message: &AgentMessage) -> Option<Command> {
 /// session from "compacting context" back to `done` mid-run.
 #[derive(Clone, Default)]
 pub struct Compactions {
-    running: Arc<Mutex<HashMap<String, String>>>,
+    running: Arc<Mutex<HashMap<String, Claim>>>,
+}
+
+struct Claim {
+    id: String,
+    /// Ends it. `None` for one that no Stop is about.
+    stop: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Compactions {
     /// Claim `session_id` for compaction `id`; `None` when one already runs.
     pub fn begin(&self, session_id: &str, id: &str) -> Option<Running> {
+        self.claim(session_id, id, None)
+    }
+
+    /// [`Self::begin`] for a person's `/compact`, which [`Self::stop`] ends.
+    pub fn begin_stoppable(&self, session_id: &str, id: &str) -> Option<Running> {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        self.claim(session_id, id, Some((stop, stopped)))
+    }
+
+    fn claim(
+        &self,
+        session_id: &str,
+        id: &str,
+        stop: Option<(
+            tokio::sync::watch::Sender<bool>,
+            tokio::sync::watch::Receiver<bool>,
+        )>,
+    ) -> Option<Running> {
         let mut running = self.lock();
         if running.contains_key(session_id) {
             return None;
         }
-        running.insert(session_id.to_string(), id.to_string());
+        let (stop, stopped) = stop.unzip();
+        let id = id.to_string();
+        running.insert(session_id.to_string(), Claim { id, stop });
         Some(Running {
             compactions: self.clone(),
             session_id: session_id.to_string(),
+            stopped,
         })
+    }
+
+    /// Ends the person's `/compact` that runs in `session_id`. False when none does.
+    pub fn stop(&self, session_id: &str) -> bool {
+        let running = self.lock();
+        let stop = running
+            .get(session_id)
+            .and_then(|claim| claim.stop.as_ref());
+        stop.is_some_and(|stop| stop.send(true).is_ok())
+    }
+
+    /// Whether it is a person's `/compact` that runs: the queue waits for that one.
+    pub fn holds_the_queue(&self, session_id: &str) -> bool {
+        let running = self.lock();
+        running
+            .get(session_id)
+            .is_some_and(|claim| claim.stop.is_some())
     }
 
     pub fn is_running(&self, session_id: &str) -> bool {
         self.lock().contains_key(session_id)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Claim>> {
         self.running.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -146,6 +191,20 @@ impl Compactions {
 pub struct Running {
     compactions: Compactions,
     session_id: String,
+    stopped: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl Running {
+    /// Resolves once a Stop ends it: never for one that no Stop is about.
+    fn stopped(&self) -> impl Future<Output = ()> + use<> {
+        let stopped = self.stopped.clone();
+        async move {
+            match stopped {
+                Some(mut stopped) if stopped.wait_for(|stopped| *stopped).await.is_ok() => {}
+                _ => std::future::pending().await,
+            }
+        }
+    }
 }
 
 impl Drop for Running {
@@ -276,7 +335,7 @@ pub enum Status {
     Empty,
     /// The summariser failed or the result could not be saved.
     Failed,
-    /// A Stop abandoned an automatic compaction: no record was written.
+    /// A Stop ended it: no record was written.
     Cancelled,
 }
 
@@ -458,13 +517,16 @@ pub async fn run_claimed(
         .emit_compaction(&req.session_id, event_payload("started", &started))
         .await;
 
-    let summarise = summarise(deps, &session, &req, live_turn.as_deref());
-    let summarised = match &req.stop_turn {
-        Some(turn_id) => tokio::select! {
-            summarised = summarise => summarised,
-            () = stopped(deps, &req.session_id, turn_id) => Summarised::Cancelled,
-        },
-        None => summarise.await,
+    let its_turn_stops = async {
+        match &req.stop_turn {
+            Some(turn_id) => stopped(deps, &req.session_id, turn_id).await,
+            None => std::future::pending().await,
+        }
+    };
+    let summarised = tokio::select! {
+        summarised = summarise(deps, &session, &req, live_turn.as_deref()) => summarised,
+        () = its_turn_stops => Summarised::Cancelled,
+        () = running.stopped() => Summarised::Cancelled,
     };
     let outcome = persist(
         deps,
@@ -765,7 +827,7 @@ async fn persist(
                 req,
                 compaction_id,
                 Status::Cancelled,
-                AUTO_STOPPED.into(),
+                stopped_message(req).into(),
             ));
         }
     };
@@ -1115,6 +1177,13 @@ pub fn inline_outcome(
         context_before,
         context_after,
         failure: None,
+    }
+}
+
+fn stopped_message(req: &Request) -> &'static str {
+    match req.is_auto() {
+        true => AUTO_STOPPED,
+        false => STOPPED,
     }
 }
 

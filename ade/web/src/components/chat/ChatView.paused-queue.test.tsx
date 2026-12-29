@@ -930,6 +930,15 @@ describe('a message that waits for the end of the turn', () => {
     expect(afterTurn()).toBe(true)
   })
 
+  it('is what a /compact is while the agent works', async () => {
+    await show('working')
+    await write('/compact keep the plums')
+    await click(host.querySelector<HTMLElement>('[aria-label="steer message"]'))
+    expect(queueMessage.mock.calls.at(-1)?.[0]).toBe('/compact keep the plums')
+    expect(strip()?.textContent).toContain('/compact keep the plums')
+    expect(said).toEqual([])
+  })
+
   it('is not asked to wait by a harness that knows nothing of it', async () => {
     setChatCapabilitiesForTests(null)
     saveFollowUp('queue')

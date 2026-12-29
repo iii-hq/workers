@@ -33,6 +33,9 @@
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
+  when the answer is done; what you send after it is read when the conversation is compacted.
+  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
 - **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
   Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
   opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has

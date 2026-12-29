@@ -3,6 +3,7 @@
 //! queue goes on after a crash as well.
 
 use super::*;
+use crate::stands_alone::Began;
 
 /// Whether the ending turn `record` is followed by a message with a turn of its own. An
 /// unreadable queue answers no: it waits for the end of the next turn.
@@ -18,7 +19,8 @@ pub(super) async fn follows(deps: &Deps, record: &TurnRecord) -> bool {
 
 /// Goes on with the queue behind the finished turn `record`: each message that stands
 /// alone does its part, and the first ordinary one gets a turn with what follows it. The
-/// caller holds the session lock and has stored `record`, hydrated here.
+/// caller holds the session lock and has stored `record`, hydrated here. While the
+/// conversation is being compacted it waits, and is called again after that.
 pub(super) fn go_on<'a>(
     deps: &'a Deps,
     record: &'a mut TurnRecord,
@@ -27,6 +29,9 @@ pub(super) fn go_on<'a>(
         let timeout = deps.cfg().await.session_timeout_ms;
         let session = deps.session().await;
         let mut tried: Option<crate::state::QueuedMessage> = None;
+        if record.queue_next && deps.compactions.holds_the_queue(&record.session_id) {
+            return Ok(());
+        }
         loop {
             let rows = crate::stands_alone::list_due(deps, &record.session_id).await?;
             let next = rows.into_iter().next();
@@ -45,20 +50,26 @@ pub(super) fn go_on<'a>(
                 continue;
             };
             if crate::stands_alone::has_own_turn(&row) {
-                let done = crate::stands_alone::begin(deps, None, &row).await?;
+                let began = crate::stands_alone::begin(deps, None, &row).await?;
                 // The fresh session changed the stored turn.
                 match crate::state::get_turn(&deps.iii, &record.session_id, timeout).await? {
                     Some(stored) if stored.turn_id == record.turn_id => *record = stored,
                     _ => return Ok(()),
                 }
                 // Let go after a Stop: so is what follows, and that Stop is not about it.
-                let written = row.written_at.filter(|_| done).max(record.written_at);
+                let written = row
+                    .written_at
+                    .filter(|_| began != Began::Held)
+                    .max(record.written_at);
                 if !record.queue_next || written > record.written_at {
                     record.written_at = written;
                     record.queue_next = true;
                     record.continues = true;
                     record.owes_completion = false;
                     crate::state::put_turn(&deps.iii, record, timeout).await?;
+                }
+                if began == Began::Compacting {
+                    return Ok(());
                 }
             } else {
                 // Before anything is written: from here on a crash leaves an ordinary turn to
@@ -78,6 +89,36 @@ pub(super) fn go_on<'a>(
             tried = Some(row);
         }
     })
+}
+
+/// The compaction the queue of `session_id` waited for is over. The caller holds the
+/// session lock. Nothing happens when a Stop took back what was to follow.
+pub(crate) async fn go_on_after_compaction(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
+        return Ok(());
+    };
+    if !(last.status.is_terminal() && last.continues && last.queue_next) {
+        return Ok(());
+    }
+    // The size the conversation has now, for the end that is told and for the next turn.
+    match crate::context_snapshot::get(&deps.iii, session_id, timeout).await {
+        Ok(stored) => {
+            let known = last.context_snapshot.take();
+            last.context_snapshot = crate::context_snapshot::newest(known, stored);
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "the compacted size could not be read back");
+        }
+    }
+    let gone_on = go_on(deps, &mut last).await;
+    if gone_on.is_err() {
+        crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+    }
+    gone_on
 }
 
 /// Nothing follows after all. A turn whose end was told already keeps it.

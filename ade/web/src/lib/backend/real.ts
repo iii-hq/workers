@@ -607,7 +607,7 @@ async function realListQueued(
     origin: row.origin,
     held: row.held,
     canHold: row.hold_on_restart,
-    afterTurn: row.after_turn,
+    afterTurn: row.after_turn || row.alone?.compact,
     aloud: row.voice ? true : undefined,
     unconfirmed: row.held && row.held_for === 'unconfirmed',
     forLimit: row.held && row.held_for === 'limit' ? true : undefined,
@@ -1426,22 +1426,25 @@ async function realSwitchHarness(
  * of their own. A `/compact` sent while another compaction runs writes no row:
  * its `busy` notice takes that id instead. A harness before 1.15 gave the id
  * to the start notice.
+ *
+ * While the agent works the command waits in the queue instead: `queued`.
  */
 async function realSendCompactCommand(
   sessionId: string,
   model: ModelId,
   text: string,
   messageId: string,
-): Promise<void> {
+): Promise<{ queued: boolean }> {
   const { provider, model: modelId } = resolveRunParams(model)
   const client = await getIiiClient()
-  await client.call('harness::send', {
+  const sent = await client.call<{ queued?: boolean } | null>('harness::send', {
     session_id: sessionId,
     message: text,
     model: modelId,
     provider,
     idempotency_key: messageId,
   })
+  return { queued: sent?.queued === true }
 }
 
 export const realBackend: ChatBackend = {

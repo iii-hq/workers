@@ -113,6 +113,19 @@ describe('realBackend.sendCompactCommand', () => {
     })
   })
 
+  it('says when the command waits for the agent', async () => {
+    const send = () =>
+      realBackend.sendCompactCommand?.(
+        's-1',
+        'anthropic::claude-x' as never,
+        '/compact',
+        'msg-1',
+      )
+    expect(await send()).toEqual({ queued: false })
+    call.mockResolvedValue({ session_id: 's-1', turn_id: 't-1', queued: true })
+    expect(await send()).toEqual({ queued: true })
+  })
+
   it('surfaces a rejected send', async () => {
     call.mockRejectedValue(new Error('harness/invalid_request: read-only'))
     await expect(

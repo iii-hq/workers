@@ -453,8 +453,8 @@ on, or any other of the chat's `harness::ask` cards, also one that has expired. 
 for a client's "Send now") sends exactly one queued message at once, paused or
 not, and leaves the others as they are. It answers `{ sent }`: `joined` (the
 running turn has it, or reads it at its next step), `started` (no turn ran, one
-starts with it), `next` (the running turn can't take it, so it goes first after
-that: its harness has no `steer` or refuses, or it is a command), `unconfirmed`
+starts with it; or it is a `/compact`, which runs beside the turn), `next` (the
+running turn can't take it, so it goes first after that: its harness has no `steer` or refuses, or it is a command), `unconfirmed`
 (the harness's worker did not say whether it took it: the message is held with
 `held_for: "unconfirmed"`, and only `harness::resume_queued` or another
 `harness::send_queued` sends it again), `held` (a stop came meanwhile) or `gone`
@@ -949,7 +949,8 @@ Every device watching the session learns about it, not only the one that asked:
   the same key whose first send wrote its row is answered as a duplicate
   (`deduplicated: true`), even when the idempotency record was lost;
 - a `/compact` send shows the session `working` / "compacting context" while it
-  runs (a live turn keeps its own status line);
+  runs (a live turn keeps its own status line), and `harness::stop` ends it
+  (`status: cancelled`) in a chat where no turn runs;
 - it ends with one row: the `compaction` record (the marker), or a `notice`
   saying why there is none (a failure names its cause, from context-manager's
   `failure`: "a larger context window" only when the input did not fit);
@@ -964,6 +965,15 @@ limits; and a live turn's unanswered calls stay in the verbatim tail with
 their results. It runs under the session's context-manager lease, so it is
 safe beside a running turn, and it does not depend on the requester staying
 connected.
+
+While the chat works, a `/compact` send takes its place in the queue instead
+(`queued: true` and no `compaction`; `harness::status` verbose →
+`queued[].alone.compact`). It runs when the turn has ended, on the model it was
+sent with, and what stands behind it is read when the compaction is over,
+however that went. An automatic compaction at the end of that turn is left out.
+A Stop holds it with the rest of the queue; one that comes while it runs ends it
+and holds what waits behind it. `harness::send_queued` runs it at once, beside
+the turn. In an idle chat it runs at once, also when messages are held there.
 
 ## Autocompact
 

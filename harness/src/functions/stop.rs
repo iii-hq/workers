@@ -318,6 +318,12 @@ pub(crate) async fn stop_one_at(
     if record.status.is_terminal() {
         let turn_id = record.turn_id.clone();
         let continues = record.continues;
+        // Before the compaction ends: what waits behind it would start then.
+        let compacting = deps.compactions.holds_the_queue(&req.session_id);
+        if compacting && continues && !record.written_since(asked_at) {
+            crate::held_queue::hold_all(deps, &req.session_id, asked_at).await?;
+        }
+        let compacting = deps.compactions.stop(&req.session_id);
         // A Stop already abandoned this turn's end-of-turn compaction (D158):
         // that stopped the compaction only, and the messages queued during
         // it keep their continuation. The turn it seeds finds this stop, when
@@ -367,7 +373,10 @@ pub(crate) async fn stop_one_at(
         }
         // No turn runs, but a message can wait for a question to settle: not after a Stop.
         crate::held_queue::hold_session(deps, &req.session_id, asked_at).await?;
-        return Ok(StopOutcome::default());
+        return Ok(StopOutcome {
+            stopping: compacting,
+            ..Default::default()
+        });
     }
     // Pin the turn we observed so the write under the lock can't land on a newer
     // turn that started in between (matters when `turn_id` was omitted).

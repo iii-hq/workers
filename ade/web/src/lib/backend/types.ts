@@ -663,14 +663,15 @@ export interface ChatBackend {
    * `/compact` typed in the chat, for a server-backed session: the text goes
    * through `harness::send`, which runs it as a compaction instead of a turn
    * and reports start and outcome to every client watching the session.
-   * Resolves once accepted; `messageId` is the send's idempotency key.
+   * Resolves once accepted; `messageId` is the send's idempotency key. `queued`: the
+   * agent works, and the command waits its turn.
    */
   sendCompactCommand?(
     sessionId: string,
     model: ModelId,
     text: string,
     messageId: string,
-  ): Promise<void>
+  ): Promise<{ queued: boolean }>
   /**
    * `harness::switch` between turns. A refusal carries the harness's
    * sentence, shown as is.

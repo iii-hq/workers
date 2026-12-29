@@ -629,11 +629,7 @@ async fn handle_with_delivery_lock(
             .await;
         }
         if !target.compact && compact_command(&req.message).is_some() {
-            return Err(HarnessError::rejected(
-                "unsupported_by_harness",
-                format!("{} does not support /compact.", target.name),
-                serde_json::json!({ "harness": target.harness, "what": "compact" }),
-            ));
+            return Err(no_compaction(&target));
         }
         let text = message_text(&req.message);
         let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
@@ -672,7 +668,14 @@ async fn handle_with_delivery_lock(
         .await;
     }
     if let Some(command) = command_of(&req) {
-        return start_compaction(deps, req, command).await;
+        return start_compaction(
+            deps,
+            req,
+            command,
+            caller_holds_target_session_lock,
+            written_at,
+        )
+        .await;
     }
     let out = start_with_delivery_lock(
         deps,
@@ -693,6 +696,14 @@ async fn handle_with_delivery_lock(
         compaction: None,
         cleared: None,
     })
+}
+
+fn no_compaction(target: &super::harnesses::ForeignTarget) -> HarnessError {
+    HarnessError::rejected(
+        "unsupported_by_harness",
+        format!("{} does not support /compact.", target.name),
+        json!({ "harness": target.harness, "what": "compact" }),
+    )
 }
 
 /// The send brings a policy that asks, which replaces the one its session has.
@@ -803,13 +814,14 @@ fn clear<'a>(
             .as_deref()
             .map(ids::idem_user_entry_id)
             .unwrap_or_else(ids::line_entry_id);
-        let queued = queue_clear(
+        let queued = queue_command(
             deps,
             &req,
             target,
             caller_holds_session_lock,
             written_at,
             &line_id,
+            crate::stands_alone::Alone::CLEAR,
         );
         if let Some(response) = Box::pin(queued).await? {
             return Ok(response);
@@ -924,17 +936,19 @@ async fn last_turn(
     }))
 }
 
-/// A `/clear` while the chat works or messages wait: it goes to the end of the queue, and
-/// waits for the person when anything there does. `None`: nothing to wait for, or this
-/// send was seen before, which [`clear`] answers. No session lock before it stands in the
-/// queue: a turn holds that as long as its functions run.
-async fn queue_clear(
+/// A `/clear` or `/compact` while the chat works: it goes to the end of the queue, and waits
+/// for the person when anything there does. `/clear` also while messages wait in an idle
+/// chat: those belong to the old session, and a compaction is in nobody's way. `None`:
+/// nothing to wait for, or this send was seen before, which the caller answers. No session
+/// lock before it stands in the queue: a turn holds that as long as its functions run.
+async fn queue_command(
     deps: &Deps,
     req: &SendRequest,
     target: Option<&super::harnesses::ForeignTarget>,
     caller_holds_session_lock: bool,
     written_at: Option<i64>,
     line_id: &str,
+    command: crate::stands_alone::Alone,
 ) -> Result<Option<SendResponse>, HarnessError> {
     let session_id = req.session_id.as_deref().unwrap_or_default();
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -947,7 +961,8 @@ async fn queue_clear(
             || deps.expected_held.came_before(session_id, written_at)
     };
     let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-    if !last.running && rows.is_empty() && !expected_held() {
+    let behind_others = command.fresh_session && !rows.is_empty();
+    if !last.running && !behind_others && !expected_held() {
         return Ok(None);
     }
     if let Some(key) = &req.idempotency_key
@@ -958,7 +973,9 @@ async fn queue_clear(
         return Ok(None);
     }
     // Refused now, not when its turn comes: nobody could get the queue going again.
-    crate::fresh::check_clearable(deps, session_id).await?;
+    if command.fresh_session {
+        crate::fresh::check_clearable(deps, session_id).await?;
+    }
     let options = req.options.as_ref();
     let any_held = rows.iter().any(crate::held_queue::holds_up);
     let arrives_held = any_held || expected_held();
@@ -984,9 +1001,9 @@ async fn queue_clear(
             true => Some(HeldFor::Limit),
             false => arrives_held.then_some(HeldFor::Stop),
         },
-        alone: Some(crate::stands_alone::Alone::CLEAR),
+        alone: Some(command),
         after_turn: false,
-        picks: None,
+        picks: command.compact.then(|| summariser(req)).flatten(),
         queued_at: AgentMessage::now_ms(),
     };
     {
@@ -1030,13 +1047,28 @@ async fn queue_clear(
     }))
 }
 
+/// The model a waiting `/compact` was sent with. Without one it takes the chat's, then.
+fn summariser(req: &SendRequest) -> Option<crate::stands_alone::Picks> {
+    Some(crate::stands_alone::Picks {
+        model: req.model.clone()?,
+        provider: req.provider.clone(),
+        thinking_level: None,
+        provider_options: None,
+        functions: None,
+        metadata: None,
+    })
+}
+
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
 /// answer it with a made-up "summary" and compact nothing). Starts the
-/// compaction in the background and returns at once, like any send.
+/// compaction in the background and returns at once, like any send. While the
+/// chat works it takes its place in the queue ([`crate::stands_alone`]).
 async fn start_compaction(
     deps: &Deps,
     req: SendRequest,
     command: crate::compaction::Command,
+    caller_holds_session_lock: bool,
+    written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
     let session_id = req.session_id.clone().ok_or_else(|| {
         HarnessError::InvalidRequest(
@@ -1110,63 +1142,40 @@ async fn start_compaction(
             cleared: None,
         });
     }
-    let request = crate::compaction::Request {
-        instructions: command.instructions.clone(),
-        mark_working: true,
-        force: req
-            .options
-            .as_ref()
-            .and_then(|options| options.force)
-            .unwrap_or(false),
-        ..crate::compaction::Request::command(session_id.clone(), model, provider)
-    };
+    let force = req.options.as_ref().and_then(|options| options.force) == Some(true);
+    let queued = queue_command(
+        deps,
+        &req,
+        None,
+        caller_holds_session_lock,
+        written_at,
+        &entry_id,
+        crate::stands_alone::Alone {
+            force,
+            ..crate::stands_alone::Alone::COMPACT
+        },
+    );
+    if let Some(response) = Box::pin(queued).await? {
+        return Ok(response);
+    }
     // No turn starts: answer with the session's current one.
     let turn_id = prev
         .map(|record| record.turn_id)
         .unwrap_or_else(|| compaction_id.clone());
-    let background = deps.clone();
-    let id = compaction_id.clone();
-    // The command row is written only for a compaction that starts. One
-    // already running answers `busy` under the command's id instead, so the
-    // sender's optimistic row becomes that notice.
-    match deps.compactions.begin(&session_id, &compaction_id) {
-        Some(running) => {
-            let written = session
-                .append_custom(
-                    &session_id,
-                    crate::compaction::COMMAND_ROW,
-                    crate::compaction::command_data(
-                        &message_text(&req.message),
-                        command.instructions.as_deref(),
-                        &compaction_id,
-                        AgentMessage::now_ms(),
-                    ),
-                    &entry_id,
-                    Some(&json!({ "compaction_id": compaction_id })),
-                )
-                .await;
-            if let Err(error) = written {
-                drop(running);
-                return Err(error);
-            }
-            remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
-            tokio::spawn(async move {
-                // The account is resolved in the background: tmux may take a while.
-                let request = request.on_conversation_account(&background).await;
-                crate::compaction::run_claimed(&background, request, id, running).await;
-            });
-        }
-        None => {
-            remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
-            let request = crate::compaction::Request {
-                entry_id: Some(entry_id.clone()),
-                ..request
-            };
-            tokio::spawn(async move {
-                crate::compaction::run_busy(&background, request, id).await;
-            });
-        }
+    let ready = crate::compact_command::Asked {
+        session_id: session_id.clone(),
+        words: message_text(&req.message),
+        command,
+        model,
+        provider,
+        force,
+        entry_id: entry_id.clone(),
+        compaction_id: compaction_id.clone(),
     }
+    .begin(deps)
+    .await?;
+    remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
+    crate::compact_command::run_later(deps, &session_id, ready);
     Ok(SendResponse {
         session_id,
         turn_id,
@@ -2047,14 +2056,8 @@ pub async fn edit_queued(
     deps: &Deps,
     req: EditQueuedRequest,
 ) -> Result<EditQueuedResponse, HarnessError> {
-    // A queued row drains into the transcript as a prompt: an edit to `/compact`
-    // would reach the model, which answers it with a made-up summary.
-    if compact_command(&req.message).is_some() {
-        return Err(HarnessError::InvalidRequest(
-            "/compact cannot replace a queued message; send it on its own".into(),
-        ));
-    }
     let clears = clear_command(&req.message);
+    let mut command = clears.map(|_| crate::stands_alone::Alone::CLEAR);
     if clears == Some(false) {
         return Err(HarnessError::InvalidRequest(
             "/clear takes no files. Remove them, or write what to do with them.".into(),
@@ -2065,6 +2068,16 @@ pub async fn edit_queued(
         let route = super::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
         if let (super::harnesses::Route::Foreign(target), _) = route {
             crate::fresh::can_let_go(&req.session_id, &target)?;
+        }
+    } else if compact_command(&req.message).is_some() {
+        let route = super::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
+        match route.0 {
+            super::harnesses::Route::Foreign(target) if !target.compact => {
+                return Err(no_compaction(&target));
+            }
+            // Its agent gets it as a turn's message, as when it is sent.
+            super::harnesses::Route::Foreign(_) => {}
+            _ => command = Some(crate::stands_alone::Alone::COMPACT),
         }
     }
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -2082,12 +2095,13 @@ pub async fn edit_queued(
     }
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
     // It becomes the command at its place, or stops being one.
-    if clears.is_some() {
-        row.alone = Some(crate::stands_alone::Alone::CLEAR);
+    if command.is_some() {
+        row.alone = command;
         row.after_turn = false;
         row.picks = None;
     } else if row.alone.is_some_and(|alone| alone.command) {
         row.alone = None;
+        row.picks = None;
     }
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(

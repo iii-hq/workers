@@ -220,6 +220,8 @@ export interface HarnessQueuedMessage {
   hold_on_restart?: boolean
   /** It waits for the end of the turn, and gets one of its own. */
   after_turn?: boolean
+  /** It is a command, or starts a fresh session: nothing joins a turn past it. */
+  alone?: { compact?: boolean }
   /** Set on words said aloud. */
   voice?: unknown
   queued_at: number

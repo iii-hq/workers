@@ -643,5 +643,7 @@ async fn an_answer_in_their_own_words_goes_to_the_session_that_asked() {
     assert_eq!(turn(&stack).await.status, TurnStatus::Running);
 }
 
+#[path = "compact_in_queue_tests.rs"]
+mod compact_in_queue;
 #[path = "own_turn_tests.rs"]
 mod own_turn;

@@ -516,6 +516,16 @@ it('a /compact the harness did take is not offered again', async () => {
   expect(editor().textContent).not.toContain('keep the ticket ids')
 })
 
+it('a /compact that waits for the agent after all is not shown as sent', async () => {
+  draft.text = '/compact keep the ticket ids'
+  await open(chat, {
+    sendCompactCommand: vi.fn().mockResolvedValue({ queued: true }),
+  })
+  await send()
+  expect(asks()).toEqual([])
+  expect(editor().textContent).not.toContain('keep the ticket ids')
+})
+
 it('the caret stays in the composer when a message comes back', async () => {
   let refuse: (error: Error) => void = () => {}
   draft.text = 'And the plums'
