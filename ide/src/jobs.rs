@@ -93,14 +93,14 @@ pub struct JobHandle {
     /// the person's Chat shows of the job when the harness vouches for it.
     /// `harness::stop` reaps a stopped tree's jobs by that session
     /// (`shell::kill-session-jobs`), vouched for or not; `None` (console, other
-    /// workers) never matches. Internal only: not on `JobRecord`, so `shell::list` stays
-    /// caller-neutral.
+    /// workers) never matches. Internal only: not on `JobRecord`, so
+    /// `shell::list` stays caller-neutral.
     pub background: Option<Arc<Background>>,
 }
 
 impl JobHandle {
-    /// Whether the job runs, or something its command left in the process group
-    /// of a job the person's Chat shows.
+    /// Whether the job runs, or something its command left in the process group,
+    /// which only the job of a session is followed for.
     pub fn runs(&self) -> bool {
         self.record.status == JobStatus::Running || self.left_running()
     }
