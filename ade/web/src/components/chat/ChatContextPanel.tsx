@@ -259,7 +259,8 @@ interface ChatContextPanelProps {
    */
   onAskAgent?: (text: string, send: boolean) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
-  /** `unlinked`: it was linked until now, so no chat of the tree lists it. */
+  /** `unlinked`: it was linked until now, so the chat that held the link
+      doesn't list it either. */
   onDismissPullRequest?: (key: string, unlinked: boolean) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
   onAutoFixChange?: (key: string, seen: AutoFixSeen | null) => void
@@ -1037,9 +1038,10 @@ export function ChatContextPanel({
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
       active && withGh
-        ? async (pr) => {
+        ? async (pr, options) => {
             const gh = await withGh()
-            return sharedSource(ghSource(gh)).checks(pr.repo, pr.number)
+            const source = sharedSource(ghSource(gh), options)
+            return source.checks(pr.repo, pr.number)
           }
         : null,
     onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
@@ -1598,7 +1600,8 @@ export function ChatContextPanel({
                           ? () => void unlink(githubPullRequestId(pr), pr)
                           : undefined
                         : onDismissPullRequest
-                          ? () => onDismissPullRequest(pullRequestKey(pr), false)
+                          ? () =>
+                              onDismissPullRequest(pullRequestKey(pr), false)
                           : undefined
                     }
                   />

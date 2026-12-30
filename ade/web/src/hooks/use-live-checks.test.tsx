@@ -3,6 +3,7 @@ import { act, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type PullRequestRow, withCounts } from '@/lib/chat-aside'
+import { readSharedChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import type { CheckBucket, CheckCounts } from '@/lib/pull-request-checks'
 import { EVENTS_QUIET_MS, type EventSource } from '@/lib/pull-request-events'
 import {
@@ -92,7 +93,13 @@ let root: Root
 /** The chat's tab: hidden the way the console hides a background one. */
 let tab: HTMLElement
 let shown: PullRequestRow[] = []
-const read = vi.fn<(row: PullRequestRow) => Promise<CheckBucket[] | null>>()
+const read =
+  vi.fn<
+    (
+      row: PullRequestRow,
+      options: { fresh: boolean },
+    ) => Promise<CheckBucket[] | null>
+  >()
 const settled = vi.fn()
 
 type Watched = ReadonlyMap<string, EventSource>
@@ -363,6 +370,22 @@ describe('useLiveChecks with an event', () => {
     await pass(AFTER_EVENTS_MS)
     expect(read).toHaveBeenCalledTimes(1)
     expect(shown[0].counts).toEqual(counts(1, 2))
+  })
+
+  it('takes no answer from before the event, which the page shares', async () => {
+    const gh = vi.fn(async () => answer(4))
+    await settle()
+    read.mockImplementation((row, options) =>
+      readSharedChecks(row, gh, options),
+    )
+    // A link in the chat just read the same pull request.
+    await readSharedChecks(pr(), gh)
+    gh.mockResolvedValue(answer(1))
+    event()
+    await pass(AFTER_EVENTS_MS)
+    expect(gh).toHaveBeenCalledTimes(2)
+    expect(shown[0].counts).toEqual(counts(1))
+    resetKnownChecksForTests()
   })
 
   it('answers the event at once, not after the read', async () => {

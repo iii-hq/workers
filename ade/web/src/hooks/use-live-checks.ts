@@ -58,8 +58,14 @@ export function useLiveChecks({
   watched?: ReadonlyMap<string, EventSource>
   /** Changes when there may be a new push: the first rounds start over. */
   since: string
-  /** Null while checks cannot be read; answers null when it failed. */
-  read: ((pr: PullRequestRow) => Promise<CheckBucket[] | null>) | null
+  /** Null while checks cannot be read; answers null when it failed. `fresh`:
+      an event says that something changed, so no answer from before will do. */
+  read:
+    | ((
+        pr: PullRequestRow,
+        options: { fresh: boolean },
+      ) => Promise<CheckBucket[] | null>)
+    | null
   onCounts: (counts: LiveCounts) => void
   /** A pull request may have changed by itself: its running checks ended, or
       it waits for GitHub to merge it. */
@@ -107,13 +113,16 @@ export function useLiveChecks({
     // Out of sight it would only use up the person's GitHub limit.
     const inSight = () => onScreen(latest.current.shown())
 
-    const look = async (due: readonly PullRequestRow[], slow = false) => {
+    const look = async (
+      due: readonly PullRequestRow[],
+      { slow = false, fresh = false } = {},
+    ) => {
       const { read } = latest.current
       if (!read || due.length === 0) return
       for (const row of due) told.delete(pullRequestKey(row))
       reading.current = true
       const answers = await Promise.all(
-        due.map((row) => read(row).catch(() => null)),
+        due.map((row) => read(row, { fresh }).catch(() => null)),
       )
       reading.current = false
       if (!alive) return
@@ -155,7 +164,7 @@ export function useLiveChecks({
       // Observed again when back in sight, and read then.
       if (!inSight()) return follow()
       if (over) latest.current.onSettled()
-      else void look(due)
+      else void look(due, { fresh: true })
       over = false
     }
     const tell = (key: string) => {
@@ -219,7 +228,7 @@ export function useLiveChecks({
         const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
         return slow || age <= first
       })
-      void look(due, slow)
+      void look(due, { slow })
     }
 
     reader.current = {

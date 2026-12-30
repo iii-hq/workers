@@ -903,7 +903,7 @@ describe('ChatContextPanel', () => {
     it('dismisses a PR', async () => {
       await open()
       await act(async () => item('Dismiss')?.click())
-      expect(mocks.dismiss).toHaveBeenCalledWith('o/r#9')
+      expect(mocks.dismiss).toHaveBeenCalledWith('o/r#9', false)
     })
 
     it('starts auto-fix from where the PR stands, without the github worker', async () => {
