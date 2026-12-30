@@ -54,6 +54,7 @@ use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
+use crate::wrong::Wrongs;
 
 pub mod holds;
 mod windows;
@@ -1449,6 +1450,8 @@ pub struct Session {
     pub fields: Arc<crate::field::Fields>,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
+    /// What went wrong on the page it shows.
+    pub wrong: Wrongs,
     seq: AtomicU64,
     /// Snapshot/pick refs (`e1`, `p3`, …) → CDP backend node ids. Cleared on
     /// navigation — backend ids do not survive a document swap. Snapshot
@@ -3062,6 +3065,7 @@ impl Sessions {
             fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
+            wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
@@ -3426,19 +3430,21 @@ impl Sessions {
         }
     }
 
-    async fn emit_updated(&self, tab: &Tab) {
+    pub(crate) async fn emit_updated(&self, tab: &Tab) {
         let _in_order = self.holding.telling.lock().await;
+        // As of now: its turn may have been long in coming.
+        let session = self.get(&tab.id);
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
                 &tab.id,
                 &SessionUpdatedEvent {
                     session_id: tab.id.clone(),
-                    // As of now: its turn may have been long in coming.
-                    active: self.get(&tab.id).is_some(),
+                    active: session.is_some(),
                     url: tab.url(),
                     title: tab.title(),
                     holder: self.holder(&tab.id),
+                    wrong: session.map_or(0, |session| session.wrong.tell()),
                     timestamp: now_ms(),
                 },
             )
@@ -3644,6 +3650,7 @@ impl Sessions {
             fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
+            wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
@@ -5903,6 +5910,9 @@ const TITLE_BINDING: &str = "__iiiTitle";
 /// The icon binding, in the same world: the tab strip's favicon.
 const ICON_BINDING: &str = "__iiiIcon";
 const TITLE_WORLD: &str = "iii-title";
+/// What that script calls itself: a request with it asks for an icon for this
+/// worker, and not for the page.
+pub(crate) const TITLE_SOURCE: &str = "iii-title.js";
 /// Runs in every new top-level document (isolated world): reports the title
 /// and the icon once the document parsed, then on every change under
 /// `<head>` (a MutationObserver, so only when the DOM there actually
@@ -5977,7 +5987,8 @@ const TITLE_WATCH_SCRIPT: &str = r#"(() => {
   } else {
     arm();
   }
-})()"#;
+})()
+//# sourceURL=iii-title.js"#;
 
 /// Install the title watcher for every document this page loads from now
 /// on: the binding (exposed only to the watcher's isolated world) and the
@@ -6116,6 +6127,7 @@ async fn spawn_event_pumps(
     }
 
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
+    tasks.extend(crate::wrong::watch(&sessions, &session).await);
 
     // A title the page sets once it parsed, or later: the title watcher
     // reports `document.title` through a binding the moment it changes, and
@@ -6913,7 +6925,12 @@ fn element_inner_text(outer_html: &str) -> String {
 }
 
 fn preview_remote_object(obj: &runtime::RemoteObject) -> String {
-    let raw = if let Some(v) = &obj.value {
+    truncate(&remote_object_text(obj), MAX_ARG_LEN)
+}
+
+/// What a script's value says, whole.
+pub(crate) fn remote_object_text(obj: &runtime::RemoteObject) -> String {
+    if let Some(v) = &obj.value {
         match v {
             serde_json::Value::String(s) => s.clone(),
             other => other.to_string(),
@@ -6924,8 +6941,7 @@ fn preview_remote_object(obj: &runtime::RemoteObject) -> String {
         u.inner().to_string()
     } else {
         format!("[{}]", obj.r#type.as_ref())
-    };
-    truncate(&raw, MAX_ARG_LEN)
+    }
 }
 
 fn console_level(t: &runtime::ConsoleApiCalledType) -> String {
