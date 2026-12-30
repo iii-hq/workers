@@ -1480,8 +1480,10 @@ them for it. A `browser::screencast::start` with `preview: true`, a
 - It is a look, whoever starts it: a page that a person has (see
   [Who has a page](#who-has-a-page)) keeps its thumbnail, which is no screen that
   shows them the page.
-- Chromium says when a page changed, and now and then its screencast falls
-  silent. One that begins without a picture is started once more, and the page
+- Chromium says when a page changed, and now and then it keeps one change to
+  itself, or its screencast falls silent. The first is made good two turns after
+  the last picture: the screencast starts once more, with the page as it is. One
+  that begins without a picture is started once more as well, and the page
   is captured in its place: after 4 turns, 8, 16, and every 32 from then on (a
   minute at most) while nothing changes, and each turn when something does.
 - It is not watching. The tab counts as unwatched, sleeps on its

@@ -58,6 +58,8 @@ const QUALITY: i64 = 50;
 /// sends without an answer: with fewer, the last of them is the page as it
 /// is.
 const MOVES: usize = 3;
+/// So many turns without a picture, and the page rests.
+const RESTS: u32 = 2;
 /// How long a screencast that starts gets for its first picture, before the
 /// page is captured instead.
 const FIRST_PICTURE: Duration = Duration::from_millis(600);
@@ -763,6 +765,8 @@ impl Sessions {
             looked_at: None,
             failures: 0,
             fresh: false,
+            unsure: false,
+            heard_at: Instant::now(),
             big_seen: (0, 0),
             moving: false,
         };
@@ -787,6 +791,12 @@ struct Painter {
     number: Option<i64>,
     /// It began, and gave no picture yet: that is `first_by`'s to see to.
     fresh: bool,
+    /// Chromium may have kept the last change to itself: it now and then loses
+    /// one that comes right after a start, or with others on a busy machine.
+    /// Started again once the page rests, it begins with the page as it is.
+    unsure: bool,
+    /// When it began, or gave its last picture.
+    heard_at: Instant,
     /// A picture whose turn has not come, and when it came itself.
     waiting: Option<(Instant, Taken)>,
     /// Pictures Chromium has no answer to: the numbers of their screencast.
@@ -902,11 +912,18 @@ impl Painter {
                 self.moving = true;
                 return;
             }
+            self.unsure = true;
         }
         let due = self.due(wish);
         let first_by = self.first_by.unwrap_or(due);
+        let rests = self.unsure && self.waiting.is_none() && self.first_by.is_none();
         tokio::select! {
             Some(picture) = heard(&mut self.casts) => self.took(picture),
+            _ = tokio::time::sleep_until(self.heard_at + wish.every * RESTS), if rests => {
+                self.moving = !self.start(wish.max_width).await;
+                self.unsure = false;
+                return;
+            }
             _ = tokio::time::sleep_until(due), if self.waiting.is_some() => {}
             _ = tokio::time::sleep_until(first_by), if self.first_by.is_some() => {
                 return self.stand_in(wish).await;
@@ -920,7 +937,7 @@ impl Painter {
             && let Some((came, taken)) = self.waiting.take()
         {
             let waited = came.elapsed();
-            self.give(Some(taken));
+            self.unsure |= self.give(Some(taken));
             self.catch_up(waited, wish);
             self.answer().await;
         }
@@ -999,6 +1016,7 @@ impl Painter {
         if shows_the_page(&self.session, &picture, width) {
             self.first_by = None;
             self.fresh = false;
+            self.heard_at = Instant::now();
             self.silence.broken();
             let taken = Taken {
                 picture: (*picture).clone(),
@@ -1048,6 +1066,7 @@ impl Painter {
         }
         self.running = Some(width);
         self.fresh = true;
+        self.heard_at = Instant::now();
         self.first_by = Some(Instant::now() + FIRST_PICTURE);
         true
     }
