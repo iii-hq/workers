@@ -7,7 +7,7 @@
  * going that the chat has given up.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   disposeSessionObserver,
   type SessionObserverInfo,
@@ -100,6 +100,9 @@ export function useWatches(
   const [states, setStates] = useState<ReadonlyMap<string, WatchState>>(
     new Map(),
   )
+  /** How often each was stopped here. A read from before a stop, answered after
+   * it, says nothing any more. */
+  const stops = useRef(new Map<string, number>())
   const groups = useMemo(() => {
     const byKey = new Map<
       string,
@@ -118,9 +121,17 @@ export function useWatches(
     return byKey
   }, [rows])
 
-  // With the namespace: once that is known, the worker is asked there.
+  // With the namespace: once that is known, the worker is asked there. With the
+  // observers: a new one of a watch that had ended may be there because it goes
+  // on again, under the same id.
   const keys = [...groups.values()]
-    .map(({ target }) => `${target.namespace ?? ''}\0${target.key}`)
+    .map(({ target, observers }) =>
+      [
+        target.namespace ?? '',
+        target.key,
+        ...observers.map(({ id }) => id).sort(),
+      ].join('\0'),
+    )
     .sort()
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keys stands for groups, reread is a re-read token
@@ -145,9 +156,14 @@ export function useWatches(
     // observer's own row in place. One that answered before keeps its row.
     // Either can be a worker that restarts, so it is asked once more after that.
     const read = (target: WatchTarget, again: boolean) => {
+      const stopped = stops.current.get(target.key)
+      const isLate = () => stops.current.get(target.key) !== stopped
       callWatch(target, 'watch-status').then(
-        (state) => keep(target, () => state),
+        (state) => {
+          if (!isLate()) keep(target, () => state)
+        },
         (error) => {
+          if (isLate()) return
           if (isUnknownWatch(error)) return keep(target, () => null)
           keep(target, (known) => known && { ...known, silent: true })
           if (again && current)
@@ -205,6 +221,7 @@ export function useWatches(
           status: 'stopped',
           stoppedBecause: 'unwatched',
         }
+        stops.current.set(watch.key, (stops.current.get(watch.key) ?? 0) + 1)
         setStates((all) => new Map(all).set(watch.key, ended))
       }
       try {

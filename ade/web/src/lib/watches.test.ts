@@ -60,26 +60,28 @@ describe('what the watch follows', () => {
     expect(watchThing({ watch_id: 'w', repo: 'acme/shop', number: 12 })).toBe(
       'acme/shop#12',
     )
-    expect(watchThing({ channel: 'C012', channel_name: '#orders' })).toBe(
-      '#orders',
-    )
+    expect(watchThing({ title: '#orders', channel: 'C012' })).toBe('#orders')
     expect(watchThing({ url: 'https://www.example.com/prices/' })).toBe(
       'example.com/prices',
     )
-    expect(
-      watchThing({ status: 'active', via: 'polling', parcel: 'P-77' }),
-    ).toBe('P-77')
+    expect(watchThing({ title: 'P-77', repo: 'acme/shop', number: 12 })).toBe(
+      'P-77',
+    )
   })
 
-  it('has no name to show when the worker gives none', () => {
+  it('guesses no name when the worker gives none', () => {
     expect(watchThing({ watch_id: 'w', status: 'active' })).toBeNull()
+    expect(
+      watchThing({ owner: 'anna', session: 's_1', account_name: 'desk' }),
+    ).toBeNull()
+    expect(watchThing({ project: 'shop', number: 12 })).toBeNull()
   })
 })
 
 describe('the line a person reads', () => {
   const now = new Date(2026, 5, 10, 12).getTime() // a Wednesday
   const line = (answer: Record<string, unknown>) => {
-    const watch = parseWatch({ watch_id: 'w', parcel: 'P-77', ...answer })
+    const watch = parseWatch({ watch_id: 'w', title: 'P-77', ...answer })
     return watch && watchLine(watch, now)
   }
 

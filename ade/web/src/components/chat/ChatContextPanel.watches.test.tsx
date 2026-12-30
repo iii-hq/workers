@@ -25,7 +25,7 @@ let answers: Record<string, unknown>
 let fails: Record<string, { code: string; message: string }>
 const ACTIVE = {
   watch_id: 'w1',
-  parcel: 'P-77',
+  title: 'P-77',
   status: 'active',
   snapshot: { state: 'out_for_delivery' },
 }
@@ -161,6 +161,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks()
   await act(async () => root.unmount())
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -231,14 +232,16 @@ describe('a watch in the Observers section', () => {
   })
 
   it('reads once more after a read that failed, and not while it is out of sight', async () => {
-    const later: (() => void)[] = []
-    const wait = globalThis.setTimeout
-    const LATER = 20_000
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      run: () => void,
-      ms?: number,
-    ) => (ms === LATER ? later.push(run) : wait(run, ms))) as typeof setTimeout)
-    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    // It goes on by itself, so that what waits for a moment still gets it.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+      shouldAdvanceTime: true,
+    })
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    const reads = () => callsOf('parcels::parcel::watch-status').length
     const show = (n: number, active = true) =>
       render({
         observers: [],
@@ -249,17 +252,20 @@ describe('a watch in the Observers section', () => {
     fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
     await show(2)
     expect(watchRows()[0].textContent).toContain('cannot be read now')
-    expect(later).toHaveLength(1)
+    const failed = reads()
     delete fails['parcels::parcel::watch-status']
-    later[0]()
-    await settle()
+    await pass(60_000)
+    expect(reads()).toBe(failed + 1)
     expect(watchRows()[0].textContent).toBe('Watching P-77out for delivery')
 
     fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
     await show(3)
-    expect(later).toHaveLength(2)
+    const seen = reads()
     await show(3, false)
-    expect(cleared).toHaveBeenCalledWith(2)
+    await pass(60_000)
+    expect(reads()).toBe(seen)
+    await show(3)
+    expect(reads()).toBe(seen + 1)
   })
 
   it('keeps its row while the worker does not answer, and drops a watch the worker does not know', async () => {
@@ -291,7 +297,7 @@ describe('a watch in the Observers section', () => {
     mocks.call.mockImplementation((_id: string, { watch_id }) =>
       Promise.resolve({
         ...(watch_id === 'w4' ? ACTIVE : ENDED),
-        parcel: watch_id,
+        title: watch_id,
       }),
     )
     const events = ['w1', 'w2', 'w3', 'w4'].map((watch_id) => {
@@ -303,6 +309,21 @@ describe('a watch in the Observers section', () => {
     })
     await render({ observers: [], observerEvents: events })
     expect(watchRows()[0].textContent).toContain('Watching w4')
+  })
+
+  it('is read again when it is observed anew: a watch can go on after it ended', async () => {
+    answers['parcels::parcel::watch-status'] = ENDED
+    const observerEvents = [delivered('o1')]
+    await render({ observers: [], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(1)
+    answers['parcels::parcel::watch-status'] = ACTIVE
+    await render({ observers: [observer('o2')], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(2)
+    expect(watchRows()).toHaveLength(1)
+    expect(watchRows()[0].textContent).not.toContain('delivered')
+    // The same ones again are no reason.
+    await render({ observers: [observer('o2')], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(2)
   })
 
   it('is not read again for the event of another observer', async () => {
@@ -355,6 +376,31 @@ describe('turning a watch off', () => {
     expect(watchRows()[0].textContent).toBe(
       'Watched P-77Ended: it was turned off',
     )
+  })
+
+  it('stays off when a read from before the stop is answered after it', async () => {
+    // Its observer stays, so nothing else reads it again.
+    answers['harness::observers::dispose'] = new Error('no network')
+    const slow: ((state: unknown) => void)[] = []
+    await open()
+    const answer = mocks.call.getMockImplementation()
+    mocks.call.mockImplementation((id: string, ...rest) =>
+      id === 'parcels::parcel::watch-status'
+        ? new Promise((resolve) => slow.push(resolve))
+        : answer?.(id, ...rest),
+    )
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    expect(slow).toHaveLength(1)
+    await confirm()
+    expect(watchRows()[0].dataset.watchRow).toBe('ended')
+    slow[0](ACTIVE)
+    await settle()
+    expect(watchRows()[0].dataset.watchRow).toBe('ended')
+    // One that is asked after it counts again.
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    slow[1](ACTIVE)
+    await settle()
+    expect(watchRows()[0].dataset.watchRow).toBe('live')
   })
 
   it('keeps the observer when the watch cannot be stopped', async () => {
@@ -468,7 +514,7 @@ describe('turning a watch off', () => {
         ? Promise.reject({ code: 'timeout', message: 'no answer' })
         : Promise.resolve({
             ...ACTIVE,
-            parcel: payload.watch_id,
+            title: payload.watch_id,
             ...(id.endsWith('unwatch')
               ? { status: 'stopped', stopped_because: 'unwatched' }
               : {}),

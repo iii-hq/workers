@@ -79,32 +79,18 @@ export function watchTarget(observer: SessionObserverInfo): WatchTarget | null {
   }
 }
 
-/** Fields of the answer that say how the watch is, not what it watches. */
-const ABOUT_THE_WATCH = new Set([
-  'watch_id',
-  'status',
-  'stopped_because',
-  'stop_on',
-  'via',
-  'expires_at',
-  'created_at',
-  'updated_at',
-])
-
-/** `acme/shop#12`, `#orders`, `example.com/prices`: what the answer names. */
+/** What the answer calls the thing: its `title`, else `acme/shop#12` from a
+ * repository and a number, else the address. Nothing is guessed from another
+ * field, which could as well be an owner or a session. */
 export function watchThing(answer: Record<string, unknown>): string | null {
-  const named = Object.entries(answer).flatMap(([field, value]) => {
-    const text = ABOUT_THE_WATCH.has(field) ? undefined : textOf(value)
-    return text ? [[field, text] as const] : []
-  })
-  const find = (field: RegExp) => named.find(([name]) => field.test(name))?.[1]
-  if (typeof answer.number === 'number') {
-    const home = find(/^(repo|repository|project)$/) ?? named[0]?.[1]
-    if (home) return `${home}#${answer.number}`
-  }
-  const thing = find(/(^|_)(name|title)$/) ?? find(/(^|_)url$/) ?? named[0]?.[1]
-  return thing
-    ? thing.replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')
+  const title = textOf(answer.title)
+  if (title) return title
+  const repo = textOf(answer.repo)
+  if (repo && typeof answer.number === 'number')
+    return `${repo}#${answer.number}`
+  const url = textOf(answer.url)
+  return url
+    ? url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '')
     : null
 }
 
