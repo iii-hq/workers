@@ -294,7 +294,9 @@ it('offers only possible moves from the keyboard and follows a moved tab on touc
     ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
   ]
   const expectMenu = (labels: string[]) =>
-    vi.waitFor(() => expect(items().map((el) => el.textContent)).toEqual(labels))
+    vi.waitFor(() =>
+      expect(items().map((el) => el.textContent)).toEqual(labels),
+    )
   await expectMenu([
     'Move right',
     'Move to the pane on the left',
