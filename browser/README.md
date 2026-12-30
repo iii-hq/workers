@@ -1205,6 +1205,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
+A page reads the scale factor its tab was given (1, or what `browser::resize`
+set) as `devicePixelRatio`, but for Chromium 159 to 161 without a window: there
+every page reads `frame_density`. These versions lay a frame of another site
+out at the wrong size when the two differ (a 300 px frame took itself for 600).
+Pictures, coordinates and what `browser::resize` does to a screenshot's size
+stay as they are; a page may load larger images, or pick the layout it has for
+dense screens. At `frame_density: 1` it reads 1.
+
 `file` is on the default scheme list so `browser::navigate` can open a local
 file. It is worth knowing what that permits: navigation is not checked against
 a session's filesystem scope the way the workers that read files directly are,

@@ -871,6 +871,10 @@ pub struct SharedBrowser {
     /// (`--force-device-scale-factor`): the most device pixels per CSS
     /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
     pub frame_density: f64,
+    /// The pixel ratio every page of it is held to, whatever a tab asked for:
+    /// set where frames of other sites come out wrong at any other than the
+    /// browser's own (`chromium::oopif`). Not in a browser with a window.
+    one_ratio: std::sync::OnceLock<f64>,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
@@ -919,6 +923,7 @@ impl SharedBrowser {
             engine,
             headless,
             frame_density,
+            one_ratio: std::sync::OnceLock::new(),
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
@@ -1709,6 +1714,24 @@ impl Session {
             .store(dpr.to_bits(), Ordering::Relaxed);
     }
 
+    /// The device scale factor the tab was given: what its screenshots come at.
+    pub fn asked_ratio(&self) -> f64 {
+        f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed))
+    }
+
+    /// The one its page is emulated at.
+    pub fn page_ratio(&self) -> f64 {
+        self.one_ratio().unwrap_or_else(|| self.asked_ratio())
+    }
+
+    /// The one all pages of its browser are held to, where there is one.
+    pub fn one_ratio(&self) -> Option<f64> {
+        match &self.backing {
+            Backing::Shared(shared) => shared.one_ratio.get().copied(),
+            Backing::Own(_) => None,
+        }
+    }
+
     /// The device-metrics override the tab is meant to have: its viewport,
     /// device scale factor and phone mode, as `browser::resize` last set
     /// them (or as the page opened).
@@ -1717,7 +1740,7 @@ impl Session {
         cdp_emulation::SetDeviceMetricsOverrideParams::new(
             i64::from(width),
             i64::from(height),
-            f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed)),
+            self.page_ratio(),
             self.is_mobile(),
         )
     }
@@ -1829,11 +1852,10 @@ impl Session {
             // `scale` times the emulated device scale factor.
             Backing::Shared(_) => {
                 let (width, height) = self.viewport();
-                let dpr = f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed));
                 (
                     f64::from(width),
                     f64::from(height),
-                    density * visual.scale / dpr.max(0.1),
+                    density * visual.scale / self.page_ratio().max(0.1),
                 )
             }
             Backing::Own(_) => (
@@ -2831,6 +2853,11 @@ impl Sessions {
             tasks: Mutex::new(Vec::new()),
         });
 
+        // chromiumoxide opened it at a ratio of 1.
+        if session.one_ratio().is_some_and(|ratio| ratio != 1.0) {
+            let _ = page.execute(session.device_metrics()).await;
+        }
+
         // Waking is using the tab: the new page's idle timer (started with
         // the pumps) must count from now. Left at the tab's last use before
         // it slept, its deadline was already past, so it fired before this
@@ -3028,15 +3055,16 @@ impl Sessions {
         });
         *shared.handler.lock().unwrap_or_else(|p| p.into_inner()) = Some(handler_task);
         // Only now that the handler pump runs can the browser answer.
-        let user_agent = shared
-            .browser
-            .lock()
-            .await
-            .user_agent()
-            .await
-            .map(|ua| ua.replace("HeadlessChrome", "Chrome"))
-            .unwrap_or_default();
-        *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) = user_agent;
+        if let Ok(version) = shared.browser.lock().await.version().await {
+            *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) =
+                version.user_agent.replace("HeadlessChrome", "Chrome");
+            if cfg.engine == BrowserEngine::Chromium
+                && headless
+                && crate::chromium::oopif::needs_one_ratio(&version.product)
+            {
+                let _ = shared.one_ratio.set(frame_density);
+            }
+        }
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
@@ -5270,7 +5298,9 @@ fn build_browser_config(
     }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
-    // when `frame_density` makes the whole browser paint at a higher one.
+    // when `frame_density` makes the whole browser paint at a higher one. Where
+    // a page can't have another than the browser's (`SharedBrowser::one_ratio`),
+    // whoever takes a picture scales it back.
     builder = builder
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {

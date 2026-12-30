@@ -19,6 +19,8 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+#[path = "support/page_ratio.rs"]
+mod page_ratio;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]
@@ -519,7 +521,7 @@ async fn a_lapsed_lease_stops_pinning_the_tab() {
 /// twice the viewport's CSS pixels while the payload's `width`/`height` stay
 /// CSS; the console's anonymous viewer alone gets 1x; when the named viewer
 /// leaves, the cast restarts at 1x. Screenshots and `act` coordinates do
-/// not move: every tab keeps a device scale factor of 1.
+/// not move.
 #[tokio::test]
 async fn a_viewer_scale_sharpens_frames_under_frame_density() {
     let Some(h) = boot("  frame_density: 2\n").await else {
@@ -539,7 +541,8 @@ async fn a_viewer_scale_sharpens_frames_under_frame_density() {
     .await;
     let png = shot["content"][0]["data"].as_str().expect("png data");
     assert_eq!(image_size(png), (1280, 800), "screenshot size moved");
-    assert_eq!(evaluate(&client, &id, "window.devicePixelRatio").await, 1);
+    let ratio = evaluate(&client, &id, "window.devicePixelRatio").await;
+    assert_eq!(ratio.as_f64(), Some(page_ratio::page_ratio(1.0, 2.0)));
     // A click by coordinates lands where the CSS pixels say.
     call(
         &client,
@@ -1893,11 +1896,6 @@ const HEARS: &str = "<script>window.heard = []; window.ys = []; window.inner = 0
     addEventListener(type, (e) => heard.push('page ' + type), true);\
     addEventListener('scroll', () => ys.push(Math.round(scrollY)))</script>";
 
-/// The browser paints at the density its pages have. Where the two differ,
-/// Chrome 159 takes a frame of another site for a larger one than it is: it has
-/// nothing to scroll then, and gets no click when something lies over a part.
-const ONE_DENSITY: &str = "  frame_density: 1\n";
-
 /// The same address, which makes it another site than `127.0.0.1`.
 fn other_site(url: &str) -> String {
     url.replace("127.0.0.1", "localhost")
@@ -1923,6 +1921,161 @@ async fn phone_by_video(client: &IIIClient, url: &str) -> (String, String) {
     watch(client, &watcher, &viewer).await;
     wait_for(client, &watcher, "window.ch?.readyState === 'open'").await;
     (id, watcher)
+}
+
+/// A page with a frame of another site (300x300 at 30,200) that has one of a
+/// third (100x100 in its middle). Each has a square in its far corner, and
+/// tells the page that asks (`sizes()`) how large it takes itself to be.
+fn page_of_three_sites() -> String {
+    let corner = |size: u32, colour: &str| {
+        format!(
+            "<!doctype html><body style='margin:0;background:#fff'><b id=corner style='position:absolute;\
+             right:0;bottom:0;width:{size}px;height:{size}px;background:{colour}'></b>"
+        )
+    };
+    let says = |name: &str| {
+        format!(
+            "<script>addEventListener('message', () => \
+             top.postMessage(['{name}', innerWidth, innerHeight].join(' '), '*'))</script>"
+        )
+    };
+    let inner = serve_html(format!("{}{}", corner(30, "#0f0"), says("inner")).leak());
+    let inner = inner.replace("127.0.0.1", "third.localhost");
+    let frame = format!(
+        "{}<iframe src='{inner}' width=100 height=100 style='position:absolute;left:100px;top:100px;border:0'>\
+         </iframe>{}{TELLS}",
+        corner(60, "#f00"),
+        says("frame")
+    );
+    let frame = other_site(&serve_html(frame.leak()));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0;background:#fff'>\
+         <iframe id=frame src='{frame}' width=300 height=300 style='display:block;border:0;margin:200px 0 0 30px'>\
+         </iframe><div style='height:1500px'></div>{HEARS}<script>window.sizes = async () => {{\
+         const told = {{}}; const hear = ({{ data }}) => {{ const [name, ...size] = data.split(' ');\
+         told[name] = size.join('x') }}; addEventListener('message', hear);\
+         while (!told.frame || !told.inner) {{ frames[0].postMessage('size', '*');\
+         frames[0][0]?.postMessage('size', '*'); await new Promise((r) => setTimeout(r, 30)) }}\
+         removeEventListener('message', hear); return told.frame + ' ' + told.inner }}</script>"
+    );
+    serve_html(page.leak())
+}
+
+/// Both frames take themselves for what they are, once laid out.
+async fn assert_frames_sized(client: &IIIClient, id: &str, what: &str) {
+    let mut sizes = Value::Null;
+    for _ in 0..30 {
+        sizes = evaluate(client, id, "sizes()").await;
+        if sizes == "300x300 100x100" {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what}: the frames say {sizes}");
+}
+
+/// A picture of that page, `scale` pixels to a CSS pixel, has both frames whole.
+fn assert_frames_whole(picture: &str, scale: f64, what: &str) {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .expect("base64 picture");
+    let picture = image::load_from_memory(&bytes)
+        .expect("a picture")
+        .to_rgb8();
+    // The middle of each corner, and beside the frame.
+    for (x, y, colour) in [
+        (300.0, 470.0, [255, 0, 0]),
+        (215.0, 385.0, [0, 255, 0]),
+        (315.0, 515.0, [255, 255, 255]),
+    ] {
+        let at = |css: f64| (css * scale) as u32;
+        let shown = picture.get_pixel(at(x), at(y)).0;
+        let off = (0..3).map(|i| shown[i].abs_diff(colour[i])).max();
+        assert!(off <= Some(40), "{what}: {shown:?} at {x},{y}");
+    }
+}
+
+/// A frame of another site is as large as the page made it, whatever the
+/// browser paints at and the tab was given, on a phone too, and so is a frame
+/// in it. Chrome 159 lays one out in the browser's pixels when its page has
+/// another ratio: 300 px were 600, and the pictures had its top left quarter.
+/// Pictures keep their sizes, and clicks and highlights their places.
+#[tokio::test]
+async fn frames_of_other_sites_are_whole_at_every_density() {
+    for density in [1.0, 2.0, 3.0] {
+        let Some(h) = boot(&format!("  frame_density: {density}\n")).await else {
+            eprintln!("skipping: `iii` or Chromium not available");
+            return;
+        };
+        let client = connect(&h).await;
+        let id = open(&client, &page_of_three_sites()).await;
+        let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": density });
+        call(&client, "browser::screencast::start", watched).await;
+        let phone = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true });
+        let sharp = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true,
+            "device_scale_factor": 2.625, "fit": true });
+        let pane = json!({ "session_id": id, "width": 1000, "height": 700,
+            "device_scale_factor": 1, "fit": true });
+        let mut seq = 0;
+        for (resize, given) in [
+            (None, 1.0),
+            (Some(phone), 1.0),
+            (Some(sharp), 2.625),
+            (Some(pane), 1.0),
+        ] {
+            let what = format!("density {density}, {resize:?}");
+            let (mut width, mut height) = (1280, 800);
+            if let Some(resize) = resize {
+                let out = call(&client, "browser::resize", resize).await;
+                width = out["width"].as_u64().expect("width") as u32;
+                height = out["height"].as_u64().expect("height") as u32;
+            }
+            assert_frames_sized(&client, &id, &what).await;
+            let read = evaluate(&client, &id, "[innerWidth, devicePixelRatio]").await;
+            assert_eq!(read[0], width, "{what}");
+            let ratio = read[1].as_f64().expect("a ratio");
+            assert!(
+                (ratio - page_ratio::page_ratio(given, density)).abs() < 0.001,
+                "{what}: {ratio}"
+            );
+
+            let shot = json!({ "session_id": id, "format": "png" });
+            let shot = call(&client, "browser::screenshot", shot).await;
+            let shot = shot["content"][0]["data"].as_str().expect("png");
+            let side = |css: u32| (f64::from(css) * given).round() as u32;
+            assert_eq!(image_size(shot), (side(width), side(height)), "{what}");
+            assert_frames_whole(shot, given, &format!("the screenshot, {what}"));
+            let want = |css: u32| (f64::from(css) * density).ceil() as u32;
+            let live = frame_sized(&client, &id, seq, (want(width), want(height))).await;
+            assert_frames_whole(
+                live["frame"].as_str().expect("jpeg"),
+                density,
+                &format!("the live view, {what}"),
+            );
+            seq = frame_seq(&live);
+
+            let whole = json!({ "session_id": id, "format": "png", "full_page": true });
+            let whole = call(&client, "browser::screenshot", whole).await;
+            let whole = whole["content"][0]["data"].as_str().expect("png");
+            assert_eq!(image_size(whole), (width, 2000), "{what}");
+            assert_frames_whole(whole, 1.0, &format!("the whole page, {what}"));
+
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+            call(&client, "browser::act", click).await;
+            wait_for(&client, &id, "heard.includes('click corner 270 270')").await;
+            let hint = json!({ "session_id": id, "x": 300, "y": 470 });
+            let hint = call(&client, "browser::pick::hint", hint).await;
+            assert_eq!(hint["id"], "frame", "{what}: {hint}");
+            let bounds = json!({ "x": 30.0, "y": 200.0, "width": 300.0, "height": 300.0 });
+            assert_eq!(hint["bounds"], bounds, "{what}");
+        }
+        // The next document is laid out as the last one was.
+        let reload = json!({ "session_id": id, "action": "reload" });
+        call(&client, "browser::history", reload).await;
+        assert_frames_sized(&client, &id, &format!("density {density}, loaded again")).await;
+        client.shutdown_async().await;
+    }
 }
 
 /// A tap in a frame of another site, wherever that frame is, is a click the
@@ -2015,7 +2168,7 @@ async fn a_tap_in_a_frame_of_another_site_lands_where_it_was_put() {
 /// frame goes from under it, nor by two fingers.
 #[tokio::test]
 async fn a_finger_in_a_frame_of_another_site_holds_and_scrolls() {
-    let Some(h) = boot(ONE_DENSITY).await else {
+    let Some(h) = boot("").await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2104,7 +2257,7 @@ async fn a_finger_in_a_frame_of_another_site_holds_and_scrolls() {
 /// mouse would leave such a carousel dead.
 #[tokio::test]
 async fn what_lies_over_a_frame_of_another_site_takes_touches() {
-    let Some(h) = boot(ONE_DENSITY).await else {
+    let Some(h) = boot("").await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
