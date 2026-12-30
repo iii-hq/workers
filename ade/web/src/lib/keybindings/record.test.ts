@@ -40,7 +40,10 @@ it('says why an action can’t have the keys', () => {
   expect(why('workspace.create', 'Alt+5')).toContain('Go to workspace 1–9')
   expect(why('workspace.create', 'Alt+T')).toBeNull()
   expect(why('workspace.selectByIndex', 'Alt+J')).toContain('a digit')
-  expect(why('workspace.selectByIndex', 'Alt+Shift+4')).toBeNull()
+  expect(why('workspace.selectByIndex', 'Alt+Shift+4')).toContain(
+    'Go to chat 1–9',
+  )
+  expect(why('workspace.selectByIndex', 'Ctrl+Shift+4')).toBeNull()
 })
 
 it('knows the person’s own keys, and those of the open pages', () => {

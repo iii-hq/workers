@@ -62,6 +62,7 @@ function render(conversations: Conversation[]) {
         open={false}
         onOpenChange={vi.fn()}
         openScreen={openScreen}
+        onMoveToChat={vi.fn()}
         workspace={{
           tabs: [{ id: 't', panes: [], screens: [] } as never],
           activeTabId: 't',
