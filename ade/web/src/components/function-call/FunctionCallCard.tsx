@@ -63,6 +63,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useFunctionTitle } from '@/lib/function-titles'
 import { briefOutput } from '@/lib/sessions/brief-rows'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
@@ -430,7 +431,7 @@ interface FunctionCallRowTextProps {
   title?: ObserveRowTitle | null
   functionId: string
   status: FunctionCallStatus
-  /** The second line, and whether it is drawn mono. */
+  /** What follows the title, and whether it is drawn mono. */
   line: string | null
   mono: boolean
   /** A claiming renderer's `rowSummary` title; it wins over the description. */
@@ -440,18 +441,19 @@ interface FunctionCallRowTextProps {
   onOpenLink?: (() => void | Promise<void>) | null
   /** The link could not be opened, and `line` says why. */
   linkFailed: boolean
-  onLinkError: (message: string | null) => void
+  onOpening: () => (failure: string) => void
   /** Names the row's toggle where the text is not inside it. */
   textId?: string
   unresolvedTarget: boolean
 }
 
 /**
- * The row's title and its optional second line. The title is what the worker
- * says happened (`rowSummary`), else the agent's short description, else the
- * function id. Under a worker's words the description is the second line,
- * and a call that waits for approval says both. The line opens its own height
- * track, so a failure reason can arrive under a title already on screen.
+ * The row's title and what may follow it on the line. The title is what the
+ * worker says happened (`rowSummary`), else the agent's short description, else
+ * the function's published title, else its id. A worker's words are followed by
+ * the description, and a call that waits for approval says both, the agent's
+ * words marked as the agent's. A failure's reason fades in beside a title
+ * already on screen.
  */
 function FunctionCallRowText({
   description,
@@ -464,20 +466,46 @@ function FunctionCallRowText({
   link,
   onOpenLink = null,
   linkFailed,
-  onLinkError,
+  onOpening,
   textId,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
+  const functionTitle = useFunctionTitle(
+    functionId,
+    !title &&
+      functionId !== OBSERVE_FUNCTION_ID &&
+      !summaryTitle &&
+      !description &&
+      !unresolvedTarget,
+  )
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
+  const agentWords = title
+    ? !('functionId' in title)
+    : functionId !== OBSERVE_FUNCTION_ID && !worded && !!description
   // The row cuts a long summary title (often a whole command): hover shows it.
-  const summaryShown = worded ? summaryTitle : undefined
+  // Under a function's own title it shows which function that is.
+  const summaryShown = worded
+    ? summaryTitle
+    : functionTitle
+      ? functionId
+      : undefined
+  // Why it failed or what it waits for: that is never pushed off the line.
+  const reason =
+    line !== null && (linkFailed || (status !== 'done' && status !== 'running'))
   return (
-    <div className="chat-tool-row__text" id={textId}>
+    <div
+      className="chat-tool-row__text"
+      id={textId}
+      data-reason={reason || undefined}
+    >
       <div className="chat-tool-row__title">
         <span
           className={cn(status === 'running' && 'function-call-shimmer')}
           title={summaryShown || undefined}
         >
+          {status === 'pending' && agentWords ? (
+            <span className="text-ink-faint">Agent says: </span>
+          ) : null}
           {title && 'functionId' in title ? (
             <>
               Observing{' '}
@@ -501,7 +529,7 @@ function FunctionCallRowText({
               title={summaryTitle}
               link={link}
               onOpen={onOpenLink}
-              onError={onLinkError}
+              onOpening={onOpening}
             />
           ) : summaryTitle ? (
             summaryTitle
@@ -509,6 +537,8 @@ function FunctionCallRowText({
             description
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
+          ) : functionTitle ? (
+            functionTitle
           ) : (
             <FunctionIdLabel functionId={functionId} />
           )}
@@ -563,13 +593,25 @@ function FunctionCallRowMeta({
  * when a worker's own view stands in for the payload, a toggle that opens
  * the raw request and response. The raw panes stay mounted behind a
  * zero-height track so the toggle animates and nothing re-renders.
+ *
+ * While the call waits for approval the strip stands under the title, open or
+ * collapsed. It then writes the whole id out, which a worker's label may
+ * shorten, and there is no response to show. A request with values its worker
+ * hides (`hidden`) is only in the page while a person has it open.
  */
 function FunctionCallRowFooter({
   functionId,
+  pending = false,
   raw,
 }: {
   functionId: string
-  raw?: { input: unknown; output: unknown }
+  pending?: boolean
+  raw?: {
+    input: unknown
+    output: unknown
+    requestHint?: string
+    hidden?: boolean
+  }
 }) {
   const [showRaw, setShowRaw] = useState(false)
   const rawId = useId()
@@ -578,7 +620,11 @@ function FunctionCallRowFooter({
       <div className="chat-tool-row__foot-bar">
         <span className="chat-tool-row__fn">
           <span className="text-accent-ink italic font-semibold">ƒ</span>{' '}
-          <FunctionIdLabel functionId={functionId} />
+          {pending ? (
+            <span className="text-ink">{functionId}</span>
+          ) : (
+            <FunctionIdLabel functionId={functionId} />
+          )}
         </span>
         <CopyMessageButton
           text={functionId}
@@ -593,7 +639,11 @@ function FunctionCallRowFooter({
             className="chat-tool-row__raw-toggle"
             data-message-action="toggle-raw"
           >
-            {showRaw ? 'Hide raw' : 'Show raw'}
+            {showRaw
+              ? 'Hide raw'
+              : raw.hidden
+                ? 'Show raw with hidden values'
+                : 'Show raw'}
           </Pressable>
         ) : null}
       </div>
@@ -606,12 +656,55 @@ function FunctionCallRowFooter({
           inert={showRaw ? undefined : true}
         >
           <div className="chat-tool-row__raw-inner">
-            <ValuePane label="request" value={raw.input} />
-            <ValuePane label="response" value={raw.output} stacked />
+            {raw.hidden && !showRaw ? null : (
+              <ValuePane
+                label="request"
+                value={raw.input}
+                hint={raw.requestHint}
+                waiting={pending}
+              />
+            )}
+            {pending ? null : (
+              <ValuePane label="response" value={raw.output} stacked />
+            )}
           </div>
         </div>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * What the agent wrote for a waiting call, where the approval gate holds
+ * another request. It is a click away, and not in the page before that: it can
+ * have values the gate masks and the worker hides (`hidden`).
+ */
+function WrittenInput({ value, hidden }: { value: unknown; hidden?: boolean }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <>
+      <div className="chat-tool-row__foot-bar">
+        <Pressable
+          aria-expanded={shown}
+          onClick={() => setShown((v) => !v)}
+          className="chat-tool-row__raw-toggle"
+          data-message-action="toggle-written"
+        >
+          {shown
+            ? 'Hide what the agent wrote'
+            : `Show what the agent wrote${hidden ? ' with hidden values' : ''}`}
+        </Pressable>
+      </div>
+      {shown ? (
+        <ValuePane
+          label="what the agent wrote"
+          value={value}
+          hint="may differ from the request that will run"
+          waiting
+          stacked
+        />
+      ) : null}
+    </>
   )
 }
 
@@ -639,7 +732,7 @@ function argsPreview(input: unknown): string | null {
 }
 
 export function FunctionCallCard({
-  message,
+  message: call,
   defaultOpen,
   waitingOnPerson = false,
   onLoadDetails,
@@ -650,8 +743,11 @@ export function FunctionCallCard({
   onManageFilesystemAccess,
   workingDir,
 }: FunctionCallCardProps) {
-  const pending = !!message.pendingApproval
-  const running = !!message.running
+  const pending = !!call.pendingApproval
+  const running = !!call.running
+  // A preview and an approval only have a request.
+  const message =
+    (pending || running) && call.brief ? { ...call, brief: undefined } : call
   // A placeholder from a paged transcript read: the header knows the function
   // and the description, the arguments and result are still on the server.
   // No renderer is consulted — there is nothing to render yet — and the body
@@ -668,18 +764,23 @@ export function FunctionCallCard({
   // derives both its body and its copy text from the value it is handed, so
   // redacting at the source covers the clipboard too. Card LOGIC keeps
   // reading `message.*` — redaction is a display concern, not a semantic one.
+  // The one exception is a waiting call ("Show raw", `raw` below, and "Show
+  // what the agent wrote"): a person decides on the whole request, so a click
+  // shows what was hidden.
   // Memoized because `redactRaw` deep-walks the payload and this runs for
   // every card of a claimed function id, collapsed ones included.
-  // `rowOutput` is what the closed row reads: the result's brief while the
-  // result itself is still on the server.
-  const { rawInput, rawOutput, rowOutput } = useMemo(() => {
-    const redact =
-      rawRedactor(renderers, message.functionId) ?? ((value: unknown) => value)
-    const rawOutput = redact(message.output)
+  const { rawInput, rawOutput, rowOutput, hidden, writtenHidden } = useMemo(() => {
+    const redact = rawRedactor(renderers, message.functionId)
+    const shown = redact ?? ((value: unknown) => value)
+    const rawOutput = shown(message.output)
+    const hides = (value: unknown) =>
+      pending && !!redact && formatJson(redact(value)) !== formatJson(value)
     return {
-      rawInput: redact(message.input),
+      rawInput: shown(message.input),
       rawOutput,
-      rowOutput: message.brief ? redact(briefOutput(message.brief)) : rawOutput,
+      rowOutput: message.brief ? shown(briefOutput(message.brief)) : rawOutput,
+      hidden: hides(message.input),
+      writtenHidden: hides(message.writtenInput),
     }
   }, [
     renderers,
@@ -687,13 +788,20 @@ export function FunctionCallCard({
     message.input,
     message.output,
     message.brief,
+    message.writtenInput,
+    pending,
   ])
+  // A `content` list is how a result comes. A request that has one is shown as
+  // it is sent, without a worker's words or preview.
+  const requestLikeResult =
+    pending &&
+    Array.isArray((message.input as { content?: unknown } | null)?.content)
   // The collapsed row's words from the claiming renderer, read from the same
   // redacted values as the args digest. A placeholder with no input yet keeps
   // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
-      unloaded && rawInput === undefined
+      requestLikeResult || (unloaded && rawInput === undefined)
         ? null
         : rowSummaryOf(renderers, {
             ...message,
@@ -703,7 +811,7 @@ export function FunctionCallCard({
                 ? unreadOutput(message.failed)
                 : rowOutput,
           }),
-    [renderers, message, rawInput, rowOutput, unloaded],
+    [renderers, message, rawInput, rowOutput, unloaded, requestLikeResult],
   )
   // Raw in-flight arguments tail (`_streaming`, injected beside the harness's
   // incrementally reconstructed fields) — rendered as a live pane.
@@ -756,13 +864,29 @@ export function FunctionCallCard({
   >(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  const customPreview = unloaded
-    ? null
-    : firstNonNull(renderers, (r) =>
-        r.isMatch(message.functionId)
-          ? (r.tryRenderPreview?.(message) ?? null)
-          : null,
-      )
+  const customPreview =
+    unloaded || requestLikeResult
+      ? null
+      : firstNonNull(renderers, (r) =>
+          r.isMatch(message.functionId)
+            ? (r.tryRenderPreview?.(message) ?? null)
+            : null,
+        )
+  // A preview is an element before its component runs, so one that cannot
+  // read the request shows only in the DOM: no words, or the crash chip.
+  // shortcut: read when the card renders and by its text alone, so a preview
+  // that empties itself later, or has only text nobody sees, leaves the
+  // function id and "Show raw"; observe the node if one does.
+  const previewRef = useRef<HTMLDivElement>(null)
+  const [previewDrawn, setPreviewDrawn] = useState(true)
+  useLayoutEffect(() => {
+    const preview = previewRef.current
+    if (!preview) return
+    setPreviewDrawn(
+      !!preview.textContent?.trim() &&
+        !preview.querySelector('[data-ext-error]'),
+    )
+  })
   const terminalRender =
     !pending && !unloaded
       ? firstRendered(renderers, (r) =>
@@ -793,10 +917,20 @@ export function FunctionCallCard({
   // richer view covers it; the settled (done) branch below renders its own
   // request/response panes, so showing it there would duplicate the pane.
   const showRequestPaneAbove = pending
-    ? !customPreview
+    ? !customPreview || !previewDrawn || !!message.inputExcerpt
     : running
       ? !hasCustomTerminal && streamingTail === undefined
       : false
+  // A narrow card cuts the end of a hint, so what is missing comes first.
+  const requestHint = message.inputExcerpt
+    ? 'long values may be cut, secrets masked by the approval gate'
+    : undefined
+  const raw = {
+    input: pending ? message.input : rawInput,
+    output: rawOutput,
+    requestHint,
+    hidden,
+  }
 
   const runResolve = async (kind: 'approve' | 'deny' | 'always_allow') => {
     const handler =
@@ -844,7 +978,7 @@ export function FunctionCallCard({
         : (unloaded ? !message.resultEntryId : message.output === undefined)
           ? 'unanswered'
           : 'done'
-  // The line under the title: what the row needs from the reader, or why
+  // What follows the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
   // A renderer's summary line replaces the error digest, never a denial. One
   // without a line keeps the digest: a failed row always says why.
@@ -869,9 +1003,9 @@ export function FunctionCallCard({
       ? 'observer-registration'
       : 'function'
   // The identity strip names the concrete function. While an agent_call
-  // wrapper's target is still streaming there is nothing concrete to name. A
-  // call that waits for approval names it too: the title may be prose.
-  const showFooter = !(running && message.unresolvedTarget)
+  // wrapper's target is still streaming there is nothing concrete to name.
+  // A waiting call has its strip under the title instead.
+  const showFooter = !pending && !(running && message.unresolvedTarget)
   const openLink = useRowTargetOpener(summary?.link?.to)
   // Only a link that leads somewhere takes the title out of the row's toggle.
   // The expandable display's header is one button, so nothing in it links.
@@ -883,23 +1017,23 @@ export function FunctionCallCard({
     (openLink || 'url' in summary.link.to)
       ? summary.link
       : undefined
-  // The second line lives here, not in the row's text: the toggle that covers
-  // a linked row shows the whole of it on hover.
-  // A failure is about the thing that was clicked; the row may name another by
-  // the time it comes, or the same one as plain text. No click clears it there,
-  // so it gives way to what the call itself has to say.
+  // What follows the title lives here, not in the row's text: the toggle that
+  // covers a linked row shows the whole of it on hover.
+  // The last click on the thing the row names. Once the row names another, or
+  // the thing was clicked again, a failure that comes late is nobody's. The
+  // name may become plain text while its failure stands: no click clears it
+  // there, so it gives way to what the call itself has to say.
   const target = summary?.link && JSON.stringify(summary.link.to)
-  const [linkFailure, setLinkFailure] = useState<{
+  const [opening, setOpening] = useState<{
     target: string | undefined
-    message: string
+    failure: string | null
   } | null>(null)
+  if (opening && opening.target !== target) setOpening(null)
   const linkError =
-    target !== undefined &&
-    linkFailure?.target === target &&
-    (link || subtitle === null)
-      ? linkFailure.message
+    opening?.target === target && (link || subtitle === null)
+      ? (opening?.failure ?? null)
       : null
-  // Under a worker's words the agent's description is the second line.
+  // A worker's words are followed by the agent's description.
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
     summary?.title &&
@@ -914,7 +1048,9 @@ export function FunctionCallCard({
       : null
   const line =
     linkError ??
-    (pending && subtitle && intent ? `${subtitle} · ${intent}` : subtitle) ??
+    (pending && subtitle && intent
+      ? `${subtitle} · Agent says: ${intent}`
+      : subtitle) ??
     summaryLine ??
     intent ??
     digest
@@ -936,15 +1072,12 @@ export function FunctionCallCard({
       link={link}
       onOpenLink={openLink}
       linkFailed={linkError !== null}
-      onLinkError={(message) =>
-        setLinkFailure((shown) =>
-          message !== null
-            ? { target, message }
-            : shown?.target === target
-              ? null
-              : shown,
-        )
-      }
+      onOpening={() => {
+        const started = { target, failure: null }
+        setOpening(started)
+        return (failure) =>
+          setOpening((now) => (now === started ? { target, failure } : now))
+      }}
       textId={link ? textId : undefined}
       unresolvedTarget={!!message.unresolvedTarget}
     />
@@ -1009,7 +1142,7 @@ export function FunctionCallCard({
               </div>
               <FunctionCallRowFooter
                 functionId={message.functionId}
-                raw={{ input: rawInput, output: rawOutput }}
+                raw={raw}
               />
             </div>
           </CollapsibleCardContent>
@@ -1081,6 +1214,14 @@ export function FunctionCallCard({
         </Pressable>
       </div>
 
+      {pending ? (
+        <FunctionCallRowFooter
+          functionId={message.functionId}
+          pending
+          raw={open && showRequestPaneAbove && !hidden ? undefined : raw}
+        />
+      ) : null}
+
       {open && unloaded ? (
         <div className="chat-tool-row__body">
           {loadFailed ? (
@@ -1112,16 +1253,30 @@ export function FunctionCallCard({
               <Skeleton className="h-3 w-5/6" />
             </div>
           )}
-          {summary || description || observeTitle !== undefined ? (
-            <FunctionCallRowFooter functionId={message.functionId} />
-          ) : null}
+          <FunctionCallRowFooter functionId={message.functionId} />
         </div>
       ) : open && !displayCustomTerminal ? (
         <div className="chat-tool-row__body">
           {pending && customPreview ? (
-            <div className="border-b border-edge">{customPreview}</div>
-          ) : showRequestPaneAbove ? (
-            <ValuePane label="request" value={rawInput} />
+            <div
+              ref={previewRef}
+              className={cn(previewDrawn && 'border-b border-edge')}
+            >
+              {customPreview}
+            </div>
+          ) : null}
+          {showRequestPaneAbove ? (
+            <ValuePane
+              label="request"
+              value={rawInput}
+              hint={[hidden && 'some values hidden by the worker', requestHint]
+                .filter(Boolean)
+                .join('; ')}
+              waiting={pending}
+            />
+          ) : null}
+          {pending && message.writtenInput !== undefined ? (
+            <WrittenInput value={message.writtenInput} hidden={writtenHidden} />
           ) : null}
           {running && !pending ? (
             streamingTail !== undefined ? (
@@ -1143,7 +1298,11 @@ export function FunctionCallCard({
               <div data-function-terminal="">{customTerminal}</div>
             ) : (
               <>
-                <ValuePane label="request" value={rawInput} />
+                <ValuePane
+                  label="request"
+                  value={rawInput}
+                  hint={requestHint}
+                />
                 <ValuePane label="response" value={rawOutput} stacked />
               </>
             )
@@ -1151,11 +1310,7 @@ export function FunctionCallCard({
           {showFooter ? (
             <FunctionCallRowFooter
               functionId={message.functionId}
-              raw={
-                !running && hasCustomTerminal
-                  ? { input: rawInput, output: rawOutput }
-                  : undefined
-              }
+              raw={!running && hasCustomTerminal ? raw : undefined}
             />
           ) : null}
         </div>
@@ -1179,10 +1334,7 @@ export function FunctionCallCard({
  and the card. */}
       {open && displayCustomTerminal && showFooter ? (
         <div className="chat-tool-row__body">
-          <FunctionCallRowFooter
-            functionId={message.functionId}
-            raw={{ input: rawInput, output: rawOutput }}
-          />
+          <FunctionCallRowFooter functionId={message.functionId} raw={raw} />
         </div>
       ) : null}
 
@@ -1206,8 +1358,23 @@ export function FunctionCallCard({
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
+            {onAlwaysAllow ? (
+              <>
+                {' Approve always also allows every later call of '}
+                <span className="font-geist-mono text-xs wrap-anywhere text-ink">
+                  {message.functionId}
+                </span>
+                {message.namespace
+                  ? ` in namespace ${message.namespace}`
+                  : null}
+                {' in the chat that made it.'}
+              </>
+            ) : null}
           </p>
-          <div className="flex items-center gap-2" data-approval-actions="">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            data-approval-actions=""
+          >
             <Button
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
@@ -1254,6 +1421,11 @@ interface ValuePaneProps {
   /** A pane that follows another in the same column: no top margin, so the
  two sit one pane-gap apart instead of two. */
   stacked?: boolean
+  /** Said beside the label. */
+  hint?: string
+  /** A person decides on the value: long lines wrap, so no part lies off to
+ the side, and a JSON text stays as it is sent. */
+  waiting?: boolean
 }
 
 /* Pane chrome — the same recipe as the traces page's payload panes: Inter
@@ -1340,6 +1512,9 @@ const CLAMP_LINES = 24
 /** Collapsed body height — ~12 code lines at the editor theme's leading,
  enough to identify the payload. */
 const CLAMP_MAX_H = 'max-h-[21rem]'
+/** Characters above which a pane with wrapped lines collapses too: a long line
+ takes many rows. */
+const CLAMP_WRAPPED_CHARS = 2400
 
 function countLines(s: string): number {
   let n = 1
@@ -1358,6 +1533,7 @@ function PaneShell({
   hints,
   copyText,
   lineCount,
+  wrap,
   stacked,
   children,
 }: {
@@ -1365,10 +1541,13 @@ function PaneShell({
   hints?: string[]
   copyText: string
   lineCount: number
+  wrap?: boolean
   stacked?: boolean
   children: React.ReactNode
 }) {
-  const clampable = lineCount > CLAMP_LINES
+  const manyLines = lineCount > CLAMP_LINES
+  const clampable =
+    manyLines || (wrap === true && copyText.length > CLAMP_WRAPPED_CHARS)
   const [expanded, setExpanded] = useState(false)
 
   return (
@@ -1407,7 +1586,11 @@ function PaneShell({
             'w-full cursor-pointer border-t border-edge px-3 py-1.5 text-center text-xs transition-colors hover:text-ink',
           )}
         >
-          {expanded ? 'Collapse' : `Show all · ${lineCount} lines`}
+          {expanded
+            ? 'Collapse'
+            : manyLines
+              ? `Show all · ${lineCount} lines`
+              : 'Show all'}
         </Pressable>
       ) : null}
     </div>
@@ -1449,8 +1632,12 @@ function StreamingArgsPane({ text }: { text: string }) {
  * The non-envelope rendering of a value: its body text, the header hints, and
  * whether the body is highlighted JSON. One derivation, shared by the pane's
  * body and by its copy button (`paneCopyText`) — the two can never disagree.
+ * `asSent` leaves a JSON text as it is: laid out, it loses a repeated key.
  */
-function plainPane(value: unknown): {
+function plainPane(
+  value: unknown,
+  asSent = false,
+): {
   body: string
   hints: string[]
   json: boolean
@@ -1459,12 +1646,9 @@ function plainPane(value: unknown): {
   const single = primitive ? null : singlePrimitiveField(value)
   // A string payload that is itself JSON (double-encoded): render the parsed
   // structure instead of an escaped one-liner, and say so in the header.
+  const text = single ? single.value : value
   const embedded =
-    primitive && typeof value === 'string'
-      ? parseEmbeddedJson(value)
-      : single && typeof single.value === 'string'
-        ? parseEmbeddedJson(single.value)
-        : undefined
+    !asSent && typeof text === 'string' ? parseEmbeddedJson(text) : undefined
   const body =
     embedded !== undefined
       ? formatJson(embedded)
@@ -1490,15 +1674,19 @@ function plainPane(value: unknown): {
  * and the clipboard is redacted with it. A pane that renders `· empty` shows
  * no copy button, so its return value is then unused.
  */
-export function paneCopyText(value: unknown): string {
+export function paneCopyText(value: unknown, asSent = false): string {
   // The envelope pane drops text blocks that merely re-serialize `details`,
   // so its copy is the whole value rather than the deduplicated rendering.
-  return resultEnvelope(value) ? formatJson(value) : plainPane(value).body
+  return resultEnvelope(value)
+    ? formatJson(value)
+    : plainPane(value, asSent).body
 }
 
-function ValuePane({ label, value, stacked }: ValuePaneProps) {
+function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
   const empty = isEmptyValue(value)
-  const envelope = empty ? null : resultEnvelope(value)
+  // Only a result comes in the envelope: a request of that shape is shown as
+  // it is sent.
+  const envelope = empty || label !== 'response' ? null : resultEnvelope(value)
 
   if (empty) {
     return (
@@ -1567,18 +1755,23 @@ function ValuePane({ label, value, stacked }: ValuePaneProps) {
     )
   }
 
-  const { body, hints, json } = plainPane(value)
+  const { body, hints, json } = plainPane(value, waiting)
 
   return (
     <PaneShell
       label={label}
-      hints={hints}
-      copyText={paneCopyText(value)}
+      hints={hint ? [...hints, hint] : hints}
+      copyText={paneCopyText(value, waiting)}
       lineCount={countLines(body)}
+      wrap={waiting}
       stacked={stacked}
     >
       {json ? (
-        <JsonHighlight code={body} className={PANE_BODY_PAD_CLS} />
+        <JsonHighlight
+          code={body}
+          className={PANE_BODY_PAD_CLS}
+          wrap={waiting}
+        />
       ) : (
         <pre className={TEXT_PRE_CLS}>
           <code>{body}</code>

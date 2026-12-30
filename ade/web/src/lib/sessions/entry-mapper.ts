@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { readMarks } from '@/lib/attachments/marks'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -48,6 +49,7 @@ import type {
   Attachment,
   FunctionCallMessage,
   Message,
+  MessagePatch,
   ObserverFiredData,
   SystemMessage,
   SystemNoticeFailure,
@@ -57,10 +59,12 @@ import type {
 } from '@/types/chat'
 import {
   directCallEnvelope,
+  heldCall,
   isAgentCall,
   isObserverFiredType,
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
+  wrappedArguments,
 } from './stored-records'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
@@ -539,6 +543,7 @@ function unwrapFunctionCall(
   description?: string
   unresolvedTarget?: boolean
   calledNamespace?: string
+  writtenInput?: unknown
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -583,7 +588,7 @@ function unwrapFunctionCall(
         }
         return {
           functionId: args.function,
-          input: args.payload ?? {},
+          input: wrappedArguments(args),
           description,
           ...calledNamespace,
         }
@@ -610,14 +615,19 @@ function unwrapFunctionCall(
   // A direct call with the wrapper's arguments, recorded before the harness
   // recorded it as the `agent_call` it ran as.
   const envelope = directCallEnvelope(block.function_id, block.arguments)
-  if (envelope) {
-    return {
-      functionId: block.function_id,
-      input: envelope.payload,
-      ...(envelope.description ? { description: envelope.description } : {}),
-    }
+  // In `agent_call` exposure the harness reads these as the wrapper's
+  // (`plan_call`), in native exposure as the function's own. The transcript
+  // doesn't say which, so the row keeps all of them.
+  const args = block.arguments as Record<string, unknown> | null
+  const twoWays =
+    args?._streaming === undefined &&
+    (typeof args?.function === 'string' || args?.payload !== undefined)
+  return {
+    functionId: block.function_id,
+    input: envelope ? envelope.payload : args,
+    ...(envelope?.description ? { description: envelope.description } : {}),
+    ...(twoWays ? { writtenInput: args } : {}),
   }
-  return { functionId: block.function_id, input: block.arguments }
 }
 
 function textOf(blocks: ContentBlock[]): string {
@@ -665,6 +675,20 @@ export function imageBlockAttachment(
 }
 
 /**
+ * Whether nothing says that the reference at `at` was put there: no text comes
+ * after it, and not its own picture right behind it. An older message with a
+ * single picture looks like one that ends in it, and is shown that way.
+ */
+function isTrailing(blocks: ContentBlock[], at: number): boolean {
+  const [block, next] = [blocks[at], blocks[at + 1]]
+  const pair =
+    block.type === 'file' &&
+    next?.type === 'image' &&
+    next.attachment_id === block.attachment_id
+  return !pair && !blocks.slice(at + 1).some(({ type }) => type === 'text')
+}
+
+/**
  * Split a user message's blocks into visible text and attachment chips.
  * `<attached-file …>` blocks are console-authored `#file(...)` mention and
  * document expansions — rendering their full content in the user bubble would
@@ -685,7 +709,8 @@ export function imageBlockAttachment(
  * The console sends it ALONGSIDE the expansion of the same file, so a message
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
  * pair into the one chip that can hand the original back out. Where a
- * reference sits among the text blocks is where its chip sat in the words.
+ * reference sits among the text blocks is where its chip sat in the words,
+ * unless the words say it themselves (`readMarks`).
  */
 function splitUserContent(blocks: ContentBlock[]): {
   text: string
@@ -694,13 +719,17 @@ function splitUserContent(blocks: ContentBlock[]): {
   let text = ''
   const slots: ChipSlot[] = []
   let imageIndex = 0
-  for (const block of blocks) {
+  // Pictures that could not be stored stand in the words themselves.
+  const alone: Array<{ slot: ChipSlot; offset: number }> = []
+  for (const [at, block] of blocks.entries()) {
     if (block.type === 'image') {
       imageIndex += 1
-      slots.push({
+      const slot: ChipSlot = {
         kind: 'image',
         chip: imageBlockAttachment(block, imageIndex),
-      })
+      }
+      slots.push(slot)
+      if (!block.attachment_id) alone.push({ slot, offset: text.length })
       continue
     }
     if (block.type === 'file') {
@@ -718,6 +747,7 @@ function splitUserContent(blocks: ContentBlock[]): {
           // One after all the words (every reference, on a message sent
           // before that) reads as the end.
           offset: text.length,
+          ...(isTrailing(blocks, at) ? { trailing: true as const } : {}),
         },
       })
       continue
@@ -745,7 +775,11 @@ function splitUserContent(blocks: ContentBlock[]): {
       text += block.text
     }
   }
-  return { text, attachments: mergeFileChips(slots) }
+  for (const { slot, offset } of alone) {
+    // After all the words says nothing: every picture used to be there.
+    if (offset < text.length) slot.chip = { ...slot.chip, offset }
+  }
+  return readMarks(text, mergeFileChips(slots))
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */
@@ -1229,6 +1263,7 @@ function assistantSegments(
           description,
           unresolvedTarget,
           calledNamespace,
+          writtenInput,
         } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
@@ -1238,6 +1273,7 @@ function assistantSegments(
           input,
           unresolvedTarget,
           ...(calledNamespace ? { calledNamespace } : {}),
+          writtenInput,
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1340,6 +1376,53 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * A call id is unique within a turn only: some models use the same ones again
+ * in the next. So an id is looked up among the rows of one session, and a row
+ * made by another transcript entry (`<entry>:<block>`) is another call.
+ */
+function rowsOfCallId(
+  messages: Message[],
+  functionCallId: string,
+  sessionId: string | undefined,
+): FunctionCallMessage[] {
+  return messages.filter(
+    (m): m is FunctionCallMessage =>
+      m.role === 'function-call' &&
+      m.functionCallId === functionCallId &&
+      (!sessionId || !m.sessionId || m.sessionId === sessionId),
+  )
+}
+
+export const isEntryRow = (m: Message) => m.id.includes(':')
+
+/** Finished, and somebody wrote since: a call of an earlier turn. */
+const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>
+  isCallSettled(row) &&
+  messages.slice(messages.indexOf(row)).some((m) => m.role === 'user')
+
+/**
+ * The rows a result belongs to: the one that has it already, or the last call
+ * with its id and what the page made for that call. A call of an earlier turn
+ * is not it, nor one that has another result: a call never gets a second one.
+ * Then the result came ahead of its own call.
+ */
+function rowsOfResult(
+  messages: Message[],
+  functionCallId: string,
+  resultEntryId: string,
+  sessionId: string | undefined,
+): Set<Message> {
+  const rows = rowsOfCallId(messages, functionCallId, sessionId)
+  const known = rows.filter((row) => row.resultEntryId === resultEntryId)
+  if (known.length > 0) return new Set(known)
+  const last = rows.filter(isEntryRow).at(-1)
+  const own = rows.filter((row) => !isEntryRow(row) && !isCallSettled(row))
+  if (!last || last.resultEntryId !== undefined || isFromBefore(messages, last))
+    return new Set(own)
+  return new Set([last, ...own])
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */
@@ -1347,11 +1430,13 @@ export function applyFcallPatch(
   messages: Message[],
   functionCallId: string,
   patch: FcallPatch | ((row: FunctionCallMessage) => FcallPatch),
+  only: ReadonlySet<Message> | null = null,
 ): { messages: Message[]; found: boolean } {
   let found = false
   const next = messages.map((m) => {
     if (m.role !== 'function-call' || m.functionCallId !== functionCallId)
       return m
+    if (only && !only.has(m)) return m
     found = true
     return {
       ...m,
@@ -1416,8 +1501,30 @@ export function carryLiveCall(
     ...(segment.unloaded && !isAgentCall(existing.functionId)
       ? { functionId: existing.functionId, unresolvedTarget: false }
       : {}),
+    // The gate holds the call that will run: its record stands while the call
+    // waits, whatever a revision of the entry says.
+    ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
     description: segment.description ?? existing.description,
   }
+}
+
+/**
+ * Patch the message with this id. A patch that is a function gets the message
+ * as it stands: the one last drawn can be a revision behind.
+ */
+export function applyMessagePatch(
+  messages: Message[],
+  messageId: string,
+  patch: MessagePatch | ((message: Message) => MessagePatch),
+): Message[] {
+  return messages.map((m) =>
+    m.id === messageId
+      ? ({
+          ...m,
+          ...(typeof patch === 'function' ? patch(m) : patch),
+        } as Message)
+      : m,
+  )
 }
 
 /**
@@ -1449,12 +1556,19 @@ export function applyEntryUpsert(
     const elided = item.elided === true
     const { brief, revision } = item
     const result = item.message
+    const rows = rowsOfResult(
+      messages,
+      result.function_call_id,
+      item.entry_id,
+      opts?.sessionId,
+    )
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
       const kept = messages.filter(
         (m) =>
-          m.role !== 'function-call' ||
-          m.functionCallId !== result.function_call_id,
+          !rows.has(m) ||
+          // A call of its own, cut off with the same id.
+          (m.role === 'function-call' && isEntryRow(m) && !m.unresolvedTarget),
       )
       return kept.length === messages.length ? messages : kept
     }
@@ -1479,7 +1593,9 @@ export function applyEntryUpsert(
       if (!elided) {
         // A row made from the result itself has no call to wait for.
         const callToCome =
-          row.unloaded && row.input === undefined && row.id !== item.entry_id
+          row.unloaded &&
+          (row.input === undefined || row.inputExcerpt) &&
+          row.id !== item.entry_id
         return {
           ...settled,
           ...failed,
@@ -1507,6 +1623,7 @@ export function applyEntryUpsert(
       messages,
       result.function_call_id,
       patch,
+      rows,
     )
     if (found) return patched
     // Fallback (assistant snapshot lost): standalone row carrying the result.
@@ -1540,11 +1657,12 @@ export function applyEntryUpsert(
   segments = segments.map((segment) => {
     if (segment.role !== 'function-call' || !segment.functionCallId)
       return segment
-    const existing = messages.find(
-      (m): m is FunctionCallMessage =>
-        m.role === 'function-call' &&
-        m.functionCallId === segment.functionCallId,
-    )
+    const rows = rowsOfCallId(messages, segment.functionCallId, opts?.sessionId)
+    const existing =
+      rows.find((row) => belongsToEntry(row.id, item.entry_id)) ??
+      rows
+        .filter((row) => !isEntryRow(row) && !isFromBefore(messages, row))
+        .at(-1)
     if (!existing) return segment
     if (!belongsToEntry(existing.id, item.entry_id))
       absorbedLocalIds.add(existing.id)

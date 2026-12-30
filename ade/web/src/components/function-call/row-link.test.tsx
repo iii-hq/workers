@@ -158,12 +158,31 @@ describe('the link on a row', () => {
     expect(alert()).toBe('No /a.')
     read('/b')
     expect(alert()).toBeUndefined()
-    // It comes only after the row went on to another file.
+    // Back again: that try is over.
     read('/a')
+    expect(alert()).toBeUndefined()
+    // It comes only after the row went on, where another failed meanwhile.
     await act(async () => link()?.click())
     read('/b')
-    await act(async () => failing[1](new Error('No /a again.')))
+    await act(async () => link()?.click())
+    await act(async () => failing[2](new Error('No /b.')))
+    await act(async () => failing[1](new Error('Too late.')))
+    expect(alert()).toBe('No /b.')
+    read('/a')
     expect(alert()).toBeUndefined()
+    // The same without a failure in between.
+    await act(async () => link()?.click())
+    read('/b')
+    await act(async () => failing[3](new Error('Too late.')))
+    expect(alert()).toBeUndefined()
+    read('/a')
+    expect(alert()).toBeUndefined()
+    // Two clicks: only the last one counts.
+    await act(async () => link()?.click())
+    await act(async () => link()?.click())
+    await act(async () => failing[4](new Error('Too late.')))
+    expect(alert()).toBeUndefined()
+    await act(async () => failing[5](new Error('No /a again.')))
     // The IDE left meanwhile: the name is plain text, and the reason stays.
     slots.pages.delete('ide')
     read('/a')
@@ -240,7 +259,7 @@ describe('the link on a row', () => {
       pendingApproval: true,
     })
     expect(toggle()?.title).toBe(
-      'Read a.ts\nWaiting for your approval · See how it retries',
+      'Read a.ts\nWaiting for your approval · Agent says: See how it retries',
     )
   })
 

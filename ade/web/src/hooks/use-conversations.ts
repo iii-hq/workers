@@ -46,10 +46,11 @@ import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -113,8 +114,8 @@ import {
 } from '@/lib/sessions/delete-tree'
 import {
   applyEntryUpsert,
+  applyMessagePatch,
   belongsToEntry,
-  carryLiveCall,
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
@@ -127,6 +128,11 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import {
+  appendWaitingCall,
+  isResultOutdated,
+  keepCalls,
+} from '@/lib/sessions/held-calls'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -160,7 +166,6 @@ import {
   type ConversationMetadataEdits,
   DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
-  type FunctionCallMessage,
   isConversationKind,
   type Message,
   type MessagePatch,
@@ -359,6 +364,14 @@ export function emptyConversation(
   }
 }
 
+/** Nobody has said anything here yet: notices of the chat's own, like one that
+    a message was not sent, are no message. */
+export function hasOnlyNotices({
+  messages,
+}: Pick<Conversation, 'messages'>): boolean {
+  return messages.every((message) => message.role === 'system')
+}
+
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
     only way back to it. */
@@ -366,8 +379,7 @@ export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
-  const unsent = (c: Conversation) =>
-    c.draft === true && c.messages.length === 0
+  const unsent = (c: Conversation) => c.draft === true && hasOnlyNotices(c)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -1343,11 +1355,7 @@ function conversationFromMeta(
       typeof md.function_call_id === 'string' ? md.function_call_id : undefined,
     depth: typeof md.depth === 'number' ? md.depth : undefined,
     spawnedBy: spawnedByOf(md.spawned_by),
-    draftText:
-      typeof meta.draft === 'string' && meta.draft.length > 0
-        ? meta.draft
-        : undefined,
-    draftAttachments: draftAttachmentsFromMeta(meta),
+    ...draftFromMeta(meta),
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
@@ -1557,7 +1565,7 @@ export function applyCatalogModelFallback(
       draftModel &&
       validModels.has(draftModel) &&
       c.draft &&
-      c.messages.length === 0 &&
+      hasOnlyNotices(c) &&
       !c.agentProfile?.model
     ) {
       if (c.model === draftModel) return c
@@ -1570,7 +1578,7 @@ export function applyCatalogModelFallback(
         interimModel !== fallbackModel &&
         c.draft &&
         c.model === interimModel &&
-        c.messages.length === 0
+        hasOnlyNotices(c)
       ) {
         changed = true
         return { ...c, model: fallbackModel }
@@ -1799,46 +1807,11 @@ function hasNoAsk(c: Conversation): boolean {
   )
 }
 
-/**
- * A held call whose own row came in just before: the view that asks for the
- * new row hasn't drawn it yet. The row gets the request, the chat no second one.
- */
-function requestOnRow(
-  messages: Message[],
-  request: FunctionCallMessage,
-): Message[] | undefined {
-  const at = messages
-    .map((m) => (m.role === 'function-call' ? m.functionCallId : undefined))
-    .lastIndexOf(request.functionCallId)
-  const row = messages[at]
-  if (row?.role !== 'function-call') return undefined
-  // Over already: the request came late.
-  if (isCallSettled(row)) return messages
-  const held: FunctionCallMessage = {
-    ...row,
-    pendingApproval: true,
-    running: false,
-    sessionId: request.sessionId ?? row.sessionId,
-    namespace: request.namespace,
-    calledNamespace: row.calledNamespace ?? request.calledNamespace,
-    filesystemAccess: request.filesystemAccess,
-  }
-  return messages.map((m, index) => (index === at ? held : m))
-}
-
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
   now = Date.now(),
 ): Conversation {
-  if (
-    message.role === 'function-call' &&
-    message.functionCallId &&
-    message.pendingApproval
-  ) {
-    const messages = requestOnRow(c.messages, message)
-    if (messages) return { ...c, messages, updatedAt: now }
-  }
   const existingIndex = c.messages.findIndex((item) => item.id === message.id)
   const existing = existingIndex === -1 ? undefined : c.messages[existingIndex]
   const preservesDurableNotice =
@@ -1848,7 +1821,9 @@ export function appendMessageToConversation(
     existing.provisional !== true
   const messages =
     existingIndex === -1
-      ? [...c.messages, message]
+      ? message.role === 'function-call' && message.pendingApproval
+        ? appendWaitingCall(c.messages, message, c.id)
+        : [...c.messages, message]
       : preservesDurableNotice
         ? c.messages
         : c.messages.map((item, index) =>
@@ -1991,7 +1966,11 @@ export interface ConversationsApi {
    */
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
-  updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  updateMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   /**
    * This message's send failed: the chat stops waiting for its turn, and its
    * row leaves the thread unless the message may have arrived (`keepRow`).
@@ -2119,7 +2098,9 @@ export function cancelHydrationRunsForSessions(
     each is inserted right after the row it followed in the window (`order`,
     default `live`), or before the row it preceded. Appending them used to
     pull every such row down to the bottom again on each re-hydration, so an
-    old failure card and compaction notice sat under all newer messages. */
+    old failure card and compaction notice sat under all newer messages.
+
+    A call that waits for a person is one row: see `keepCalls`. */
 export function mergeHydratedTranscript(
   fetched: Message[],
   live: Message[],
@@ -2142,80 +2123,11 @@ export function mergeHydratedTranscript(
       parents,
     )
   }
-  // A call can wait for approval here before its entry arrives; its row then
-  // has an id of this window's own. The page's row takes it over, so that the
-  // call doesn't stand there twice. No page says that a call still waits: an
-  // open request stays open on every read after that.
-  const paged = new Set(messages.map((m) => entryIdOfMessage(m.id)))
-  const takenOver = new Set<string>()
-  messages = messages.map((row) => {
-    if (row.role !== 'function-call' || !row.functionCallId) return row
-    let m = row
-    const entryId = entryIdOfMessage(m.id)
-    const same = live.filter(
-      (l): l is FunctionCallMessage =>
-        l.role === 'function-call' && l.functionCallId === m.functionCallId,
-    )
-    // A row of an entry is `<entry>:<n>`; another entry's is another call.
-    const own = same.find(
-      (l) => entryIdOfMessage(l.id) === l.id && !paged.has(l.id),
-    )
-    if (own) takenOver.add(own.id)
-    // Only the approval may have said that the call is for another machine.
-    const away = same.find(
-      (l) => (l === own || belongsToEntry(l.id, entryId)) && l.calledNamespace,
-    )
-    if (away && !m.calledNamespace)
-      m = { ...m, calledNamespace: away.calledNamespace }
-    // The page has a brief of the output this window holds whole.
-    const full =
-      m.brief && same.find((l) => l.output !== undefined && !isOutdated(l, m))
-    if (full)
-      return {
-        ...m,
-        input: m.input ?? full.input,
-        output: full.output,
-        unloaded: false,
-        brief: undefined,
-      }
-    // A brief is newer than what the window has: the row asks for the result.
-    if (m.brief && isCallSettled(m)) return m
-    if (own && (own.output !== undefined || !isCallSettled(m)))
-      return carryLiveCall(m, own)
-    // An update brought the call whole while the read left its result out:
-    // the window may have that result already.
-    const whole = same.find(
-      (l) =>
-        belongsToEntry(l.id, entryId) &&
-        !l.unloaded &&
-        l.output !== undefined &&
-        !isOutdated(l, m),
-    )
-    if (whole && m.unloaded && m.input !== undefined) {
-      return {
-        ...m,
-        output: whole.output,
-        durationMs: whole.durationMs,
-        running: false,
-        unloaded: false,
-      }
-    }
-    const held = same.find(
-      (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
-    )
-    if (!held || m.unloaded || isCallSettled(m) || isCallSettled(held)) return m
-    return {
-      ...m,
-      pendingApproval: true,
-      running: false,
-      sessionId: held.sessionId ?? m.sessionId,
-      namespace: held.namespace,
-      filesystemAccess: held.filesystemAccess,
-    }
-  })
+  const calls = keepCalls(messages, live, opts.sessionId)
+  messages = calls.messages
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
-    if (takenOver.has(m.id)) continue
+    if (calls.joined.has(m.id)) continue
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)
@@ -2242,11 +2154,14 @@ export function mergeHydratedTranscript(
       (m) => belongsToEntry(m.id, entryId) && isPlaceholder(m),
     )
     if (!pageElided || rows.some(isPlaceholder)) continue
-    // The page may know what the window missed: that a held call is over, or
-    // that its result has changed. The result is not on the page, so the row asks for it once it is opened.
+    // The page may know that a held call ended or its result changed.
+    // Opening the row reads the full result.
+    // Only rows of this entry: a later turn can use the same id again.
     const paged = new Map(
       messages.flatMap((m) =>
-        m.role === 'function-call' && m.functionCallId
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
           ? [[m.functionCallId, m] as const]
           : [],
       ),
@@ -2255,7 +2170,7 @@ export function mergeHydratedTranscript(
       if (m.role !== 'function-call') return m
       const page = paged.get(m.functionCallId ?? '')
       if (!page?.unloaded || page.resultEntryId === undefined) return m
-      if (isCallSettled(m) && !isOutdated(m, page)) return m
+      if (isCallSettled(m) && !isResultOutdated(m, page)) return m
       return {
         ...m,
         running: false,
@@ -2283,17 +2198,6 @@ export function mergeHydratedTranscript(
     const prior = m.role === 'thought' ? liveThoughts.get(m.id) : undefined
     return prior && m.role === 'thought' ? timeThought(m, prior) : m
   })
-}
-
-/** Whether the page has a later result of the call than the window's row. */
-function isOutdated(
-  row: FunctionCallMessage,
-  page: FunctionCallMessage,
-): boolean {
-  return (
-    page.resultRevision !== undefined &&
-    page.resultRevision > (row.resultRevision ?? -1)
-  )
 }
 
 /** Insert `rows` (all of entry `entryId`, absent from `messages`) where the
@@ -4691,12 +4595,14 @@ export function useConversations(
   )
 
   const updateMessage = useCallback(
-    (id: string, messageId: string, patch: MessagePatch) =>
+    (
+      id: string,
+      messageId: string,
+      patch: MessagePatch | ((message: Message) => MessagePatch),
+    ) =>
       patchConversation(id, (c) => ({
         ...c,
-        messages: c.messages.map((m) =>
-          m.id === messageId ? ({ ...m, ...patch } as Message) : m,
-        ),
+        messages: applyMessagePatch(c.messages, messageId, patch),
         updatedAt: Date.now(),
       })),
     [patchConversation],
@@ -5088,11 +4994,18 @@ export function useConversations(
           for (;;) {
             // Re-read under the chain: the user may have removed the chip, or
             // an earlier link may have stored it, while this one waited.
-            const chip = draftAttachmentsRef.current
-              .get(id)
-              ?.find((a) => a.file && !a.attachmentId && !failed.has(a.id))
+            const chips = draftAttachmentsRef.current.get(id) ?? []
+            const chip = inNameOrder(chips).find(
+              (a) => a.file && !a.attachmentId && !failed.has(a.id),
+            )
             if (!chip) break
-            const stored = await uploadAttachments(id, [chip])
+            const stored = await uploadAttachments(
+              id,
+              [chip],
+              undefined,
+              undefined,
+              chips,
+            )
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
@@ -5106,6 +5019,9 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              // Only a name the store gave: the chip may have got another one
+              // while this ran.
+              ...(uploaded.name === chip.name ? {} : { name: uploaded.name }),
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:

@@ -17,7 +17,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation, Message } from '@/types/chat'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -1450,6 +1450,32 @@ describe('mergeHydratedTranscript', () => {
       ])
     })
 
+    it('keeps a brief separate from a waiting call in another session', () => {
+      const waiting: Message = {
+        id: 'local',
+        role: 'function-call',
+        functionCallId: 'fc_1',
+        functionId: 'shell::exec',
+        sessionId: 'child',
+        input: { command: 'make' },
+        pendingApproval: true,
+        createdAt: 4,
+      }
+      const rows = mergeHydratedTranscript(
+        toMessages([call, inBrief(900, 0)]),
+        [waiting],
+        [],
+        opts,
+      )
+      expect(rows).toHaveLength(2)
+      expect(rows).toContainEqual(waiting)
+      expect(rows.find((row) => row.id === 'e1:0')).toMatchObject({
+        pendingApproval: false,
+        unloaded: true,
+        brief: { details: null },
+      })
+    })
+
     it('takes over the row an approval made, with its output', () => {
       expect(merge(0, 'local')).toEqual([
         expect.objectContaining({ id: 'e1:0', unloaded: false }),
@@ -1604,6 +1630,24 @@ describe('mergeHydratedTranscript', () => {
       })) as Message[]
       const merged = mergeHydratedTranscript(older, newer, [], working)
       expect(merged.find((m) => m.id === 'e1:0')).toEqual(older[0])
+    })
+
+    it('gives a call that was cut off no result of a later one with its id', () => {
+      const later = [
+        { ...call(true), entry_id: 'e9' },
+        { ...result(true), entry_id: 'r9' },
+      ]
+      const merged = mergeHydratedTranscript(
+        page([call(true), ...later]),
+        page([call(false)]),
+        [],
+        working,
+      )
+      const row = (id: string) =>
+        merged.find((m) => m.id === id) as FunctionCallMessage
+      expect(row('e1:0').resultEntryId).toBeUndefined()
+      expect(row('e1:0').unloaded).toBeFalsy()
+      expect(row('e9:0').resultEntryId).toBe('r9')
     })
 
     it('keeps a result that only this window has', () => {
@@ -2091,6 +2135,7 @@ describe('appendMessageToConversation', () => {
         ...row,
         running: false,
         pendingApproval: true,
+        unresolvedTarget: false,
         sessionId: 'console-1',
         namespace: 'default',
       },
@@ -3020,6 +3065,17 @@ describe('unsentDraft', () => {
 
   it('prefers the draft in front of you', () => {
     expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
