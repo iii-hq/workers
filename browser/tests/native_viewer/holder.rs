@@ -217,6 +217,7 @@ fn acts() -> Vec<(&'static str, Value)> {
             "browser::upload",
             json!({ "selector": "input", "files": [{ "name": "a.txt", "data": "YQ==" }] }),
         ),
+        ("browser::download::remove", json!({ "guid": "g1" })),
         ("browser::resize", json!({ "width": 300, "height": 300 })),
         ("browser::zoom", json!({ "action": "in" })),
         ("browser::find-in-page", json!({ "query": "Buy" })),

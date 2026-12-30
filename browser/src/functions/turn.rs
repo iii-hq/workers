@@ -416,6 +416,7 @@ say_no!(
     super::find_in_page::FindOutput,
     super::zoom::ZoomOutput,
     super::upload::UploadOutput,
+    super::downloads::DownloadRemoveOutput,
     super::resize::ResizeOutput,
     super::cookies::CookiesSetOutput,
     super::cookies::CookiesClearOutput,

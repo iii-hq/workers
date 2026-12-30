@@ -627,7 +627,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             DOWNLOADS_LIST_DESC,
         ),
         spec::<downloads::DownloadInput, downloads::DownloadOutput>(DOWNLOAD_ID, DOWNLOAD_DESC),
-        spec::<downloads::DownloadRemoveInput, downloads::DownloadRemoveOutput>(
+        spec::<downloads::DownloadRemoveInput, Told<downloads::DownloadRemoveOutput>>(
             DOWNLOAD_REMOVE_ID,
             DOWNLOAD_REMOVE_DESC,
         ),
@@ -3602,30 +3602,34 @@ fn register_download_remove(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         DOWNLOAD_REMOVE_ID,
-        RegisterFunction::new_async(move |req: downloads::DownloadRemoveInput| {
-            let sx = sx.clone();
-            async move {
-                let tab = get_tab(&sx, &req.session_id)?;
-                // Only a guid the tab actually recorded names a file the
-                // worker wrote; anything else must not reach the filesystem.
-                let known = {
-                    let downloads = tab.downloads.lock().unwrap_or_else(|p| p.into_inner());
-                    downloads.iter().any(|d| d.guid == req.guid)
-                };
-                if !known {
-                    return Err(handler_err(format!("no download '{}'", req.guid)));
+        on_page(
+            sessions,
+            ACTS,
+            move |req: downloads::DownloadRemoveInput| {
+                let sx = sx.clone();
+                async move {
+                    let tab = get_tab(&sx, &req.session_id)?;
+                    // Only a guid the tab actually recorded names a file the
+                    // worker wrote; anything else must not reach the filesystem.
+                    let known = {
+                        let downloads = tab.downloads.lock().unwrap_or_else(|p| p.into_inner());
+                        downloads.iter().any(|d| d.guid == req.guid)
+                    };
+                    if !known {
+                        return Err(handler_err(format!("no download '{}'", req.guid)));
+                    }
+                    ensure_safe_guid(&req.guid)?;
+                    if let Some(dir) = &tab.downloads_dir {
+                        let _ = std::fs::remove_file(dir.join(&req.guid));
+                    }
+                    tab.downloads
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .retain(|d| d.guid != req.guid);
+                    Ok::<_, Error>(downloads::DownloadRemoveOutput { ok: true })
                 }
-                ensure_safe_guid(&req.guid)?;
-                if let Some(dir) = &tab.downloads_dir {
-                    let _ = std::fs::remove_file(dir.join(&req.guid));
-                }
-                tab.downloads
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .retain(|d| d.guid != req.guid);
-                Ok::<_, Error>(downloads::DownloadRemoveOutput { ok: true })
-            }
-        })
+            },
+        )
         .description(DOWNLOAD_REMOVE_DESC),
     );
 }

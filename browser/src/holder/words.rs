@@ -213,13 +213,13 @@ pub fn news(deeds: Deeds) -> Option<String> {
 }
 
 fn name(place: &Place) -> String {
-    let title = place.title.trim();
+    let title = quote(&place.title);
     if !title.is_empty() {
-        return format!("“{}”", quote(title));
+        return format!("“{title}”");
     }
     // What a query has in it is said nowhere else either.
     let address = place.url.split(['?', '#']).next().unwrap_or_default();
-    quote(address)
+    format!("“{}”", quote(address))
 }
 
 fn where_it_is(now: &Place, was: Option<&Place>) -> String {
@@ -446,7 +446,10 @@ mod tests {
         // Without a title it is its address, less what a query has in it.
         let nameless = place("https://a.test/in?token=1", "");
         let said = over(&ended(How::Confirmed), "b4", Some(&nameless));
-        assert!(said.contains("at https://a.test/in now") && !said.contains("token"));
+        assert!(said.contains("at “https://a.test/in” now") && !said.contains("token"));
+        let unseen = place("https://a.test/in", " \u{200b}\u{202e} ");
+        let said = over(&ended(How::Confirmed), "b4", Some(&unseen));
+        assert!(said.contains("at “https://a.test/in” now"), "{said}");
         assert!(over(&ended(How::InPage), "b4", Some(&was)).contains("It is still at “Sign in”."));
         assert_eq!(
             over(&ended(How::Confirmed), "b4", None),
@@ -570,7 +573,7 @@ mod tests {
         let now = at("https://shop.example/orders", "Orders");
         assert_eq!(
             where_it_is(&now, Some(&was)),
-            "It is at “Orders” now; it was at https://shop.example/in."
+            "It is at “Orders” now; it was at “https://shop.example/in”."
         );
         assert_eq!(where_it_is(&now, Some(&now)), "It is still at “Orders”.");
         let other = at("https://shop.example/orders/2", "Orders");

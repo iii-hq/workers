@@ -1848,9 +1848,10 @@ in `browser::on-session-updated`, says who has a page now:
 | `{ kind: "person", conversation?, since, viewer_id, request? }` | They took it | They give it back, 3 minutes after the last screen that showed the page is gone, or 10 minutes after their last touch or key | Not done |
 
 - **What is not done.** `act`, `navigate`, `history`, `evaluate`, `execute`,
-  `run`, `upload`, `resize`, `zoom`, `find-in-page`, `styles::write`,
-  `ask::answer`, `cookies::set` and `clear`, `clear-data`, `sessions::stop`,
-  and `clear-browser-data` while any page is a person's. They answer at once:
+  `run`, `upload`, `download::remove`, `resize`, `zoom`, `find-in-page`,
+  `styles::write`, `ask::answer`, `cookies::set` and `clear`, `clear-data`,
+  `sessions::stop`, and `clear-browser-data` while any page is a person's. They
+  answer at once:
   `ok: false`, `held: true`, and in `detail` (`reason` in `browser::run`) why,
   and how to go on. One that has no `ok` fails with these words. An act that
   was under way ends, one that waited for its turn is not done any more (not
@@ -1858,6 +1859,8 @@ in `browser::on-session-updated`, says who has a page now:
   its next step, with `status: "held"`.
 - **What is.** An agent can look all the time: snapshots, screenshots, the
   console, the network and the lists. `detail` says that a person has the page.
+  A recording is a look too (`recording::start`, `stop` and `read`): an agent may
+  always have one, of a page that a person has as well.
 - **To wait for it**, an agent calls `browser::handoff` without `instructions`
   or `handoff_id`. It returns once no person has the page and nobody asks them
   for anything there, with `via: "given_back"` (or how its own request went),

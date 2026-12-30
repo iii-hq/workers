@@ -1027,7 +1027,7 @@ export async function removeBrowserDownload(
   sessionId: string,
   guid: string,
 ): Promise<void> {
-  await iii.call(BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
     session_id: sessionId,
     guid,
   })
