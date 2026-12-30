@@ -1271,6 +1271,7 @@ impl Turn {
                 live.values.forget_option(&model.id);
             }
         }
+        self.apply_provider(live).await?;
         let listed = option(&live.values, OptionKind::Model);
         let confirmed = habits.models_come_late
             && listed.is_none_or(|listed| {
@@ -1308,6 +1309,36 @@ impl Turn {
             let record = self.manager.chat_record(&self.req.session_id, key);
             let untaken = model_options::untaken(name, picks, &record, &live.values);
             self.option_notices.extend(untaken);
+        }
+        Ok(())
+    }
+
+    /// Before the model: an agent that offers several providers can list
+    /// other models with each, and go to the new one's default.
+    async fn apply_provider(&mut self, live: &mut Live) -> Result<(), Failure> {
+        let mut options = live.values.chat_options().into_iter();
+        let Some(option) = options.find(|o| o.id == model_options::PROVIDER) else {
+            return Ok(());
+        };
+        let session_id = self.req.session_id.clone();
+        self.manager.settle_options(&session_id).await;
+        let record = self.manager.chat_record(&session_id, &self.entry.key);
+        let list = self.req.model_options.as_deref();
+        let picked = model_options::provider(list, &record, &self.options_before);
+        // One it doesn't have is told with the other options.
+        let picked = picked.filter(|value| option.offers(value));
+        let Some(value) = picked.filter(|value| option.current.as_ref() != Some(value)) else {
+            return Ok(());
+        };
+        let OptionValue::Text(text) = &value else {
+            return Ok(());
+        };
+        let Some(params) = config_params(live, &option.id, text) else {
+            return Ok(());
+        };
+        let set = self.set(live, "session/set_config_option", params, Some(&option.id));
+        if !set.await? {
+            live.values.set_option(&option.id, &value);
         }
         Ok(())
     }
