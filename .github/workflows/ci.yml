@@ -36,7 +36,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pytest-xdist pyyaml
-      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS), and
+      # those ask pnpm.
+      - run: npm install --global --silent pnpm@11
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
@@ -501,16 +503,10 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
-      - name: End to end (home)
-        if: matrix.worker == 'home'
-        env:
-          III_E2E_REQUIRE: '1'
-        run: cargo test --locked --test e2e
-
-      # identity: two machines against engines the tests start themselves, a real
-      # secrets worker and a real rbac-proxy. Without them the suite above skips.
-      - name: Install pinned iii engine and build secrets and rbac-proxy (identity)
-        if: matrix.worker == 'identity'
+      # tailscale: a new key's value handed to the real `secrets` worker over a
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -521,8 +517,44 @@ jobs:
           engine_bin=$(command -v iii)
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets
+          secrets_bin="$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+          [[ -x "$secrets_bin" ]] || { echo "::error::secrets worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$secrets_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_secrets
+
+      - name: End to end (home)
+        if: matrix.worker == 'home'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e
+
+      # identity, chat-client: several machines against engines the tests start
+      # themselves, with real workers next to them. Without those the suite above
+      # skips.
+      - name: Install pinned iii engine and build the workers next to it (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKERS: secrets rbac-proxy ${{ matrix.worker == 'chat-client' && 'identity chat-server' || '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
-          for worker in secrets rbac-proxy; do
+          for worker in $WORKERS; do
             cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
             built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
             [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
@@ -530,8 +562,8 @@ jobs:
             echo "III_${name}_BIN=$built" >> "$GITHUB_ENV"
           done
 
-      - name: End to end (identity)
-        if: matrix.worker == 'identity'
+      - name: End to end (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
