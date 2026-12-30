@@ -2,9 +2,10 @@
  * The page check's rules about controls (`packages/console-ui`), which mind
  * only what a change adds.
  */
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { lintWorkerUi } from '@iii-dev/console-ui/lint-worker-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { added } from '../../../../packages/console-ui/lint-new.mjs'
@@ -115,6 +116,28 @@ describe('a plain control', () => {
   })
 })
 
+describe('a file that is let through as a whole', () => {
+  const page = (comment: string) =>
+    rulesOf(
+      `{/* ${comment} */}\n<button type="button">a</button>\n<Press>Delete</Press>\n<button type="button">b</button>`,
+    )
+
+  it('is so for the one rule its comment names', () => {
+    expect(page('lint-allow-file plain-control: a drawn keyboard')).toEqual([
+      'risky-control',
+    ])
+  })
+
+  // Prevents: a rule switched off for a file, and nobody can tell why.
+  it.each([
+    'lint-allow-file plain-control',
+    'lint-allow-file plain-control:',
+    'lint-allow-file drawn-color: a drawn keyboard',
+  ])('is not with: %s', (comment) => {
+    expect(page(comment).filter((rule) => rule === 'plain-control')).toHaveLength(2)
+  })
+})
+
 describe('a risky control', () => {
   it.each([
     '<Press>Delete table</Press>',
@@ -124,6 +147,7 @@ describe('a risky control', () => {
     '<Press>{busy ? "Deploying…" : "Deploy"}</Press>',
     '<Press><Bin /> {busy ? "Publishing…" : "Publish"} now</Press>',
     '<IconButton label={on ? "Remove access" : "Give access"}><Bin /></IconButton>',
+    '<Press>{busy ? "Sending…" : "Send"}</Press>',
   ])('has to say what it does: %s', (markup) => {
     expect(rulesOf(markup)).toEqual(['risky-control'])
   })
@@ -133,6 +157,7 @@ describe('a risky control', () => {
     '<IconButton risky={false} label="Remove filter"><Bin /></IconButton>',
     '<Press>Undelete</Press>',
     '<Press>Deployments</Press>',
+    '<Press>Sender</Press>',
     '<Press>Ask to {busy ? "wait" : "delete"}</Press>',
   ])('is none, or has: %s', (markup) => {
     expect(rulesOf(markup)).toEqual([])
@@ -146,6 +171,62 @@ describe('what a change adds', () => {
 
   it('fails no build, not even a strict one', () => {
     expect(lint(plain('a'))).toMatchObject({ errors: [], warnings: [] })
+  })
+
+  it('fails the build of a page that asks for every rule', () => {
+    lint(plain('a'))
+    const { errors, noted } = lintWorkerUi({ root, strict: 'all' })
+    expect(errors.map((finding) => finding.rule)).toEqual(['plain-control'])
+    expect(noted).toEqual([])
+  })
+
+  // Prevents: a new worker whose page starts with the mistakes the old ones have.
+  it('only warns about an old page, and fails for a new one', () => {
+    const repo = join(root, '../..')
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args],
+        { cwd: repo },
+      )
+    const check = () =>
+      spawnSync(
+        process.execPath,
+        [
+          resolve('../../packages/console-ui/lint-new.mjs'),
+          '--base',
+          'HEAD',
+          '--warn',
+        ],
+        { cwd: repo, encoding: 'utf8' },
+      )
+    writeFileSync(join(root, 'package.json'), '{}')
+    lint(plain('a'))
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+
+    lint(plain('a') + plain('b'))
+    expect(check()).toMatchObject({
+      status: 0,
+      stdout: expect.stringContaining('shop/ui  plain-control: 2, before: 1'),
+    })
+
+    // Its worker got another name: still the old page.
+    git('mv', 'shop', 'store')
+    expect(check()).toMatchObject({
+      status: 0,
+      stdout: expect.stringContaining('store/ui  plain-control: 2, before: 1'),
+    })
+
+    const fresh = join(repo, 'cafe', 'ui')
+    mkdirSync(fresh, { recursive: true })
+    writeFileSync(join(fresh, 'package.json'), '{}')
+    writeFileSync(join(fresh, 'page.tsx'), plain('a'))
+    expect(check()).toMatchObject({
+      status: 1,
+      stdout: expect.stringContaining('cafe/ui  plain-control: 1, and the page is new'),
+    })
   })
 
   it('is told from what was there, over the whole page', () => {
