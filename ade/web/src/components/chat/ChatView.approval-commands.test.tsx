@@ -229,6 +229,7 @@ describe('the approve command in a group of calls', () => {
   beforeEach(() => {
     mocks.realList = true
     Element.prototype.scrollTo ??= () => {}
+    Element.prototype.scrollIntoView ??= () => {}
   })
 
   it('is off when the row used is the event before the waiting call', async () => {
@@ -237,6 +238,27 @@ describe('the approve command in a group of calls', () => {
     expect(command('approve').enabled?.()).toBe(false)
     press(at(`${inGroup}="b"]`))
     expect(command('approve').enabled?.()).toBe(true)
+  })
+
+  it('is reached with the next message command, past the first call', async () => {
+    await show([said, call('a', false), call('b', true)])
+    const row = () =>
+      document.activeElement?.getAttribute('data-message-row') ?? null
+    const down = () => {
+      act(() => command('next-message').run())
+      return row()
+    }
+    // The message, the group, its first call and the waiting one.
+    expect([down(), down(), down(), down()]).toEqual(['u', 'fc-a', 'a', 'b'])
+    expect(command('approve').enabled?.()).toBe(true)
+    // The commands of the focused message act on that call, not on the first.
+    const toggles: Element[] = []
+    host.addEventListener('click', (event) =>
+      toggles.push(event.target as Element),
+    )
+    act(() => command('expand').run())
+    expect(toggles).toHaveLength(1)
+    expect(at(`${inGroup}="b"]`).contains(toggles[0])).toBe(true)
   })
 
   it.each([

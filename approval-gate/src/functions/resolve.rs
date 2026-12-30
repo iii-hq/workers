@@ -34,12 +34,11 @@
 //!
 //! `filesystem_access` records (held by `approval::filesystem-access-watch`) additionally
 //! apply `req.access_duration` on allow (spec-pr3-approval-gate.md § Resolve
-//! orchestration): `once` rides the release as a one-shot `fs_scope.grants`,
-//! `session`/`always` install a durable `harness::filesystem::grant` first
-//! (falling back to once-style `fs_scope.grants` on failure so the user's click
-//! still works), and `always` additionally best-effort persists the root into
-//! the `shell` deployment configuration. For a call held in another namespace,
-//! or one the harness no longer holds, `session`/`always` act as `once`.
+//! orchestration): the root rides the release as a one-shot
+//! `fs_scope.grants`. Once the harness took the answer, `session`/`always` also
+//! install a durable `harness::filesystem::grant`, and `always` persists the
+//! root into the `shell` deployment configuration, both best-effort. For a call
+//! held in another namespace `session`/`always` act as `once`.
 //! `access_duration` on a plain `function` record — or on a `deny` decision —
 //! is ignored (logged).
 
@@ -304,6 +303,11 @@ async fn resolve_record(
         }
     }
 
+    // These stay after the call, so only an answer the harness took leaves them.
+    if acknowledged && floor.is_none() && req.decision == ResolveDecision::Allow {
+        grant_for_longer(iii, req, &record).await;
+    }
+
     Ok(ResolveResponse {
         resolved,
         turn_resumed,
@@ -425,7 +429,7 @@ async fn unmark(iii: &iii_sdk::IIIClient, req: &ResolveRequest, marked: &Value, 
 async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprovalRecord) -> Value {
     match req.decision {
         ResolveDecision::Allow if record.kind == PendingKind::FilesystemAccess => {
-            build_grant_allow_payload(deps, req, record).await
+            build_grant_allow_payload(req, record)
         }
         ResolveDecision::Allow => execute_payload(req, &record.turn_id, None),
         ResolveDecision::Deny if record.kind == PendingKind::FilesystemAccess => {
@@ -505,13 +509,9 @@ fn deliver_envelope_payload(
     })
 }
 
-/// `allow` on a `filesystem_access` record: apply `access_duration` (default
-/// `once`) — spec-pr3-approval-gate.md § Resolve orchestration.
-async fn build_grant_allow_payload(
-    deps: &Deps,
-    req: &ResolveRequest,
-    record: &PendingApprovalRecord,
-) -> Value {
+/// `allow` on a `filesystem_access` record: the release carries the folder
+/// whatever the `access_duration` is, [`grant_for_longer`] does the rest.
+fn build_grant_allow_payload(req: &ResolveRequest, record: &PendingApprovalRecord) -> Value {
     let Some(grant) = &record.access_request else {
         // Defensive: a filesystem_access record without a access_request should
         // never happen (filesystem-access-watch always sets it), but a missing access request root
@@ -534,30 +534,25 @@ async fn build_grant_allow_payload(
         );
     }
 
-    let iii = deps.iii.as_ref();
-    // These stay after the call, so a late answer must not leave them.
-    let duration = if duration != AccessDuration::Once && !harness::holds(iii, record).await {
-        AccessDuration::Once
-    } else {
-        duration
+    once_payload(req, &record.turn_id, grant)
+}
+
+/// `session` and `always` on a released `filesystem_access` record. Best-effort:
+/// the call ran, so a failure only makes the next one ask again.
+async fn grant_for_longer(
+    iii: &iii_sdk::IIIClient,
+    req: &ResolveRequest,
+    record: &PendingApprovalRecord,
+) {
+    let Some(grant) = &record.access_request else {
+        return;
     };
-    match duration {
-        AccessDuration::Once => once_payload(req, &record.turn_id, grant),
-        AccessDuration::Session => {
-            match apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await {
-                Ok(()) => execute_payload(req, &record.turn_id, None),
-                Err(()) => once_payload(req, &record.turn_id, grant),
-            }
-        }
-        AccessDuration::Always => {
-            let grant_applied =
-                apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await;
-            persist_host_root_best_effort(iii, &grant.requested_root).await;
-            match grant_applied {
-                Ok(()) => execute_payload(req, &record.turn_id, None),
-                Err(()) => once_payload(req, &record.turn_id, grant),
-            }
-        }
+    let duration = folder_grant_duration(record, req.access_duration);
+    if duration != AccessDuration::Once {
+        apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await;
+    }
+    if duration == AccessDuration::Always {
+        persist_host_root_best_effort(iii, &grant.requested_root).await;
     }
 }
 
@@ -589,25 +584,14 @@ fn once_payload(req: &ResolveRequest, turn_id: &str, grant: &AccessRequest) -> V
     )
 }
 
-/// `harness::filesystem::grant` — its failure is never fatal to the
-/// release, only to durability: the caller falls back to once-style
-/// `fs_scope.grants` so the user's click still works.
-async fn apply_filesystem_grant(
-    iii: &iii_sdk::IIIClient,
-    session_id: &str,
-    requested_root: &str,
-) -> Result<(), ()> {
-    match harness::filesystem_grant(iii, session_id, requested_root).await {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::warn!(
-                session_id,
-                requested_root,
-                error = %e,
-                "harness::filesystem::grant failed; falling back to once-style fs_scope.grants for this release"
-            );
-            Err(())
-        }
+async fn apply_filesystem_grant(iii: &iii_sdk::IIIClient, session_id: &str, requested_root: &str) {
+    if let Err(e) = harness::filesystem_grant(iii, session_id, requested_root).await {
+        tracing::warn!(
+            session_id,
+            requested_root,
+            error = %e,
+            "harness::filesystem::grant failed; the folder was open for this call only"
+        );
     }
 }
 
@@ -1565,47 +1549,39 @@ mod tests {
         .await;
     }
 
-    /// A folder stays open after the call, so only a call that still waits
-    /// opens one for the session or for good.
+    /// A folder opened for longer stays open after the call, so only an `allow`
+    /// the harness took opens one: not one for a call that already runs or is
+    /// over, not one whose release failed, and not one the floor refuses.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_folder_answer_for_a_call_that_no_longer_waits_opens_nothing() {
-        with_stack(
-            BootOpts::needs_approval().settled_function_resolve(),
-            |stack| async move {
+    async fn a_folder_answer_the_harness_did_not_take_opens_nothing() {
+        for (opts, never) in [
+            (BootOpts::needs_approval().settled_function_resolve(), ""),
+            (BootOpts::needs_approval().failing_function_resolve(), ""),
+            (BootOpts::needs_approval(), "shell::*"),
+        ] {
+            with_stack(opts, |stack| async move {
+                if !never.is_empty() {
+                    *stack.config.write().await =
+                        std::sync::Arc::new(crate::config::WorkerConfig {
+                            never: vec![never.into()],
+                            ..crate::config::WorkerConfig::default()
+                        });
+                }
                 register_shell_configuration(&stack).await;
                 register_filesystem_grant_fake(&stack, false);
-                let status = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
-                let told = status.clone();
-                stack.iii.register_function(
-                    "harness::status",
-                    iii_sdk::RegisterFunction::new_async(move |_: Value| {
-                        let told = told.lock().unwrap().clone();
-                        async move { Ok::<_, iii_sdk::errors::Error>(told) }
-                    }),
-                );
-                let waits = |turn: &str, status: &str, calls: &[&str]| json!({ "turn_id": turn, "status": status, "pending_function_calls": calls });
-                let grants = || {
-                    let calls = log_snapshot(&stack.harness_calls);
-                    calls.iter().filter(|c| c["__fn"].is_string()).count()
-                };
-                for ended in [
-                    Value::Null,
-                    waits("t_10", "awaiting_functions", &["c_1"]),
-                    waits("t_9", "awaiting_functions", &[]),
-                    // A stopped turn keeps the call it was held on.
-                    waits("t_9", "cancelled", &["c_1"]),
-                ] {
-                    *status.lock().unwrap() = ended.clone();
-                    for scope in [AccessDuration::Session, AccessDuration::Always] {
+                for scope in [AccessDuration::Session, AccessDuration::Always] {
+                    for pending_at in [Some(100), None] {
                         seed_filesystem_access_record(&stack.iii, "/a/b").await;
-                        let late = ResolveRequest {
-                            pending_at: Some(100),
+                        let answer = ResolveRequest {
+                            pending_at,
                             ..grant_req(Some(scope))
                         };
-                        assert!(!handle(&stack.deps, late).await.unwrap().resolved);
-                        assert_eq!(grants(), 0, "{ended}");
+                        let _ = handle(&stack.deps, answer).await;
                     }
                 }
+
+                let calls = log_snapshot(&stack.harness_calls);
+                assert_eq!(calls.len(), 4, "one release each, no grant: {calls:?}");
                 let shell_cfg = crate::testkit::call(
                     &stack.iii,
                     "configuration::get",
@@ -1614,16 +1590,9 @@ mod tests {
                 .await
                 .unwrap();
                 assert!(shell_cfg["value"]["fs"].is_null(), "{shell_cfg}");
-
-                *status.lock().unwrap() = waits("t_9", "awaiting_functions", &["c_1"]);
-                seed_filesystem_access_record(&stack.iii, "/a/b").await;
-                handle(&stack.deps, grant_req(Some(AccessDuration::Session)))
-                    .await
-                    .unwrap();
-                assert_eq!(grants(), 1);
-            },
-        )
-        .await;
+            })
+            .await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1641,7 +1610,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn session_scope_grants_before_execute_and_omits_fs_scope_grants() {
+    async fn session_scope_releases_with_the_folder_and_then_grants_it() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
             register_filesystem_grant_fake(&stack, false);
@@ -1651,24 +1620,18 @@ mod tests {
                 .unwrap();
 
             let calls = log_snapshot(&stack.harness_calls);
-            let grant_call = calls
-                .iter()
-                .find(|c| c["__fn"] == json!("harness::filesystem::grant"))
-                .expect("filesystem::grant was called");
-            assert_eq!(grant_call["root"], json!("/a/b"));
-            assert_eq!(grant_call["session_id"], json!("s_1"));
-
-            let execute_call = calls
-                .iter()
-                .find(|c| c["action"] == json!("execute"))
-                .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert_eq!(calls[0]["action"], json!("execute"));
+            assert_eq!(calls[0]["fs_scope"]["grants"], json!(["/a/b"]));
+            assert_eq!(calls[1]["__fn"], json!("harness::filesystem::grant"));
+            assert_eq!(calls[1]["root"], json!("/a/b"));
+            assert_eq!(calls[1]["session_id"], json!("s_1"));
         })
         .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn session_scope_falls_back_to_fs_scope_grants_when_grant_fails() {
+    async fn session_scope_still_runs_the_call_when_the_grant_fails() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
             register_filesystem_grant_fake(&stack, true);
@@ -1743,7 +1706,7 @@ mod tests {
                 .iter()
                 .find(|c| c["action"] == json!("execute"))
                 .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(execute_call["fs_scope"]["grants"], json!(["/a/b"]));
 
             let shell_cfg = crate::testkit::call(
                 &stack.iii,
@@ -1784,7 +1747,7 @@ mod tests {
                 .iter()
                 .find(|c| c["action"] == json!("execute"))
                 .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(execute_call["fs_scope"]["grants"], json!(["/a/b"]));
         })
         .await;
     }
@@ -1881,12 +1844,6 @@ mod tests {
                 .filter(|c| c["__fn"] == json!("harness::filesystem::grant"))
                 .count();
             assert_eq!(grants, 2, "session and always both grant for the session");
-            assert!(
-                calls
-                    .iter()
-                    .filter(|c| c["action"] == json!("execute"))
-                    .all(|c| c.get("fs_scope").is_none())
-            );
         })
         .await;
     }

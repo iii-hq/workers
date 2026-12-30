@@ -35,7 +35,7 @@ they wait until a human resolves or the turn/session is purged.
 
 This worker codes against the harness contracts
 (`harness::hook::on-pre-call`, `harness::hook::on-post-call`,
-`harness::function::resolve`, `harness::status`, `harness::on-turn-completed`,
+`harness::function::resolve`, `harness::on-turn-completed`,
 `harness::filesystem::grant`/`grants` — see harness.md § Hooks / § API
 Reference) and session-manager's `session::on-deleted`. Its observers of the
 harness and session-manager functions stay `pending` while a sibling is not
@@ -416,6 +416,8 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
+- the call was already released for this dir in a session with no folder of its
+  own: the harness stamps no scope there, so the call cannot carry the dir;
 - the harness doesn't implement the workspace-grant control plane at all
   (`harness::filesystem::grants` fails) — the watch stands down entirely
   rather than looping.
@@ -426,11 +428,11 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | Scope | Effect |
 |---|---|
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
-| `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
+| `session` | Released like `once`, THEN `harness::filesystem::grant` (durable for the rest of the session) once the harness took the answer — the harness stamps the grant on every subsequent call itself. If the grant call fails, the folder was open for this one call and the next one asks again. |
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
-When the harness no longer waits on the call (`harness::status`), they grant nothing.
+When the harness did not take the answer (the call already runs, or is over), they grant nothing.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

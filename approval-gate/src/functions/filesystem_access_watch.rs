@@ -132,7 +132,14 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
                 && (call.implicit_namespace.is_none()
                     || existing.implicit_namespace == call.implicit_namespace) =>
         {
-            return HookOutput::Hold;
+            // A call the harness stamps no scope on (a session with no folder
+            // of its own) can't carry the folder it was released with: held
+            // here again, it would wait with no card. The model is told.
+            return if call.arguments.get("fs_scope").is_some() {
+                HookOutput::Hold
+            } else {
+                HookOutput::Continue
+            };
         }
         Ok(Some(existing))
             if existing.kind == PendingKind::Function
@@ -290,7 +297,8 @@ mod tests {
             "turn_id": "t_1",
             "step": 3,
             "depth": 0,
-            "call": { "id": call_id, "function_id": function_id, "arguments": { "path": "/x" } },
+            "call": { "id": call_id, "function_id": function_id,
+                "arguments": { "path": "/x", "fs_scope": { "root": "/w" } } },
             "result": {
                 "function_call_id": call_id,
                 "function_id": function_id,
@@ -720,6 +728,22 @@ mod tests {
 
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// A session with no folder of its own stamps no scope on its calls, so
+    /// the released call never carries the folder and is refused again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_that_cannot_carry_the_folder_is_not_held_again() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let mut input = jail_input("s_1", "c_1", "/a/b");
+            input.call.as_mut().unwrap().arguments = json!({ "path": "/x" });
+            let asked = handle(&stack.deps, input.clone()).await.unwrap();
+            assert_eq!(asked, HookOutput::Hold);
+            let released = handle(&stack.deps, input).await.unwrap();
+            assert_eq!(released, HookOutput::Continue);
         })
         .await;
     }

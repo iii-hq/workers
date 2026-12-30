@@ -107,8 +107,9 @@ approval-gate calls approval::on-pending-resolved ─► on-pending-resolved:
 
 The callback token is random and of one message. `approval::resolve` is sent the
 `pending_at` that message was for, so buttons left from an earlier hold of the
-same call decide nothing and store no rule: the toast says "Nothing was
-decided", as it does for a token already consumed (a double tap, a redelivery).
+same call decide nothing and store no rule: the toast says "Already answered,
+or not waiting any more", as it does for a token already consumed (a double tap,
+a redelivery) and for a second tap while the call the first one approved runs.
 The gate answers an approval only when the released call is over. A tap waits
 `timeout_ms` for it, then the toast says "Sent": the token and the rule of
 "Approve always" are settled in the background when the gate answers.

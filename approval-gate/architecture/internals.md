@@ -192,7 +192,8 @@ live value and double-emit.
 Resolve order: read the record, compare its `pending_at` with the one the
 answer names, if any (another one ends it here: `resolved: false`, nothing
 written), then the approval mark (an `allow` on a `function` record only), then `harness::function::resolve`, then delete,
-then emit. When the harness answers `resolved: false`, an answer that names its
+then emit, then the lasting folder grant of a `session` or `always` answer, only
+when the harness took it. When the harness answers `resolved: false`, an answer that names its
 hold returns that too, and the event's outcome is `aborted`. An `allow` the
 floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
@@ -224,7 +225,8 @@ carries the mark, so a `deny` that read it unmarked still settles it.
 
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
-turn/session cleanup collects it; a decision is never lost.
+turn/session cleanup collects it; a decision is never lost. A crash before the
+lasting folder grant leaves the folder open for that one call.
 
 ## Settings: lazy seeding
 

@@ -4489,8 +4489,11 @@ export function ChatView({
         viewRef.current?.querySelectorAll<HTMLElement>('[data-message-row]') ??
           [],
       )
+    // The innermost: a group's row holds the rows of its calls.
     const focusedRow = () =>
-      messageNodes().find((node) => node.contains(document.activeElement))
+      messageNodes()
+        .filter((node) => node.contains(document.activeElement))
+        .at(-1)
     const actOnFocused = (action: string) => {
       const row = focusedRow()
       const button = row?.querySelector<HTMLButtonElement>(
@@ -4519,9 +4522,8 @@ export function ChatView({
     const focusMessage = (delta: 1 | -1) => {
       const nodes = messageNodes()
       if (nodes.length === 0) return
-      const current = nodes.findIndex((node) =>
-        node.contains(document.activeElement),
-      )
+      const row = focusedRow()
+      const current = row ? nodes.indexOf(row) : -1
       const start = delta === 1 ? 0 : nodes.length - 1
       const index =
         current === -1

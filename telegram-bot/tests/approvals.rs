@@ -157,7 +157,7 @@ async fn answering_the_first_hold_leaves_the_buttons_of_the_second() {
     let second = world.hold(2).await;
 
     let told = world.approve(&first, false).await;
-    assert!(told.starts_with("Nothing was decided"), "{told}");
+    assert_eq!(told, "Already answered, or not waiting any more");
     assert_eq!(world.buttons(), [second.as_str()]);
 
     assert_eq!(world.approve(&second, false).await, "Approved");
@@ -176,7 +176,7 @@ async fn approve_always_stores_a_rule_only_when_the_answer_counted() {
     let stale = world.hold(1).await;
     for token in [stale.as_str(), "no-such-button"] {
         let told = world.approve(token, true).await;
-        assert!(told.starts_with("Nothing was decided"), "{told}");
+        assert_eq!(told, "Already answered, or not waiting any more");
     }
     assert_eq!(world.rules(), 0);
 

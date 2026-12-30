@@ -497,7 +497,7 @@ async fn handle_callback(
     Ok(())
 }
 
-const NOT_WAITING: &str = "Nothing was decided: this request is not waiting any more";
+const NOT_WAITING: &str = "Already answered, or not waiting any more";
 
 /// How long the gate may take to answer: the call it let run goes on meanwhile.
 const LONGEST_CALL_MS: u64 = 60 * 60 * 1000;
