@@ -187,13 +187,13 @@ import {
   shareEntry,
 } from './context-items-rows'
 import type { ReadPullRequest } from './LinkItemDialog'
+import { agentRows, deriveLineage } from './lineage/lineage-tree'
+import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   LinkedItemMenu,
   LinkItemButton,
   linkedItemRow,
 } from './linked-item-rows'
-import { agentRows, deriveLineage } from './lineage/lineage-tree'
-import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   ObserverDetailDialog,
   ObserverStatus,
