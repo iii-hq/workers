@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspacePanes } from '@/App'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import {
+  resetChatsOnScreenForTest,
+  setPaneChatShown,
+} from '@/lib/chats-on-screen'
+import {
   expandPane,
   noteClosing,
   showAllPanes,
@@ -231,6 +235,35 @@ describe('the key where only the chat is left', () => {
     expect(seen()).toEqual(['new'])
     await chat(['new'], ['ext:b'], 'fresh')
     expect(seen()).toEqual(['new'])
+  })
+
+  it('keeps what was closed beside one chat apart from another', async () => {
+    const alone: WorkspaceTab = {
+      id: 'two-chats',
+      paneIds: ['chat'],
+      screens: ['chat'],
+    }
+    const opened = () => {
+      const open = vi.fn()
+      toggleFullPane(alone, 'chat', open)
+      showAllPanes()
+      return open.mock.calls
+    }
+    setPaneChatShown('two-chats:chat', 'one')
+    noteClosing(
+      {
+        ...alone,
+        paneIds: ['chat', 'panel'],
+        screens: ['chat', 'ext:a'],
+        paneChats: { panel: 'one' },
+      },
+      'panel',
+    )
+    setPaneChatShown('two-chats:chat', 'two')
+    expect(opened()).toEqual([[null]])
+    setPaneChatShown('two-chats:chat', 'one')
+    expect(opened()).toEqual([['ext:a']])
+    resetChatsOnScreenForTest()
   })
 
   it('forgets it when another workspace tab is shown first', async () => {
