@@ -59,11 +59,14 @@ struct Cli {
     manifest: bool,
 }
 
-/// Logs what `filter` asks for, without the SDK's line that prints the whole
-/// engine address on every connect.
+/// Logs what `filter` asks for, without the SDK's lines that print the whole
+/// engine address on every connect: one has it as a field, the telemetry
+/// connection's debug line has it in the message.
 fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
     let no_sdk_address = filter_fn(|meta| {
         !(meta.target().starts_with("iii_sdk") && meta.fields().field("address").is_some())
+            && !(meta.target() == "iii_helpers::observability::telemetry::connection"
+                && *meta.level() >= tracing::Level::DEBUG)
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -341,11 +344,17 @@ mod tests {
     use tracing::Level;
 
     #[test]
-    fn the_sdks_address_line_stays_off() {
+    fn the_sdks_address_lines_stay_off() {
         for filter in ["info", "trace"] {
             tracing::subscriber::with_default(log_subscriber(EnvFilter::new(filter)), || {
                 assert!(!tracing::enabled!(target: "iii_sdk::iii", Level::INFO, address));
                 assert!(tracing::enabled!(target: "iii_sdk::iii", Level::WARN));
+                assert!(
+                    !tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::DEBUG)
+                );
+                assert!(
+                    tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::INFO)
+                );
                 assert!(tracing::enabled!(target: "ade", Level::INFO));
             });
         }

@@ -36,9 +36,13 @@ pub const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 /// WebSocket URL is operator-controlled and can carry credentials in each of
 /// them; the redactor keeps them out of `tracing` output, `ade::status` and
 /// the `/runtime` answer the browser shows. An address that does not parse,
-/// or names no host (`user:secret@host` without a scheme), is not repeated.
+/// names no host (`user:secret@host` without a scheme) or has an `@` after
+/// its host (a raw `/`, `?` or `#` in the credentials) is not repeated.
 pub fn redact_url(s: &str) -> String {
-    let Some(mut u) = url::Url::parse(s).ok().filter(url::Url::has_host) else {
+    let Some(mut u) = url::Url::parse(s)
+        .ok()
+        .filter(|u| u.has_host() && !u[url::Position::BeforePath..].contains('@'))
+    else {
         return "unparseable url".to_string();
     };
     if u.username().is_empty()
@@ -160,9 +164,13 @@ mod tests {
         ] {
             assert_eq!(redact_url(full), "wss://iii.example.com:1234/path");
         }
-        // A '#' in the password, and an address typed without its scheme.
+        // A '#', '/' or '?' in the credentials, and an address typed without its
+        // scheme.
         for unreadable in [
             "ws://user:pa#ss@host:1/?token=abc",
+            "ws://user:12/ss@host:1/",
+            "ws://us#er@host:1/",
+            "ws://us?er@host:1/",
             "user:secret@host:49134",
             "not a url",
         ] {
