@@ -26,7 +26,14 @@ import {
   StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
-import { LIFECYCLE, listen, type Navigated, type SessionStopped, type SessionUpdated } from '../api'
+import {
+  LIFECYCLE,
+  listen,
+  type Navigated,
+  type SessionStarted,
+  type SessionStopped,
+  type SessionUpdated,
+} from '../api'
 import { readable } from '../format'
 import {
   closeTab,
@@ -65,7 +72,7 @@ export function RootPage() {
   createEffect(() => {
     if (!iii.env.visible || !ready()) return
     const offs = LIFECYCLE.map((fn) =>
-      listen<SessionStopped | SessionUpdated | Navigated>(fn, {}, (p) => lifecycle(fn, p)),
+      listen<SessionStarted | SessionStopped | SessionUpdated | Navigated>(fn, {}, (p) => lifecycle(fn, p)),
     )
     let bound = true
     onCleanup(() => {

@@ -321,6 +321,7 @@ const EACH_TIME: &[&str] = &[
     "voice::models::download",
     "voice::call::*",
     "iii-cloud::agent::*",
+    "iii-cloud::agents::allow",
     "iii-cloud::api::write",
     "iii-cloud::auto::*",
     "iii-cloud::config::import",
@@ -579,6 +580,13 @@ const DENIED: &[&str] = &[
     "kanban::milestone::complete",
     "kanban::milestone::reopen",
     "kanban::milestone::delete",
+    "kanban::team::*",
+    "kanban::board::rekey",
+    "kanban::inbox::read",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::backup::create",
+    "kanban::backup::restore",
 ];
 
 /// The policy for the harness (`options.functions`). It says `ask` even when
@@ -878,6 +886,13 @@ mod tests {
                 "kanban::milestone::complete",
                 "kanban::milestone::reopen",
                 "kanban::milestone::delete",
+                "kanban::team::share",
+                "kanban::board::rekey",
+                "kanban::inbox::read",
+                "kanban::member::invite",
+                "kanban::member::remove",
+                "kanban::backup::create",
+                "kanban::backup::restore",
             ] {
                 assert_eq!(verdict(&may, id), "never", "{id}");
             }
