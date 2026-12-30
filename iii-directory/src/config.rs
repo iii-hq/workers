@@ -46,6 +46,10 @@ pub const DEFAULT_AGENTS_SKILLS_FOLDER: &str = ".agents/skills";
 /// through [`DEFAULT_KIT_AGENTS_SKILLS_FOLDER`].
 pub const DEFAULT_GLOBAL_AGENTS_SKILLS_FOLDER: &str = "~/.agents/skills";
 
+/// User-global root for the skills Claude Code keeps for itself. Only read
+/// here, so a skill put there for Claude Code is there for iii's agents too.
+pub const DEFAULT_GLOBAL_CLAUDE_SKILLS_FOLDER: &str = "~/.claude/skills";
+
 /// Where kits install their Claude Code skills (Claude Code's user-level
 /// skills folder).
 pub const DEFAULT_CLAUDE_SKILLS_FOLDER: &str = "~/.claude/skills";
@@ -74,6 +78,10 @@ fn default_global_agents_folder() -> String {
 
 fn default_agents_skills_folder() -> String {
     iii_worker_paths::default_path(DEFAULT_AGENTS_SKILLS_FOLDER)
+}
+
+fn default_global_claude_skills_folder() -> Option<String> {
+    Some(DEFAULT_GLOBAL_CLAUDE_SKILLS_FOLDER.to_string())
 }
 
 fn default_global_agents_skills_folder() -> String {
@@ -327,6 +335,16 @@ pub struct SkillsConfig {
     #[serde(default = "default_global_agents_skills_folder")]
     pub global_agents_skills_folder: String,
 
+    /// Root for reading the USER-GLOBAL skills of Claude Code, so that the
+    /// person keeps one set of skills for all agents. Same scan and read-only
+    /// contract as `global_agents_skills_folder`, which wins where both have a
+    /// skill of the same name. The copies kits install there
+    /// (`claude_skills_folder`) are not listed either. `null` or `""` leaves
+    /// the folder unread. Supports the same three resolution forms as
+    /// `skills_folder`.
+    #[serde(default = "default_global_claude_skills_folder")]
+    pub global_claude_skills_folder: Option<String>,
+
     /// Where kits install their Claude Code skills (a kit's
     /// `skills/claude-code/<name>/` folders become `<this>/<name>/SKILL.md`
     /// plus the skill's other files, recorded in `kits.lock` as
@@ -526,6 +544,7 @@ impl Default for SkillsConfig {
             global_agents_folder: default_global_agents_folder(),
             agents_skills_folder: default_agents_skills_folder(),
             global_agents_skills_folder: default_global_agents_skills_folder(),
+            global_claude_skills_folder: default_global_claude_skills_folder(),
             claude_skills_folder: default_claude_skills_folder(),
             kit_agents_skills_folder: default_kit_agents_skills_folder(),
             registry_url: default_registry_url(),
@@ -594,16 +613,19 @@ impl SkillsConfig {
     }
 
     /// Every read-only agents skills root, precedence order: the project
-    /// root first, the user-global (`~/.agents/skills`) root second — a
-    /// namespace served by the project root shadows the same namespace in
-    /// the global one. Deduplicated so pointing both settings at one
-    /// directory never double-scans it.
+    /// root first, then the user-global ones, `~/.agents/skills` before
+    /// Claude Code's `~/.claude/skills` — a namespace served by one root
+    /// shadows the same namespace in those after it. Deduplicated so pointing
+    /// two settings at one directory never double-scans it.
     pub fn resolved_agents_skills_roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![
-            self.resolved_agents_skills_folder(),
-            iii_worker_paths::resolve_path(&self.global_agents_skills_folder),
-        ];
-        roots.dedup();
+        let mut roots = vec![self.resolved_agents_skills_folder()];
+        let global = iii_worker_paths::resolve_path(&self.global_agents_skills_folder);
+        let claude = optional_folder(self.global_claude_skills_folder.as_deref());
+        for root in std::iter::once(global).chain(claude) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
         roots
     }
 
@@ -1161,25 +1183,45 @@ auto_download: false
         }
     }
 
-    /// The default global agents root follows the user's HOME (the
-    /// `~/.agents/skills` convention), never the compose/project dir, and
-    /// the roots list keeps project-before-global precedence — deduped when
-    /// both settings point at one directory.
+    /// The default global roots follow the user's HOME (`~/.agents/skills`,
+    /// then Claude Code's `~/.claude/skills`), never the compose/project dir,
+    /// and the roots list keeps project-before-global precedence — deduped
+    /// when two settings point at one directory.
     #[test]
     fn agents_skills_roots_default_project_then_home() {
         let cfg = SkillsConfig::default();
         let roots = cfg.resolved_agents_skills_roots();
-        assert_eq!(roots.len(), 2);
+        assert_eq!(roots.len(), 3);
         assert_eq!(roots[0], cfg.resolved_agents_skills_folder());
         if let Some(home) = dirs::home_dir() {
             assert_eq!(roots[1], home.join(".agents/skills"));
+            assert_eq!(roots[2], home.join(".claude/skills"));
         }
 
         let aligned = SkillsConfig {
             agents_skills_folder: "~/.agents/skills".into(),
             ..SkillsConfig::default()
         };
-        assert_eq!(aligned.resolved_agents_skills_roots().len(), 1);
+        assert_eq!(aligned.resolved_agents_skills_roots().len(), 2);
+        // Not beside each other in the list.
+        let aligned = SkillsConfig {
+            agents_skills_folder: "~/.claude/skills".into(),
+            ..SkillsConfig::default()
+        };
+        assert_eq!(aligned.resolved_agents_skills_roots().len(), 2);
+    }
+
+    /// Prevents: a person who wants Claude Code's skills for Claude Code alone
+    /// and can't say so.
+    #[test]
+    fn claude_codes_skills_can_be_left_unread() {
+        for off in [
+            "global_claude_skills_folder: null",
+            "global_claude_skills_folder: ''",
+        ] {
+            let cfg: SkillsConfig = serde_yaml_ng::from_str(off).unwrap();
+            assert_eq!(cfg.resolved_agents_skills_roots().len(), 2, "{off}");
+        }
     }
 
     /// The default global agent-profile root follows the user's HOME

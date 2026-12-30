@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::{chat_settings, projects};
+use crate::functions::projects;
 use crate::policy::CompiledPolicy;
 use crate::projects::Project;
 use crate::skills::{SKILLS_GET_ID, SkillsSnapshot};

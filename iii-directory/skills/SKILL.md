@@ -43,7 +43,8 @@ not download skills by its name: a registry package of that name may be another
 worker. Read its functions with `engine::functions::info`, or its own guide if
 the project has one under `local_skills_folder`. System-installed agent skills
 under the read-only `agents_skills_folder` (`.agents/skills` under
-`III_COMPOSE_DIR`, or the process current directory when standalone) are
+`III_COMPOSE_DIR`, or the process current directory when standalone), and
+those in `~/.agents/skills` and `~/.claude/skills`, are
 also always visible in `list`/`get` — they are skills, not workers, so they
 never appear in `index` and `update`/`delete` refuse them.
 

@@ -1520,8 +1520,8 @@ tools }` changes only the names it holds, so two clients that switch different
 names both count, and `null` takes a name's switch away; in the settings `true`
 does that too. Any other shape is `bad_setting` with `field: "tools"`. A stored
 value that is not `true` or `false` counts as off. Only a person changes the
-switches: an agent's call with `tools` in it is refused (`person_only`), also
-as a call that another one makes (below), and an observer's.
+switches: every write an agent makes to a project or the Chat settings is
+refused, also as a call that another one makes (below), and an observer's.
 
 What is off is worked out at the start of each turn from the root
 conversation's project, for sub-agents and side chats too, as for
