@@ -1167,6 +1167,12 @@ or a computer:
   `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
   own page. `alone` is said by whoever makes the tab; a page opened with no root
   mounted is alone as well.
+- **In the Chat**: where an agent made or moved a ticket
+  (`kanban::ticket::create`, `move`; also `iii call` in a shell), the Chat shows
+  it in its column instead of the call, with what has to be true for it to be
+  done. It follows the ticket; a press on another column moves it and a box
+  ticks a line, as `user`, and its key opens it. Several of one answer are a
+  list. The Chat shows it in an app with catalogue 10.
 - **A milestone** is made and edited on a page of its own: its name, what it
   is, the day it is due and its place among the others. Completing one asks
   where its open tickets go; deleting one leaves its tickets where they are.
