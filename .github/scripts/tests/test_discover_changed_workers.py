@@ -301,6 +301,9 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
         "packages/native-ui-web/src/render/view.tsx",
         "packages/native-ui-docs/examples/chart.tsx",
         "packages/native-ui-docs/src/app/layout.tsx",
+        "queue/native-ui/src/app.tsx",
+        "kanban/native-ui/test/fake.ts",
+        "kanban/tests/fixtures/board.json",
         "packages/native-ui/catalog.json",
         "packages/native-ui/src/build.ts",
         "biome.json",
@@ -326,6 +329,11 @@ def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
 )
 def test_native_ui_docs_skips_other_changes(path: str) -> None:
     assert discover.native_ui_docs_changed([path]) is False, path
+
+
+def test_native_ui_docs_runs_for_every_worker_the_site_shows() -> None:
+    shown = Path(__file__).resolve().parents[3] / "packages/native-ui-docs/showcase/workers"
+    assert sorted(f.stem for f in shown.glob("*.ts")) == sorted(discover.NATIVE_UI_DOCS_WORKERS)
 
 
 @pytest.mark.parametrize(
