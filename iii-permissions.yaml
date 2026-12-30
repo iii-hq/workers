@@ -206,6 +206,8 @@ rules:
   # an agent writes its texts itself.
   - '!writing::draft'
   - '!writing::title'
+  # Its settings page, which only the ADE loads.
+  - '!writing::ui-content'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).

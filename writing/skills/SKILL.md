@@ -27,4 +27,6 @@ It needs `llm-router` with a provider that is signed in.
 
 ## Add a kind of text
 
+`email`, `message`, `invitation`, `ticket` and `release-notes` are there already; bring one of these ids only to replace its rules while your worker runs.
+
 Put `writing_kind` into the metadata of a function your worker registers anyway: `{ id, label, instructions, template?, max_chars?, max_input_chars? }`. Any other field makes it invalid: `writing::kinds` lists it under `refused` with the reason. Then call `writing::draft` with that `id` as `kind`. Send `scope`, from general to specific, such as `["project:prj_1", "repo:owner/name"]`, so the person can have other settings per project or repository.
