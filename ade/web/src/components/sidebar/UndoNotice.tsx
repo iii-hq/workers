@@ -1,6 +1,10 @@
+import { X } from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
+import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { holdUndo, useUndoNotice } from '@/lib/undo-offers'
+import { cn } from '@/lib/utils'
 
 /**
  * What was just done to the list, and the way back. It floats over the
@@ -8,6 +12,7 @@ import { holdUndo, useUndoNotice } from '@/lib/undo-offers'
  */
 export function UndoNotice() {
   const notice = useUndoNotice()
+  const failure = useListFailure()
   const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!notice?.focus) return
@@ -25,6 +30,26 @@ export function UndoNotice() {
   )
   return (
     <div className="relative">
+      {failure ? (
+        <div
+          role="alert"
+          className={cn(
+            'absolute inset-x-2 z-10 flex items-start justify-between gap-2 rounded-md border border-border bg-popover py-1.5 pr-1 pl-3 text-body text-alert-strong shadow-md',
+            notice ? 'bottom-13' : 'bottom-2',
+          )}
+        >
+          <span className="line-clamp-4 min-w-0 py-1 break-words">
+            {failure}
+          </span>
+          <IconButton
+            label="Dismiss"
+            size="sm"
+            onClick={() => tellListFailure(null)}
+          >
+            <X aria-hidden />
+          </IconButton>
+        </div>
+      ) : null}
       <div role="status" className="sr-only">
         {notice ? `${notice.text}. Undo is at the end of the chat list.` : ''}
       </div>

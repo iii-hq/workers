@@ -47,6 +47,8 @@ interface ListedConversationRowProps {
   pinned: boolean
   canPin: boolean
   archived: boolean
+  /** Why it can't be archived by itself, for a child that stands alone. */
+  archivedWith: string | undefined
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
   dragging: boolean
@@ -105,7 +107,9 @@ export const ListedConversationRow = memo(function ListedConversationRow({
       onToggleTree={() => actions.toggleTree(id)}
       onTogglePin={canPin ? () => actions.togglePin(id) : undefined}
       onToggleArchive={
-        depth === 0 ? () => actions.toggleArchive(id) : undefined
+        depth === 0 && !row.archivedWith
+          ? () => actions.toggleArchive(id)
+          : undefined
       }
       reorder={
         reorderIn === undefined

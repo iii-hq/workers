@@ -28,6 +28,8 @@ export interface ArrangeActions {
   }
   archived?: boolean
   onToggleArchive?: () => void
+  /** Why it can't be archived by itself: shown greyed out, with this. */
+  archivedWith?: string
   /** "project" names the menu items for a project rather than a chat. */
   noun?: 'project'
 }
@@ -37,6 +39,7 @@ export function ArrangeMenuItems({
   move,
   archived = false,
   onToggleArchive,
+  archivedWith,
   noun,
 }: ArrangeActions) {
   const suffix = noun ? ` ${noun}` : ''
@@ -66,6 +69,14 @@ export function ArrangeMenuItems({
         <ChatMenuItem onClick={onToggleArchive}>
           {archived ? <ArchiveRestore aria-hidden /> : <Archive aria-hidden />}
           {archived ? `Unarchive${suffix}` : `Archive${suffix}`}
+        </ChatMenuItem>
+      ) : archivedWith ? (
+        <ChatMenuItem disabled>
+          <Archive aria-hidden />
+          <span className="flex flex-col">
+            Archive
+            <span className="text-xs">{archivedWith}</span>
+          </span>
         </ChatMenuItem>
       ) : null}
     </>

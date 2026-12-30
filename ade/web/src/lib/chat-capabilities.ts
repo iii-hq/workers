@@ -55,6 +55,8 @@ export interface ChatCapabilities {
   /** The catalogue has been read at least once. */
   loaded: boolean
   patchMeta: boolean
+  /** `session::archive`: chats are archived for every device, not per browser. */
+  archive: boolean
   folders: boolean
   projects: boolean
   setDescription: boolean
@@ -122,6 +124,7 @@ type FunctionCapability = Exclude<
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
+  archive: 'session::archive',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
@@ -144,6 +147,7 @@ export const CAPABILITY_FUNCTIONS = {
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
   patchMeta: false,
+  archive: false,
   folders: false,
   projects: false,
   setDescription: false,
@@ -237,6 +241,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   return {
     loaded: true,
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
+    archive: ids.has(CAPABILITY_FUNCTIONS.archive),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
@@ -275,7 +280,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen)
+      set(capabilitiesFromCatalog(response))
   } catch {
     // keep the last known answer
   }
