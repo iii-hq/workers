@@ -384,7 +384,7 @@ export interface HostFile {
   key?: string
 }
 
-/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6). `regionAround` makes one. */
+/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6; a `mark`'s too). `regionAround` makes one. */
 export type PictureRegion = readonly [x: number, y: number, w: number, h: number]
 
 /** A pointer on a picture, in fractions 0..1 of the whole (catalogue 6). */

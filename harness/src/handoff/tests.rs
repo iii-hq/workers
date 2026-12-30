@@ -365,7 +365,7 @@ fn only_the_persons_own_words_are_the_persons() {
         .iter()
         .map(|item| item.kind)
         .collect();
-    assert_eq!(kinds, [Kind::Sent, Kind::Sent, Kind::Sent]);
+    assert_eq!(kinds, [Kind::Sent, Kind::Sent, Kind::Person]);
 }
 
 // Prevents: what the person sent into a running turn, which is written with

@@ -6,7 +6,7 @@ use crate::auth::Person;
 use crate::config::extract_access_token;
 use crate::session::{CredentialSource, SessionError};
 use crate::surface;
-use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, IIIClient, InvocationCtx, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,9 +26,6 @@ pub struct TokenRequest {
     /// is another person's, the answer is `provider/account_changed`.
     #[serde(default)]
     pub rejected_token: Option<String>,
-    #[serde(rename = "_caller_worker_id", default)]
-    #[schemars(skip)]
-    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -89,8 +86,17 @@ fn caller_in(list: &Value, id: &str, own_namespace: &str) -> Option<String> {
     }
 }
 
-/// The engine stamps `_caller_worker_id` on every call, so a caller cannot
-/// claim another worker's identity.
+/// The connection that made the call. The engine names it outside the payload;
+/// a `_caller_worker_id` in the payload may be the sender's own.
+///
+/// An activation names nobody: an observer chose this function as its target,
+/// and a call through one carries the host's connection, not the observer's.
+fn caller_id(invocation: Option<&InvocationCtx>) -> Option<String> {
+    invocation
+        .filter(|invocation| invocation.activation.is_none())
+        .and_then(|invocation| invocation.caller.as_ref()?.worker_id.clone())
+}
+
 async fn caller_name(iii: &IIIClient, id: Option<&str>) -> Result<Option<String>, SessionError> {
     let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) else {
         return Ok(None);
@@ -123,7 +129,8 @@ pub fn register(iii: &IIIClient, auth: CodexAuth) {
         RegisterFunction::new_async(move |req: TokenRequest| {
             let (iii, auth) = (client.clone(), auth.clone());
             async move {
-                let caller = caller_name(&iii, req.caller_worker_id.as_deref())
+                let caller = caller_id(iii_sdk::current_invocation().as_ref());
+                let caller = caller_name(&iii, caller.as_deref())
                     .await
                     .map_err(SessionError::into_bus)?;
                 token(&auth, caller.as_deref(), req.rejected_token.as_deref())
@@ -132,6 +139,8 @@ pub fn register(iii: &IIIClient, auth: CodexAuth) {
             }
         })
         .description(surface::AUTH_TOKEN_DESC)
+        // An observer gets a copy of the output: the token.
+        .observable(false)
         .metadata(json!({"internal": true})),
     );
 }
@@ -143,6 +152,7 @@ mod tests {
     use crate::credential_store::SessionRecord;
     use crate::session::tests::{credential, setup};
     use iii_sdk::errors::Error;
+    use iii_sdk::{Activation, Caller};
     use std::sync::atomic::Ordering;
 
     const JUDGE: Option<&str> = Some("judge-openai");
@@ -253,13 +263,115 @@ mod tests {
     }
 
     #[test]
-    fn request_reads_the_engine_stamped_caller() {
-        let req: TokenRequest =
-            serde_json::from_value(json!({"rejected_token": "t", "_caller_worker_id": "w-1"}))
+    fn the_caller_is_the_connection_the_engine_names() {
+        let invocation = |worker_id: Option<&str>, activation| InvocationCtx {
+            function_id: surface::AUTH_TOKEN_ID.into(),
+            invocation_id: "i-1".into(),
+            caller: Some(Caller {
+                worker_id: worker_id.map(str::to_owned),
+                ..Caller::default()
+            }),
+            activation,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let named = invocation(Some("w-1"), None);
+        assert_eq!(caller_id(Some(&named)).as_deref(), Some("w-1"));
+        assert_eq!(caller_id(Some(&invocation(None, None))), None);
+        assert_eq!(caller_id(None), None);
+        let activation = Activation {
+            observer_id: "o-1".into(),
+            activation_id: None,
+        };
+        let through_an_observer = invocation(Some("host"), Some(activation));
+        assert_eq!(caller_id(Some(&through_an_observer)), None);
+    }
+
+    /// The registered function against an engine: what it says of itself, and
+    /// who gets the token.
+    #[tokio::test]
+    async fn the_function_answers_the_connection_that_called_only() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (manager, store, _, _) = setup();
+        *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
+        let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+        register(&iii, manager.into());
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let hello = json!({ "type": "workerregistered", "worker_id": "codex",
+            "features": ["observe.v1", "observe.v2"] });
+        // Each call, and whether the token is its answer.
+        let calls = [
+            (json!({}), "judge", true),
+            (json!({}), "other", false),
+            (json!({ "_caller_worker_id": "judge" }), "other", false),
+            (json!([null, "judge"]), "other", false),
+        ];
+        let mut sent = vec![hello];
+        for (n, (data, caller, _)) in calls.iter().enumerate() {
+            sent.push(json!({ "type": "invokefunction",
+                "invocation_id": format!("00000000-0000-4000-8000-00000000000{n}"),
+                "function_id": surface::AUTH_TOKEN_ID, "data": data,
+                "caller": { "worker_id": caller } }));
+        }
+        let mut observable = None;
+        let mut answers = vec![None; calls.len()];
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            socket
+                .send(Message::text(sent.remove(0).to_string()))
+                .await
                 .unwrap();
-        assert_eq!(req.caller_worker_id.as_deref(), Some("w-1"));
-        assert_eq!(req.rejected_token.as_deref(), Some("t"));
-        let empty: TokenRequest = serde_json::from_value(json!({})).unwrap();
-        assert!(empty.rejected_token.is_none() && empty.caller_worker_id.is_none());
+            while answers.iter().any(Option::is_none) {
+                let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                    continue;
+                };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                match (
+                    frame["type"].as_str().unwrap(),
+                    frame["function_id"].as_str(),
+                ) {
+                    ("registerfunction", _) if frame["id"] == surface::AUTH_TOKEN_ID => {
+                        observable = Some(frame["observable"].clone());
+                        for call in sent.drain(..) {
+                            socket.send(Message::text(call.to_string())).await.unwrap();
+                        }
+                    }
+                    ("invokefunction", Some(WORKERS_LIST)) => {
+                        let answer = json!({ "type": "invocationresult",
+                            "invocation_id": frame["invocation_id"],
+                            "function_id": WORKERS_LIST,
+                            "result": { "workers": [
+                                { "id": "judge", "name": "judge-openai" },
+                                { "id": "other", "name": "other" },
+                            ] } });
+                        socket
+                            .send(Message::text(answer.to_string()))
+                            .await
+                            .unwrap();
+                    }
+                    ("invocationresult", Some(surface::AUTH_TOKEN_ID)) => {
+                        let id = frame["invocation_id"].as_str().unwrap();
+                        let n: usize = id[id.len() - 1..].parse().unwrap();
+                        answers[n] = Some(frame["result"]["access_token"] == "secret-account");
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("a call got no answer");
+        // An observer would get a copy of the token.
+        assert_eq!(observable, Some(Value::Bool(false)));
+        for ((data, caller, gets), answer) in calls.iter().zip(answers) {
+            assert_eq!(answer, Some(*gets), "{caller} with {data}");
+        }
+        iii.shutdown_async().await;
     }
 }

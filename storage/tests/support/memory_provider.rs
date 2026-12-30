@@ -30,6 +30,8 @@ pub struct MemoryProvider {
     objects: Mutex<BTreeMap<(String, String), Object>>,
     /// Every call, as `(operation, payload)`.
     pub calls: Mutex<Vec<(String, Value)>>,
+    /// The right to read is lost; the one to look is not.
+    pub refuse_reads: Mutex<bool>,
 }
 
 const LAST_MODIFIED: &str = "2026-01-01T00:00:00Z";
@@ -73,6 +75,9 @@ impl MemoryProvider {
                     },
                 );
                 json!({ "etag": etag, "size": size })
+            }
+            "getObject" if *self.refuse_reads.lock().unwrap() => {
+                failure("PROVIDER_AUTH_FAILED", json!({}))
             }
             "getObject" => {
                 let Some(object) = objects.get(&(bucket, key)) else {
