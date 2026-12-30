@@ -62,12 +62,15 @@ function ModelRow(
           className="size-4"
         />
       )}
-      <span className="min-w-0 shrink-0 max-w-full truncate" title={name}>
+      <span className="min-w-0 truncate" title={name}>
         {name}
         <span className="sr-only">, {model.entry.displayName}</span>
       </span>
       {maker ? (
-        <span data-model-provider className="min-w-0 truncate text-ink-faint">
+        <span
+          data-model-provider
+          className="min-w-0 shrink-[999] truncate text-ink-faint"
+        >
           {maker}
         </span>
       ) : null}

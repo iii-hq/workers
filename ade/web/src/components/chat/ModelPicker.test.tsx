@@ -433,7 +433,7 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       expect(search().value).toBe('')
     })
 
-    it('starts afresh, whatever was typed or looked at before it was closed', async () => {
+    it('starts afresh, whatever was typed before it was closed', async () => {
       await render({ openRequest: 0 })
       await act(async () => trigger().click())
       await act(async () => {

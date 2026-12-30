@@ -94,10 +94,10 @@ export function ProviderModelPicker({
   const { look } = useChosenLook()
   // Another style, or a phone that was turned, draws it in another frame.
   // Each opening has its own, also one by a command.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these two are the opening
+  const opening = `${visit}/${openedAt}`
   const memory = useMemo(
-    () => ({ current: null as PickerMemory | null }),
-    [visit, openedAt],
+    () => ({ of: opening, current: null as PickerMemory | null }),
+    [opening],
   )
   const isSheet = look.sheet !== undefined
   const wasSheet = useRef(isSheet)
@@ -203,7 +203,7 @@ export function ProviderModelPicker({
   )
   const inside = (
     <DockedModelPicker
-      key={`${visit}/${openedAt}`}
+      key={opening}
       {...picker}
       {...closing}
       memory={memory}

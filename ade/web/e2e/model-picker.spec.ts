@@ -786,6 +786,26 @@ test.describe('Classic', () => {
     await expect(page.locator(BOX)).toHaveCount(0)
   })
 
+  test('shortens a long name before anything beside it goes out of sight', async ({
+    page,
+  }) => {
+    for (const width of [390, 1180]) {
+      await page.setViewportSize({ width, height: 844 })
+      await openPicker(page, '?at=right&long')
+      const row = option(page, 'acme::model-1')
+      const box = await row.boundingBox()
+      const tick = await row.locator('svg').last().boundingBox()
+      if (!box || !tick) throw new Error('no row')
+      expect(tick.x + tick.width, `${width} px`).toBeLessThanOrEqual(
+        box.x + box.width,
+      )
+      expect(
+        await row.evaluate((one) => one.scrollWidth <= one.clientWidth),
+        `${width} px`,
+      ).toBe(true)
+    }
+  })
+
   test('manages models in a dialog over it, and is there again after it', async ({
     page,
   }) => {

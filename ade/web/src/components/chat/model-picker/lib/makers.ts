@@ -35,17 +35,25 @@ export function agentModelNames(
       ? `${short[index]} (${formatModelLabel(inside)})`
       : (short[index] ?? '')
   })
+  // Of two providers the rows name those, so there one name is no trouble.
+  const parts = options.map(({ id }) => id.split(CATALOG_MODEL_KEY_SEP))
   return apart(
     whole,
-    (index) => options[index]?.id.split(CATALOG_MODEL_KEY_SEP).at(-1) ?? '',
+    (index) => parts[index]?.at(-1) ?? '',
+    (index) => parts[index]?.[0] ?? '',
   )
 }
 
-/** The names, with another one for each that isn't the only one. */
-function apart(names: string[], other: (index: number) => string): string[] {
+/** The names, with another one for each that isn't the only one in its group. */
+function apart(
+  names: string[],
+  other: (index: number) => string,
+  group: (index: number) => string = () => '',
+): string[] {
+  const keys = names.map((name, index) => JSON.stringify([group(index), name]))
   const count = new Map<string, number>()
-  for (const name of names) count.set(name, (count.get(name) ?? 0) + 1)
+  for (const key of keys) count.set(key, (count.get(key) ?? 0) + 1)
   return names.map((name, index) =>
-    (count.get(name) ?? 0) > 1 ? other(index) : name,
+    (count.get(keys[index] ?? '') ?? 0) > 1 ? other(index) : name,
   )
 }

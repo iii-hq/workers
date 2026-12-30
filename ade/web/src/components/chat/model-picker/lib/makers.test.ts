@@ -23,6 +23,14 @@ it('goes by the id where two are called the same', () => {
   ).toEqual(['acme-3-a', 'acme-3-b', 'Acme 4'])
 })
 
+it('leaves one name to the models of two providers', () => {
+  const rows = ['one::acme-3', 'two::acme-3'].map((id) => ({
+    id,
+    label: 'acme 3',
+  }))
+  expect(agentModelNames(rows)).toEqual(['Acme 3', 'Acme 3'])
+})
+
 it('takes the maker a row names before the one its name would say', () => {
   expect(makerOf({ label: 'gpt 6', maker: 'acme' })).toBe('acme')
   expect(makerOf({ label: 'gpt 6' })).toBe('openai')

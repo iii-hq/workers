@@ -117,7 +117,7 @@ function ModelRow(
           providerIconSvg={model.providerIcon}
           providerLabel={model.provider ?? model.entry.displayName}
         />
-        <span className="max-w-full min-w-0 shrink-0 truncate">
+        <span className="min-w-0 truncate">
           {name}
           <span className="sr-only">, {model.entry.displayName}</span>
         </span>
@@ -134,7 +134,7 @@ function ModelRow(
           <span className="shrink-0 text-warn">Unavailable</span>
         ) : null}
         {props.disabledReason && props.disabledReason !== props.reasonForAll ? (
-          <span className="ml-auto min-w-0 truncate text-sm">
+          <span className="ml-auto min-w-0 shrink-[999] truncate text-sm">
             {props.disabledReason}
           </span>
         ) : null}

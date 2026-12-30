@@ -40,7 +40,8 @@ const PROVIDERS = [
 const options: ModelOption[] = PROVIDERS.flatMap(([id, name, count]) =>
   Array.from({ length: count }, (_, index) => ({
     id: `${id}::model-${index + 1}`,
-    label: `${name} model ${index + 1}`,
+    // `long` gives every model a name that doesn't fit a row.
+    label: `${name} model ${index + 1}${query.has('long') ? ' with a name that is much longer than its row is wide' : ''}`,
     // Every third model has a fixed effort, so the effort row changes too.
     ...(index % 3 === 2
       ? { supportsThinking: false }
