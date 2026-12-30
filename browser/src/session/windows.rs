@@ -189,7 +189,7 @@ impl Session {
         opened.push((Instant::now(), window));
     }
 
-    fn has_target(&self, target: &str) -> bool {
+    pub(super) fn has_target(&self, target: &str) -> bool {
         self.kind == SessionKind::Launched && self.page.target_id().inner() == target
     }
 }

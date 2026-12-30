@@ -1,34 +1,18 @@
-//! A window starts on the page the site asked for. Hold it until Chromium
-//! asks about local requests, then hand over to the tab's own request gate.
+//! A window starts on the page the site asked for. Hold it until Chromium asks
+//! about local requests, and answer those for as long as the window is open: by
+//! the rules of the tab that opened it, and by its own once it is a tab.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Sessions, SharedBrowser, own_browsers};
+use super::{Session, Sessions, SharedBrowser, own_browsers};
 use crate::config::BrowserEngine;
 use crate::scrapling::cdp::{CdpClient, CdpSession};
 
 const ANSWER: Duration = Duration::from_secs(10);
-
-#[derive(Default)]
-pub(super) struct Requests(Mutex<HashMap<String, CdpSession>>);
-
-impl Requests {
-    /// Called only once the normal gate is listening.
-    pub(super) fn hand_over(&self, target: &str) {
-        let page = self
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(target);
-        if let Some(page) = page {
-            drop(page.send("Fetch.disable", json!({})));
-        }
-    }
-}
 
 async fn arm(page: &CdpSession) -> bool {
     let mut patterns = vec![json!({ "urlPattern": "file:*" })];
@@ -71,7 +55,8 @@ impl Sessions {
             .map_err(|e| e.to_string())?;
         let (sessions, browser) = (Arc::downgrade(self), Arc::downgrade(shared));
         tokio::spawn(async move {
-            let mut openers = HashMap::<String, String>::new();
+            // By the connection to it: a page, and the one that opened it.
+            let mut pages = HashMap::<String, (String, Option<String>)>::new();
             while let Ok(event) = events.recv().await {
                 let (Some(sessions), Some(shared)) = (sessions.upgrade(), browser.upgrade()) else {
                     return;
@@ -84,17 +69,10 @@ impl Sessions {
                         let (Some(id), Some(target)) = ids else {
                             continue;
                         };
-                        if let Some(opener) = info["openerId"].as_str() {
-                            openers.insert(id.to_string(), opener.to_string());
-                        }
-                        let page = client.session(id);
                         let target = target.to_string();
-                        shared
-                            .requests
-                            .0
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .insert(target.clone(), page.clone());
+                        let opener = info["openerId"].as_str().map(str::to_string);
+                        pages.insert(id.to_string(), (target.clone(), opener));
+                        let page = client.session(id);
                         let client = client.clone();
                         tokio::spawn(async move {
                             if arm(&page).await {
@@ -107,27 +85,23 @@ impl Sessions {
                     }
                     "Target.detachedFromTarget" => {
                         if let Some(id) = p["sessionId"].as_str() {
-                            openers.remove(id);
-                            shared
-                                .requests
-                                .0
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .retain(|_, page| page.id() != id);
+                            pages.remove(id);
                         }
                     }
                     "Fetch.requestPaused" => {
                         let Some(id) = event.session_id else { continue };
-                        let opener = openers.get(&id).and_then(|t| sessions.session_of(t));
-                        let profile = opener
-                            .as_ref()
-                            .filter(|s| s.tab.persists())
-                            .filter(|s| {
-                                s.shared_browser().is_some_and(|b| Arc::ptr_eq(&b, &shared))
-                            })
-                            .map(|s| s.tab.profile_id());
+                        let (own, opener) = match pages.get(&id) {
+                            Some((target, opener)) => (
+                                sessions.session_of(target),
+                                opener.as_ref().and_then(|t| sessions.session_of(t)),
+                            ),
+                            None => (None, None),
+                        };
+                        let opener = opener.filter(|s| {
+                            s.shared_browser().is_some_and(|b| Arc::ptr_eq(&b, &shared))
+                        });
                         let page = client.session(id);
-                        answer(&sessions, &page, p, profile);
+                        answer(&sessions, &page, p, own.as_deref(), opener.as_deref());
                     }
                     _ => {}
                 }
@@ -140,15 +114,40 @@ impl Sessions {
     }
 }
 
-fn answer(sessions: &Sessions, page: &CdpSession, params: &Value, profile: Option<&str>) {
+fn answer(
+    sessions: &Sessions,
+    page: &CdpSession,
+    params: &Value,
+    own: Option<&Session>,
+    opener: Option<&Session>,
+) {
     let id = &params["requestId"];
-    let allowed = params["request"]["url"].as_str().is_some_and(|url| {
-        sessions.refuse_own_file(url, profile).is_ok() && sessions.refuse_control_page(url).is_ok()
-    });
-    if allowed {
+    let refused = match params["request"]["url"].as_str() {
+        Some(url) => {
+            let file = match own {
+                Some(tab) => sessions.refuse_own_file_in(&tab.tab, url),
+                None => {
+                    let profile = opener.filter(|s| s.tab.persists());
+                    sessions.refuse_own_file(url, profile.map(|s| s.tab.profile_id()))
+                }
+            };
+            file.and_then(|()| sessions.refuse_control_page(url)).err()
+        }
+        None => Some("a request without an address".to_string()),
+    };
+    let Some(why) = refused else {
         drop(page.send("Fetch.continueRequest", json!({"requestId": id})));
-    } else {
-        let failed = json!({"requestId": id, "errorReason": "BlockedByClient"});
-        drop(page.send("Fetch.failRequest", failed));
+        return;
+    };
+    // The tab's own gate may not hear of a request that ends here.
+    if let Some(tab) = own
+        && params["resourceType"] == "Document"
+        && params["frameId"]
+            .as_str()
+            .is_some_and(|f| tab.has_target(f))
+    {
+        tab.record_navigation_error(why);
     }
+    let failed = json!({"requestId": id, "errorReason": "BlockedByClient"});
+    drop(page.send("Fetch.failRequest", failed));
 }

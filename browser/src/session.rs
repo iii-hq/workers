@@ -1036,7 +1036,6 @@ pub struct SharedBrowser {
     /// then serve the page they serve any Chrome.
     user_agent: Mutex<String>,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    requests: window_requests::Requests,
     /// The `lightpanda serve` / `obscura serve` process for those engines:
     /// chromiumoxide only *connected* to it, so closing the browser means
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
@@ -1095,7 +1094,6 @@ impl SharedBrowser {
             one_ratio: std::sync::OnceLock::new(),
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
-            requests: window_requests::Requests::default(),
             child: tokio::sync::Mutex::new(child),
             live_loaded: AtomicBool::new(false),
             live_dir: std::sync::OnceLock::new(),
@@ -3238,7 +3236,6 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .extend(pumps);
         tab.touch();
-        shared.requests.hand_over(&session.target_id());
         let turn = session.navigation_turn().await;
         self.live
             .lock()
