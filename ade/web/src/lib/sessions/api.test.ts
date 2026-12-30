@@ -15,17 +15,34 @@ import {
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
+/** Answers for what people start; there are no runs unless a test says so. */
+const call = vi.fn()
+const runs = vi.fn()
+const mockList = () => {
+  call.mockReset()
+  runs.mockReset().mockResolvedValue({ sessions: [], next_cursor: null })
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call: (id: string, request: { kinds: string[] }, options: unknown) =>
+      (request.kinds[0] === 'user' ? call : runs)(id, request, options),
+  } as never)
+}
+
 describe('listSessions', () => {
+  beforeEach(mockList)
+
   // The Projects tab counts from the pages read: "N+" when more are left.
   // Archived conversations never reach the sidebar (chat-archive §7).
   it('says whether the page stopped short of the whole list', async () => {
-    const call = vi.fn()
-    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
     call.mockResolvedValueOnce({ sessions: [], next_cursor: 'c2' })
     await listSessions()
     expect(call).toHaveBeenCalledWith(
       'session::list',
-      { limit: 200, order: 'updated_desc', archived: 'exclude' },
+      {
+        limit: 200,
+        order: 'updated_desc',
+        archived: 'exclude',
+        kinds: ['user'],
+      },
       { timeoutMs: 10_000 },
     )
     expect(sessionListHasMore()).toBe(true)
@@ -33,18 +50,47 @@ describe('listSessions', () => {
     await listSessions()
     expect(sessionListHasMore()).toBe(false)
   })
+
+  // Prevents: an empty chat list, because the newest 200 are all runs of a
+  // workflow.
+  it('lists the chats whatever ran beside them', async () => {
+    const at = (session_id: string, updated_at: number) => ({
+      session_id,
+      updated_at,
+    })
+    call.mockResolvedValueOnce({ sessions: [at('chat', 1)] })
+    runs.mockResolvedValueOnce({
+      sessions: [at('run-2', 3), at('run-1', 2)],
+      next_cursor: 'r1',
+    })
+    const ids = (await listSessions()).map((meta) => meta.session_id)
+    expect(ids).toEqual(['run-2', 'run-1', 'chat'])
+    expect(runs.mock.lastCall?.[1]).toMatchObject({
+      kinds: ['automation', 'e2e'],
+    })
+    // Only the part that has more is read on.
+    expect(sessionListHasMore()).toBe(true)
+    runs.mockResolvedValueOnce({ sessions: [at('run-0', 0)] })
+    expect(await listOlderSessions()).toEqual([at('run-0', 0)])
+    expect(runs.mock.lastCall?.[1]).toMatchObject({ cursor: 'r1' })
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('shows a chat once where kinds are unknown', async () => {
+    const all = { sessions: [{ session_id: 'chat', updated_at: 1 }] }
+    call.mockResolvedValueOnce(all)
+    runs.mockResolvedValueOnce(all)
+    expect(await listSessions()).toEqual(all.sessions)
+  })
 })
 
 describe('listOlderSessions', () => {
-  const call = vi.fn()
   const page = (id: string, next_cursor: string | null) => ({
     sessions: [{ session_id: id }],
     next_cursor,
   })
-  beforeEach(() => {
-    call.mockReset()
-    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
-  })
+  beforeEach(mockList)
 
   it('reads on from the end of the last page until there is none', async () => {
     call.mockResolvedValueOnce(page('new', 'c1'))
@@ -53,7 +99,13 @@ describe('listOlderSessions', () => {
     expect(await listOlderSessions()).toEqual([{ session_id: 'old' }])
     expect(call).toHaveBeenLastCalledWith(
       'session::list',
-      { limit: 200, order: 'updated_desc', archived: 'exclude', cursor: 'c1' },
+      {
+        limit: 200,
+        order: 'updated_desc',
+        archived: 'exclude',
+        kinds: ['user'],
+        cursor: 'c1',
+      },
       { timeoutMs: 10_000 },
     )
     call.mockResolvedValueOnce(page('oldest', null))

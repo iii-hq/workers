@@ -190,6 +190,7 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
+import { useDraftCatchUp } from './use-draft-catch-up'
 import {
   type OlderConversations,
   useOlderConversations,
@@ -2739,6 +2740,8 @@ export function useConversations(
     const loaded = conversationsRef.current.find((c) => c.id === id)?.draftText
     return typed !== (saved?.text ?? loaded ?? '')
   }, [])
+  /** Set where newer drafts are looked for, below. */
+  const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /** Set where drafts are saved, below. */
   const saveDraftAgainRef = useRef((_id: string, _draft: DraftContent) => {})
   /**
@@ -2906,8 +2909,19 @@ export function useConversations(
     },
     [beginSessionRead],
   )
-  const { older: olderConversations, restart: restartOlderConversations } =
-    useOlderConversations(readOlderSessions, readSingleSession)
+  const {
+    older: olderConversations,
+    restart: restartOlderConversations,
+    forget: forgetOlderConversation,
+  } = useOlderConversations(readOlderSessions, readSingleSession)
+  // One that a page or an event brought after all is not missed any more, also
+  // when it is hidden later.
+  const unreadConversations = olderConversations.unread
+  useEffect(() => {
+    for (const id of unreadConversations)
+      if (conversations.some((conversation) => conversation.id === id))
+        forgetOlderConversation(id)
+  }, [unreadConversations, conversations, forgetOlderConversation])
 
   /** chat-archive §7: an unarchived conversation's tree. Its records never
    * left (the sidebar only hid them), so the sessions it showed come back by
@@ -3478,6 +3492,7 @@ export function useConversations(
             rememberParentLink(archive, event.session_id, event.metadata)
           setArchiveVersion(archive.version)
           if (archiveChanged && !archived) showUnarchived(event.session_id)
+          if (archived) forgetOlderConversation(event.session_id)
           // A session of an archived conversation this client does not hold
           // (a sub-agent, a side chat, the root): no record, no read.
           if (
@@ -3586,6 +3601,7 @@ export function useConversations(
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
           deletesRef.current.at.set(event.session_id, deletesRef.current.count)
+          forgetOlderConversation(event.session_id)
           markConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           pendingCompletionBellRef.current.delete(event.session_id)
@@ -3633,6 +3649,7 @@ export function useConversations(
     lookupSessionMeta,
     readUpdatedAt,
     restoreArchivedTree,
+    forgetOlderConversation,
   ])
 
   /* ── Visible-session transcripts: live reconcile + hydration ──────────── */
@@ -4112,6 +4129,7 @@ export function useConversations(
   const {
     isWritten,
     keepText: keepUnsentText,
+    keepChips: keepUnsentChips,
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
@@ -4564,6 +4582,7 @@ export function useConversations(
         tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
+        forgetOlderConversation(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)
         pendingCompletionBellRef.current.delete(deletedId)
@@ -4606,6 +4625,7 @@ export function useConversations(
       invalidateSessionMetaLookup,
       markConversationMissing,
       letUnsentGo,
+      forgetOlderConversation,
     ],
   )
 
@@ -5083,6 +5103,10 @@ export function useConversations(
         if ((!typed || typed === titleHint?.trim()) && attached === 0)
           letUnsentGo(id)
         retireChatDraftSeed(id)
+        // It begins without a draft. Else one that another browser writes
+        // later would look like words from here that were never saved.
+        if (!lastSavedDraftRef.current.has(id))
+          lastSavedDraftRef.current.set(id, { text: resp.meta.draft ?? '' })
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -5118,11 +5142,14 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    const chain = draftSaveChainRef.current
+    // Only while no save runs: what it leaves there is not what was saved last
+    // (sending empties the draft while its words are still on their way).
     if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
       return
-    const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -5130,6 +5157,7 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
+        catchUpRef.current?.noteSaved(pending.id, pending.text)
         await setSessionDraft(
           pending.id,
           pending.text || null,
@@ -5142,6 +5170,9 @@ export function useConversations(
         })
       })
       .catch((err) => {
+        // It may have landed all the same: nobody knows what is saved now, so
+        // the next save goes, whatever it carries.
+        lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -5188,11 +5219,15 @@ export function useConversations(
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
-      draftTextsRef.current.set(id, text)
       const conv = conversationsRef.current.find((c) => c.id === id)
+      // Before this text is known: it compares what was there with it.
+      if (text !== (draftTextsRef.current.get(id) ?? conv?.draftText ?? ''))
+        catchUpRef.current?.beforeKey(id)
+      draftTextsRef.current.set(id, text)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
-      if (conv?.draft) keepUnsentText(id, text)
+      // Also right after it got one, until its record was handed over.
+      if (conv) keepUnsentText(id, text)
       // After it was kept: a row says so when the browser has no room for it.
       publishLiveDraft(id, text)
       if (!serverEnabled) return
@@ -5220,6 +5255,15 @@ export function useConversations(
       if (hasUnstoredDraftAttachments(left))
         throw new Error('a file was not stored')
     }
+    // The browser's own copy goes after this: the draft has to name them.
+    const ids = draftAttachmentIds(draftAttachmentsRef.current.get(id) ?? files)
+    if (ids.length === 0) return
+    queueDraftSave(id, { attachmentIds: ids })
+    flushDraft()
+    await draftSaveChainRef.current.get(id)
+    const saved = lastSavedDraftRef.current.get(id)?.attachmentIds
+    if (!ids.every((one) => saved?.includes(one)))
+      throw new Error('the draft does not name its files')
   }
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -5292,6 +5336,9 @@ export function useConversations(
             // record (ChatView feeds it back as `syncedAttachments`), so a
             // send reuses the stored bytes instead of uploading them again.
             patchConversation(id, (c) => ({ ...c, draftAttachments: patched }))
+            // A record still being handed over names the copy as well: after a
+            // reload nobody could tell for sure whose it is.
+            keepUnsentChips(id)
           }
           const live = draftAttachmentsRef.current.get(id)
           if (live)
@@ -5302,7 +5349,7 @@ export function useConversations(
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave],
+    [patchConversation, queueDraftSave, keepUnsentChips],
   )
 
   const setDraftAttachments = useCallback(
@@ -5312,6 +5359,8 @@ export function useConversations(
       change: DraftAttachmentChange = { reason: 'attach' },
     ) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
+      if (change.reason === 'attach' || change.reason === 'remove')
+        catchUpRef.current?.beforeKey(id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
       if (!draftAttachmentsRef.current.get(id))
@@ -5330,6 +5379,8 @@ export function useConversations(
       if (!conv || conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
+      // A record that is still being handed over names them, too.
+      keepUnsentChips(id)
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -5337,7 +5388,13 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+      keepUnsentChips,
+    ],
   )
 
   /** Empty a started chat's composer; what is returned undoes it. */
@@ -5402,6 +5459,18 @@ export function useConversations(
     },
     [],
   )
+
+  catchUpRef.current = useDraftCatchUp({
+    enabled: serverEnabled === true && connectionState === 'connected',
+    watched: serverWatchedIds,
+    conversationsRef,
+    draftTextsRef,
+    draftAttachmentsRef,
+    lastSavedDraftRef,
+    isSaving: savesDraft,
+    setConversations,
+    save: queueDraftSave,
+  })
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
