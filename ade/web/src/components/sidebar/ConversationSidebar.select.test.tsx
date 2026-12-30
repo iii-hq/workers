@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { tellListFailure } from '@/lib/list-failure'
+import type { SeenOrder } from '@/lib/list-order'
 import { currentUndo } from '@/lib/undo-offers'
 import { button, chat, click, host as kitHost } from './archive-list-kit'
 import { ConversationSidebar } from './ConversationSidebar'
@@ -323,6 +324,22 @@ describe('marking chats unread', () => {
   })
 })
 
+it('tells its order while it is there, and leaves it behind', async () => {
+  const seenOrder: { current: SeenOrder } = {
+    current: { read: null, last: null },
+  }
+  await render(five(), { seenOrder })
+  expect(seenOrder.current.read?.()).toEqual(['a', 'b', 'c', 'd', 'e'])
+  await render(five().slice(1), { seenOrder })
+  expect(seenOrder.current.read?.()).toEqual(['b', 'c', 'd', 'e'])
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  expect(seenOrder.current).toEqual({
+    read: null,
+    last: ['b', 'c', 'd', 'e'],
+  })
+})
+
 describe('deleting several', () => {
   it('hands them over together, and is not there without a way to', async () => {
     const onRemoveSeveral = vi.fn()
@@ -417,11 +434,11 @@ describe('dragging down from an archive button', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     // Back over the button it began on: the browser makes that a click.
-    await pointer('pointerup', button('archive a'), 0)
     await act(async () => {
-      button('archive a')?.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 1 }),
-      )
+      const from = button('archive a')
+      const up = { bubbles: true, pointerId: 1, pointerType: 'mouse' }
+      from?.dispatchEvent(new PointerEvent('pointerup', up))
+      from?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
     })
     expect(archived()).toEqual([])
   })
