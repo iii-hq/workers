@@ -2867,6 +2867,65 @@ async fn a_host_that_hangs_again_under_a_finger_is_replaced() {
     client.shutdown_async().await;
 }
 
+/// Two frames of other sites that come one over the other while a finger rests,
+/// which may still be a tap, wait both: neither is in the page before the
+/// finger lifts or moves on. A tap presses nothing elsewhere on the page then,
+/// and a finger that moves on scrolls from where it was.
+#[tokio::test]
+async fn frames_that_come_stacked_under_a_resting_finger_both_wait() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    // Both have the lower 220 px, from 540 on.
+    let stacked = "came = []; for (const name of ['first', 'second']) bring(name, false);\
+        for (const frame of document.querySelectorAll('iframe')) frame.style =\
+        'position:fixed;left:0;bottom:0;border:0;width:412px;height:220px'; true";
+    let begin = "document.querySelectorAll('iframe').forEach((frame) => frame.remove());\
+        scrollTo(0, 1500); window.ys = []; onscroll = () => ys.push(scrollY);\
+        window.at = []; onclick = (e) => at.push(e.clientY); true";
+    let moves = "for (let i = 1; i <= 40; i++) { await wait(16);\
+        send('m', [[7, 90, 600 - i * 4]], 700 + i * 16) }";
+    for (goes_on, end) in [("send('e', [], 700)", 1500.0), (moves, 1660.0)] {
+        for time in 0..3 {
+            evaluate(&client, &id, begin).await;
+            move_fingers(&client, &watcher, "send('s', [[7, 90, 600]], 0)").await;
+            evaluate(&client, &id, stacked).await;
+            sleep(Duration::from_millis(600)).await;
+            let early = evaluate(&client, &id, "came.join()").await;
+            assert_eq!(early, "", "{end}, time {time}: under the finger");
+
+            move_fingers(&client, &watcher, goes_on).await;
+            let both = format!("{} && {}", came("first"), came("second"));
+            wait_for(&client, &id, &both).await;
+            sleep(Duration::from_millis(250)).await;
+            let ys = evaluate(&client, &id, "[...ys, scrollY]").await;
+            let ys: Vec<f64> = ys
+                .as_array()
+                .expect("places")
+                .iter()
+                .filter_map(Value::as_f64)
+                .collect();
+            // Less what a finger moves before it scrolls.
+            let at = ys[ys.len() - 1];
+            assert!(
+                (end - 40.0..=end).contains(&at),
+                "{end}, time {time}: {ys:?}"
+            );
+            assert!(
+                ys.windows(2).all(|two| two[1] >= two[0] - 1.0),
+                "{end}, time {time}, a step back: {ys:?}"
+            );
+            let at = evaluate(&client, &id, "at.every((y) => y === 600) || at.join()").await;
+            assert_eq!(at, true, "{end}, time {time}: pressed elsewhere");
+            move_fingers(&client, &watcher, "send('e', [], 2400)").await;
+        }
+    }
+    client.shutdown_async().await;
+}
+
 /// A page without frames of other sites gets the fingers as they come: at
 /// once, as touches, with nothing asked of the page. Chromium is told that a
 /// frame to come waits, once, and half a second after the last finger that

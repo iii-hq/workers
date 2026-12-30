@@ -1000,7 +1000,7 @@ async function letIn(debuggee, frame, held) {
     if (!hand || hand.mouse || frame.gone || debuggees.get(debuggee.tabId) !== debuggee) return false
     // `trail` is empty with several fingers.
     if (!frame.box || !hand.trail.length) return true
-    return !!hand.landed && frameUnder(debuggee, hand.last) === frame
+    return !!hand.landed && isOver(hand, frame, hand.last)
   }
   try {
     do {
@@ -1019,16 +1019,19 @@ async function letIn(debuggee, frame, held) {
   }
 }
 
-/** The frame of another site that a finger is over, as they were last seen.
+/** Whether a finger is over a frame of another site, as that was last seen.
  * One that moves went on while the page answered, and so did the finger: it is
  * where that was when it asked. Without an answer, the frame is where it was. */
+function isOver({ covered }, frame, finger) {
+  const { box, still, seen } = frame
+  if (!box || covered.has(frame)) return false
+  const { x, y } = still ? finger : (seen ?? finger)
+  return x >= box[0] && y >= box[1] && x < box[2] && y < box[3]
+}
+
+/** The first of the frames of other sites that a finger is over. */
 function frameUnder({ frames, hand }, finger) {
-  for (const frame of frames.values()) {
-    const { box, still, seen } = frame
-    if (!box || hand.covered.has(frame)) continue
-    const { x, y } = still ? finger : (seen ?? finger)
-    if (x >= box[0] && y >= box[1] && x < box[2] && y < box[3]) return frame
-  }
+  for (const frame of frames.values()) if (isOver(hand, frame, finger)) return frame
   return null
 }
 
@@ -1462,7 +1465,7 @@ function inputPump(stream) {
     if (!hand) return
     const debuggee = debuggees.get(stream.tabId)
     hand.leaves ??= (frame) => {
-      if (hand.down && !hand.mouse && frameUnder(debuggee, hand.last) === frame) leaveTouches(hand)
+      if (hand.down && !hand.mouse && isOver(hand, frame, hand.last)) leaveTouches(hand)
     }
     const timestamp = hand.time(ts)
     if (debuggee.fling && begins) {
