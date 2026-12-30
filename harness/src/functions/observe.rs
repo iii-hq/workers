@@ -2013,6 +2013,9 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
             "`{target}` is not available to agents, including through bindings"
         ));
     }
+    if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
+        return Err(reason);
+    }
     if let Some(e) = unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -3788,6 +3791,14 @@ pub(crate) mod tests {
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
             ("configuration::set", json!(["default-approval-gate", {}])),
+            ("session::set-meta", json!({ "session_id": "s2" })),
+            ("harness::compact", json!({ "session_id": "s2" })),
+            ("harness::side-chat::close", json!({ "session_id": "s2" })),
+            ("harness::filesystem::revoke", json!({ "root": "/" })),
+            (
+                "harness::send",
+                json!({ "session_id": "s2", "message": "/compact" }),
+            ),
         ] {
             for namespace in [None, Some("other")] {
                 // No engine is connected: a refusal must not wait on a dispatch.
@@ -3800,6 +3811,26 @@ pub(crate) mod tests {
                 assert_eq!(result.details["error"], "policy_denied", "{id}");
                 assert_eq!(result.details["function_id"], id);
             }
+        }
+    }
+
+    #[test]
+    fn what_only_a_person_changes_is_no_binding_target() {
+        let policy = policy_allowing(&["*"]);
+        for id in ["session::append", "laptop::session::append"] {
+            let reason = validate_call_target(id, &policy).unwrap_err();
+            assert!(reason.contains("only a person"), "{id}: {reason}");
+        }
+        for id in [
+            "session::get",
+            "session::archive",
+            "state::set",
+            "configuration::set",
+            "coder::create-file",
+            "fp::pipe",
+            "devin::session::create",
+        ] {
+            assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
         }
     }
 

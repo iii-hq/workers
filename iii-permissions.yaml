@@ -217,8 +217,9 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
-  # Archiving takes a conversation out of the person's lists: their choice,
-  # never an agent's. session::sizes is a read and follows session::list.
+  # Archiving takes a conversation out of the person's lists. The harness
+  # refuses its agents the other writes here whatever a policy says, and leaves
+  # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
   - '!session::set-harness'
@@ -355,6 +356,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # The folders a chat may use beside its own: the person's yes, and their
+  # taking it back.
+  - '!harness::filesystem::grant'
+  - '!harness::filesystem::revoke'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'

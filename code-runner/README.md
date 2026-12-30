@@ -267,10 +267,11 @@ is every `session::*` function but the reads
 `session::{get-attachment,list-attachments,read-attachment}` and
 `session::mention::{search,get}`: a script writes no message, metadata, status or
 attachment of a session, its own conversation's included. It
-can still send a message (`harness::send`), stop or compact a conversation
-(`harness::{stop,compact}`), read `harness::status`, and observe
+can still send a message (`harness::send`), stop a conversation
+(`harness::stop`), read `harness::status`, and observe
 `harness::on-turn-completed`, `harness::on-timer` and the events of sessions
-(`session::on-*`). It calls none of the
+(`session::on-*`). It compacts none: `harness::compact` is refused here, and the
+harness refuses `/compact` sent as a message. It calls none of the
 harness's events (`harness::on-*`): who observes one believes what it carries.
 
 Credentials stay with the workers that hold them. Refused are

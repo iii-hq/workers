@@ -828,6 +828,79 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// What changes a chat, the agent's own or another, as calls.
+fn chat_changes() -> Vec<(&'static str, Value)> {
+    let own = json!({ "session_id": MAIN });
+    let other = json!({ "session_id": "s_other" });
+    let said = json!({ "session_id": "s_other", "message": "/compact keep the ids" });
+    let message = json!({ "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": " /compact" }] });
+    let nightly = json!({ "target": { "agent": { "prompt": "/compact", "session_id": MAIN } } });
+    let queued = |id: &str, data: &Value| json!({ "function_id": id, "data": data });
+    vec![
+        ("session::append", own.clone()),
+        ("session::append-many", other.clone()),
+        ("session::update-message", other.clone()),
+        ("session::set-active-leaf", other.clone()),
+        ("session::delete", other.clone()),
+        ("session::set-meta", own.clone()),
+        ("session::patch-meta", other.clone()),
+        ("session::create", json!({})),
+        ("session::ensure", other.clone()),
+        ("session::fork", other.clone()),
+        ("session::set-status", other.clone()),
+        ("session::set-draft", other.clone()),
+        ("session::put-attachment", own.clone()),
+        ("session::upload-start", own.clone()),
+        ("session::delete-attachment", other.clone()),
+        ("session::store::put-entry", other.clone()),
+        ("session::store::get-meta", other.clone()),
+        // One that the session-manager adds later.
+        ("session::rewrite", own.clone()),
+        ("laptop::session::append", other.clone()),
+        ("harness::compact", own.clone()),
+        ("laptop::harness::compact", other.clone()),
+        ("harness::side-chat::open", own.clone()),
+        ("harness::side-chat::close", other.clone()),
+        ("harness::side-chat::take-back", other.clone()),
+        ("harness::filesystem::revoke", own.clone()),
+        // The same compaction, as the command a person sends.
+        ("harness::send", said.clone()),
+        ("laptop::harness::send", said.clone()),
+        (
+            "harness::send",
+            json!({ "session_id": MAIN, "message": message }),
+        ),
+        ("harness::send", json!(["s_other", "/compact"])),
+        ("cron::schedules::create", nightly.clone()),
+        ("cron::schedules::update", nightly),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": ["/compact", MAIN] } }),
+        ),
+        // Inside another call.
+        (
+            "fp::batch",
+            json!({ "calls": [step("session::patch-meta", other.clone())] }),
+        ),
+        ("engine::queue::enqueue", queued("session::append", &other)),
+        ("engine::queue::enqueue", queued("harness::send", &said)),
+        ("bridge.invoke", queued("harness::compact", &own)),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "harness::send", "input": said } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call session::delete session_id=s_other" }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call harness::send session_id=s_other message=/compact" }),
+        ),
+    ]
+}
+
 /// Calls whose fields stand in the order the worker knows, without a name.
 fn calls_by_place() -> Vec<(&'static str, Value)> {
     let gate = json!(["default-approval-gate", { "mode": "full" }]);
@@ -906,7 +979,12 @@ async fn only_a_person_changes_projects_and_permission_settings() {
     let ask = json!({ "allow": [], "ask": ["*"] });
     for functions in [Value::Null, from_chats(), all, ask] {
         turn.options.functions = serde_json::from_value(functions.clone()).unwrap();
-        let nested = [calls_by_place(), writes_without_the_folder()].concat();
+        let nested = [
+            chat_changes(),
+            calls_by_place(),
+            writes_without_the_folder(),
+        ]
+        .concat();
         for (function, args) in persons_own_calls().into_iter().chain(nested) {
             for namespace in ["default", "other"] {
                 let given = args.clone();
@@ -975,6 +1053,40 @@ async fn only_a_person_changes_projects_and_permission_settings() {
             "engine::queue::enqueue",
             json!({ "queue": "q", "function_id": "shop::refund", "data": { "id": 1 } }),
         ),
+        // Reading chats, and what a chat's own mode decides.
+        ("session::get", json!({ "session_id": "s_other" })),
+        ("session::messages-tail", json!({ "session_id": "s_other" })),
+        ("session::mention::search", json!({ "query": "x" })),
+        (
+            "session::attachments::mention::get",
+            json!({ "session_id": MAIN }),
+        ),
+        ("session::upload-status", json!({ "session_id": MAIN })),
+        ("session::archive", json!({ "session_id": "s_other" })),
+        ("session::unarchive", json!({ "session_id": "s_other" })),
+        (
+            "harness::side-chat::source::search",
+            json!({ "query": "x" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "What does /compact do?" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "/compaction" }),
+        ),
+        // Said aloud it is no command.
+        (
+            "harness::send",
+            json!({ "session_id": MAIN, "message": "/compact", "options": { "voice": {} } }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "Read the mail" } } }),
+        ),
+        // A conversation of Devin's cloud, not a chat.
+        ("devin::session::create", json!({ "prompt": "x" })),
         // Anybody's own function may take a list.
         (LOOK, json!([1, 2])),
         (
@@ -996,13 +1108,30 @@ async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
         ("harness::projects::delete", "refused"),
         ("harness::chat-settings::set", "refused"),
         ("queue::replace", "refused"),
+        ("session::delete", "refused"),
         ("harness::projects::list", "asks"),
+        ("session::get", "asks"),
     ] {
         let args = json!({ "command": format!("iii call {id} --engine x") });
         let outcome = called(&fake.deps, &turn, SHELL, args).await;
         let is = [held(&outcome), denied(&outcome)];
         let expected = ["asks", "refused"].map(|name| name == stands);
         assert_eq!(is, expected, "{id}: {outcome:?}");
+    }
+}
+
+/// `harness::send` and the schedules stay open, so the reason names the command.
+#[test]
+fn a_refused_compact_command_says_that_the_person_sends_it() {
+    let sent = json!({ "session_id": MAIN, "message": "/compact" });
+    let nightly = json!({ "target": { "agent": { "prompt": "/compact" } } });
+    for (function, args) in [
+        ("harness::send", sent),
+        ("cron::schedules::create", nightly),
+    ] {
+        let reason = persons_only(function, &args).unwrap();
+        assert!(reason.contains("`/compact`"), "{reason}");
+        assert!(reason.contains("Ask the person"), "{reason}");
     }
 }
 

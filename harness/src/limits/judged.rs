@@ -368,7 +368,9 @@ pub(super) fn by_place(function_id: &str, payload: &Value) -> bool {
     let inside = match id {
         "fp::pipe" => holds_a_list(&payload["through"]),
         "fp::batch" => holds_a_list(&payload["calls"]),
-        "cron::schedules::create" | "cron::schedules::update" => payload["target"].is_array(),
+        "cron::schedules::create" | "cron::schedules::update" => {
+            payload["target"].is_array() || payload["target"]["agent"].is_array()
+        }
         _ => false,
     };
     inside || (named && !payload.is_object() && !payload.is_null())

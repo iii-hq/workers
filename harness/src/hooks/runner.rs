@@ -2409,6 +2409,8 @@ mod tests {
             ("state::set", Some(&empty), "", &scope, 0),
             ("queue::replace", Some(&empty), "/changes", &json!([]), 0),
             ("queue::discard", Some(&empty), "/value", &empty, 1),
+            ("session::append", None, "/value", &empty, 0),
+            ("session::get", None, "/value", &empty, 1),
             ("coder::create-file", Some(&file), "/value", &empty, 0),
             ("fp::pipe", Some(&pipe), "", &json!([[]]), 0),
             ("fp::pipe", Some(&pipe), "/value", &json!([]), 1),

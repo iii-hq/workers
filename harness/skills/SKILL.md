@@ -179,9 +179,15 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
 functions, and no approval changes that. The same for
-`harness::filesystem::grant` and for `configuration::set` (`register`,
-`ensure`, `migrate`) on the entries `approval-gate`, `harness` and
-`harness-chat`: tell the person what to change in the console. The same for
+`harness::filesystem::grant` and `revoke` and for `configuration::set`
+(`register`, `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
+`harness-chat`: tell the person what to change in the console. What a chat holds
+is the person's as well, your own chat's included: `session::*` but its reads,
+`harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
+Tell the person what to add, rename, delete or compact. You still read and
+search chats, observe `session::on-*`, call `session::archive` and
+`session::unarchive`, describe your own chat with `harness::set-description`,
+and start an agent with `harness::spawn`. The same for
 `queue::replace` (queue a corrected message with `engine::queue::enqueue` and
 discard the old one with `queue::discard`, or ask the person), for a worker's
 private state (`<worker>::state::get`, `list`, `compare-and-set`) and for state

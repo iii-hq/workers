@@ -117,6 +117,7 @@ const KANBAN_PERSONS: &[&str] = &[
 /// meets the approval gate; a guest's call passes neither.
 const HARNESS_PERSONS: &[&str] = &[
     "harness::chat-settings::set",
+    "harness::compact",
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
     "harness::retry",

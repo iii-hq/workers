@@ -875,6 +875,12 @@ Both run the summary on the conversation's Claude Code account, resolved at
 the call as a turn's would be (a side chat uses its lock's); see
 [Claude Code accounts](#claude-code-accounts).
 
+Only a person has a conversation compacted. An agent's `/compact` and its call
+of `harness::compact` are refused, for its own conversation too, and it is told
+to ask the person. So is a `/compact` from code-runner, whose scripts an agent
+may have written, or out of a queue, which doesn't say who queued it
+(`compact_not_yours`). Autocompact is as it was.
+
 Every device watching the session learns about it, not only the one that asked:
 
 - the person's command stays as a `command` row under the send's
@@ -1451,10 +1457,16 @@ Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
 `include_internal: true`). Agents may call `harness::projects::list` by id;
 the writes are denied to them, whatever their policy and approvals say. So are
-those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
+those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant` and `revoke`, the configuration
 worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
 of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
-a person changes those, in the console. State writes in the scopes where
+a person changes those, in the console. What a chat holds is the person's too,
+the agent's own chat's included: every `session::*` function but its reads and
+its events, also as `<machine>::session::*`, `harness::compact`, `/compact` sent
+with `harness::send` or by a schedule, and `harness::side-chat::*` but a side
+chat's reads of its source. `session::archive` and `session::unarchive` can be
+undone and are left to the chat's policy, and an agent describes its own chat
+with `harness::set-description`. State writes in the scopes where
 workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
 `workflow_session_index`, `workflow_idem`) and a worker's private state
 (`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are
@@ -2729,6 +2741,8 @@ A send is refused before anything is written, `harness/rejected` with a
   session another harness runs, `harness::retry` on one whose harness does
   not declare `retry`, or `/compact` sent to a harness whose capabilities do
   not name `compact`.
+- `compact_not_yours`: `/compact` from an agent, a code-runner script or a
+  queued message, on any harness.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,

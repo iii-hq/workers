@@ -465,14 +465,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, or a
 /// custom row.
 fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
-        for_a_session(ctx)
-            || ctx
-                .caller
-                .as_ref()
-                .and_then(|caller| caller.worker_name.as_deref())
-                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
+    let automated = ctx.is_some_and(|ctx| for_a_session(ctx) || called_by(ctx, &AUTOMATED_SENDERS));
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
@@ -565,6 +558,14 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    if command_of(&req).is_some() && may_be_an_agents(channel) {
+        return Err(HarnessError::rejected(
+            "compact_not_yours",
+            "`/compact` is the person's command: an agent, a script or a queued message does \
+             not send it. Ask the person to send it.",
+            Value::Null,
+        ));
+    }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
@@ -632,6 +633,21 @@ fn made_by_an_agent(channel: DeliveryChannel) -> bool {
         || iii_sdk::current_invocation().is_some_and(|ctx| for_a_session(&ctx))
 }
 
+/// [`made_by_an_agent`], or by a worker that doesn't say for whom: code-runner
+/// calls for its scripts, which can queue a call as well.
+fn may_be_an_agents(channel: DeliveryChannel) -> bool {
+    made_by_an_agent(channel)
+        || iii_sdk::current_invocation()
+            .is_some_and(|ctx| called_by(&ctx, &["code-runner", "queue"]))
+}
+
+fn called_by(ctx: &iii_sdk::InvocationCtx, workers: &[&str]) -> bool {
+    let caller = ctx.caller.as_ref();
+    caller
+        .and_then(|caller| caller.worker_name.as_deref())
+        .is_some_and(|worker| workers.contains(&worker))
+}
+
 /// The call was made for a session: an observer's activation, or stamped by
 /// the harness that made it for an agent.
 fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
@@ -675,6 +691,11 @@ fn spoken(req: &SendRequest) -> bool {
 /// purpose, and a television might.
 fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
+}
+
+/// [`command_of`], of the payload of a call that is not made yet.
+pub(crate) fn is_compact_command(payload: &Value) -> bool {
+    SendRequest::deserialize(payload).is_ok_and(|req| command_of(&req).is_some())
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -3534,6 +3555,29 @@ mod tests {
         assert!(!is_person(None, &note));
     }
 
+    fn ctx(
+        metadata: Option<Value>,
+        activation: bool,
+        worker: Option<&str>,
+    ) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: activation.then(|| iii_sdk::protocol::Activation {
+                observer_id: "obs".into(),
+                activation_id: None,
+            }),
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        }
+    }
+
     // Prevents: a send that is no person's message settling the cards of the
     // iii model (only a person's own text answers one).
     #[test]
@@ -3541,24 +3585,6 @@ mod tests {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
         let person_text = |ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest| {
             person_text(is_person(ctx, req), req)
-        };
-        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
-            iii_sdk::InvocationCtx {
-                function_id: crate::functions::SEND_ID.into(),
-                invocation_id: "inv".into(),
-                caller: worker.map(|name| iii_sdk::protocol::Caller {
-                    worker_name: Some(name.into()),
-                    ..Default::default()
-                }),
-                activation: activation.then(|| iii_sdk::protocol::Activation {
-                    observer_id: "obs".into(),
-                    activation_id: None,
-                }),
-                observe_depth: 0,
-                metadata,
-                traceparent: None,
-                baggage: None,
-            }
         };
         let text = send(serde_json::json!({"session_id": "s",
             "message": " Builds: Isolate \n", "idempotency_key": "msg-1"}));
@@ -5476,6 +5502,41 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// Not an agent, nor what comes without saying whose it is: a script's
+    /// call, or what a queue held. A person's clients, their bots and a
+    /// schedule compact as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_person_compacts_by_command() {
+        use crate::side_chat::tests::{Fake, MAIN, code};
+        let fake = Fake::with_conversation().await;
+        let request = || {
+            let request = json!({ "session_id": MAIN, "message": "/compact" });
+            serde_json::from_value::<SendRequest>(request).unwrap()
+        };
+        let send = |ctx| iii_sdk::scope(ctx, handle(&fake.deps, request()));
+        let agents = Some(crate::clients::engine::session_stamp("agent"));
+        for not_a_persons in [
+            ctx(agents, false, Some("harness")),
+            ctx(None, true, None),
+            ctx(None, false, Some("code-runner")),
+            // A script's call too, with `action: { type: "enqueue" }`.
+            ctx(None, false, Some("queue")),
+        ] {
+            let error = send(Some(not_a_persons)).await.expect_err("refused");
+            assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+        }
+        let sent = handle_from_invoke(&fake.deps, request(), MAIN, true).await;
+        let error = sent.expect_err("refused");
+        assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+        assert!(fake.calls_to("session::append").is_empty());
+
+        for worker in ["slack", "telegram-bot", "harness-tui", "ade", "cron"] {
+            let sent = send(Some(ctx(None, false, Some(worker)))).await.unwrap();
+            assert!(sent.compaction.is_some(), "{worker}");
+        }
+        assert!(send(None).await.unwrap().compaction.is_some());
     }
 
     /// Words said aloud never compact a conversation, whatever they are.

@@ -134,6 +134,7 @@ const FORBIDDEN: &[&str] = &[
     "session::store::get-meta",
     "session::store::on-events",
     "session::future-operation",
+    "harness::compact",
     "harness::handoff::render",
     "harness::handoff::later",
     "harness::turn::report",
