@@ -22,7 +22,9 @@ import {
   fileMentionTitleText,
   mentionTitleText,
 } from '@/hooks/use-conversations'
-import { Markdown } from '@/lib/markdown'
+import { CLOSE, markChips, OPEN } from '@/lib/attachments/chip-marks'
+import { isOffset } from '@/lib/attachments/placement'
+import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { useMentionView } from '@/lib/mentions/views'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { requestPanelOpen } from '@/lib/panel-context'
@@ -31,15 +33,18 @@ import { schedulePanelRequest } from '@/lib/started-by'
 import { formatReplyClock } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers, useExtPages } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import type { UserMessage } from '@/types/chat'
+import type { Attachment, UserMessage } from '@/types/chat'
 import { AttachmentChip } from '../AttachmentChip'
 import { CopyMessageButton } from '../CopyMessageButton'
+import { PlacedChipsContext } from '../PlacedChips'
 import { ChatName } from './ChatName'
 import { FoldedMessageHeader } from './FoldedMessageHeader'
 
 // An open tooltip marks its trigger; hovering its popup ends group-hover.
 const ACTIONS_REVEAL_CLASS_NAME =
   'items-center text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100 has-[[aria-describedby]]:opacity-100'
+
+const NO_ATTACHMENTS: Attachment[] = []
 
 interface SentMessageProps {
   message: UserMessage
@@ -54,6 +59,19 @@ interface SentMessageProps {
   revealed?: boolean
 }
 
+/** `text` with a file's name where its chip stands. */
+function withChipNames(text: string, chips: readonly Attachment[]): string {
+  return text
+    .split(OPEN)
+    .map((part, i) => {
+      const end = i > 0 ? part.indexOf(CLOSE) : -1
+      return end < 0
+        ? part
+        : `${chips[Number(part.slice(0, end))]?.name ?? ''}${part.slice(end + 1)}`
+    })
+    .join('')
+}
+
 /** The first line with words on it, mentions and files by their names; a
  *  message of files alone names them. `prose` is its text without the blocks
  *  workers draw: one that is nothing else says so. */
@@ -61,9 +79,13 @@ export function foldedSummary(
   message: UserMessage,
   prose = message.content,
 ): string {
-  const line = prose.split(/\r?\n/).find((l) => l.trim().length > 0)
+  const line = withChipNames(prose, message.attachments ?? NO_ATTACHMENTS)
+    .split(/\r?\n/)
+    .find((l) => l.trim().length > 0)
   if (line) return fileMentionTitleText(mentionTitleText(line)).trim()
-  const files = (message.attachments ?? []).map((a) => a.name).join(', ')
+  const files = (message.attachments ?? NO_ATTACHMENTS)
+    .map((a) => a.name)
+    .join(', ')
   return files || (message.content.trim() ? 'Data from a worker' : '')
 }
 
@@ -236,12 +258,32 @@ function SentMessage({
     [expanded, show],
   )
 
+  // A file whose place in the words is known stands there, as in a person's
+  // own message.
+  const attachments = message.attachments ?? NO_ATTACHMENTS
+  const text = useMemo(
+    () =>
+      attachments.length > 0 && message.content.trim()
+        ? markChips(
+            message.content,
+            attachments.flatMap(({ offset, trailing }, index) =>
+              isOffset(offset) && !trailing ? [{ index, offset }] : [],
+            ),
+          )
+        : message.content,
+    [message.content, attachments],
+  )
   const blockRenderers = useExtMessageBlockRenderers()
   const { prose, blocks } = useMemo(
-    () => splitMessageBlocks(message.content, blockRenderers),
-    [message.content, blockRenderers],
+    () => splitMessageBlocks(text, blockRenderers),
+    [text, blockRenderers],
   )
-  const attachments = message.attachments ?? []
+  const inWords = useMemo(() => chipsDrawnIn(prose), [prose])
+  const above = attachments.filter((_, index) => !inWords.has(index))
+  const placedChips = useMemo(
+    () => ({ chips: attachments, sessionId }),
+    [attachments, sessionId],
+  )
 
   return (
     <article
@@ -273,11 +315,11 @@ function SentMessage({
           {/* `until-found` hides what is inside, not the box's own padding. */}
           <div ref={foldRef} data-message-fold="">
             <div className="max-h-96 overflow-auto px-3 pb-3">
-              {attachments.length > 0 ? (
+              {above.length > 0 ? (
                 <div
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {attachments.map((attachment) => (
+                  {above.map((attachment) => (
                     <AttachmentChip
                       key={attachment.id}
                       attachment={attachment}
@@ -289,7 +331,9 @@ function SentMessage({
               ) : null}
               {prose.trim() ? (
                 <div className="chat-prose min-w-0 wrap-anywhere" dir="auto">
-                  <Markdown>{prose}</Markdown>
+                  <PlacedChipsContext.Provider value={placedChips}>
+                    <Markdown>{prose}</Markdown>
+                  </PlacedChipsContext.Provider>
                 </div>
               ) : null}
               {blocks.map((block, index) => {

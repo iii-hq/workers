@@ -47,7 +47,14 @@ export function FoldedMessageHeader(props: {
       {props.labelLink ? (
         <>
           {icon}
-          <span className={cn(labelClassName, 'relative z-1 flex')}>
+          <span
+            className={cn(
+              labelClassName,
+              'relative z-1 flex',
+              // Narrow, it fills the line: beside the name a tap opens the row.
+              '@max-lg:pointer-events-none @max-lg:[&_button]:pointer-events-auto',
+            )}
+          >
             {props.labelLink}
           </span>
         </>

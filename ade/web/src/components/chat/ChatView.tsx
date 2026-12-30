@@ -5029,7 +5029,7 @@ export function ChatView({
               prominent={phoneViewport}
               sidePane={pinned}
               onNewChatInProject={newChatInProject}
-              onOpenDetails={openDetails}
+              onOpenDetails={() => openDetails()}
               onRename={
                 canEditDetails && conversationsCtx
                   ? (title) => conversationsCtx.rename(conversation.id, title)

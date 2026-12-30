@@ -183,6 +183,39 @@ describe('a message another chat sent', () => {
     expect(action('copy')?.closest('[hidden]')).toBeNull()
   })
 
+  it('keeps a file at its place in the sentence, on the row and open', async () => {
+    const file = (id: string, name: string, offset?: number) => ({
+      id,
+      name,
+      size: 1,
+      type: 'text/plain',
+      ...(offset === undefined ? {} : { offset }),
+    })
+    await render({
+      messages: [
+        {
+          id: 'theirs',
+          role: 'user',
+          content: 'Compare  with ',
+          sender: { kind: 'session', sessionId: 's_login' },
+          attachments: [
+            file('a', 'before.txt', 8),
+            file('b', 'after.txt', 14),
+            file('c', 'notes.txt'),
+          ],
+          createdAt: 1,
+        },
+      ],
+    })
+    expect(toggle()?.textContent).toBe('Compare before.txt with after.txt')
+    const prose = row()?.querySelector('.chat-prose')
+    expect(prose?.textContent).toContain('before.txt')
+    expect(prose?.textContent).toContain('after.txt')
+    // One without a place stands above, as in a person's own message.
+    expect(prose?.textContent).not.toContain('notes.txt')
+    expect(row()?.textContent).toContain('notes.txt')
+  })
+
   it('says so when the chat wrote to itself, without a link to itself', async () => {
     await render({ sessionId: 's_login' })
     expect(toggle()?.textContent).toContain('This chat wrote to itself')
