@@ -14,8 +14,8 @@
   terminal was opened in are links, and paths without a leading `/` start there, also after a `cd`.
 - A click on a link in one of several terminals side by side makes that terminal the active one.
 - **Find in the terminal.** ⌘F (Ctrl+Shift+F off a Mac) searches the screen and everything the
-  terminal still has above it, the newest match first; Enter and Shift+Enter step through them. Text
-  that wraps over two rows isn't found.
+  terminal still has above it, the newest match first; Enter, Shift+Enter and the arrows step
+  through them, also to one that is printed later. Text that wraps over two rows isn't found.
 - **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
