@@ -98,11 +98,13 @@ async function markRead(iii: ExtensionIii, payload: { ids: string[] } | { up_to:
 
 /** What waits for you on both boards. A notice opens its ticket, and is read then. */
 export function InboxBell({
+  fresh,
   boards,
   host,
   agents,
   onOpen,
 }: {
+  fresh: boolean
   boards: Boards | null
   host: Host
   agents: readonly AgentProfile[]
@@ -174,7 +176,7 @@ export function InboxBell({
           <h2 className="kb-inbox__title">Inbox</h2>
           <span className="kb-section__spacer" />
           {unread > 0 && notices[0] ? (
-            <ShadcnButton onClick={() => mark({ up_to: notices[0].at })} size="xs" type="button" variant="ghost">
+            <ShadcnButton disabled={!fresh} onClick={() => mark({ up_to: notices[0].at })} size="xs" type="button" variant="ghost">
               Mark all read
             </ShadcnButton>
           ) : null}
@@ -192,6 +194,7 @@ export function InboxBell({
             <li key={`${notice.board ?? 'local'}:${notice.id}`}>
               <button
                 className="kb-inbox__row"
+                disabled={!fresh}
                 data-unread={notice.read ? undefined : 'true'}
                 onClick={() => go(notice)}
                 type="button"

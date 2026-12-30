@@ -1,6 +1,9 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { useSyncExternalStore } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 import { CHANGE_FN, type ChangeEvent, CONFIG_EVENT, type Which } from './shared'
+
+export const BoardFresh = createContext(false)
+export const useBoardFresh = () => useContext(BoardFresh)
 
 /** The connections made by `onBoard`, and which board each is for. */
 const boards = new WeakMap<ExtensionIii, Which>()
@@ -31,6 +34,38 @@ export function onBoard(iii: ExtensionIii, which: Which): ExtensionIii {
   }
   boards.set(scoped, which)
   return scoped
+}
+
+/** A read on return needs the confirmed board. A write, even after a confirmation, must never queue for it. */
+export function useBoardClient(iii: ExtensionIii, which: Which, identity: string | undefined, ready: boolean) {
+  const connection = useMemo(() => {
+    const client = onBoard(iii, which)
+    const call = client.call
+    const readers = new Set<() => void>()
+    let active: boolean | undefined
+    client.call = client.trigger = async <T>(...args: Parameters<ExtensionIii['call']>) => {
+      const [id] = args
+      if (!id.startsWith('kanban::')) return call<T>(...args)
+      if (active === false && /::(get|list|links|info)$/.test(id)) {
+        await new Promise<void>((resolve) => readers.add(resolve))
+      }
+      if (!active) throw new Error('Board settings have changed. Try again after the board updates.')
+      return call<T>(...args)
+    }
+    return {
+      client, identity,
+      allow(value?: boolean) {
+        active = value
+        for (const resume of readers) resume()
+        readers.clear()
+      },
+    }
+  }, [iii, which, identity])
+  useLayoutEffect(() => {
+    connection.allow(ready)
+    return () => connection.allow()
+  }, [connection, ready])
+  return connection.client
 }
 
 /** Whether an event is of the board this connection is for (any, for one that is for none). */

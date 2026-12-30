@@ -89,6 +89,7 @@ export function JoinDialog({
           className="kb-team-form"
           onSubmit={(event: FormEvent) => {
             event.preventDefault()
+            if (action.disabled || remote === undefined) return
             if (here) onJoined()
             else void join()
           }}
@@ -96,7 +97,7 @@ export function JoinDialog({
           {named && !here ? <TeamNameField action={action} name={name} onName={setName} /> : null}
           <div className="kb-team-foot">
             <ShadcnButton
-              disabled={remote === undefined || action.busy || (named && !here && !name.trim())}
+              disabled={remote === undefined || action.disabled || (named && !here && !name.trim())}
               size="sm"
               type="submit"
             >

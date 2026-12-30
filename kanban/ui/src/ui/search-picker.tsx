@@ -119,6 +119,7 @@ export function SearchPicker(props: Single | Multiple) {
 
   const { render, children } = splitTrigger(trigger)
   const choose = (value: string) => {
+    if (disabled) return
     props.onChange(value)
     if (!props.multiple) change(false)
   }
@@ -186,7 +187,7 @@ export function SearchPicker(props: Single | Multiple) {
                     data-checkbox={props.multiple ? 'true' : undefined}
                     data-picker-row=""
                     data-zero={option.count === 0 ? 'true' : undefined}
-                    disabled={option.disabled}
+                    disabled={disabled || option.disabled}
                     onClick={() => choose(option.value)}
                     role="option"
                     type="button"
@@ -209,7 +210,7 @@ export function SearchPicker(props: Single | Multiple) {
             <span>{props.value.length === 0 ? 'None selected' : `${props.value.length} selected`}</span>
             <button
               className="kb-picker__clear"
-              disabled={props.value.length === 0}
+              disabled={disabled || props.value.length === 0}
               onClick={() => props.onClear?.()}
               type="button"
             >

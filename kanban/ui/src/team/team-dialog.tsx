@@ -14,8 +14,8 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, Copy, X } from '@iii-workers/icons'
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
-import { onBoard, subscribeChanges } from '../page-state'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { onBoard, subscribeChanges, useBoardFresh } from '../page-state'
 import {
   announcePlanChange,
   api,
@@ -53,10 +53,16 @@ export function CopyLine({ text, label, wrap }: { text: string; label: string; w
 
 /** One thing at a time: what runs, what went wrong, and the read that follows. */
 export function useAction(after: () => Promise<void>) {
+  const fresh = useBoardFresh()
+  const allowed = useRef(false)
+  useLayoutEffect(() => {
+    allowed.current = fresh
+    return () => { allowed.current = false }
+  }, [fresh])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const run = async (work: () => Promise<void>): Promise<boolean> => {
-    if (busy) return false
+    if (!allowed.current || busy) return false
     setBusy(true)
     setError(null)
     try {
@@ -70,7 +76,7 @@ export function useAction(after: () => Promise<void>) {
       setBusy(false)
     }
   }
-  return { busy, error, run, clear: () => setError(null) }
+  return { busy, disabled: busy || !fresh, error, run, clear: () => setError(null) }
 }
 
 type Action = ReturnType<typeof useAction>
@@ -222,7 +228,7 @@ function Join({
           />
         </Field>
         {named ? <TeamNameField action={action} name={name} onName={setName} /> : null}
-        <ShadcnButton disabled={action.busy || !ready} size="sm" type="submit">
+        <ShadcnButton disabled={action.disabled || !ready} size="sm" type="submit">
           {action.busy ? 'Joining…' : 'Join'}
         </ShadcnButton>
       </form>
@@ -231,7 +237,7 @@ function Join({
           <span className="kb-team-row__name">{person ? `${person}’s team` : server}</span>
           <span className="kb-team-row__hint">{server}</span>
           <ShadcnButton
-            disabled={action.busy}
+            disabled={action.disabled}
             onClick={() => join({ server })}
             size="sm"
             type="button"
@@ -315,7 +321,7 @@ function Open({ iii, action }: { iii: ExtensionIii; action: Action }) {
             </Field>
           </>
         )}
-        <ShadcnButton disabled={action.busy || !ready} size="sm" type="submit" variant="outline">
+        <ShadcnButton disabled={action.disabled || !ready} size="sm" type="submit" variant="outline">
           {action.busy ? 'Opening…' : 'Open the board'}
         </ShadcnButton>
       </form>
@@ -357,7 +363,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
             </span>
             {people.admin && person.active && !person.host && !person.you ? (
               <IconAction
-                disabled={action.busy}
+                disabled={action.disabled}
                 label={`Remove ${personName(person)}`}
                 onClick={() => void remove(person)}
                 size="icon-xs"
@@ -376,7 +382,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
               {new Date(invite.expires_at).toLocaleDateString()}
             </span>
             <IconAction
-              disabled={action.busy}
+              disabled={action.disabled}
               label={invite.anyone ? 'Turn off this invite link' : `Take back the invite for ${invite.name}`}
               onClick={() =>
                 void action.run(async () => {
@@ -463,7 +469,7 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
         {you ? (
           <Part text="It works once, for a week, and the other machine is you on this team." title="Your machines">
             <ShadcnButton
-              disabled={action.busy}
+              disabled={action.disabled}
               onClick={() => invite(you.name)}
               size="sm"
               type="button"
@@ -490,7 +496,7 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
     >
       <div className="kb-team-foot">
         <ShadcnButton
-          disabled={action.busy}
+          disabled={action.disabled}
           onClick={() => invite()}
           size="sm"
           type="button"
@@ -537,7 +543,7 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
             <ShadcnSwitch checked={admin} onCheckedChange={setAdmin} />
             Can invite and remove people
           </label>
-          <ShadcnButton disabled={action.busy || !name.trim()} size="sm" type="submit" variant="outline">
+          <ShadcnButton disabled={action.disabled || !name.trim()} size="sm" type="submit" variant="outline">
             {!taken
               ? 'Make an invite'
               : taken.active
@@ -580,7 +586,7 @@ function OtherPrefix({ iii, action }: { iii: ExtensionIii; action: Action }) {
             value={prefix}
           />
         </Field>
-        <ShadcnButton disabled={action.busy || !prefix} size="sm" type="submit">
+        <ShadcnButton disabled={action.disabled || !prefix} size="sm" type="submit">
           {action.busy ? 'Renaming…' : 'Rename my tickets'}
         </ShadcnButton>
       </form>
@@ -621,7 +627,7 @@ function Opened({
         <span className="kb-team-row__hint">
           {remote.connected ? `You are ${remote.user}` : remote.error ? 'Not available' : 'Connecting…'}
         </span>
-        <ShadcnButton disabled={action.busy} onClick={() => void leave()} size="sm" type="button" variant="outline">
+        <ShadcnButton disabled={action.disabled} onClick={() => void leave()} size="sm" type="button" variant="outline">
           Close board
         </ShadcnButton>
       </div>

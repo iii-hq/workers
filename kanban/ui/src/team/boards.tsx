@@ -17,10 +17,8 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { ChevronsUpDown, Users } from '@iii-workers/icons'
 import {
-  Activity,
   type ComponentType,
   createContext,
-  Fragment,
   type ReactNode,
   type RefObject,
   useContext,
@@ -30,7 +28,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { onBoard, subscribeChanges } from '../page-state'
+import { BoardFresh, subscribeChanges, useBoardClient } from '../page-state'
 import { api, CONFIG_EVENT, type RemoteInfo, type Which } from '../shared'
 import { Notice } from '../ui/feedback'
 import { JoinDialog } from './join-dialog'
@@ -63,11 +61,11 @@ const BoardsContext = createContext<Boards | null>(null)
 export const useBoards = () => useContext(BoardsContext)
 
 /** A host whose calls, events and panes stay on one board. */
-function hostOn(host: Host, which: Which): Host {
+function hostOn(host: Host, which: Which, iii: ExtensionIii): Host {
   const { panels } = host
   return {
     ...host,
-    iii: onBoard(host.iii, which),
+    iii,
     ...(panels
       ? {
           panels: {
@@ -132,11 +130,11 @@ function useTeamBoard(host: Host) {
   const remote = settings?.remote
   const file = settings?.file
   const team = remote ? JSON.stringify([remote.server, remote.user]) : undefined
-  const notice = error === undefined ? <div aria-busy="true">Reading board settings…</div> : error === null ? null : (
+  const notice = error == null ? null : (
     <Notice title="Could not read the board settings" detail={error} actionLabel="Retry" onAction={() => retry((n) => n + 1)} />
   )
   return {
-    remote, notice,
+    remote, notice, ready: error === null,
     local: useMemo(() => ({ identity: file, drafts: new Map<string, string>() }), [file]),
     team: useMemo(() => ({ identity: team, drafts: new Map<string, string>() }), [team]),
   }
@@ -161,7 +159,8 @@ function OnBoard({
   onInviteDone?: () => void
   children: (scoped: Host) => ReactNode
 }) {
-  const scoped = useMemo(() => hostOn(host, which), [host, which])
+  const iii = useBoardClient(host.iii, which, settings[which].identity, settings.ready)
+  const scoped = useMemo(() => hostOn(host, which, iii), [host, which, iii])
   const [managing, setManaging] = useState(false)
   const [sharing, setSharing] = useState<ShareWhat | null>(null)
   const opening = useRef<Opening | null>(null)
@@ -179,21 +178,21 @@ function OnBoard({
     manage: () => setManaging(true),
     share: which === 'local' && remote?.connected ? setSharing : null,
   }
-  if (remote === undefined) return notice
+  if (remote === undefined) return notice ?? <div aria-busy="true">Reading board settings…</div>
   return (
-    <BoardsContext.Provider value={boards}>
+    <BoardFresh value={settings.ready}>
       {notice}
-      <Activity mode={notice ? 'hidden' : 'visible'}>
-        <Fragment key={JSON.stringify([which, boards.identity])}>{children(scoped)}</Fragment>
-        {managing ? (
-          <TeamDialog boards={boards} host={host} key={JSON.stringify(['people', local.identity, team.identity])} onOpenChange={setManaging} open />
-        ) : null}
-      </Activity>
+      <BoardsContext.Provider key={JSON.stringify([which, boards.identity])} value={boards}>
+        {children(scoped)}
+      </BoardsContext.Provider>
+      {managing ? (
+        <TeamDialog boards={boards} host={host} key={JSON.stringify(['people', local.identity, team.identity])} onOpenChange={setManaging} open />
+      ) : null}
       {invite && onInviteDone ? (
         <JoinDialog
           host={host}
           invite={invite}
-          key={invite}
+          key={JSON.stringify(['join', invite, team.identity])}
           onClose={onInviteDone}
           onJoined={() => {
             onInviteDone()
@@ -203,7 +202,7 @@ function OnBoard({
         />
       ) : null}
       <ShareDialog boards={boards} host={host} onClose={() => setSharing(null)} what={sharing} />
-    </BoardsContext.Provider>
+    </BoardFresh>
   )
 }
 

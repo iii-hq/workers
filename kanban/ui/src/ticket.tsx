@@ -65,7 +65,7 @@ import {
 import { statusStep } from './board-state'
 import { allLabels } from './filters'
 import { type LinkedTicket, linkTicketKeys, TICKET_HREF } from './links'
-import { noteOwnWrite, subscribeChanges } from './page-state'
+import { noteOwnWrite, subscribeChanges, useBoardFresh } from './page-state'
 import {
   type Activity,
   type AgentProfile,
@@ -517,7 +517,7 @@ export function TicketScreen({
   // The ticket on screen, for the callbacks that outlive a render. Callers key this screen by ticket id,
   // so one instance only ever shows one ticket.
   const ticketRef = useRef<Ticket | null>(null)
-  const updating = loading || Boolean(error)
+  const updating = !useBoardFresh() || loading || Boolean(error)
   const busy = updating || pending > 0
 
   /** Show `next` unless it is another ticket's or older than what is shown; true when it was shown. */
@@ -1801,7 +1801,7 @@ export function TicketScreen({
         onCancel={() => setConfirming(false)}
         onConfirm={() => void toggleDeleted()}
         onOpenChange={setConfirming}
-        open={confirming}
+        open={confirming && !updating}
         title={deleted ? 'Restore this ticket?' : 'Delete this ticket?'}
       />
       {confirmDialog}

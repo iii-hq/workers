@@ -8,6 +8,7 @@ import {
   ShadcnSkeleton,
 } from '@iii-dev/console-ui'
 import { useEffect, useRef, useState } from 'react'
+import { useBoardFresh } from '../page-state'
 import { announcePlanChange, api, plainError, type Shared } from '../shared'
 import { Notice } from '../ui/feedback'
 import type { Boards } from './boards'
@@ -36,6 +37,7 @@ export function ShareDialog({
   if (what) shown.current = what
   const [plan, setPlan] = useState<Shared | null>(null)
   const [moved, setMoved] = useState<Shared | null>(null)
+  const fresh = useBoardFresh()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -58,7 +60,7 @@ export function ShareDialog({
   }, [host, what])
 
   const move = async () => {
-    if (!what || busy) return
+    if (!fresh || !what || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -131,7 +133,7 @@ export function ShareDialog({
               Open it there
             </ShadcnButton>
           ) : (
-            <ShadcnButton disabled={!plan || busy} onClick={() => void move()} size="sm" type="button">
+            <ShadcnButton disabled={!fresh || !plan || busy} onClick={() => void move()} size="sm" type="button">
               {busy ? 'Moving…' : 'Move'}
             </ShadcnButton>
           )}

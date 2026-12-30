@@ -935,7 +935,7 @@ export const BoardPage = withBoards(function BoardPage({
         description={data && !fresh ? (loadError ?? 'Updating…') : undefined}
         actions={
           <>
-            <InboxBell boards={boards} agents={agents} host={host} onOpen={openDialog} />
+            <InboxBell fresh={fresh} boards={boards} agents={agents} host={host} onOpen={openDialog} />
             {view === 'overview' && !scope ? projectActions : newTicketButton}
           </>
         }

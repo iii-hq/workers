@@ -1,13 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { applyRead, upsertSummary, type Write } from './board-state'
-import { concerns } from './page-state'
+import { concerns, useBoardFresh } from './page-state'
 import { api, type BoardData, CHANGE_FN, type ChangeEvent, PLAN_CHANGED_EVENT, summarizeTicket, type TicketSummary } from './shared'
 import { useBoards } from './team/boards'
 
-export const BoardFresh = createContext(false)
-export const useBoardFresh = () => useContext(BoardFresh)
+export { BoardFresh, useBoardFresh } from './page-state'
 
 const events = [
   'ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored',
@@ -60,6 +59,7 @@ function shownBoard(board: BoardData): BoardData {
 
 export function useLiveBoard(host: Host) {
   const [handlerId] = useState(() => `iii::kanban-ui::board-${++instance}`)
+  const settingsReady = useBoardFresh()
   const boards = useBoards()
   const which = boards?.which ?? 'local'
   const identity = boards?.identity
@@ -72,6 +72,7 @@ export function useLiveBoard(host: Host) {
     fetch: async () => identity === undefined ? null : shownBoard(await api.board(host.iii)),
     onEvent: (board, event) => {
       if (!board || !concerns(host.iii, event as ChangeEvent)) return board
+      if (!settingsReady) return
       return editCard(board, event)
     },
   })
@@ -89,7 +90,7 @@ export function useLiveBoard(host: Host) {
       document.removeEventListener('visibilitychange', visible)
     }
   }, [refresh])
-  return { ...live, loading: identity === undefined || live.loading }
+  return { ...live, fresh: settingsReady && live.fresh, loading: identity === undefined || live.loading }
 }
 
 type Placement = Pick<TicketSummary, 'id' | 'status' | 'order'> &
