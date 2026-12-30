@@ -192,6 +192,9 @@ pub type Who = Option<String>;
 
 struct Agent {
     who: Who,
+    /// Which time this is that an agent has the page: an act of an earlier one
+    /// of its own ends there and not here.
+    turn: u64,
     since: i64,
     last: Instant,
     /// Acts that are not over.
@@ -199,9 +202,10 @@ struct Agent {
 }
 
 impl Agent {
-    fn new(who: &Who, now: Now) -> Self {
+    fn new(who: &Who, turn: u64, now: Now) -> Self {
         Self {
             who: who.clone(),
+            turn,
             since: now.ms,
             last: now.at,
             under_way: 0,
@@ -209,15 +213,38 @@ impl Agent {
     }
 }
 
+/// An agent's act that may begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Begun {
+    /// The page is another agent's from now on.
+    pub is_new: bool,
+    /// For `Holds::acted`.
+    pub turn: u64,
+    /// For `Holds::came_since`.
+    pub times: u64,
+}
+
 #[derive(Default)]
 struct Page {
     agent: Option<Agent>,
     hold: Option<u64>,
+    /// Holds that began in it.
+    times: u64,
     /// When its last hold ended.
     back: Option<Instant>,
     deeds: Deeds,
     /// `deeds` as of the last answer to each agent.
     seen: HashMap<Who, Deeds>,
+}
+
+impl Page {
+    /// An agent knows of all until now. What it knew of before.
+    fn sees(&mut self, who: &Who) -> Option<Deeds> {
+        if self.seen.len() >= MAX_SEEN && !self.seen.contains_key(who) {
+            self.seen.clear();
+        }
+        self.seen.insert(who.clone(), self.deeds)
+    }
 }
 
 /// A person's time with a page, and with the windows that it opened meanwhile.
@@ -336,9 +363,13 @@ pub enum Untold {
 pub struct Holds {
     pages: HashMap<String, Page>,
     holds: HashMap<u64, Hold>,
+    /// Holds that began in all pages.
+    times: u64,
     last: u64,
     ended: VecDeque<Ended>,
     untold: Vec<Untold>,
+    /// Tabs whose hold ended.
+    freed: Vec<String>,
     /// Goes up with every change of what `Kept` has.
     rev: u64,
 }
@@ -359,6 +390,8 @@ impl Holds {
             Some(key) => key,
             None => {
                 self.last += 1;
+                self.times += 1;
+                self.page(tab).times += 1;
                 self.last
             }
         };
@@ -464,30 +497,61 @@ impl Holds {
         std::mem::take(&mut self.untold)
     }
 
+    /// The tabs whose hold ended since this was last asked, those too of which
+    /// nobody saw that they were held.
+    pub fn freed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.freed)
+    }
+
+    /// Holds that began in all pages, for `came_since`.
+    pub fn times(&self) -> u64 {
+        self.times
+    }
+
+    /// Whether a person took the page, or was asked for something there, since it
+    /// had `times` holds. None: any page. It may be over again.
+    pub fn came_since(&self, tab: Option<&str>, times: u64) -> bool {
+        match tab {
+            // What waits for a tab that is closed fails by itself.
+            Some(tab) => self.pages.get(tab).is_some_and(|page| page.times != times),
+            None => self.times != times,
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Agents
 
     /// An agent is about to act. Every act that may is ended by `acted`. Whoever
-    /// acted last has the page: true when it is another one's from now on.
-    pub fn acts(&mut self, tab: &str, who: &Who, now: Now) -> Result<bool, Held> {
+    /// acted last has the page.
+    pub fn acts(&mut self, tab: &str, who: &Who, now: Now) -> Result<Begun, Held> {
         if let Some(held) = self.held(tab) {
             return Err(held);
         }
+        self.last += 1;
+        let turn = self.last;
         let page = self.page(tab);
+        // What the person does from now on is news to it, also the first time.
+        if !page.seen.contains_key(who) {
+            page.sees(who);
+        }
         let is_new = page.agent.as_ref().is_none_or(|agent| agent.who != *who);
-        if is_new {
-            page.agent = Some(Agent::new(who, now));
-        }
-        if let Some(agent) = &mut page.agent {
-            agent.last = now.at;
-            agent.under_way += 1;
-        }
-        Ok(is_new)
+        let new = || Agent::new(who, turn, now);
+        let mut agent = page.agent.take().filter(|_| !is_new).unwrap_or_else(new);
+        agent.last = now.at;
+        agent.under_way += 1;
+        let turn = agent.turn;
+        page.agent = Some(agent);
+        Ok(Begun {
+            is_new,
+            turn,
+            times: page.times,
+        })
     }
 
-    pub fn acted(&mut self, tab: &str, who: &Who, now: Now) {
+    /// `turn`: that of the act.
+    pub fn acted(&mut self, tab: &str, turn: u64, now: Now) {
         let agent = self.pages.get_mut(tab).and_then(|page| page.agent.as_mut());
-        if let Some(agent) = agent.filter(|agent| agent.who == *who) {
+        if let Some(agent) = agent.filter(|agent| agent.turn == turn) {
             agent.last = now.at;
             agent.under_way = agent.under_way.saturating_sub(1);
         }
@@ -505,19 +569,17 @@ impl Holds {
     /// is told of it once.
     pub fn news(&mut self, tab: &str, who: &Who) -> Deeds {
         let page = self.page(tab);
-        let deeds = page.deeds;
-        if page.seen.len() >= MAX_SEEN && !page.seen.contains_key(who) {
-            page.seen.clear();
-        }
-        let before = page.seen.insert(who.clone(), deeds);
-        before.map_or_else(Deeds::default, |before| deeds.since(before))
+        let before = page.sees(who);
+        before.map_or_else(Deeds::default, |before| page.deeds.since(before))
     }
 
     /// A tab that an agent opened is its own from the start.
     pub fn opened(&mut self, tab: &str, who: &Who, now: Now) {
+        self.last += 1;
+        let turn = self.last;
         let page = self.page(tab);
-        page.seen.insert(who.clone(), page.deeds);
-        page.agent = Some(Agent::new(who, now));
+        page.sees(who);
+        page.agent = Some(Agent::new(who, turn, now));
     }
 
     /// A window that the page of `opener` opened. One of a page that a person has
@@ -528,7 +590,9 @@ impl Holds {
             return;
         };
         if let Some(key) = from.hold {
-            self.page(tab).hold = Some(key);
+            let page = self.page(tab);
+            page.hold = Some(key);
+            page.times += 1;
             self.rev += 1;
         } else if for_agent && let Some(agent) = &from.agent {
             let who = agent.who.clone();
@@ -614,7 +678,8 @@ impl Holds {
             return;
         }
         self.holds.remove(&key);
-        for page in self.pages.values_mut().filter(|p| p.hold == Some(key)) {
+        for (tab, page) in self.pages.iter_mut().filter(|(_, p)| p.hold == Some(key)) {
+            self.freed.push(tab.clone());
             page.hold = None;
             page.back = Some(now.at);
             page.deeds.had = page.deeds.had.saturating_add(1);

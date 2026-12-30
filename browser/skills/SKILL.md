@@ -318,8 +318,10 @@ while `browser::screenshot` is the interactive-session function.
    step actually landed — a human clicking Continue is not proof the step
    succeeded.
 
-6. When an answer has `held: true`, nothing was done: a person has that page,
-   and `detail` says how to go on. Don't try another way in. When it has
+6. When an answer has `held: true`, a person has that page, or came while the
+   call waited: nothing was done, and `detail` says how to go on. A
+   `browser::run` stopped there: `steps` has what it did before, and `reason`
+   how to go on. Don't try another way in. When an answer has
    `person_acted: true`, they used the page too: read it anew before you act on
    an old ref.
 

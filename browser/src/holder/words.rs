@@ -131,6 +131,16 @@ pub const HELD_FOR_ALL: &str = "Nothing was done: a person is using a page of th
      themselves, or was asked for something in one, and this closes them all and signs them out. \
      Try again once `browser::sessions::list` shows no `holder` of the kind `person` or `asked`.";
 
+/// An agent's act waited, and before it could begin a person came and went.
+pub const CAME: &str = "Nothing was done: since you called, a person had this page to themselves, \
+     or was asked for something on it, and that is over. Take a new snapshot, and call again if it \
+     still fits.";
+
+/// The same for what closes every page.
+pub const CAME_FOR_ALL: &str = "Nothing was done: since you called, a person had a page of this \
+     browser to themselves, or was asked for something in one, and that is over. Call again if you \
+     still want to close them all and sign them out.";
+
 /// An agent looks at a page that a person has, or its act was done just before
 /// they took it.
 pub fn meanwhile(tab: &str, held: &Held, now_ms: i64) -> String {
@@ -280,6 +290,8 @@ pub fn held_midway(refused: String, steps: usize) -> String {
     }
 }
 
+pub const CLOSED: &str = "The tab was closed.";
+
 pub const FREE: &str = "Nobody else has this page: go on.";
 
 /// It is no request that anybody knows of.
@@ -290,8 +302,6 @@ pub const UNKNOWN: &str = "Nobody knows of this request any more. Look at the pa
 pub const NOT_DONE_YET: &str = "Nobody has done it yet, and the request is still on their screen. \
      Call again with this `handoff_id` to go on waiting, or say in the chat what you wait for and \
      end your turn.";
-pub const CLOSED: &str = "The tab was closed.";
-
 
 pub fn not_back_yet(held: Option<&Held>, now_ms: i64) -> String {
     let what = match held {

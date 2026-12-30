@@ -630,7 +630,7 @@ impl Sessions {
             times: None,
         });
         tracing::info!(session_id = %id, opener = %opener.id, ?by, "a site opened a window");
-        self.emit_updated(&tab, true).await;
+        self.emit_updated(&tab).await;
         let started = SessionStartedEvent {
             session_id: id.clone(),
             url: url.clone(),

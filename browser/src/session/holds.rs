@@ -35,21 +35,42 @@ pub(super) struct Holding {
 #[derive(Default)]
 struct Told {
     holders: HashMap<String, Holder>,
-    /// The state of what a person has as `tabs.json` has it.
+    /// The state of what a person has that whoever waits was told of.
     rev: u64,
+    /// The same as `tabs.json` has it.
+    saved: u64,
 }
 
 /// An agent's act, until this is gone.
 pub struct Act {
     sessions: Arc<Sessions>,
     tab: String,
-    who: Who,
+    turn: u64,
+}
+
+/// An agent's leave for an act, from when its call came. An act that waited needs
+/// it once more as it begins.
+#[derive(Clone)]
+pub struct Leave {
+    sessions: Arc<Sessions>,
+    /// None: for all tabs.
+    tab: Option<String>,
+    times: u64,
+}
+
+impl Leave {
+    /// Not once a person took the page, or was asked for something there, even
+    /// when that is over: they must not find it done then.
+    pub fn is_good(&self) -> bool {
+        let (tab, times) = (self.tab.as_deref(), self.times);
+        !self.sessions.holds().came_since(tab, times)
+    }
 }
 
 impl Drop for Act {
     fn drop(&mut self) {
         let mut holds = self.sessions.holds();
-        holds.acted(&self.tab, &self.who, Now::read());
+        holds.acted(&self.tab, self.turn, Now::read());
     }
 }
 
@@ -63,7 +84,7 @@ impl Tab {
 }
 
 impl Sessions {
-    fn holds(&self) -> std::sync::MutexGuard<'_, Holds> {
+    pub(super) fn holds(&self) -> std::sync::MutexGuard<'_, Holds> {
         self.holding.holds.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -101,19 +122,41 @@ impl Sessions {
     }
 
     /// An agent acts in a page from now on, unless a person has it.
-    pub fn agent_acts(self: &Arc<Self>, tab: &str, who: &Who) -> Result<Option<Act>, Held> {
-        let Some(acts) = self.of_tab(tab, |holds, now| holds.acts(tab, who, now)) else {
+    pub fn agent_acts(
+        self: &Arc<Self>,
+        tab: &str,
+        who: &Who,
+    ) -> Result<Option<(Act, Leave)>, Held> {
+        let Some(begun) = self.of_tab(tab, |holds, now| holds.acts(tab, who, now)) else {
             // Whatever calls for a tab that is not there fails by itself.
             return Ok(None);
         };
-        if acts? {
+        let begun = begun?;
+        if begun.is_new {
             self.holding.changed.send_replace(());
         }
-        Ok(Some(Act {
+        let act = Act {
             sessions: self.clone(),
             tab: tab.to_string(),
-            who: who.clone(),
-        }))
+            turn: begun.turn,
+        };
+        let leave = Leave {
+            sessions: self.clone(),
+            tab: Some(tab.to_string()),
+            times: begun.times,
+        };
+        Ok(Some((act, leave)))
+    }
+
+    /// An agent acts in all pages from now on. None: a person has one, a private
+    /// one too.
+    pub fn agent_acts_in_all(self: &Arc<Self>) -> Option<Leave> {
+        let leave = Leave {
+            sessions: self.clone(),
+            tab: None,
+            times: self.holds().times(),
+        };
+        (!self.any_held()).then_some(leave)
     }
 
     pub fn agent_looks(&self, tab: &str, who: &Who) {
@@ -361,7 +404,10 @@ impl Sessions {
                 };
                 changed.borrow_and_update();
                 sessions.keep_holds(&mut told).await;
-                let is_idle = sessions.holds().is_idle();
+                let is_idle = {
+                    let holds = sessions.holds();
+                    holds.is_idle() && holds.rev() == told.saved
+                };
                 drop(sessions);
                 tokio::select! {
                     other = changed.changed() => if other.is_err() {
@@ -378,14 +424,21 @@ impl Sessions {
         let live = self.live_sessions();
         let shown = live.iter().filter(|session| session.is_on_a_screen());
         let shown: HashSet<String> = shown.map(|session| session.id.clone()).collect();
-        let (untold, rev) = {
+        let (untold, freed, rev) = {
             let mut holds = self.holds();
             holds.pass(&shown, Now::read());
-            (holds.untold(), holds.rev())
+            (holds.untold(), holds.freed(), holds.rev())
         };
+        // A page that no person has any more may sleep.
+        for tab in freed.iter().filter_map(|id| self.tab(id)) {
+            tab.rearm_idle();
+        }
+        // Once more in the next round when it can't be written.
+        if told.saved != rev && self.persist() {
+            told.saved = rev;
+        }
         if told.rev != rev {
             told.rev = rev;
-            self.persist();
             // Whoever waits for what ended by itself just now.
             self.holding.changed.send_replace(());
         }
@@ -403,10 +456,7 @@ impl Sessions {
             if told.holders.get(&tab.id) == holder.as_ref() {
                 continue;
             }
-            // A page that nobody has any more may sleep.
-            tab.rearm_idle();
-            let is_live = live.iter().any(|session| session.id == tab.id);
-            self.emit_updated(tab, is_live).await;
+            self.emit_updated(tab).await;
             match holder {
                 Some(holder) => told.holders.insert(tab.id.clone(), holder),
                 None => told.holders.remove(&tab.id),
@@ -532,22 +582,67 @@ mod tests {
         assert_eq!(sessions.read_holds(|holds| holds.pages()), 0);
     }
 
-    // Prevents: a person who took the page while a browser was starting loses it
-    // to an agent that came before them and waited for that.
+    // Prevents: a person who took a page while a browser was starting loses it to
+    // an agent that came before them and waited for that.
     #[tokio::test]
     async fn the_browser_is_not_cleared_of_what_a_person_took_meanwhile() {
         let dir = Dir::new();
         let sessions = registry(&dir);
         let tab = open(&sessions, OpenRequest::default());
-        let starting = sessions.activate_lock.lock().await;
-        let clearing = sessions.clone();
-        let clears = tokio::spawn(async move { clearing.clear_browser_data(By::Agent).await });
-        tokio::task::yield_now().await;
-        assert!(!clears.is_finished());
-        sessions.take(&tab, "phone");
-        drop(starting);
-        assert_eq!(clears.await.unwrap(), Ok(None));
-        assert_eq!(sessions.clear_browser_data(By::Person).await, Ok(Some(0)));
+        for is_over in [false, true] {
+            let leave = sessions.agent_acts_in_all().expect("nobody has a page");
+            let starting = sessions.activate_lock.lock().await;
+            let clearing = sessions.clone();
+            let clears = tokio::spawn(async move {
+                let may = async { leave.is_good().then_some(()).ok_or("held".to_string()) };
+                clearing.clear_browser_data(may).await
+            });
+            tokio::task::yield_now().await;
+            assert!(!clears.is_finished());
+            sessions.take(&tab, "phone");
+            assert!(sessions.agent_acts_in_all().is_none());
+            if is_over {
+                sessions.give_back(&tab.id);
+            }
+            drop(starting);
+            assert_eq!(clears.await.unwrap(), Err("held".to_string()));
+            sessions.give_back(&tab.id);
+        }
+        let may = std::future::ready(Ok(()));
+        assert_eq!(sessions.clear_browser_data(may).await, Ok(0));
+    }
+
+    // Prevents: a page that stays awake for good, as its idle timer waits to hear
+    // that nobody has it and the keeper never saw that somebody had.
+    #[tokio::test]
+    async fn a_page_that_was_held_for_a_moment_counts_its_idle_time_again() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let patience = Duration::from_millis(300);
+        let rearmed = || tokio::time::timeout(patience, tab.activity.notified());
+        // The keeper's first round.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rearmed().await.is_err());
+        assert!(sessions.take(&tab, "phone") && sessions.give_back(&tab.id));
+        assert!(rearmed().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn what_a_person_took_is_written_once_that_is_possible() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        // Nothing can be written there.
+        let tmp = sessions.store_path().with_extension("json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(sessions.take(&tab, "phone") && sessions.is_held(&tab.id));
+        let is_kept = || registry(&dir).is_held(&tab.id);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!is_kept());
+        std::fs::remove_dir(&tmp).unwrap();
+        tokio::time::sleep(TICK + Duration::from_millis(500)).await;
+        assert!(is_kept());
     }
 
     // Prevents: a tab whose time was over long ago closes as the worker starts
@@ -572,6 +667,9 @@ mod tests {
         }
         assert!(!again.stop(&theirs.id, "expired").await);
         assert!(again.is_held(&theirs.id));
+        // Nor right after, by a timer that looked before they came.
+        assert!(again.give_back(&theirs.id));
+        assert!(!again.stop(&theirs.id, "expired").await);
         assert!(again.stop(&theirs.id, "stopped").await);
     }
 }

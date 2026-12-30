@@ -33,6 +33,17 @@ fn kind(holds: &Holds, tab: &str) -> Option<HolderKind> {
     holds.holder(tab).map(|holder| holder.kind)
 }
 
+/// Whether the page is another agent's from now on.
+fn acts(holds: &mut Holds, tab: &str, who: &Who, now: Now) -> Result<bool, Held> {
+    holds.acts(tab, who, now).map(|begun| begun.is_new)
+}
+
+/// The turn of the agent that has a page.
+fn turn(holds: &Holds, tab: &str) -> u64 {
+    let agent = holds.pages[tab].agent.as_ref();
+    agent.expect("an agent").turn
+}
+
 fn nobody() -> HashSet<String> {
     HashSet::new()
 }
@@ -60,12 +71,12 @@ fn an_agent_has_a_page_from_its_first_act_until_two_minutes_after_its_last() {
     holds.looks("b1", &who("a"), clock.0);
     assert_eq!(holds.holder("b1"), None);
 
-    assert_eq!(holds.acts("b1", &who("a"), clock.0), Ok(true));
-    let since = clock.0.ms;
+    assert_eq!(acts(&mut holds, "b1", &who("a"), clock.0), Ok(true));
+    let (since, act) = (clock.0.ms, turn(&holds, "b1"));
     // A script that takes its time is still an act.
     holds.pass(&nobody(), clock.goes(300));
     assert_eq!(kind(&holds, "b1"), Some(HolderKind::Agent));
-    holds.acted("b1", &who("a"), clock.0);
+    holds.acted("b1", act, clock.0);
     holds.pass(&nobody(), clock.goes(119));
     // It looks at what it did.
     holds.looks("b1", &who("a"), clock.0);
@@ -82,24 +93,88 @@ fn an_agent_has_a_page_from_its_first_act_until_two_minutes_after_its_last() {
 #[test]
 fn of_two_agents_on_a_page_the_last_that_acts_has_it() {
     let (mut holds, mut clock) = (Holds::default(), Clock::new());
-    assert_eq!(holds.acts("b1", &who("a"), clock.0), Ok(true));
-    let now = clock.goes(5);
-    assert_eq!(holds.acts("b1", &who("b"), now), Ok(true));
+    assert_eq!(acts(&mut holds, "b1", &who("a"), clock.0), Ok(true));
+    let (first, now) = (turn(&holds, "b1"), clock.goes(5));
+    assert_eq!(acts(&mut holds, "b1", &who("b"), now), Ok(true));
+    let second = turn(&holds, "b1");
     // The end of the first one's act is none of the second's.
-    holds.acted("b1", &who("a"), now);
+    holds.acted("b1", first, now);
     holds.looks("b1", &who("a"), clock.goes(60));
     holds.pass(&nobody(), clock.goes(600));
     let holder = holds.holder("b1").expect("its act is not over");
     assert_eq!(holder.conversation, Some(Conversation::unnamed("b")));
     assert_eq!(holder.since, now.ms);
-    holds.acted("b1", &who("b"), clock.0);
-    assert_eq!(holds.acts("b1", &who("b"), clock.goes(1)), Ok(false));
+    holds.acted("b1", second, clock.0);
+    assert_eq!(acts(&mut holds, "b1", &who("b"), clock.goes(1)), Ok(false));
+}
+
+#[test]
+fn an_act_of_an_agents_earlier_time_does_not_end_what_it_does_now() {
+    let (mut holds, mut clock) = (Holds::default(), Clock::new());
+    let first = holds.acts("b1", &who("a"), clock.0).unwrap();
+    let other = holds.acts("b1", &who("b"), clock.0).unwrap();
+    let now = holds.acts("b1", &who("a"), clock.0).unwrap();
+    assert!(first.turn != now.turn && now.is_new);
+    holds.acted("b1", other.turn, clock.0);
+    holds.acted("b1", first.turn, clock.0);
+    holds.pass(&nobody(), clock.goes(600));
+    assert_eq!(kind(&holds, "b1"), Some(HolderKind::Agent));
+    // Two at once are of one turn.
+    let more = holds.acts("b1", &who("a"), clock.0).unwrap();
+    assert_eq!((more.turn, more.is_new), (now.turn, false));
+    holds.acted("b1", more.turn, clock.0);
+    holds.pass(&nobody(), clock.goes(600));
+    assert_eq!(kind(&holds, "b1"), Some(HolderKind::Agent));
+    holds.acted("b1", now.turn, clock.0);
+    holds.pass(&nobody(), clock.goes(120));
+    assert_eq!(kind(&holds, "b1"), None);
+}
+
+#[test]
+fn who_waited_knows_that_a_person_came_also_when_they_are_gone() {
+    let (mut holds, clock) = (Holds::default(), Clock::new());
+    let act = |holds: &mut Holds, tab: &str| holds.acts(tab, &who("a"), clock.0).unwrap().times;
+    let (one, other, all) = (act(&mut holds, "b1"), act(&mut holds, "b2"), holds.times());
+    holds.did("b1", Deed::Touched, clock.0);
+    assert!(!holds.came_since(Some("b1"), one));
+    holds.take("b1", "phone", &None, Place::default(), clock.0);
+    assert!(holds.came_since(Some("b1"), one));
+    holds.give_back("b1", clock.0);
+    assert!(holds.came_since(Some("b1"), one) && holds.came_since(None, all));
+    assert!(!holds.came_since(Some("b2"), other));
+    // It hears of them, though it had no answer yet when they came.
+    let news = holds.news("b1", &who("a"));
+    assert_eq!((news.touched, news.had), (1, 1));
+    // Whoever calls after that comes after them.
+    let one = act(&mut holds, "b1");
+    assert!(!holds.came_since(Some("b1"), one));
+    holds.ask("b1", &who("b"), "Sign in", "Done", at("In"), clock.0);
+    holds.confirm(None, Some("b1"), true, How::Confirmed, clock.0);
+    assert!(holds.came_since(Some("b1"), one));
+    // A closed tab says for itself that it is.
+    holds.gone("b1", clock.0);
+    assert!(!holds.came_since(Some("b1"), one));
+}
+
+#[test]
+fn a_page_that_is_free_again_is_told_of_even_if_nobody_saw_it_held() {
+    let (mut holds, clock) = (Holds::default(), Clock::new());
+    holds.take("b1", "phone", &None, Place::default(), clock.0);
+    holds.window("b2", "b1", false, clock.0);
+    holds.ask("b2", &who("a"), "Sign in", "Done", at("In"), clock.0);
+    holds.give_back("b1", clock.0);
+    assert!(holds.freed().is_empty(), "something is still asked for");
+    holds.confirm(None, Some("b2"), true, How::Confirmed, clock.0);
+    let mut freed = holds.freed();
+    freed.sort();
+    assert_eq!(freed, ["b1", "b2"]);
+    assert!(holds.freed().is_empty());
 }
 
 #[test]
 fn nobody_acts_while_a_person_has_a_page() {
     let (mut holds, mut clock) = (Holds::default(), Clock::new());
-    let _ = holds.acts("b1", &who("a"), clock.0);
+    let act = holds.acts("b1", &who("a"), clock.0).unwrap();
     let now = clock.goes(3);
     // Of the agent that acts in it, whatever conversation opened the tab.
     holds.take("b1", "phone", &who("tab"), at("Cart"), now);
@@ -113,15 +188,15 @@ fn nobody_acts_while_a_person_has_a_page() {
         assert_eq!((held.of, held.asked), (who("a"), None));
     }
     // Its act that was under way ends, and changes nothing.
-    holds.acted("b1", &who("a"), clock.0);
+    holds.acted("b1", act.turn, clock.0);
     assert_eq!(kind(&holds, "b1"), Some(HolderKind::Person));
     // Other pages are not concerned.
-    assert_eq!(holds.acts("b2", &who("a"), clock.0), Ok(true));
+    assert_eq!(acts(&mut holds, "b2", &who("a"), clock.0), Ok(true));
 
     assert!(holds.give_back("b1", clock.goes(40)));
     assert!(!holds.give_back("b1", clock.0));
     assert_eq!(holds.holder("b1"), None);
-    assert_eq!(holds.acts("b1", &who("a"), clock.0), Ok(true));
+    assert_eq!(acts(&mut holds, "b1", &who("a"), clock.0), Ok(true));
 }
 
 #[test]

@@ -1853,8 +1853,9 @@ in `browser::on-session-updated`, says who has a page now:
   and `clear-browser-data` while any page is a person's. They answer at once:
   `ok: false`, `held: true`, and in `detail` (`reason` in `browser::run`) why,
   and how to go on. One that has no `ok` fails with these words. An act that
-  was under way ends, one that waited for its turn is not done any more, and
-  `browser::run` stops before its next step, with `status: "held"`.
+  was under way ends, one that waited for its turn is not done any more (not
+  after the person gave the page back either), and `browser::run` stops before
+  its next step, with `status: "held"`.
 - **What is.** An agent can look all the time: snapshots, screenshots, the
   console, the network and the lists. `detail` says that a person has the page.
 - **To wait for it**, an agent calls `browser::handoff` without `instructions`.

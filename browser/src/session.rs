@@ -46,7 +46,7 @@ use crate::events::{
 use crate::field::By;
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
-use crate::holder::{Deed, Kept};
+use crate::holder::{Deed, Kept, Now};
 use crate::html_render::Renderer;
 use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
@@ -55,7 +55,7 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
-mod holds;
+pub mod holds;
 mod windows;
 
 use windows::{Context, Windows};
@@ -2695,7 +2695,8 @@ impl Sessions {
     }
 
     /// Write the regular tabs to `tabs.json` (atomically: temp file + rename).
-    pub fn persist(&self) {
+    /// False when it can't be written.
+    pub fn persist(&self) -> bool {
         // The newest is written last.
         let _saving = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let store = TabStore {
@@ -2714,9 +2715,10 @@ impl Sessions {
                 std::fs::write(&tmp, serde_json::to_vec_pretty(&store).unwrap_or_default())
             })
             .and_then(|_| std::fs::rename(&tmp, &path));
-        if let Err(e) = result {
+        if let Err(e) = &result {
             tracing::warn!(path = %path.display(), error = %e, "saving tabs failed");
         }
+        result.is_ok()
     }
 
     pub fn tab(&self, id: &str) -> Option<Arc<Tab>> {
@@ -2978,7 +2980,7 @@ impl Sessions {
         let context = context_id.map(Context::new);
         let opened = self.make_live(tab, &shared, page, context, restores);
         let (session, turn) = opened.await?;
-        self.emit_updated(tab, true).await;
+        self.emit_updated(tab).await;
         Ok((session, Some(turn)))
     }
 
@@ -3338,7 +3340,7 @@ impl Sessions {
                 continue;
             }
             if session.tab.persists() {
-                self.emit_updated(&session.tab, false).await;
+                self.emit_updated(&session.tab).await;
             } else {
                 self.remove_tab(&session.id, "crashed");
                 drop(session.tab.start.lock().await);
@@ -3423,7 +3425,7 @@ impl Sessions {
         }
     }
 
-    async fn emit_updated(&self, tab: &Tab, active: bool) {
+    async fn emit_updated(&self, tab: &Tab) {
         let _in_order = self.holding.telling.lock().await;
         self.emitter
             .emit(
@@ -3431,7 +3433,8 @@ impl Sessions {
                 &tab.id,
                 &SessionUpdatedEvent {
                     session_id: tab.id.clone(),
-                    active,
+                    // As of now: its turn may have been long in coming.
+                    active: self.get(&tab.id).is_some(),
                     url: tab.url(),
                     title: tab.title(),
                     holder: self.holder(&tab.id),
@@ -3457,12 +3460,13 @@ impl Sessions {
 
     /// Take a tab off the list, and end what a person had of it: whoever waits
     /// for them is told so. Its time alone (`expired`) does not close one that a
-    /// person took just now.
+    /// person took just now, or gave back.
     fn remove_tab(&self, id: &str, reason: &str) -> Option<Arc<Tab>> {
         let tab = {
             let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
             let index = tabs.iter().position(|t| t.id == id)?;
-            if reason == "expired" && self.is_held(id) {
+            let stays = || self.holds().stays(id, Now::read());
+            if reason == "expired" && stays().is_none_or(|stays| !stays.is_zero()) {
                 return None;
             }
             tabs.remove(index)
@@ -3498,7 +3502,7 @@ impl Sessions {
             .remove(id);
         session.shutdown().await;
         self.window_left(&session.tab);
-        self.emit_updated(&session.tab, false).await;
+        self.emit_updated(&session.tab).await;
         if close_browser {
             self.shutdown_browser_soon().await;
         }
@@ -5112,14 +5116,15 @@ impl Sessions {
     /// The browser's "Clear browsing data" for everything: close every live
     /// page, quit Chromium, and delete the profile and downloads on disk.
     /// Tabs stay (asleep) and reopen into a clean profile, but for private
-    /// ones, which close. Returns how many tabs were live. For an agent, nothing
-    /// is done while a person has a page: None then.
-    pub async fn clear_browser_data(self: &Arc<Self>, by: By) -> Result<Option<usize>, String> {
+    /// ones, which close. Returns how many tabs were live. `may`: whether it
+    /// still may, asked once nothing else is under way.
+    pub async fn clear_browser_data(
+        self: &Arc<Self>,
+        may: impl Future<Output = Result<(), String>>,
+    ) -> Result<usize, String> {
         let _guard = self.activate_lock.lock().await;
-        // Looked at here: a browser that starts may have had the lock for long.
-        if by == By::Agent && self.any_held() {
-            return Ok(None);
-        }
+        // Asked here: a browser that starts may have had the lock for long.
+        may.await?;
         let live = self.live_sessions();
         let count = live.len();
         for session in live {
@@ -5147,7 +5152,7 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .clear();
         }
-        Ok(Some(count))
+        Ok(count)
     }
 
     /// Worker shutdown: close every page and the browser. Regular tabs stay
@@ -5779,7 +5784,7 @@ async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &st
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab).await;
 }
 
 /// A handler error that means the CDP socket itself is gone (closed, reset,
@@ -5797,7 +5802,7 @@ async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &s
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab).await;
 }
 
 /// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)

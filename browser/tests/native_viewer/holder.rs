@@ -123,7 +123,9 @@ impl Shop {
     async fn is_held_by(&self, id: &str, kind: Value, within: Duration) {
         let start = Instant::now();
         loop {
-            let holder = self.row(id).await["holder"].clone();
+            let row = self.row(id).await;
+            assert_eq!(row["session_id"], id, "the tab is gone");
+            let holder = &row["holder"];
             if holder["kind"] == kind {
                 return;
             }
@@ -459,31 +461,120 @@ async fn an_act_that_waited_is_not_done_once_a_person_came() {
         return;
     };
     let agent = Agent(&shop, "s_1");
-    let slow =
-        "await new Promise(done => setTimeout(done, 3000)); document.title = 'Slow'; return 1";
-    let slow = agent.calls("browser::execute", json!({ "code": slow }));
-    let queued = async {
-        sleep(Duration::from_millis(500)).await;
-        let queued = "document.title = 'Queued'; return 2";
-        agent
-            .calls("browser::execute", json!({ "code": queued }))
-            .await
+    for is_over in [false, true] {
+        let slow =
+            "await new Promise(done => setTimeout(done, 3000)); document.title = 'Slow'; return 1";
+        let slow = agent.calls("browser::execute", json!({ "code": slow }));
+        let queued = async {
+            sleep(Duration::from_millis(500)).await;
+            let queued = "document.title = 'Queued'; return 2";
+            agent
+                .calls("browser::execute", json!({ "code": queued }))
+                .await
+        };
+        let taken = async {
+            sleep(Duration::from_millis(1500)).await;
+            shop.take().await;
+            if is_over {
+                sleep(Duration::from_millis(200)).await;
+                shop.give_back().await;
+            }
+        };
+        let (slow, queued, ()) = tokio::join!(slow, queued, taken);
+        // The one under way ends, and its agent hears of the person.
+        assert_eq!((&slow["ok"], &slow["result"]), (&json!(true), &json!(1)));
+        let (hears, reads) = match is_over {
+            false => ("you can look", "To wait for it"),
+            true => ("a person had this page to themselves", "and that is over"),
+        };
+        assert!(slow["detail"].as_str().unwrap().contains(hears), "{slow}");
+        assert_eq!(
+            (&queued["ok"], &queued["held"]),
+            (&json!(false), &json!(true))
+        );
+        let words = queued["detail"].as_str().unwrap();
+        assert!(words.starts_with("Nothing was done: "), "{words}");
+        assert!(words.contains(reads), "{words}");
+        shop.give_back().await;
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(shop.title().await, "Slow");
+    }
+}
+
+/// The page is busy for a while, and what is meant for it waits in lines of its
+/// own: that for its fields, and that for its size.
+#[tokio::test]
+async fn what_waits_in_line_for_a_busy_page_is_left_out_once_a_person_came() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
     };
-    let taken = async {
+    shop.watch(&shop.id, "phone").await;
+    let who = json!({ "viewer_id": "phone" });
+    shop.person("browser::field::get", who.clone()).await;
+    let focus = json!({ "expression": "document.getElementById('name').focus()" });
+    shop.person("browser::evaluate", focus).await;
+    let start = Instant::now();
+    let field = loop {
+        let state = shop.person("browser::field::get", who.clone()).await;
+        if state["field"]["id"].is_string() {
+            break state["field"]["id"].clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{state}");
+        sleep(Duration::from_millis(100)).await;
+    };
+    let read = json!({ "expression": "[document.getElementById('name').value, innerWidth]" });
+    let was = shop.shell("browser::evaluate", read.clone()).await["value"].clone();
+
+    let busy = "for (const from = Date.now(); Date.now() - from < 3000;);";
+    let busy = shop.person("browser::evaluate", json!({ "expression": busy }));
+    let tries = |function: &'static str, after: u64, args: Value| {
+        let args = shop.on(&shop.id, args);
+        let client = &shop.client;
+        async move {
+            sleep(Duration::from_millis(after)).await;
+            let words = match try_call(client, function, args).await {
+                Ok(done) if done["held"] == true => done["detail"].to_string(),
+                Ok(done) => return Ok(done),
+                Err(error) => error,
+            };
+            Err(words)
+        }
+    };
+    let edit = |n: u32, text: &str| {
+        json!({ "viewer_id": "shell", "field": field,
+            "secret_edits": [{ "n": n, "from": 0, "to": 0, "text": text }] })
+    };
+    let person = async {
         sleep(Duration::from_millis(1500)).await;
         shop.take().await;
+        shop.give_back().await;
     };
-    let (slow, queued, ()) = tokio::join!(slow, queued, taken);
-    // The one under way ends, and its agent hears of the person.
-    assert_eq!((&slow["ok"], &slow["result"]), (&json!(true), &json!(1)));
-    assert!(slow["detail"].as_str().unwrap().contains("you can look"));
-    assert_eq!(
-        (&queued["ok"], &queued["held"]),
-        (&json!(false), &json!(true))
+    let (_, _, written, stepped, _, resized, ()) = tokio::join!(
+        busy,
+        // It has begun: the page is asked already.
+        tries("browser::field::edit", 400, edit(1, "A")),
+        tries("browser::field::edit", 700, edit(2, "B")),
+        tries("browser::field::step", 900, json!({ "step": 0 })),
+        // It has the size of the page in hand.
+        tries("browser::screenshot", 400, json!({ "full_page": true })),
+        tries(
+            "browser::resize",
+            700,
+            json!({ "width": 333, "height": 444 })
+        ),
+        person,
     );
-    shop.give_back().await;
-    sleep(Duration::from_millis(300)).await;
-    assert_eq!(shop.title().await, "Slow");
+    for (what, done) in [("edit", written), ("step", stepped), ("resize", resized)] {
+        let words = done.expect_err(what);
+        assert!(words.contains("Nothing was done: since you"), "{words}");
+    }
+    let now = shop.shell("browser::evaluate", read).await["value"].clone();
+    assert!(!now[0].as_str().unwrap().contains('B'), "{now}");
+    assert_eq!(now[1], was[1]);
+    let focus = json!({ "expression": "document.activeElement.id" });
+    let focus = shop.shell("browser::evaluate", focus).await;
+    assert_eq!(focus["value"], "name");
 }
 
 /// Has a run wait for its page for ever, and says when it was asked.
@@ -642,6 +733,14 @@ async fn an_agent_waits_for_its_page_with_one_call() {
         (&json!(true), &json!("Nobody else has this page: go on."))
     );
     assert!(free.get("handoff_id").is_none());
+    let touch = || json!({ "action": "click", "x": 60, "y": 80 });
+    shop.person("browser::act", touch()).await;
+    let free = waits(20_000).await;
+    assert_eq!(free["person_acted"], true, "{free}");
+    let words = free["detail"].as_str().unwrap();
+    assert!(words.contains("used this page too (1 touch)"), "{words}");
+    let seen = agent.calls("browser::snapshot", json!({})).await;
+    assert!(seen.get("person_acted").is_none(), "it was told: {seen}");
 
     shop.take().await;
     let early = waits(300).await;
@@ -693,12 +792,18 @@ async fn an_agent_waits_for_its_page_with_one_call() {
         .await;
     assert_eq!(late["detail"], back["detail"]);
 
-    // The tab goes meanwhile.
+    // The tab goes meanwhile, and the person is in a window that it opened.
     shop.take().await;
+    let mut started = shop.hears("browser::on-session-started").await;
+    let popup = json!({ "action": "click", "x": 60, "y": 170 });
+    shop.person("browser::act", popup).await;
+    let window = started.recv().await.unwrap()["session_id"].clone();
+    let window = window.as_str().unwrap();
     let (gone, _) = tokio::join!(waits(20_000), async {
         sleep(Duration::from_millis(500)).await;
         shop.person("browser::sessions::stop", json!({})).await
     });
+    assert_eq!(shop.row(window).await["holder"]["kind"], "person");
     assert_eq!(
         (&gone["confirmed"], &gone["via"]),
         (&json!(false), &json!("cancelled"))
@@ -769,8 +874,15 @@ async fn a_request_nobody_answers_ends_and_the_agent_goes_on() {
     assert_eq!(first["via"], "timeout", "{first}");
     shop.is_held_by(&shop.id, json!("asked"), Duration::ZERO)
         .await;
-    shop.is_held_by(&shop.id, Value::Null, Duration::from_secs(15))
-        .await;
+    // Whoever only waits for the page doesn't keep up what another asked for,
+    // and is told of the page.
+    let waits = json!({ "timeout_ms": 20_000 });
+    let free = Agent(&shop, "s_2").calls("browser::handoff", waits).await;
+    assert_eq!(
+        (&free["confirmed"], &free["detail"]),
+        (&json!(true), &json!("Nobody else has this page: go on."))
+    );
+    shop.is_held_by(&shop.id, Value::Null, Duration::ZERO).await;
     let event = resolved.recv().await.unwrap();
     assert_eq!(
         (&event["handoff_id"], &event["via"]),
@@ -956,6 +1068,96 @@ async fn a_sites_question_is_for_the_person_who_watches() {
         "{words}"
     );
     assert_eq!(shop.row(&shop.id).await["asks"], 0);
+}
+
+/// The person says that it is done, and the page still asks them something.
+#[tokio::test]
+async fn a_page_that_still_asks_the_person_is_not_the_agents_yet() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let agent = Agent(&shop, "s_1");
+    for (answers, wait) in [(true, 15_000), (false, 3_000)] {
+        shop.watch(&shop.id, "phone").await;
+        shop.person("browser::ask::get", json!({})).await;
+        let ask = json!({ "instructions": "Buy it", "timeout_ms": wait });
+        let waits = agent.calls("browser::handoff", ask);
+        let person = async {
+            shop.is_held_by(&shop.id, json!("asked"), Duration::from_secs(5))
+                .await;
+            let sure = json!({ "action": "click", "x": 60, "y": 125 });
+            shop.person("browser::act", sure).await;
+            let asked = shop.person("browser::ask::get", json!({})).await;
+            let question = asked["asks"][0]["id"].clone();
+            assert!(question.is_string(), "{asked}");
+            let holder = shop.row(&shop.id).await["holder"].clone();
+            let done = json!({ "handoff_id": holder["request"]["handoff_id"] });
+            let confirmed = shop.person("browser::handoff::confirm", done).await;
+            assert_eq!(confirmed["ok"], true, "{confirmed}");
+            if answers {
+                // Longer than a page that stands still is asked where it is.
+                sleep(Duration::from_millis(3000)).await;
+                let yes = json!({ "ask_id": question, "secret_answer": { "ok": true } });
+                let answered = shop.person("browser::ask::answer", yes).await;
+                assert_eq!(answered["ok"], true, "{answered}");
+            }
+            Instant::now()
+        };
+        let (told, last) = tokio::join!(waits, person);
+        // Not before the answer, nor at the end of its time without a word.
+        let after = last.elapsed();
+        assert!(!answers || after < Duration::from_secs(2), "{after:?}");
+        assert_eq!(
+            (&told["confirmed"], &told["via"]),
+            (&json!(true), &json!("confirm_call"))
+        );
+        let words = told["detail"].as_str().unwrap();
+        assert_eq!(
+            words.ends_with(" ago. Wait for them with `browser::handoff`."),
+            !answers,
+            "{words}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_the_page_did_not_get_is_none() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let agent = Agent(&shop, "s_1");
+    shop.watch(&shop.id, "phone").await;
+    shop.person("browser::ask::get", json!({})).await;
+    let asks = json!({ "expression": "setTimeout(() => prompt('Name?'), 0)" });
+    shop.person("browser::evaluate", asks).await;
+    let start = Instant::now();
+    let question = loop {
+        let asked = shop.person("browser::ask::get", json!({})).await;
+        if asked["asks"][0]["id"].is_string() {
+            break asked["asks"][0]["id"].clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{asked}");
+        sleep(Duration::from_millis(100)).await;
+    };
+    let waits = agent.calls("browser::handoff", json!({ "timeout_ms": 15_000 }));
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        // Nothing for the page to read.
+        let empty = shop.on(
+            &shop.id,
+            json!({ "ask_id": question, "secret_answer": { "ok": true }, "by": "person" }),
+        );
+        let refused = try_call(&shop.client, "browser::ask::answer", empty).await;
+        refused.expect_err("it has no value");
+        let goes = json!({ "url": serve_html(SHOP) });
+        shop.person("browser::navigate", goes).await;
+    };
+    let (told, ()) = tokio::join!(waits, person);
+    assert_eq!(told["confirmed"], false, "{told}");
+    let words = told["detail"].as_str().unwrap();
+    assert!(words.contains("did not answer it"), "{words}");
 }
 
 #[tokio::test]

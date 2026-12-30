@@ -21,6 +21,7 @@ use super::run::{RunOutput, RunStatus};
 use crate::caller::Caller;
 use crate::field::By;
 use crate::holder::{Deed, Held, Who, words};
+use crate::session::holds::Leave;
 use crate::session::{Sessions, Tab};
 
 /// What a function does with a page, and what a person did there who called it.
@@ -204,6 +205,8 @@ struct Turn {
     who: Who,
     does: Does,
     person: bool,
+    /// Of an agent's act.
+    leave: OnceLock<Leave>,
     /// Why it went no further, for the agent that reads it.
     stopped: OnceLock<String>,
 }
@@ -211,14 +214,17 @@ struct Turn {
 impl Turn {
     /// Whether a person took the page since the call came.
     async fn is_stopped(&self) -> bool {
-        if self.person || !matches!(self.does, Does::Acts(_)) {
+        if self.leave.get().is_none_or(Leave::is_good) {
             return false;
         }
-        if let Some(held) = self.sessions.held(&self.tab) {
-            let words = self.refusal(&held).await;
-            let _ = self.stopped.set(words);
-        }
-        self.stopped.get().is_some()
+        let words = match (self.does, self.sessions.held(&self.tab)) {
+            (Does::ActsInAll, _) if self.sessions.any_held() => words::HELD_FOR_ALL.to_string(),
+            (Does::ActsInAll, _) => words::CAME_FOR_ALL.to_string(),
+            (_, Some(held)) => self.refusal(&held).await,
+            (_, None) => words::CAME.to_string(),
+        };
+        let _ = self.stopped.set(words);
+        true
     }
 
     async fn refusal(&self, held: &Held) -> String {
@@ -244,6 +250,18 @@ pub(super) async fn may_still_act() -> Result<(), Error> {
     }
 }
 
+/// The answer of an act that waited in a line of its own, and was left out there
+/// when a person came before it.
+pub(super) async fn in_its_turn<T>(done: Result<T, String>) -> Result<T, Error> {
+    match done {
+        Ok(done) => Ok(done),
+        Err(error) => {
+            may_still_act().await?;
+            Err(handler_err(error))
+        }
+    }
+}
+
 /// Nothing is done, for a reason that only the function knows.
 pub(super) fn stop<T>(words: String) -> Result<T, Error> {
     let _ = TURN.try_with(|turn| turn.stopped.set(words.clone()));
@@ -253,6 +271,12 @@ pub(super) fn stop<T>(words: String) -> Result<T, Error> {
 /// Whether a person makes the call that is under way.
 pub(super) fn is_by_person() -> bool {
     TURN.try_with(|turn| turn.person).unwrap_or_default()
+}
+
+/// The leave of the agent that makes the call that is under way. None: a person.
+pub(super) fn leave() -> Option<Leave> {
+    TURN.try_with(|turn| turn.leave.get().cloned())
+        .unwrap_or_default()
 }
 
 pub(super) fn by() -> By {
@@ -290,6 +314,7 @@ where
                 tab: call.tab,
                 does,
                 person: caller.person,
+                leave: OnceLock::new(),
                 stopped: OnceLock::new(),
             });
             let run = |input| TURN.scope(turn.clone(), run(input));
@@ -311,11 +336,20 @@ async fn for_agent<O: Answer>(
     let (sessions, tab, who) = (&turn.sessions, turn.tab.as_str(), &turn.who);
     let act = match turn.does {
         Does::Acts(_) => match sessions.agent_acts(tab, who) {
-            Ok(act) => act,
+            Ok(None) => None,
+            Ok(Some((act, leave))) => {
+                let _ = turn.leave.set(leave);
+                Some(act)
+            }
             Err(held) => return turn.refuse(&turn.refusal(&held).await),
         },
-        Does::ActsInAll if sessions.any_held() => return turn.refuse(words::HELD_FOR_ALL),
-        Does::ActsInAll => None,
+        Does::ActsInAll => {
+            let Some(leave) = sessions.agent_acts_in_all() else {
+                return turn.refuse(words::HELD_FOR_ALL);
+            };
+            let _ = turn.leave.set(leave);
+            None
+        }
         Does::Looks => {
             sessions.agent_looks(tab, who);
             None

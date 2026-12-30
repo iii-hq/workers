@@ -3394,6 +3394,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // Not while a full-page screenshot or a frame capture has the
                 // page's emulation in hand: either would roll this back.
                 let emulation = session.emulation.lock().await;
+                turn::may_still_act().await?;
                 let mode_changed = sx
                     .emulate_mobile(&session, mobile)
                     .await
@@ -3511,10 +3512,8 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page::<clear_data::ClearBrowserDataInput, _, _, _>(sessions, ALL, move |_req| {
             let sx = sx.clone();
             async move {
-                let cleared = sx.clear_browser_data(turn::by()).await;
-                let Some(closed_pages) = cleared.map_err(handler_err)? else {
-                    return turn::stop(words::HELD_FOR_ALL.to_string());
-                };
+                let may = async { turn::may_still_act().await.map_err(words_of) };
+                let closed_pages = sx.clear_browser_data(may).await.map_err(handler_err)?;
                 Ok::<_, Error>(clear_data::ClearBrowserDataOutput {
                     ok: true,
                     closed_pages: closed_pages as u64,
@@ -4476,10 +4475,11 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::field::edit")?;
                 session.touch();
-                session
-                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits, turn::by())
-                    .await
-                    .map_err(handler_err)
+                let (field, edits, leave) = (req.field, req.secret_edits, turn::leave());
+                let edited = session
+                    .edit_field(&sx.emitter, viewer, field, edits, leave)
+                    .await;
+                turn::in_its_turn(edited).await
             }
         })
         .description(FIELD_EDIT_DESC)
@@ -4503,16 +4503,11 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::field::step")?;
                 session.touch();
-                session
-                    .step_field(
-                        &sx.emitter,
-                        viewer.as_deref(),
-                        req.field,
-                        req.step,
-                        turn::by(),
-                    )
-                    .await
-                    .map_err(handler_err)
+                let (field, step, leave) = (req.field, req.step, turn::leave());
+                let stepped = session
+                    .step_field(&sx.emitter, viewer.as_deref(), field, step, leave)
+                    .await;
+                turn::in_its_turn(stepped).await
             }
         })
         .description(FIELD_STEP_DESC)
