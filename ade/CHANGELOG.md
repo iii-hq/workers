@@ -98,6 +98,12 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Earlier updates fold in a chat that waits.** In a chat that watches something in the background,
+  a short reply to a background event ("Still waiting for CI") folds behind one line, "4 earlier
+  updates", once a newer reply to the same observer or kind of event replaces it. Answers to you,
+  questions, replies of 120 characters or more, pictures, files changed with the edit tools, failed
+  calls, failed turns and an observer that stopped or loses events stay. Off by default: Settings ›
+  General › Chat › Fold earlier updates, per browser.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after

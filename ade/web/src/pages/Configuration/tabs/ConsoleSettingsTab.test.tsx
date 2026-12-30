@@ -167,3 +167,17 @@ describe('Settings › Chat › Skip permission prompts', () => {
     expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
   })
 })
+
+describe('Settings › Chat › Fold earlier updates', () => {
+  it('is off until it is turned on, for this browser', () => {
+    localStorage.removeItem('iii-fold-updates')
+    const toggle = document
+      .getElementById(GENERAL_ANCHOR.foldUpdates)
+      ?.querySelector<HTMLElement>('[role="switch"]')
+    expect(toggle?.getAttribute('aria-checked')).toBe('false')
+    act(() => toggle?.click())
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(localStorage.getItem('iii-fold-updates')).toBe('true')
+    localStorage.removeItem('iii-fold-updates')
+  })
+})
