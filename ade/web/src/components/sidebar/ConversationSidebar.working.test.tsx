@@ -206,21 +206,20 @@ describe('the Working section', () => {
     expect(headers()).toEqual(['Pinned1', 'Snoozed1'])
   })
 
-  it.each([
-    'none',
-    'project',
-    'harness',
-  ])('stands below every group when grouped by %s', (grouping) => {
-    localStorage.setItem('iii-chat-grouping-chosen', '1')
-    setChatCapabilitiesForTests({ needsYou: true, harnesses: true })
-    setView({ grouping, workingSection: true })
-    render([
-      works('a', { workingDir: '/w/x' }),
-      chat('b', { workingDir: '/w/x' }),
-    ])
-    expect(ids()).toEqual(['b'])
-    expect(headers().at(-1)).toBe('Working1')
-  })
+  it.each(['none', 'project', 'harness'])(
+    'stands below every group when grouped by %s',
+    (grouping) => {
+      localStorage.setItem('iii-chat-grouping-chosen', '1')
+      setChatCapabilitiesForTests({ needsYou: true, harnesses: true })
+      setView({ grouping, workingSection: true })
+      render([
+        works('a', { workingDir: '/w/x' }),
+        chat('b', { workingDir: '/w/x' }),
+      ])
+      expect(ids()).toEqual(['b'])
+      expect(headers().at(-1)).toBe('Working1')
+    },
+  )
 
   it('names the rest of an ungrouped list too, as the archive does', () => {
     localStorage.setItem('iii-chat-grouping-chosen', '1')
@@ -244,16 +243,16 @@ describe('its switch', () => {
       ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
     ].find((item) => item.textContent?.startsWith('Working section'))
 
-  it('is off at first, and is remembered', () => {
+  it('is on at first, and stays off once it was turned off', () => {
     localStorage.clear()
     render([works('a'), chat('b')])
-    expect(ids()).toEqual(['a', 'b'])
-    menu()
-    expect(choice()?.getAttribute('aria-checked')).toBe('false')
-    act(() => choice()?.click())
     expect(ids()).toEqual(['b'])
+    menu()
+    expect(choice()?.getAttribute('aria-checked')).toBe('true')
+    act(() => choice()?.click())
+    expect(ids()).toEqual(['a', 'b'])
     expect(localStorage.getItem('iii-chat-list-view')).toContain(
-      '"workingSection":true',
+      '"workingSection":false',
     )
   })
 
@@ -271,6 +270,7 @@ describe('its switch', () => {
       host
         .querySelector('[aria-label="Chat view options"]')
         ?.hasAttribute('data-filtering')
+    setView({ workingSection: false })
     render([chat('b')])
     expect(isSet()).toBe(true)
     act(() => setChatCapabilitiesForTests({ needsYou: false }))
