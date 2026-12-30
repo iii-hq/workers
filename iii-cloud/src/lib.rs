@@ -7,6 +7,7 @@
 pub mod acts;
 pub(crate) mod agent_log;
 pub mod alerts;
+pub mod allowed;
 pub mod api;
 pub mod auto;
 pub mod bounded;
