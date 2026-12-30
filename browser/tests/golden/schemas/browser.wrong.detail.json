@@ -27,7 +27,6 @@
     "description": "`browser::wrong::detail`: the last time of a row, as far as it is known.",
     "type": "object",
     "required": [
-      "cut",
       "kept"
     ],
     "properties": {

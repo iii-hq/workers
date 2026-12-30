@@ -9,12 +9,16 @@
 //! leaves out of traces.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::poll_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::task::Poll;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chromiumoxide::Page;
+use chromiumoxide::cdp::IntoEventKind;
 use chromiumoxide::cdp::browser_protocol::log::{EventEntryAdded, LogEntryLevel};
 use chromiumoxide::cdp::browser_protocol::network::{
     BlockedReason, EventLoadingFailed, EventLoadingFinished, EventRequestWillBeSent,
@@ -25,7 +29,8 @@ use chromiumoxide::cdp::js_protocol::runtime::{
     ConsoleApiCalledType, EventConsoleApiCalled, EventExceptionRevoked, EventExceptionThrown,
     RemoteObject, StackTrace,
 };
-use futures::{FutureExt, StreamExt};
+use futures::stream::BoxStream;
+use futures::{FutureExt, Stream, StreamExt};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::task::JoinHandle;
@@ -211,12 +216,8 @@ pub struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_stack: Option<String>,
     /// True when the answer or the stack goes on.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
 }
 
 struct Row {
@@ -308,6 +309,22 @@ struct Pages {
 }
 
 impl Pages {
+    fn learns(&mut self, said: &Said, main_frame: &str) {
+        match said {
+            Said::Opened(event) => self.opens(event),
+            Said::Asked(event) => self.asks(event, main_frame),
+            Said::Answered(event) => self.answers(event),
+            Said::Failed(event) => self.fails(event),
+            Said::Finished(event) => {
+                self.asked.remove(event.request_id.inner());
+            }
+            Said::Threw(event) => self.throws(event),
+            Said::TookBack(event) => self.takes_back(event),
+            Said::Called(event) => self.calls(event),
+            Said::Noted(event) => self.notes(event),
+        }
+    }
+
     fn opens(&mut self, event: &EventFrameNavigated) {
         if event.frame.parent_id.is_some() {
             return;
@@ -699,29 +716,85 @@ impl Session {
     }
 }
 
-/// Listens to a page for as long as it is there. One task takes every stream: a
-/// navigation first, so that no word of a page is heard before the page itself.
+/// One thing that Chromium says of a page.
+enum Said {
+    Opened(Arc<EventFrameNavigated>),
+    Asked(Arc<EventRequestWillBeSent>),
+    Answered(Arc<EventResponseReceived>),
+    Failed(Arc<EventLoadingFailed>),
+    Finished(Arc<EventLoadingFinished>),
+    Threw(Arc<EventExceptionThrown>),
+    TookBack(Arc<EventExceptionRevoked>),
+    Called(Arc<EventConsoleApiCalled>),
+    Noted(Arc<EventEntryAdded>),
+}
+
+/// Each kind comes by a way of its own, and in its own order. A kind that another
+/// one needs has the way before it: a page before its words, a request before its
+/// answer, what was thrown before it is taken back.
+async fn ways(page: &Page) -> Option<Vec<BoxStream<'static, Said>>> {
+    async fn way<T: IntoEventKind + Send + Sync + Unpin>(
+        page: &Page,
+        said: fn(Arc<T>) -> Said,
+    ) -> Option<BoxStream<'static, Said>> {
+        Some(page.event_listener::<T>().await.ok()?.map(said).boxed())
+    }
+    Some(vec![
+        way(page, Said::Opened).await?,
+        way(page, Said::Asked).await?,
+        way(page, Said::Answered).await?,
+        way(page, Said::Failed).await?,
+        way(page, Said::Finished).await?,
+        way(page, Said::Threw).await?,
+        way(page, Said::TookBack).await?,
+        way(page, Said::Called).await?,
+        way(page, Said::Noted).await?,
+    ])
+}
+
+/// Waits for something to be said, and gives all that is there, in the order in
+/// which it is to be learned: that of the ways, and in each its own. They are
+/// looked at one after another, while more comes. So they are emptied from the
+/// last to the first: what is found on one had what it needs on its way before,
+/// and that is looked at after it. None when every way has ended.
+async fn hear<T>(ways: &mut [impl Stream<Item = T> + Unpin]) -> Option<Vec<T>> {
+    let first = poll_fn(|cx| {
+        let mut have_ended = true;
+        for (n, way) in ways.iter_mut().enumerate() {
+            match way.poll_next_unpin(cx) {
+                Poll::Ready(Some(said)) => return Poll::Ready(Some((n, said))),
+                Poll::Ready(None) => {}
+                Poll::Pending => have_ended = false,
+            }
+        }
+        if have_ended {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    });
+    let (n, said) = first.await?;
+    let mut heard: Vec<Vec<T>> = ways.iter().map(|_| Vec::new()).collect();
+    heard[n].push(said);
+    for (way, heard) in ways.iter_mut().zip(&mut heard).rev() {
+        while let Some(Some(said)) = way.next().now_or_never() {
+            heard.push(said);
+        }
+    }
+    Some(heard.into_iter().flatten().collect())
+}
+
+/// Listens to a page for as long as it is there.
 pub async fn watch(sessions: &Arc<Sessions>, session: &Arc<Session>) -> Option<JoinHandle<()>> {
-    let page = &session.page;
-    let mut opened = page.event_listener::<EventFrameNavigated>().await.ok()?;
-    let mut asked = page.event_listener::<EventRequestWillBeSent>().await.ok()?;
-    let mut answered = page.event_listener::<EventResponseReceived>().await.ok()?;
-    let mut failed = page.event_listener::<EventLoadingFailed>().await.ok()?;
-    let mut finished = page.event_listener::<EventLoadingFinished>().await.ok()?;
-    let mut thrown = page.event_listener::<EventExceptionThrown>().await.ok()?;
-    let mut revoked = page.event_listener::<EventExceptionRevoked>().await.ok()?;
-    let mut called = page.event_listener::<EventConsoleApiCalled>().await.ok()?;
-    let mut noted = page.event_listener::<EventEntryAdded>().await.ok()?;
+    let mut ways = ways(&session.page).await?;
     let sessions = sessions.clone();
     let session = session.clone();
     // Chromium names the main frame as the page.
-    let main_frame = page.target_id().inner().to_string();
+    let main_frame = session.page.target_id().inner().to_string();
     Some(tokio::spawn(async move {
         let mut tell_at: Option<Instant> = None;
         loop {
-            type Learn = Box<dyn FnOnce(&mut Pages) + Send>;
-            let main_frame = main_frame.clone();
-            let learn: Learn = tokio::select! {
+            tokio::select! {
                 biased;
                 () = tokio::time::sleep_until(tell_at.unwrap_or_else(Instant::now)),
                     if tell_at.is_some() =>
@@ -732,31 +805,16 @@ pub async fn watch(sessions: &Arc<Sessions>, session: &Arc<Session>) -> Option<J
                     if is_a_tab && session.wrong.is_untold() {
                         sessions.emit_updated(&session.tab).await;
                     }
-                    continue;
                 }
-                Some(event) = opened.next() => Box::new(move |pages| pages.opens(&event)),
-                Some(event) = asked.next() => {
-                    Box::new(move |pages| pages.asks(&event, &main_frame))
+                heard = hear(&mut ways) => {
+                    let Some(heard) = heard else {
+                        break;
+                    };
+                    let mut pages = session.wrong.pages();
+                    for said in &heard {
+                        pages.learns(said, &main_frame);
+                    }
                 }
-                Some(event) = answered.next() => Box::new(move |pages| pages.answers(&event)),
-                Some(event) = failed.next() => Box::new(move |pages| pages.fails(&event)),
-                Some(event) = finished.next() => Box::new(move |pages| {
-                    pages.asked.remove(event.request_id.inner());
-                }),
-                Some(event) = thrown.next() => Box::new(move |pages| pages.throws(&event)),
-                Some(event) = revoked.next() => Box::new(move |pages| pages.takes_back(&event)),
-                Some(event) = called.next() => Box::new(move |pages| pages.calls(&event)),
-                Some(event) = noted.next() => Box::new(move |pages| pages.notes(&event)),
-                else => break,
-            };
-            {
-                let mut pages = session.wrong.pages();
-                // It may have come between the look at its stream and the one at
-                // the other.
-                while let Some(Some(event)) = opened.next().now_or_never() {
-                    pages.opens(&event);
-                }
-                learn(&mut pages);
             }
             if tell_at.is_none() && session.wrong.is_untold() {
                 tell_at = Some(Instant::now() + GATHER);
@@ -1073,6 +1131,75 @@ mod tests {
             assert_eq!(rows.len(), 1, "{rows:#?}");
             rows[0].clone()
         }
+    }
+
+    /// Whenever the browser speaks while its ways are looked at, nothing is
+    /// learned before what it needs.
+    #[test]
+    fn what_is_said_is_learned_in_an_order_that_makes_sense() {
+        const WAYS: usize = 4;
+        /// Said in this order, each by the way of its number, as the ways are
+        /// looked at for the `at`th time.
+        struct Browser {
+            looks: usize,
+            at: usize,
+            says: Vec<(usize, &'static str)>,
+            ways: [VecDeque<&'static str>; WAYS],
+        }
+        for at in 0..40 {
+            let says = vec![
+                (0, "page 1"),
+                (1, "request"),
+                (1, "sent on"),
+                (2, "answer"),
+                (0, "page 2"),
+                (3, "word 1"),
+                (3, "word 2"),
+            ];
+            let mut ways: [VecDeque<&str>; WAYS] = Default::default();
+            ways[3].push_back("before");
+            let looks = 0;
+            let browser = &std::cell::RefCell::new(Browser {
+                looks,
+                at,
+                says,
+                ways,
+            });
+            let mut ways: Vec<_> = (0..WAYS)
+                .map(|n| {
+                    futures::stream::poll_fn(move |_| {
+                        let mut browser = browser.borrow_mut();
+                        browser.looks += 1;
+                        if browser.looks > browser.at {
+                            for (way, said) in std::mem::take(&mut browser.says) {
+                                browser.ways[way].push_back(said);
+                            }
+                        }
+                        browser.ways[n]
+                            .pop_front()
+                            .map_or(Poll::Pending, |said| Poll::Ready(Some(said)))
+                    })
+                })
+                .collect();
+            let mut learned = Vec::new();
+            for _ in 0..20 {
+                learned.extend(hear(&mut ways).now_or_never().flatten().unwrap_or_default());
+            }
+            let place = |said: &str| learned.iter().position(|learned| *learned == said).unwrap();
+            assert_eq!(learned.len(), 8, "{at}: {learned:?}");
+            for order in [
+                ["page 1", "page 2"],
+                ["page 1", "word 1"],
+                ["request", "sent on"],
+                ["sent on", "answer"],
+                ["page 2", "word 1"],
+                ["word 1", "word 2"],
+            ] {
+                assert!(place(order[0]) < place(order[1]), "{at}: {learned:?}");
+            }
+        }
+        let mut ended = [futures::stream::empty::<&str>(), futures::stream::empty()];
+        assert_eq!(hear(&mut ended).now_or_never(), Some(None));
     }
 
     #[test]
