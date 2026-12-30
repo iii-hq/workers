@@ -159,6 +159,19 @@ describe('a status and a title', () => {
 })
 
 describe('a title that may wrap', () => {
+  it('has one weight, so opening the chat never needs another line', () => {
+    const weight = (props: Partial<SidebarThreadRowProps>) => {
+      draw(props)
+      return host
+        .querySelector('[data-row-title]')
+        ?.className.match(/font-(?:normal|medium)/)?.[0]
+    }
+    expect(weight({ isActive: true })).toBe('font-medium')
+    for (const isActive of [false, true]) {
+      expect(weight({ layout: wrap(), isActive })).toBe('font-normal')
+    }
+  })
+
   const wrap = (keepLines: ('middle' | 'bottom')[] = []) => ({
     ...resolveSidebarRowLayout({
       top: ['projectIcon', 'projectName', 'spacer', 'time'],
