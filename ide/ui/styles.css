@@ -75,7 +75,7 @@
     .shui-review-notice-title, .shui-review-notice-detail, .shui-pane-notice-path,
     .shui-browser-entry, .shui-quick-open-row .name, .shui-quick-open-row .dir,
     .shui-chat-summary-file .path, .shui-file-change-path,
-    .shui-terminal-pane-cwd, .shui-terminal-error, .shui-file-changes-title-state) {
+    .shui-terminal-pane-cwd, .shui-file-changes-title-state) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -4087,8 +4087,8 @@
     color: var(--color-ink-faint);
     font-family: var(--font-sans);
     font-size: 12px;
+    overflow-wrap: anywhere;
   }
-  .shui-terminal-error { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shui-terminal-empty {
     display: grid;
     width: 100%;
@@ -4232,6 +4232,15 @@
     min-width: 0;
     overflow: hidden;
     padding: 8px 10px;
+    background: var(--color-bg);
+  }
+  .shui-xterm[hidden] { display: none; }
+  .shui-terminal-refused {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
     background: var(--color-bg);
   }
   .shui-xterm-host,

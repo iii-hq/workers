@@ -2575,7 +2575,7 @@ export function ShellExplorerPage({
   )
   const closeAllTabs = useCallback(() => closeTabIds(tabsRef.current.tabs.map((tab) => tab.id)), [closeTabIds])
   const activateTerminal = useCallback(() => setTerminalActive(true), [])
-  const terminalTitle = terminalWorkspace.tabs.find((tab) => tab.id === terminalWorkspace.activeTabId)?.title ?? 'zsh'
+  const terminalTitle = terminalWorkspace.tabs.find((tab) => tab.id === terminalWorkspace.activeTabId)?.title ?? 'Terminal'
   const editorTerminal = useMemo(
     () =>
       terminalOpen && terminalDock === 'editor'

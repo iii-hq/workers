@@ -216,7 +216,7 @@ function nearestTabIdAfterClose(
 }
 
 function tabTitleForIndex(index: number): string {
-  return `zsh ${index + 1}`
+  return `Terminal ${index + 1}`
 }
 
 export function createTerminalWorkspace(root: string): TerminalWorkspaceState {
