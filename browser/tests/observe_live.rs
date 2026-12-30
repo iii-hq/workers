@@ -289,7 +289,7 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
             Duration::from_secs(10),
             client.call(CallRequest {
                 function_id: "engine::functions::list".into(),
-                payload: json!({}),
+                payload: json!({ "include_internal": true }),
                 action: None,
                 timeout_ms: Some(10_000),
             }),
@@ -298,13 +298,13 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
         .expect("functions list in time")
         .expect("functions list");
         let functions = listed["functions"].as_array().cloned().unwrap_or_default();
-        if functions
+        let missing = CLOSED
             .iter()
-            .any(|f| f["function_id"] == "browser::cookies::set")
-        {
+            .find(|id| !functions.iter().any(|f| f["function_id"] == **id));
+        let Some(id) = missing else {
             break functions;
-        }
-        assert!(Instant::now() < deadline, "the worker registered nothing");
+        };
+        assert!(Instant::now() < deadline, "{id} is not registered");
         sleep(Duration::from_millis(250)).await;
     };
     let entry = |id: &str| {
