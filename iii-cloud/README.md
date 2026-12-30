@@ -332,6 +332,31 @@ click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` 
 functions that check everything from the hand-off id; `iii-cloud::deploy` and
 `iii-cloud::values::save` stay the person's.
 
+## Let agents deploy to an environment
+
+In an environment's Settings, "Agents can deploy here" lets any agent on this machine deploy to it without asking you:
+from any chat, in iii's own agent or in Claude Code, and with nobody at the screen. It is off until you turn it on,
+stays on until you turn it off, and is not there in production.
+
+- The agent checks a commit (`iii-cloud::check {run: true}`), then calls `iii-cloud::auto::deploy {check_id}`. It
+  deploys exactly the commit that was found ready, one deployment at a time, and refuses with `AGENTS_NOT_ALLOWED`
+  where you didn't turn it on.
+- It is what your own deploy does. So it creates what the compose file asks for, such as a database, points the
+  environment at its own branch the first time, and changes its compose file to the checked one.
+- Only a screen turns it on (`iii-cloud::agents::allow`). The worker asks iii cloud each time whether the environment
+  became production, and looks again right before each write, so turning it off stops a deploy that wasn't sent yet.
+- What you told one agent goes first. One you stopped, or that you let only look, deploys nothing there from its chat,
+  and no other agent deploys what it checked. Starting it again gives it back. An agent in another program, such as Claude Code,
+  doesn't say which chat it is in, so there this holds only for what it checked as part of that work: to keep it out,
+  turn this off.
+- It is kept on this machine, not in iii cloud. Signing out or removing the project from this machine turns it off.
+- It covers every program here that can call the worker, not only agents: a schedule, a queue or a script too.
+- It gives nothing else: restarting, going back, values and secrets stay as they were.
+
+A push to the branch an environment deploys from is a deployment, whoever makes it, with this on or off. An agent that
+runs git pushes to `iii-cloud/dev` with your own login, and iii cloud can't tell that push from yours. If you don't want
+that, keep the agent asking you before it runs `git push`.
+
 ## When something breaks while it runs
 
 `iii-cloud::handoff` with `kind: "live_fix"`, an `environment_id` (any environment
@@ -521,7 +546,7 @@ everything and production stays yours. The page and the hand-off say so
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and, without the reach `production`, only while iii cloud says now that the environment is not production. With it: opens the pull request when there is none, waits for its checks (up to a minute for them to start, when the production branch has workflows), merges it with your `gh` and follows the deployment (`why` and `expected_serving` are required). A branch with a merge queue is yours: `ASK_THE_PERSON`. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON`, `PR_CHECKS` or `ASK_THE_PERSON`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::deploy` | `handoff_id` or `check_id` | With `check_id`: deploys that ready check where you let agents deploy ([above](#let-agents-deploy-to-an-environment)), or refuses with `AGENTS_NOT_ALLOWED`. With `handoff_id`: deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and, without the reach `production`, only while iii cloud says now that the environment is not production. With it: opens the pull request when there is none, waits for its checks (up to a minute for them to start, when the production branch has workflows), merges it with your `gh` and follows the deployment (`why` and `expected_serving` are required). A branch with a merge queue is yours: `ASK_THE_PERSON`. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON`, `PR_CHECKS` or `ASK_THE_PERSON`. Answers like `iii-cloud::deploy`. |
 | `iii-cloud::auto::rollback` | `handoff_id`, `deployment_id`, `why`, `expected_serving` | Goes back to an older version that served. |
 | `iii-cloud::auto::retry` | the same | Tries a failed deployment again; in production only of the commit its newest check found ready, or of its merge. |
 | `iii-cloud::auto::cancel` | the same | Stops a deployment on its way. |
@@ -537,14 +562,18 @@ is known by their iii cloud account.
 
 1. On the computer, set `provider: iii-cloud` in the settings of `identity`, and
    `identity::team::setup {name, url: "wss://<address>.iii.cloud/_iii/ws"}`. Nobody signs in to iii cloud there.
-2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address.
+2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address. For the
+   chat and the board, a team link does that, one for everybody: Team chat and **Team…** in Kanban have it.
 
 Whoever may open the computer gets in: share it with the team for that. Who can't open it (a Viewer, somebody of
-another team) comes with an invite, which `identity` still makes.
+another team) cannot come in by that address, not even with an invite: iii cloud itself turns them away there. An
+invite needs an address of its own, the
+[`invite_door`](https://github.com/iii-hq/workers/tree/main/identity#a-link-to-click) in the settings of `identity`.
 
 - The other side gets a token made for that computer alone, which lasts ten minutes, and never your sign-in. It says
   your GitHub login (or your name), your name and picture, and whether you run the computer. Not your email.
-- Whoever may open a computer also has its terminal. Give an invite instead to who should reach only the board.
+- Whoever may open a computer also has its terminal. Who should reach only the board needs an invite, and that other
+  address.
 - `identity-iii-cloud::token` and `identity-iii-cloud::verify` answer the `identity` worker and nobody else. An API key
   is of an environment, not of a person, so with one connected here `identity::join` says `SIGN_IN_REQUIRED`.
 
