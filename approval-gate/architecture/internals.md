@@ -16,7 +16,7 @@ For maintainers changing this worker. The integration contract lives in
 | `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
-| `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`), and `redact_secrets`, which replaces only the values under credential-named keys for the policy, with a wider key rule (case and `-` / `_` ignored). |
+| `redact.rs` | Recursive argument redaction for the excerpt, and `redact_secrets`, which replaces only the values under credential-named keys for the policy. Both use the same credential names (case and `-` / `_` ignored). |
 | `settings.rs` | Effective-settings computation, lazy seeding, immutable mutation helpers, tolerant vs strict reads. |
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
@@ -280,13 +280,15 @@ read — see *Settings: lazy seeding*.)
 
 ## Redaction (`redact.rs`)
 
-Behavior-for-behavior port of the proven `redact.ts`: secret-keyed values
-(11 keys + case-insensitive `_<key>` suffix match) collapse to
-`"<redacted>"` whatever their type; strings clip at 256 **code points**
-(`char`, not bytes — multi-byte-heavy strings within the cap must not be
-clipped) with `…`; recursion is capped at depth 64 → `"<max-depth>"`
-sentinel; the walk never mutates its input. Applied once, at record-build
-time — `resolve` passes the stored excerpt through without re-redacting.
+Values under a credential-named key collapse to `"<redacted>"`, objects and
+numbers included; a `true`, `false` or `null` stays, since it is a switch. The
+names are those hidden from the policy function (`is_credential_key`), plus the
+older `is_secret_key` list, which also hides `page_token` and `*_page_token`.
+Strings clip at 256 **code points** (`char`, not bytes — multi-byte-heavy
+strings within the cap must not be clipped) with `…`; recursion is capped at
+depth 64 → `"<max-depth>"` sentinel; the walk never mutates its input. Applied
+once, at record-build time — `resolve` passes the stored excerpt through
+without re-redacting.
 
 ## Engine facts this code depends on
 
