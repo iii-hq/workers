@@ -11,6 +11,12 @@ export function shouldActivateTreeSelection(path: string | null, activePath: str
   return path !== null && path !== activePath
 }
 
+/** The files a row's menu is about: all that are picked when the row is one of
+    them, else the row alone. A folder in between stays out. */
+export function pickedFiles(rel: string, selected: readonly string[]): string[] {
+  return selected.includes(rel) ? selected.filter((path) => !path.endsWith('/')) : [rel]
+}
+
 interface TreeRowPathCarrier {
   dataset?: { itemPath?: unknown; itemType?: unknown }
   getAttribute?: (name: string) => unknown

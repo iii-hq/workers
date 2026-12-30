@@ -843,13 +843,15 @@ export function ShellExplorerPage({
   const pinTabId = useCallback((id: string) => setTabs((s) => pinTab(s, id)), [])
 
   const saving = useSaveFile(host)
-  const saveFile = saving.save
-  const downloadFile = useCallback(
-    (rel: string) => {
-      if (rootRef.current) saveFile(joinPath(rootRef.current, rel))
+  const saveFiles = saving.save
+  const downloadFiles = useCallback(
+    (rels: string[]) => {
+      const root = rootRef.current
+      if (root) saveFiles(rels.map((rel) => joinPath(root, rel)))
     },
-    [saveFile],
+    [saveFiles],
   )
+  const downloadFile = useCallback((rel: string) => downloadFiles([rel]), [downloadFiles])
 
   const dropFileCache = useCallback((path: string) => {
     objectUrlsRef.current.release(cacheRef.current.get(path)?.image)
@@ -1106,7 +1108,7 @@ export function ShellExplorerPage({
         const currentRoot = rootRef.current
         void copyText(absolute && currentRoot ? joinPath(currentRoot, rel) : rel)
       },
-      download: downloadFile,
+      download: downloadFiles,
       compare: (rel) => compareFile(rel),
       findInFolder,
       newWorker: setNewWorkerBase,
@@ -1125,7 +1127,7 @@ export function ShellExplorerPage({
       afterDiskChange,
       openFileTab,
       openTerminalAt,
-      downloadFile,
+      downloadFiles,
       compareFile,
       findInFolder,
       refreshTree,

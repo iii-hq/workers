@@ -51,6 +51,7 @@ import { ancestorDirs, basename, dirname, joinRel, stripDirSlash } from './paths
 import { isRichPreviewPath } from './rich-preview'
 import {
   markTreeMenuRows,
+  pickedFiles,
   reactivateSelectedFile,
   shouldActivateTreeSelection,
   treeItemFromEvent,
@@ -78,8 +79,8 @@ export interface ExplorerActions {
   duplicate: (rel: string) => Promise<void>
   openTerminal: (dir: string) => void
   copyPath: (rel: string, absolute: boolean) => void
-  /** Save the file to the computer the browser runs on. */
-  download: (rel: string) => void
+  /** Save the files to the computer the browser runs on. */
+  download: (rels: string[]) => void
   compare: (rel: string) => void
   /** Search the folder's contents in the Search view. */
   findInFolder: (dir: string) => void
@@ -164,6 +165,7 @@ function FilesTabView({
   activePathRef.current = activePath
   const lastFileRef = useRef<string | null>(null)
   const skipClickPathRef = useRef<string | null>(null)
+  const severalRef = useRef(false)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const statusRef = useRef<ReadonlyMap<string, GitFileStatus>>(new Map())
@@ -220,12 +222,21 @@ function FilesTabView({
   useEffect(() => {
     openRef.current = (selected) => {
       const path = selected[0]
+      const wereSeveral = severalRef.current
+      severalRef.current = selected.length > 1
       if (!path || !kinds) return
+      // Picking several opens none. Back to one: a plain click opens that one
+      // itself, and a row that is left over, as the others were let go or are
+      // gone from the disk, was not asked for.
+      if (selected.length > 1) {
+        lastFileRef.current = null
+        return
+      }
       if (kinds.get(path) === 'file') {
         lastFileRef.current = path
         // Controlled selection mirrors a file already opened by live
         // follow. It must not re-enter activation and cancel that diff.
-        if (!shouldActivateTreeSelection(path, activePathRef.current)) return
+        if (wereSeveral || !shouldActivateTreeSelection(path, activePathRef.current)) return
         // @pierre/trees only reports selection CHANGES. Remember this
         // activation for the bubbling click so a new selection does not
         // open twice; a later click on the same row still reactivates it.
@@ -352,10 +363,12 @@ function FilesTabView({
   }, [model, expanded, tree])
 
   // Keep the tree's selection aligned with the file currently visible in
-  // the main pane, including files opened by live follow or the tabs.
+  // the main pane, including files opened by live follow or the tabs. Several
+  // picked rows stay picked, whatever changes on the disk meanwhile.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a fresh tree can hold the row to select
   useEffect(() => {
     const selected = model.getSelectedPaths()
+    if (selected.length > 1) return
     if (activePath === null || kinds?.get(activePath) !== 'file') {
       for (const path of selected) model.getItem(path)?.deselect()
       return
@@ -518,6 +531,7 @@ function FilesTabView({
   const itemsForFile = useCallback(
     (rel: string): ContextMenuItem[] => {
       const changed = statusRef.current.has(rel)
+      const picked = pickedFiles(rel, model.getSelectedPaths())
       return [
         { id: 'open', label: 'Open', icon: <TextSearch />, onSelect: () => onPinFile(rel) },
         ...(isRichPreviewPath(rel)
@@ -543,7 +557,12 @@ function FilesTabView({
           icon: <ClipboardCopy />,
           onSelect: () => actionsRef.current.copyPath(rel, false),
         },
-        { id: 'download', label: 'Download', icon: <Download />, onSelect: () => actionsRef.current.download(rel) },
+        {
+          id: 'download',
+          label: picked.length > 1 ? `Download ${picked.length} files` : 'Download',
+          icon: <Download />,
+          onSelect: () => actionsRef.current.download(picked),
+        },
         { type: 'separator', id: 's2' },
         { id: 'rename', label: 'Rename', icon: <Pencil />, shortcut: 'F2', onSelect: () => beginRename(rel) },
         {
@@ -565,7 +584,7 @@ function FilesTabView({
         },
       ]
     },
-    [onPinFile, onOpenPreview, beginRename],
+    [model, onPinFile, onOpenPreview, beginRename],
   )
 
   const itemsForDir = useCallback(
@@ -729,7 +748,9 @@ function FilesTabView({
             onPointerOver={onTreePointerOver}
             onPointerLeave={onTreePointerLeave}
             onClick={(event) => {
-              const selectedPath = model.getSelectedPaths()[0] ?? null
+              const selected = model.getSelectedPaths()
+              if (selected.length > 1) return
+              const selectedPath = selected[0] ?? null
               if (skipClickPathRef.current === selectedPath) {
                 skipClickPathRef.current = null
                 return
