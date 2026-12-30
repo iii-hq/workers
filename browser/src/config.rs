@@ -40,23 +40,7 @@ pub enum BrowserEngine {
     Obscura,
 }
 
-/// How the console's live view reaches the viewer. `screencast` (default)
-/// sends Chromium's JPEG screencast frames over the iii bus; `webrtc`
-/// captures the tab inside Chromium and streams it as video straight to the
-/// viewer, with input coming back on the same connection (see
-/// `crate::live`). Incognito tabs and the non-Chromium engines stay on the
-/// screencast either way.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum LiveView {
-    /// JPEG frames over the bus (`browser::on-frame-event`).
-    #[default]
-    Screencast,
-    /// Video over WebRTC, peer-to-peer (`browser::stream::*`). Experimental.
-    Webrtc,
-}
-
-/// One ICE server for the WebRTC live view, as `RTCPeerConnection` takes it.
+/// One ICE server for the live view's video, as `RTCPeerConnection` takes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IceServer {
     /// `stun:` or `turn:` urls.
@@ -309,15 +293,16 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
-    /// A worker that supplies the Chromium for interactive sessions, as
-    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
-    /// it, the engine lookup included). Each launch of the shared browser asks
-    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
-    /// kept in this worker's cache), switches to add or leave out, and
-    /// environment variables for that launch. Unset, or when the provider
-    /// fails, the browser launches its own Chromium as without it. Applies
-    /// the next time the browser process launches; Scrapling's browser tiers
-    /// never use it.
+    /// A worker that supplies the Chromium for interactive sessions and
+    /// `browser::render-pdf-page`, as `{ worker, timeout_ms }` (a plain
+    /// worker name; `timeout_ms` for asking it, the engine lookup included).
+    /// Each launch of the shared browser asks `<worker>::browser::launch` for
+    /// a build (a download with its SHA-256, kept in this worker's cache),
+    /// switches to add or leave out, and environment variables for that
+    /// launch. Unset, or when the provider fails, the browser launches its own
+    /// Chromium as without it. Applies the next time the browser process
+    /// launches; Scrapling's browser tiers and `browser::render-html` never
+    /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
@@ -368,17 +353,22 @@ pub struct WorkerConfig {
     /// `screenshot_quality`: agents' screenshots stay small, the view people
     /// watch stays sharp.
     pub live_view_quality: u64,
-    /// How the live view streams: `screencast` (JPEG frames over the iii
-    /// bus, the default) or `webrtc` (experimental: the tab captured inside
-    /// Chromium and streamed as hardware-encoded video straight to the
-    /// viewer, with input on the same connection; incognito tabs keep the
-    /// screencast). Applies when the browser next launches.
-    pub live_view: LiveView,
-    /// ICE servers for the `webrtc` live view when the viewer is on another
-    /// machine or network (`stun:`/`turn:` urls). Empty on one machine.
+    /// Show the live page as video: smooth scrolling, and fingers, mouse and
+    /// keys that reach the page at once. The video goes from this machine
+    /// straight to the one that watches. Off, or where there is no way
+    /// between the two, the page shows as pictures sent through iii, as it
+    /// does for incognito tabs, attached browsers and the other engines.
+    /// Applies when the browser next launches.
+    // It took the place of `live_view` (`screencast` or `webrtc`), whose
+    // default was written into every stored value: a new default there would
+    // have changed nothing. A stored `live_view` is accepted, whatever it
+    // holds, and not read.
+    pub live_video: bool,
+    /// ICE servers for the live view's video, when the one that watches is
+    /// on another network and there is no direct way (`stun:`/`turn:` urls).
     pub live_view_ice_servers: Vec<IceServer>,
-    /// Most bits per second one `webrtc` live-view stream may use (kbps,
-    /// 500-100000). The stream adapts below it to what the network carries.
+    /// Most bits per second one video of the live view may use (kbps,
+    /// 500-100000). It adapts below it to what the network carries.
     #[schemars(range(min = 500, max = 100000))]
     pub live_view_max_kbps: u64,
     /// Days a recording of a tab stays in the worker before it is deleted;
@@ -470,7 +460,7 @@ impl Default for WorkerConfig {
             screenshot_quality: 60,
             frame_density: DEFAULT_FRAME_DENSITY,
             live_view_quality: 70,
-            live_view: LiveView::Screencast,
+            live_video: true,
             live_view_ice_servers: Vec::new(),
             live_view_max_kbps: 25_000,
             recordings_max_days: 7,
@@ -669,6 +659,7 @@ mod tests {
         assert_eq!(c.viewport_width, 1280);
         assert_eq!(c.viewport_height, 800);
         assert_eq!(c.live_view_quality(), 70);
+        assert!(c.live_video);
         assert_eq!(c.default_timeout_ms, 30_000);
         assert_eq!(c.max_timeout_ms, 120_000);
         assert_eq!(c.inactive_after_ms, 1_800_000);
@@ -731,6 +722,19 @@ mod tests {
         let c = WorkerConfig::from_json(&v).unwrap();
         assert_eq!(c.max_sessions, 8);
         assert_eq!(c.console_buffer, 500);
+    }
+
+    /// Every engine's stored value holds the old setting, its default
+    /// included: it is accepted and changes nothing.
+    #[test]
+    fn a_stored_live_view_is_accepted_and_not_read() {
+        for old in ["screencast", "webrtc", "anything"] {
+            let c = WorkerConfig::from_json(&serde_json::json!({ "live_view": old })).unwrap();
+            assert!(c.live_video, "{old}");
+            assert!(c.to_json().get("live_view").is_none());
+        }
+        let off = serde_json::json!({ "live_view": "webrtc", "live_video": false });
+        assert!(!WorkerConfig::from_json(&off).unwrap().live_video);
     }
 
     #[test]

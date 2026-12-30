@@ -5,6 +5,7 @@ mod between;
 pub mod builtin;
 pub mod cache;
 pub mod checked;
+mod codex_folder;
 pub mod config;
 pub mod configuration;
 pub mod describe;

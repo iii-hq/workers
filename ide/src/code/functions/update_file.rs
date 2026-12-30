@@ -450,7 +450,7 @@ async fn handle_impl(
     let fs_scope = req.fs_scope.as_ref();
     let mut entries = Vec::with_capacity(req.files.len());
     for spec in req.files {
-        match resolver.require_writable_scope(fs_scope, &spec.path) {
+        match resolver.require_changeable_scope(fs_scope, &spec.path, false) {
             Ok(abs) => entries.push((spec, Ok(abs))),
             Err(e) if is_jail_scope_error(&e) => return Err(err_to_string(e)),
             Err(e) => entries.push((spec, Err(e))),
@@ -479,7 +479,9 @@ async fn handle_impl(
             .reduce(|a, b| format!("{a} {b}"));
             UpdateFileResult {
                 notice,
-                ..update_one(&cfg, journal, spec, resolved)
+                ..update_one(&cfg, journal, spec, resolved, |abs, new| {
+                    resolver.check_entry(fs_scope, abs, || Ok(new.to_vec()))
+                })
             }
         })
         .collect();
@@ -491,6 +493,7 @@ fn update_one(
     journal: Option<&ChangeJournal>,
     spec: UpdateFileSpec,
     resolved: Result<std::path::PathBuf, CoderError>,
+    allow: impl FnOnce(&Path, &[u8]) -> Result<(), CoderError>,
 ) -> UpdateFileResult {
     // Resolve up front: the edit pipeline operates ONLY on the
     // resolver-returned path, and the result echoes that canonical
@@ -513,7 +516,7 @@ fn update_one(
         }
     };
     let wire_path = abs.display().to_string();
-    match try_update_one(cfg, journal, &abs, spec) {
+    match try_update_one(cfg, journal, &abs, spec, allow) {
         Ok(applied) => UpdateFileResult {
             path: wire_path,
             success: true,
@@ -551,6 +554,7 @@ fn try_update_one(
     journal: Option<&ChangeJournal>,
     abs: &Path,
     spec: UpdateFileSpec,
+    allow: impl FnOnce(&Path, &[u8]) -> Result<(), CoderError>,
 ) -> Result<AppliedUpdate, CoderError> {
     // NotFound is intercepted with the wire path in scope so the C211
     // message names the path the caller supplied (standardized wording —
@@ -605,6 +609,7 @@ fn try_update_one(
             cfg.max_write_bytes
         )));
     }
+    allow(abs, &new_bytes)?;
     atomic_write(abs, &new_bytes)?;
     let change_id =
         journal.and_then(|journal| journal.record(abs.display().to_string(), bytes, new_bytes));
@@ -2508,6 +2513,39 @@ mod handler_tests {
         });
         let resolver = Arc::new(PathResolver::new(&cfg).unwrap());
         (tmp, resolver, cfg)
+    }
+
+    /// The engine knows a settings file by the `id` in it: another worker's
+    /// stays the agent's to edit, as long as it stays that worker's.
+    #[tokio::test]
+    async fn an_edit_cannot_turn_another_entry_into_a_permission_entry() {
+        use crate::filesystem_access::fixture;
+        let dir = fixture::project();
+        let cfg = Arc::new(CoderConfig {
+            base_paths: vec![dir.path().to_path_buf()],
+            max_read_bytes: 1024 * 1024,
+            max_write_bytes: 1024 * 1024,
+            ..CoderConfig::default()
+        });
+        let resolver = PathResolver::new(&cfg).unwrap().in_project(dir.path());
+        let resolver = Arc::new(resolver);
+        let edit = async |pattern: &str, replacement: &str| {
+            let args = serde_json::json!({
+                "files": [{
+                    "path": "config/default-database.yaml",
+                    "ops": [{ "op": "replace", "pattern": pattern, "replacement": replacement }],
+                }],
+                "fs_scope": fixture::agent(dir.path(), &[], crate::fs::FsBoundary::Workspace),
+            });
+            let args = serde_json::from_value(args).unwrap();
+            let out = handle(resolver.clone(), cfg.clone(), args).await.unwrap();
+            out.results.into_iter().next().unwrap()
+        };
+        assert!(edit("mode: manual", "mode: auto").await.success);
+        let before = fixture::everything(dir.path());
+        let refused = edit("^id: .*", "id: default-approval-gate").await;
+        assert_eq!(refused.error.unwrap().code, "C220");
+        assert_eq!(fixture::everything(dir.path()), before);
     }
 
     #[tokio::test]
