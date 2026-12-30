@@ -1,0 +1,171 @@
+{
+  "function_id": "iii::background::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "after": {
+        "default": null,
+        "description": "Read on from this byte offset; omitted: the newest `limit` bytes.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "id": {
+        "type": "string"
+      },
+      "limit": {
+        "default": null,
+        "description": "65536 by default, at most 262144.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "title": "ReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "enum": [
+          "shell"
+        ],
+        "type": "string"
+      },
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its shell worker restarted or is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBy": {
+        "description": "Who stopped it: the person, the agent's `shell::kill`, or the host's cap.",
+        "enum": [
+          "user",
+          "agent",
+          "timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "A command's output from the byte offset `from` to `next`.",
+    "properties": {
+      "exit_code": {
+        "description": "Only when `exited`; null when unknown.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "from": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "id": {
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "more": {
+        "description": "More output after `next`.",
+        "type": "boolean"
+      },
+      "next": {
+        "description": "Read on from here.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "output_gen": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "rev": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/definitions/State"
+      },
+      "stopped_by": {
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StoppedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only when `stopped`; null when nothing says why."
+      },
+      "text": {
+        "description": "As the command wrote it, escapes included.",
+        "type": "string"
+      },
+      "truncated": {
+        "description": "Output before `from` was not served.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "from",
+      "id",
+      "kind",
+      "more",
+      "next",
+      "output_gen",
+      "rev",
+      "state",
+      "text",
+      "truncated"
+    ],
+    "title": "ReadAnswer",
+    "type": "object"
+  }
+}
