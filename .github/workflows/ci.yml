@@ -201,6 +201,48 @@ jobs:
           fi
 
   # ──────────────────────────────────────────────────────────────
+  # The files and exports of the pnpm workspace this pull request leaves
+  # unused. Findings are warnings, and old ones aren't told.
+  # ──────────────────────────────────────────────────────────────
+  unused-code:
+    name: Unused files and exports
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    # Not even a failed install is a reason to stop a pull request here.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+
+      - name: Look for changed scripts
+        id: scripts
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only HEAD^1 HEAD -- '*.ts' '*.tsx' '*.mts' '*.mjs' '*.js' '*.jsx' '*.html' '*package.json' pnpm-workspace.yaml knip.jsonc)
+          echo "found=$([[ -n "$changed" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        if: steps.scripts.outputs.found == 'true'
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: steps.scripts.outputs.found == 'true'
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Look for unused files and exports (warning only)
+        if: steps.scripts.outputs.found == 'true'
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          python3 .github/scripts/unused_code.py --base HEAD^1
+
+  # ──────────────────────────────────────────────────────────────
   # Rust per-worker lint + test
   # ──────────────────────────────────────────────────────────────
   rust:

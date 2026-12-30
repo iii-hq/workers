@@ -13,8 +13,8 @@ discovery, `pr-checks`, links, the dependency audit and the kits. Everything
 that compiles, starts an engine or needs macOS or Windows waits for the pull
 request to be marked ready (`gh pr ready`), which starts a run of its own, and
 then runs on every push. In `ci.yml` the gate is `discover_changed_workers.py
---draft`, which selects none of the heavy jobs; the other workflows skip their
-jobs on `github.event.pull_request.draft`. A new workflow with a `pull_request`
+--draft`, which selects none of the heavy jobs; `unused-code` and the other workflows
+skip on `github.event.pull_request.draft`. A new workflow with a `pull_request`
 trigger does the same, or its jobs join `LIGHT_JOBS` in
 [`test_rust_ci_workflows.py`](../../.github/scripts/tests/test_rust_ci_workflows.py).
 
@@ -158,6 +158,19 @@ inputs behind it: compare two commits to see why a worker was rebuilt.
   missing, expired or unreachable one, jobs compile and stay green.
 - **Expiry.** An entry is never updated, only replaced by another key. Keep a
   lifecycle rule on the bucket that deletes objects after 30 days.
+
+## Unused files and exports
+
+`unused-code` warns about the files and exports of the pnpm workspace that a
+pull request leaves unused, new ones and ones that lost their last use. It
+never fails and tells no old finding:
+[`unused_code.py`](../../.github/scripts/unused_code.py) runs knip on the change
+and on its base. What knip can't see as an entry point goes in
+[`knip.jsonc`](../../knip.jsonc). Stylesheets and the folders outside the
+workspace aren't looked at. On a branch: `python3 .github/scripts/unused_code.py
+--base "$(git merge-base origin/main HEAD)"` (in a fork, the remote that is this
+repository), with everything committed and the dependencies installed. It switches
+the checkout to the base and back.
 
 ## Fixed ports
 
