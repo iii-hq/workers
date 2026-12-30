@@ -116,7 +116,13 @@ describe('RemoveEngineDialog', () => {
         ) as HTMLLabelElement
       ).htmlFor,
     ) as HTMLElement
+    expect(button('Remove').getAttribute('data-agent-confirm')).toBe(
+      'Remove engine? The ADE forgets it. The computer stays in iii Cloud as it is.',
+    )
     act(() => box.click())
+    expect(button('Remove and delete').getAttribute('data-agent-confirm')).toBe(
+      'Remove engine? iii Cloud deletes the computer and, 7 days later, its disk. This can’t be undone.',
+    )
     act(() => button('Remove and delete').click())
     await settle()
     expect(calls).toContain('DELETE /cloud/teams/t1/computers/c1')
