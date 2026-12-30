@@ -536,12 +536,12 @@
   },
   "src/pages/Workers/components/kit.tsx": {
     "shadcn/no-restyle": {
-      "count": 6
+      "count": 4
     }
   },
   "src/pages/Workers/container.tsx": {
     "shadcn/no-restyle": {
-      "count": 25
+      "count": 17
     },
     "shadcn/require-static-classes": {
       "count": 2
@@ -554,22 +554,22 @@
   },
   "src/pages/Workers/index.tsx": {
     "shadcn/no-restyle": {
-      "count": 21
+      "count": 17
     }
   },
   "src/pages/Workers/project.tsx": {
     "shadcn/no-restyle": {
-      "count": 36
+      "count": 26
     }
   },
   "src/pages/Workers/settings.tsx": {
     "shadcn/no-restyle": {
-      "count": 19
+      "count": 14
     }
   },
   "src/pages/Workers/source.tsx": {
     "shadcn/no-restyle": {
-      "count": 23
+      "count": 15
     }
   },
   "src/stories/playground/EventLog.tsx": {

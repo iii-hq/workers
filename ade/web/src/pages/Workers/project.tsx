@@ -63,12 +63,7 @@ export function WorkerPill({
   onClick: () => void
 }) {
   return (
-    <Button
-      variant="muted"
-      size="sm"
-      onClick={onClick}
-      className="wk-press gap-2"
-    >
+    <Button variant="muted" size="sm" onClick={onClick} className="gap-2">
       <span
         aria-hidden
         className={cn('size-2 rounded-full', DOT[toneFor(state).dot])}
@@ -260,7 +255,7 @@ export function ProjectView({
                 {failed} failed
               </Badge>
             ) : null}
-            <Badge variant="secondary" className="wk-badge font-inter">
+            <Badge variant="secondary">
               {ready} of {containers.length} ready
             </Badge>
           </div>
@@ -278,7 +273,6 @@ export function ProjectView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('up')}
           >
@@ -287,7 +281,6 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -296,18 +289,13 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
           >
             <Square data-icon="inline-start" />
             Stop all
           </Button>
-          <Button
-            variant="outline"
-            className="wk-press"
-            onClick={() => void validate()}
-          >
+          <Button variant="outline" onClick={() => void validate()}>
             <ShieldCheck data-icon="inline-start" />
             Validate file
           </Button>
@@ -388,7 +376,6 @@ export function ProjectView({
               <CardAction>
                 <Button
                   variant="outline"
-                  className="wk-press"
                   disabled={busy}
                   onClick={() => void update(outdated.map((c) => c.name))}
                 >
@@ -477,7 +464,6 @@ export function ProjectView({
                               ) : null}
                               <Button
                                 variant="ghost"
-                                className="wk-press"
                                 disabled={busy}
                                 onClick={(event) => {
                                   event.stopPropagation()
@@ -565,7 +551,7 @@ export function ProjectView({
                 </p>
                 <Button
                   variant="destructive"
-                  className="wk-press shrink-0"
+                  className="shrink-0"
                   disabled={busy}
                   onClick={() => void stopDaemon()}
                 >

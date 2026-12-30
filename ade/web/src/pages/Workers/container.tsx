@@ -290,7 +290,6 @@ export function ContainerView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={actions.busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -300,7 +299,6 @@ export function ContainerView({
           {running ? (
             <Button
               variant="ghost"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('down')}
             >
@@ -310,7 +308,6 @@ export function ContainerView({
           ) : (
             <Button
               variant="outline"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('up')}
             >
@@ -352,7 +349,6 @@ export function ContainerView({
           action={
             <Button
               variant="outline"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('restart')}
             >
@@ -609,7 +605,7 @@ function LogTab({
           <>
             <Button
               variant="ghost"
-              className="wk-follow wk-press"
+              className="wk-follow"
               aria-pressed={follow}
               aria-label="Follow the log"
               onClick={() => setFollow((on) => !on)}
@@ -669,11 +665,7 @@ function LogTab({
           headline="The log is unavailable"
           detail={error}
           action={
-            <Button
-              variant="outline"
-              className="wk-press"
-              onClick={() => setAttempt((n) => n + 1)}
-            >
+            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
               Retry
             </Button>
           }
@@ -769,7 +761,7 @@ export function WorkerView({ worker }: { worker: WorkerRow }) {
             >
               {worker.status}
             </Badge>
-            <Badge variant="secondary" className="wk-badge font-inter">
+            <Badge variant="secondary">
               {MANAGEMENT_LABEL[worker.managementKind]}
             </Badge>
           </div>

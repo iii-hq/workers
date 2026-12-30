@@ -852,12 +852,7 @@ function SettingsForm({
                 {previewVisible ? 'Hide' : 'Preview'}
               </span>
             </Button>
-            <Button
-              variant="ghost"
-              className="wk-press"
-              disabled={!dirty || busy}
-              onClick={discard}
-            >
+            <Button variant="ghost" disabled={!dirty || busy} onClick={discard}>
               Discard
             </Button>
             <Button
@@ -886,7 +881,7 @@ function SettingsForm({
             {errorCount ? (
               <Button
                 variant="ghost"
-                className="wk-validation-jump wk-press"
+                className="wk-validation-jump"
                 aria-describedby={validationSummaryId}
                 disabled={busy}
                 onClick={fixFirstError}
@@ -949,12 +944,7 @@ function SettingsForm({
                     </Button>
                   ) : null}
                   {notice.retry === 'restart' ? (
-                    <Button
-                      variant="ghost"
-                      className="wk-press"
-                      disabled={busy}
-                      onClick={onOpenLog}
-                    >
+                    <Button variant="ghost" disabled={busy} onClick={onOpenLog}>
                       <FileText />
                       Open Log
                     </Button>
@@ -1104,7 +1094,7 @@ function SettingsForm({
               {PREBUILT.test(draft.run) ? (
                 <Button
                   variant="secondary"
-                  className="wk-suggestion wk-press"
+                  className="wk-suggestion"
                   onClick={() =>
                     set({ run: `cargo run --locked --bin ${name}` })
                   }
@@ -1308,7 +1298,6 @@ function SettingsForm({
               action={
                 <Button
                   variant="destructive"
-                  className="wk-press"
                   disabled={busy}
                   onClick={onRemove}
                 >

@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -592,7 +592,7 @@ function WorkersPage({
             <Button
               variant="secondary"
               size="default"
-              className="wk-add-worker wk-press"
+              className="wk-add-worker"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
               onClick={() => setAdding(true)}
@@ -612,7 +612,7 @@ function WorkersPage({
               {narrow ? (
                 <Button
                   variant="ghost"
-                  className="wk-back wk-press"
+                  className="wk-back"
                   onClick={() => setDrilled(false)}
                 >
                   <ChevronLeft data-icon="inline-start" />
@@ -632,11 +632,7 @@ function WorkersPage({
                   headline="Workers are unavailable"
                   detail={live.error}
                   action={
-                    <Button
-                      variant="outline"
-                      className="wk-press"
-                      onClick={live.refresh}
-                    >
+                    <Button variant="outline" onClick={live.refresh}>
                       Retry
                     </Button>
                   }
@@ -693,7 +689,6 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          className="wk-press"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }

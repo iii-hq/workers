@@ -157,7 +157,7 @@ export function Empty({
             <Button
               variant="outline"
               size="sm"
-              className="wk-press mt-3"
+              className="mt-3"
               onClick={action.onClick}
             >
               {action.label}
@@ -183,11 +183,7 @@ export function Empty({
         {description}
       </p>
       {action ? (
-        <Button
-          variant="outline"
-          className="wk-press mt-3"
-          onClick={action.onClick}
-        >
+        <Button variant="outline" className="mt-3" onClick={action.onClick}>
           {action.label}
         </Button>
       ) : null}
