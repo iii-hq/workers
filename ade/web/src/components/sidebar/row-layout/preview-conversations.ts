@@ -17,6 +17,7 @@ type PreviewStatus =
   | 'waiting'
   | 'input'
   | 'approval'
+  | 'action'
   | 'failed'
   | 'done'
   | 'idle'
@@ -154,6 +155,15 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     issues: 0,
     minutesAgo: 2880,
   },
+  {
+    title: 5,
+    status: 'action',
+    project: 1,
+    harness: 'claude-code',
+    pullRequest: null,
+    issues: 1,
+    minutesAgo: 6,
+  },
 ]
 
 const STATUSES: ReadonlyArray<PreviewStatus> = [
@@ -161,6 +171,7 @@ const STATUSES: ReadonlyArray<PreviewStatus> = [
   'waiting',
   'input',
   'approval',
+  'action',
   'failed',
   'done',
   'idle',
@@ -239,6 +250,8 @@ function stateOf(status: PreviewStatus, since: number): Partial<Conversation> {
       }
     case 'approval':
       return { status: 'working', needsYou: 'approval' }
+    case 'action':
+      return { status: 'working', needsYou: 'action' }
     case 'input':
       return { status: 'done', statusReason: AWAITING_ANSWER_REASON }
     case 'failed':

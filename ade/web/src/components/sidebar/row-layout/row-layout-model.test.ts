@@ -156,6 +156,7 @@ describe('previewConversations', () => {
         'waiting',
         'input',
         'approval',
+        'action',
         'failed',
         'done',
         null,
