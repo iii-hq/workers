@@ -202,9 +202,7 @@ fn timeless(mut value: Value) -> Value {
 /// else changes within the coalescing window.
 pub(super) fn changed(deps: &Deps, family: &str, kind: ChangeKind, subject: Subject) {
     if kind == ChangeKind::Default {
-        let deps = deps.clone();
-        let family = family.to_string();
-        tokio::spawn(async move { crate::limit_wait::default_changed(&deps, &family).await });
+        deps.limit_waits.default_changed();
     }
     if !deps.iii.is_observed(ON_CHANGED_ID) {
         return;

@@ -542,6 +542,12 @@ pub(crate) async fn owner_family(
     }
 }
 
+/// The families whose accounts a worker holds, by id.
+pub(crate) async fn owned_families(deps: &Deps) -> Vec<String> {
+    let owned = owners::owned(deps).await;
+    owned.iter().map(|owned| owned.info.id.clone()).collect()
+}
+
 /// Why a listing whose owner couldn't read its accounts can't decide a
 /// turn: the owner's words, else ours.
 fn unreadable_family(family: &wire::Family) -> Option<String> {

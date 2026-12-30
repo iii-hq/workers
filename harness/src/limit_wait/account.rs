@@ -1,10 +1,10 @@
 //! The account a chat at its usage limit would go on with.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{AskedBy, Trier, Wait, WaitState, store};
+use super::{AskedBy, Trier, Wait, decide, store};
 use crate::accounts::{
-    AccountSource, Resolved, TurnAccount, TurnResolution, resolve_foreign, resolve_turn,
+    AccountSource, PROVIDER, Resolved, TurnAccount, TurnResolution, resolve_foreign, resolve_turn,
 };
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -63,162 +63,199 @@ pub(super) async fn next_account(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TryAccount {
     Same,
-    /// None, or its family's own sign-in: whoever holds the accounts is away.
+    /// None, or its family's own sign-in: whoever holds the accounts is away. Or the one
+    /// the rule had moved the chat from.
     Gone,
     /// The person picked another one.
     Another,
 }
 
-/// Whether the person's automatic rule moved the default from the account the chat waits
-/// with to `account`, which its next turn would use. Only the latest switch counts.
-pub(super) async fn follows_rule(
-    deps: &Deps,
-    wait: &Wait,
-    account: Option<&TurnAccount>,
-) -> Result<bool, HarnessError> {
-    let Some(account) = account.filter(|account| {
-        wait.shown.state == WaitState::Waiting
-            && wait.shown.reason.is_limit()
-            && wait.shown.can_carry_on
-            && account.source == AccountSource::Global
-            && wait.picked.as_deref().is_some_and(|id| id != account.id)
-    }) else {
-        return Ok(false);
-    };
-    let last = crate::child_report::read_child(deps, &wait.shown.session_id, None).await?;
-    let same_family = match &last {
-        Some(ChildTurn::Iii(last)) => {
-            crate::accounts::runs_on_claude_code(&last.options)
-                && account.family() == crate::accounts::PROVIDER
-        }
-        Some(ChildTurn::Foreign(last)) => family_of(&last.target()) == Some(account.family()),
-        None => false,
-    };
-    if !same_family {
-        return Ok(false);
-    }
-    if let Some(ChildTurn::Iii(last)) = last
-        && let Some(parent) = &last.parent
+fn compare(wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
+    let id = account.map(|account| account.id.as_str());
+    let from = wait.moved.as_ref().map(|moved| moved.from.as_str());
+    if id == wait.picked.as_deref() {
+        TryAccount::Same
+    } else if account.is_none_or(|account| account.source == AccountSource::Fallback)
+        // The rule's switch was undone just now: its next look puts the wait right.
+        || (from.is_some() && id == from)
     {
-        // A child follows its parent's turn, never the default on its own.
+        TryAccount::Gone
+    } else if wait.shown.by == AskedBy::Send {
+        // The person picked it for what the chat does without them, too.
+        TryAccount::Same
+    } else {
+        TryAccount::Another
+    }
+}
+
+/// A switch of a family's default account by the person's automatic rule that still stands.
+struct Switch {
+    family: String,
+    from: String,
+    to: String,
+}
+
+impl Switch {
+    fn read(family: &str, default: Option<&str>, last: &Value) -> Option<Switch> {
+        let (from, to) = (last["from"].as_str()?, last["to"].as_str()?);
+        (last["auto"] == true && default == Some(to)).then(|| Switch {
+            family: family.into(),
+            from: from.into(),
+            to: to.into(),
+        })
+    }
+}
+
+/// The switches of all families whose accounts can be read now.
+async fn switches(deps: &Deps) -> Vec<Switch> {
+    use crate::accounts_facade::{ask, owned_families, owner_family, tmux};
+    let mut found = Vec::new();
+    if !deps.function_known_absent(tmux::LIST_ID).await {
         let timeout = deps.cfg().await.session_timeout_ms;
-        let parent =
-            crate::state::get_turn_unhydrated(&deps.iii, &parent.session_id, timeout).await?;
-        if parent.and_then(|parent| parent.account).as_ref() != Some(account) {
-            return Ok(false);
+        match ask(deps, tmux::LIST_ID, json!({}), timeout).await {
+            Ok(listed) => found.extend(Switch::read(
+                PROVIDER,
+                listed["global"].as_str(),
+                &listed["last_switch"],
+            )),
+            Err(error) => tracing::debug!(%error, "could not read the last switch of accounts"),
         }
     }
-    let (default, last) = if account.family() == crate::accounts::PROVIDER {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        let listed = crate::accounts_facade::ask(
-            deps,
-            crate::accounts_facade::tmux::LIST_ID,
-            json!({}),
-            timeout,
-        )
-        .await?;
-        (
-            listed["global"].as_str().map(str::to_string),
-            listed["last_switch"].clone(),
-        )
-    } else {
-        let listed = crate::accounts_facade::owner_family(deps, account.family())
-            .await
-            .map_err(HarnessError::Dependency)?;
-        let Some(listed) = listed else {
-            return Ok(false);
-        };
-        (
-            listed.default,
-            listed
-                .switch
-                .and_then(|switch| switch.last)
-                .unwrap_or_default(),
-        )
+    for family in owned_families(deps).await {
+        if family == PROVIDER {
+            continue;
+        }
+        match owner_family(deps, &family).await {
+            Ok(Some(listed)) => {
+                let last = listed.switch.and_then(|switch| switch.last);
+                let last = last.unwrap_or_default();
+                found.extend(Switch::read(&family, listed.default.as_deref(), &last));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(%family, %error, "could not read the last switch of accounts");
+            }
+        }
+    }
+    found
+}
+
+/// Take the waiting chats along with the person's automatic rule: one whose account it
+/// switched away from goes on with the account its next turn would use now. True while a
+/// chat waits that a later switch could move: without an open client, nobody tells of one.
+pub(super) async fn follow_rule(deps: &Deps) -> bool {
+    if !deps.limit_waits.any() {
+        return false;
+    }
+    let mut waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats an account rule may move");
+            return true;
+        }
     };
-    Ok(default.as_deref() == Some(account.id.as_str())
-        && last["auto"] == true
-        && last["from"].as_str() == wait.picked.as_deref()
-        && last["to"].as_str() == Some(account.id.as_str()))
-}
-
-async fn compare(
-    deps: &Deps,
-    wait: &Wait,
-    account: Option<&TurnAccount>,
-) -> Result<TryAccount, HarnessError> {
-    if !on_another(wait, account) {
-        // It looks early only because the rule had moved it away from this one.
-        let too_early = wait
-            .rule_early
-            .is_some_and(|early| early.due_at_ms > AgentMessage::now_ms());
-        return Ok(match too_early {
-            true => TryAccount::Another,
-            false => TryAccount::Same,
-        });
+    waits.retain(decide::can_move);
+    if waits.is_empty() {
+        return false;
     }
-    if account.is_none_or(|account| account.source == AccountSource::Fallback) {
-        return Ok(TryAccount::Gone);
+    for switch in switches(deps).await {
+        let from = Some(switch.from.as_str());
+        for wait in waits.iter().filter(|wait| wait.picked.as_deref() == from) {
+            if let Err(error) = go_along(deps, wait, &switch).await {
+                let session_id = &wait.shown.session_id;
+                tracing::warn!(session_id, %error, "could not move a waiting chat to its next account; trying again in a minute");
+            }
+        }
     }
-    // What a send asked for goes on without the person: they picked this account for
-    // that, too.
-    let goes_on = wait.shown.by == AskedBy::Send || follows_rule(deps, wait, account).await?;
-    Ok(match goes_on {
-        true => TryAccount::Same,
-        false => TryAccount::Another,
-    })
+    true
 }
 
-/// Whether `account` is not the one the chat waits with.
-pub(super) fn on_another(wait: &Wait, account: Option<&TurnAccount>) -> bool {
-    account.map(|account| account.id.as_str()) != wait.picked.as_deref()
-}
-
-/// Written only for a turn that starts, with a fixed id so a repeated step says it once.
-pub(super) async fn switched_notice(
-    deps: &Deps,
-    wait: &Wait,
-    account: &TurnAccount,
-    turn_id: &str,
-) -> Result<(), HarnessError> {
-    let Some(from) = wait.picked.as_deref() else {
+/// A pin, or a sub-agent's parent that has not moved, keeps the chat where it is.
+async fn go_along(deps: &Deps, wait: &Wait, switch: &Switch) -> Result<(), HarnessError> {
+    let session_id = &wait.shown.session_id;
+    let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
         return Ok(());
     };
-    let (from, to) = if account.family() == crate::accounts::PROVIDER {
-        (
-            crate::accounts::account_name(deps, from).await,
-            crate::accounts::account_name(deps, &account.id).await,
-        )
-    } else {
-        let listed = crate::accounts_facade::owner_family(deps, account.family())
-            .await
-            .map_err(HarnessError::Dependency)?;
-        let name = listed
-            .and_then(|family| {
-                family
-                    .accounts
-                    .into_iter()
-                    .find(|account| account.id == from)
-            })
-            .map(|account| account.name)
-            .unwrap_or_else(|| from.to_string());
-        (
-            name,
-            account.name.clone().unwrap_or_else(|| account.id.clone()),
-        )
-    };
-    let message = format!("{from} is at its limit. Carried on with {to}.");
-    deps.session()
-        .await
-        .append_custom(
-            &wait.shown.session_id,
-            "notice",
-            json!({ "reason": "account_switched", "message": message }),
-            &format!("e_{turn_id}_account_switched"),
-            Some(&json!({ "turn_id": turn_id })),
-        )
+    let moves = next_account(deps, &last).await?.is_some_and(|next| {
+        next.source == AccountSource::Global
+            && next.family() == switch.family
+            && next.id == switch.to
+    });
+    if moves {
+        let now = AgentMessage::now_ms();
+        store::update(deps, session_id, |current| {
+            Ok(current.cloned().map(|mut current| {
+                // Else a turn or a press came first.
+                if current == *wait {
+                    decide::move_to(&mut current, &switch.to, now);
+                }
+                current
+            }))
+        })
         .await?;
+    }
     Ok(())
+}
+
+/// The chat's own try runs on `account` as the turn `turn_id`: say so once, if the rule
+/// brought it there.
+pub(crate) async fn tell_moved(
+    deps: &Deps,
+    session_id: &str,
+    account: Option<&TurnAccount>,
+    turn_id: &str,
+) {
+    if !deps.limit_waits.has(session_id) {
+        return;
+    }
+    if let Err(error) = said_moved(deps, session_id, account, turn_id).await {
+        tracing::warn!(session_id, %error, "could not note the account a chat carried on with");
+    }
+}
+
+async fn said_moved(
+    deps: &Deps,
+    session_id: &str,
+    account: Option<&TurnAccount>,
+    turn_id: &str,
+) -> Result<(), HarnessError> {
+    let wait = store::get(deps, session_id).await?;
+    let (Some(moved), Some(account)) = (
+        wait.filter(|wait| wait.shown.trying == Some(Trier::Harness))
+            .and_then(|wait| wait.moved),
+        account.filter(|account| account.source == AccountSource::Global),
+    ) else {
+        return Ok(());
+    };
+    let from = account_name(deps, account.family(), &moved.from).await;
+    let to = account_name(deps, account.family(), &account.id).await;
+    let message = format!("{from} is at its limit. Carried on with {to}.");
+    let data = json!({ "reason": "account_switched", "message": message });
+    let entry_id = format!("e_{turn_id}_account_switched");
+    let origin = json!({ "turn_id": turn_id });
+    let session = deps.session().await;
+    session
+        .append_custom(session_id, "notice", data, &entry_id, Some(&origin))
+        .await?;
+    store::update(deps, session_id, |wait| {
+        Ok(wait.cloned().map(|mut wait| {
+            wait.moved = None;
+            wait
+        }))
+    })
+    .await?;
+    Ok(())
+}
+
+/// The name of the family's account `id`, or the id where it can't be read.
+async fn account_name(deps: &Deps, family: &str, id: &str) -> String {
+    if family == PROVIDER {
+        return crate::accounts::account_name(deps, id).await;
+    }
+    let listed = crate::accounts_facade::owner_family(deps, family).await;
+    let accounts = listed.ok().flatten().map(|family| family.accounts);
+    let named = accounts.into_iter().flatten().find(|account| account.id == id);
+    named.map_or_else(|| id.to_string(), |account| account.name)
 }
 
 /// A turn is about to go to another harness as the chat's own try. An error when
@@ -231,7 +268,7 @@ pub(crate) async fn may_start_on(
     let Some(wait) = store::get(deps, session_id).await? else {
         return Ok(());
     };
-    match compare(deps, &wait, account).await? {
+    match compare(&wait, account) {
         TryAccount::Same => Ok(()),
         TryAccount::Gone => Err(HarnessError::Dependency(GONE.into())),
         TryAccount::Another => Err(HarnessError::rejected(
@@ -253,16 +290,7 @@ pub(crate) async fn try_account(
     }
     let wait = store::get(deps, &record.session_id).await?;
     let own = wait.filter(|wait| wait.shown.trying == Some(Trier::Harness));
-    let Some(wait) = own else {
-        return Ok(TryAccount::Same);
-    };
-    let account = record.account.as_ref();
-    let checked = compare(deps, &wait, account).await?;
-    if checked == TryAccount::Same
-        && on_another(&wait, account)
-        && let Some(account) = account
-    {
-        switched_notice(deps, &wait, account, &record.turn_id).await?;
-    }
-    Ok(checked)
+    Ok(own.map_or(TryAccount::Same, |wait| {
+        compare(&wait, record.account.as_ref())
+    }))
 }

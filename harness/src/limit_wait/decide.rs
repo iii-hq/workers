@@ -1,7 +1,9 @@
 //! What a chat does at its usage limit. No clock and no store: everything it
 //! depends on is handed in, so every rule is tested as it stands.
 
-use super::{AskedBy, Early, Ended, How, Limit, LimitWait, NotReady, Trier, Wait, WaitState};
+use super::{
+    AskedBy, Early, Ended, How, Limit, LimitWait, Moved, NotReady, Trier, Wait, WaitState,
+};
 
 const MINUTE_MS: i64 = 60_000;
 
@@ -201,7 +203,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         untimed_since_ms: None,
         room_at_ms: None,
         early: None,
-        rule_early: None,
+        moved: None,
     }
 }
 
@@ -336,7 +338,7 @@ fn waits_until(ended: &Ended, limit: &Limit, now: i64) -> Option<i64> {
 
 fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {
     wait.early = None;
-    wait.rule_early = None;
+    wait.moved = None;
     wait.shown.state = WaitState::Waiting;
     wait.shown.due_at_ms = Some(at);
     wait.shown.step = step;
@@ -360,32 +362,56 @@ fn wait_step(wait: &mut Wait, step: usize, now: i64) {
     }
 }
 
-/// The rule changed the account: look now, or restore the time if it was undone.
-pub(super) fn default_changed(wait: &mut Wait, follows: bool, now: i64) {
-    if wait.shown.state != WaitState::Waiting
-        || !wait.shown.reason.is_limit()
-        || !wait.shown.can_carry_on
-        || follows && wait.shown.trying.is_some()
-    {
-        return;
+/// Whether the person's automatic rule may take the chat to another account.
+pub(super) fn can_move(wait: &Wait) -> bool {
+    let shown = &wait.shown;
+    shown.state == WaitState::Waiting
+        && shown.reason.is_limit()
+        && shown.can_carry_on
+        && shown.trying.is_none()
+        && shown.due_at_ms.is_some()
+        && wait.picked.is_some()
+}
+
+/// The rule took the chat to the account `to`: it looks there now, and what the old one
+/// refused doesn't count.
+pub(super) fn move_to(wait: &mut Wait, to: &str, now: i64) {
+    if wait.moved.as_ref().is_some_and(|moved| moved.from == to) {
+        return move_back(wait);
     }
-    if !follows {
-        if let Some(early) = wait.rule_early.take() {
-            wait.shown.due_at_ms = Some(early.due_at_ms);
-            wait.shown.step = early.step;
-            // The lock holder found no turn running, even if a start was noted.
-            wait.shown.trying = None;
-        }
-    } else if wait.rule_early.is_none()
-        && let Some(due_at_ms) = wait.shown.due_at_ms
-    {
-        wait.rule_early = Some(Early {
-            due_at_ms,
-            step: wait.shown.step,
-        });
-        wait.shown.due_at_ms = Some(due_at_ms.min(now));
-        // The last try was on the old account.
-        wait.shown.last_tried_at_ms = None;
+    let shown = &mut wait.shown;
+    let early = wait.early.take();
+    let (due_at_ms, step) = match early {
+        Some(early) => (Some(early.due_at_ms), early.step),
+        None => (shown.due_at_ms, shown.step),
+    };
+    let (Some(from), Some(due_at_ms)) = (wait.picked.replace(to.into()), due_at_ms) else {
+        return;
+    };
+    // Moved once more before it started, it still comes from the first.
+    let moved = wait.moved.take().unwrap_or(Moved {
+        from,
+        due_at_ms,
+        step,
+        refused: wait.refused,
+    });
+    // At its own time it starts as it would have.
+    wait.moved = Some(moved).filter(|moved| moved.due_at_ms > now);
+    wait.refused = 0;
+    wait.untimed_since_ms = None;
+    shown.due_at_ms = Some(due_at_ms.min(now));
+    shown.step = None;
+    // The last try was on the old account.
+    shown.last_tried_at_ms = None;
+}
+
+/// The rule's switch was undone before the chat started: it waits as it did before.
+pub(super) fn move_back(wait: &mut Wait) {
+    if let Some(moved) = wait.moved.take() {
+        wait.picked = Some(moved.from);
+        wait.refused = moved.refused;
+        wait.shown.due_at_ms = Some(moved.due_at_ms);
+        wait.shown.step = moved.step;
     }
 }
 
@@ -432,7 +458,7 @@ pub(super) fn wait_for_reset(wait: &mut Wait, by: AskedBy, now: i64) -> bool {
 /// Nothing starts by itself any more: `state` says why.
 pub(super) fn end_wait(wait: &mut Wait, state: WaitState) {
     wait.early = None;
-    wait.rule_early = None;
+    wait.moved = None;
     wait.shown.state = state;
     wait.shown.due_at_ms = None;
     wait.shown.step = None;
@@ -455,8 +481,11 @@ pub(super) fn is_due(wait: &Wait, now: i64) -> bool {
 }
 
 pub(super) fn is_late(wait: &Wait, now: i64) -> bool {
-    let due = wait.early.or(wait.rule_early).map(|early| early.due_at_ms);
-    due.or(wait.shown.due_at_ms)
+    let moved = wait.moved.as_ref().map(|moved| moved.due_at_ms);
+    let early = wait.early.map(|early| early.due_at_ms);
+    moved
+        .or(early)
+        .or(wait.shown.due_at_ms)
         .is_some_and(|due| now - due > MAX_LATE_MS)
 }
 

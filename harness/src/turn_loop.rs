@@ -877,6 +877,14 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        let (session_id, account) = (&record.session_id, record.account.as_ref());
+        Box::pin(crate::limit_wait::tell_moved(
+            deps,
+            session_id,
+            account,
+            &record.turn_id,
+        ))
+        .await;
         if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
                 deps,

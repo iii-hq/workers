@@ -2267,14 +2267,15 @@ has not said since the harness started what it holds (without a gate, for the
 harness's first 30 seconds); after a closed card or a worker that comes back it
 usually looks sooner. A chat stops waiting when it would go on with another account
 by then, picked for the chat, its project or as the default. The exception is the
-person's automatic account rule: when its latest switch moved the default from the
-account the chat waits with to the one its next turn would use, a waiting chat follows
-at once. It says, for example, “Personal is at its limit. Carried on with Work.”
-A switch back after a reset counts too. Pins do not follow the rule;
-a sub-agent goes along only when its parent's account has moved. The switch is
-checked again before starting. Undone meanwhile, it starts nothing early; if the new
-account is at its limit too, the chat waits for that account's time. A manual choice
-still ends the wait (except one a send asked for, as below). Should such a choice
+person's automatic account rule: when it moved the default away from the account the chat
+waits with, and the chat's next turn would use the new one, the chat goes on there at once
+and says, for example, “Personal is at its limit. Carried on with Work.” The harness looks
+for that every minute while a chat waits, so no client has to be open. A switch back after
+a reset counts too. A chat with a pin keeps its account, and a sub-agent of iii's moves
+when its parent's next turn has. A switch that is undone before the chat starts gives it
+its old time back, and if the new account is at its limit too, the chat waits for that
+one's time. A choice made by hand ends the wait (except one a send asked for, as below).
+Should such a choice
 come between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
 

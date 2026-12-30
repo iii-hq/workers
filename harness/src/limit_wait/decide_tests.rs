@@ -582,33 +582,42 @@ fn a_turn_that_asked_nobody_is_no_refusal() {
     assert_eq!(wait.shown.state, WaitState::Waiting);
 }
 
-// Prevents: an account hint losing a wait, reviving a stopped one or delaying a new account.
+// Prevents: a rule's switch that loses a wait, takes one along that doesn't wait, or
+// charges the new account with what the old one refused.
 #[test]
-fn the_rule_makes_a_wait_due_once_and_an_undo_restores_its_time() {
+fn the_rule_moves_a_wait_and_an_undone_switch_gives_it_back() {
     let mut wait = waiting(Some(NOW + HOUR));
+    wait.picked = Some("main".into());
+    wait.refused = 3;
     wait.shown.last_tried_at_ms = Some(NOW - 1);
     let before = wait.clone();
-    default_changed(&mut wait, true, NOW);
+    assert!(can_move(&wait));
+    move_to(&mut wait, "work", NOW);
     assert!(is_due(&wait, NOW));
-    assert_eq!(wait.picked, before.picked);
-    let due = wait.clone();
-    default_changed(&mut wait, true, NOW + 1);
-    assert_eq!(wait, due);
-    default_changed(&mut wait, false, NOW + 1);
-    assert_eq!(stands(&wait), stands(&before));
-    assert!(wait.rule_early.is_none());
-    let mut interrupted = tried_by(due, Trier::Harness);
-    default_changed(&mut interrupted, false, NOW + 1);
-    assert_eq!(stands(&interrupted), stands(&before));
-    assert!(interrupted.shown.trying.is_none());
-    for state in [WaitState::Off, WaitState::GaveUp, WaitState::Late] {
-        end_wait(&mut wait, state);
-        let before = wait.clone();
-        default_changed(&mut wait, true, NOW);
-        assert_eq!(wait, before);
+    assert_eq!((wait.picked.as_deref(), wait.refused), (Some("work"), 0));
+    // On again before it started: it still comes from the first.
+    move_to(&mut wait, "third", NOW + 1);
+    assert_eq!(wait.moved.as_ref().unwrap().from, "main");
+    assert!(!is_late(&wait, NOW + 1));
+    for back in [
+        move_back as fn(&mut Wait),
+        |wait| move_to(wait, "main", NOW + 2),
+    ] {
+        let mut wait = wait.clone();
+        back(&mut wait);
+        assert_eq!(stands(&wait), stands(&before));
+        assert_eq!((&wait.picked, wait.refused), (&before.picked, 3));
+        assert!(wait.moved.is_none());
     }
-    let mut trying = tried_by(waiting(Some(NOW + HOUR)), Trier::Harness);
-    let before = trying.clone();
-    default_changed(&mut trying, true, NOW);
-    assert_eq!(trying, before);
+    // Its own time has come: it starts as it would have, with nothing to tell.
+    let mut over = before.clone();
+    move_to(&mut over, "work", NOW + HOUR);
+    assert!(is_due(&over, NOW + HOUR));
+    assert!(over.moved.is_none());
+    assert!(!can_move(&tried_by(before.clone(), Trier::Harness)));
+    for state in [WaitState::Off, WaitState::GaveUp, WaitState::Late] {
+        let mut ended = before.clone();
+        end_wait(&mut ended, state);
+        assert!(!can_move(&ended));
+    }
 }

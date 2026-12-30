@@ -71,12 +71,13 @@ pub async fn run(deps: Arc<Deps>) {
         if waits.freed.swap(false, Ordering::SeqCst) {
             later.clear();
         }
+        let follows = account::follow_rule(&deps).await;
         let next = pass(&deps, &mut later).await;
         // Before `holds` said so nobody woke the loop.
         if waits.holds.load(Ordering::SeqCst) && waits.freed.load(Ordering::SeqCst) {
             continue;
         }
-        let again = left.then(|| AgentMessage::now_ms() + LOOK_AGAIN_MS);
+        let again = (left || follows).then(|| AgentMessage::now_ms() + LOOK_AGAIN_MS);
         let next = next.into_iter().chain(again).min();
         sleep_until(&waits.changed, next, AgentMessage::now_ms).await;
     }
@@ -281,24 +282,22 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if status != TurnStatus::Failed {
         return drop_wait(deps, session_id).await;
     }
-    if let Some(state) = ends_as(deps, &wait, &last, now).await? {
-        return leave(deps, session_id, state).await;
-    }
-    if wait.rule_early.is_some() {
+    if let Some(moved) = &wait.moved {
         let next = account::next_account(deps, &last).await?;
-        // The switch was undone: it waits on, for its own time.
-        if !account::on_another(&wait, next.as_ref()) {
-            store::update(deps, session_id, |current| {
-                Ok(current.cloned().map(|mut current| {
-                    if current == wait {
-                        decide::default_changed(&mut current, false, now);
-                    }
-                    current
+        if next.is_some_and(|next| next.id == moved.from) {
+            // The rule's switch was undone: the chat waits on, for its own time.
+            store::update(deps, session_id, |now| {
+                Ok(now.cloned().map(|mut now| {
+                    decide::move_back(&mut now);
+                    now
                 }))
             })
             .await?;
-            return Ok(Look::Later);
+            return Ok(Look::Settled);
         }
+    }
+    if let Some(state) = ends_as(deps, &wait, &last, now).await? {
+        return leave(deps, session_id, state).await;
     }
     if let ChildTurn::Iii(_) = &last {
         for needed in TURN_NEEDS {
@@ -337,9 +336,8 @@ async fn ends_as(
     // The person picked another account meanwhile, for the chat, its project or
     // everything. That limit is not its, and nothing starts by itself on what
     // they only just chose. What a send asked for goes on without them.
-    let goes_on = !account::on_another(wait, next.as_ref())
-        || wait.shown.by == AskedBy::Send
-        || account::follows_rule(deps, wait, next.as_ref()).await?;
+    let next = next.map(|account| account.id);
+    let goes_on = next == wait.picked || wait.shown.by == AskedBy::Send;
     Ok((!goes_on).then_some(WaitState::Off))
 }
 
@@ -390,23 +388,17 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         session_id: session_id.to_string(),
         report_to_parent: None,
     };
-    let wait = store::get(deps, session_id).await?;
     let started = Box::pin(retry_locked(deps, &request, Trier::Harness)).await;
     let error = match started {
         Ok(started) => {
             // iii's loop says it at its first step, when its account is known.
-            if let Some(wait) = wait
-                && let Ok(Some(ChildTurn::Foreign(turn))) =
-                    crate::child_report::read_child(deps, session_id, None).await
+            if let Ok(Some(ChildTurn::Foreign(turn))) =
+                crate::child_report::read_child(deps, session_id, None).await
                 && turn.turn_id == started.turn_id
                 && turn.status == TurnStatus::Running
                 && turn.error_notice.is_none()
-                && account::on_another(&wait, turn.account.as_ref())
-                && let Some(account) = turn.account.as_ref()
-                && let Err(error) =
-                    account::switched_notice(deps, &wait, account, &turn.turn_id).await
             {
-                tracing::warn!(session_id, %error, "could not note the account the chat carried on with");
+                account::tell_moved(deps, session_id, turn.account.as_ref(), &turn.turn_id).await;
             }
             tracing::info!(session_id, "a chat carries on after its usage limit");
             return Ok(Look::Started);

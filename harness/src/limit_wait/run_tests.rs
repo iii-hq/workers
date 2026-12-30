@@ -8,9 +8,10 @@ use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
+use crate::limit_wait::account::follow_rule;
 use crate::limit_wait::{
     CarryOnRequest, CheckRequest, TryAccount, carry_on, check, foreign_turn_ended, starting,
-    try_account, turn_ended,
+    tell_moved, try_account, turn_ended,
 };
 use serde_json::json;
 
@@ -1246,7 +1247,8 @@ fn rule_accounts(global: &str, automatic: bool, reason: &str) -> Value {
 }
 
 async fn rule_chat() -> (Stack, tempfile::TempDir) {
-    let stack = agent().await;
+    let known = ["agent::harness::describe", TURN, "tmux::accounts::list"];
+    let stack = agent().await.with_registry(&known).await;
     describe(
         &stack,
         json!({ "stop": true, "retry": true, "accounts": true }),
@@ -1286,14 +1288,14 @@ async fn a_waiting_chat_follows_the_rule_at_once_and_says_so_once() {
         .await
         .unwrap();
         stack.data.lock().unwrap().tmux = rule_accounts("work", true, reason);
-        control::default_changed(&stack.deps, "claude-code").await;
+        follow_rule(&stack.deps).await;
         let due = stored(&stack, "s1").await.unwrap();
         assert!(decide::is_due(&due, AgentMessage::now_ms()));
         assert!(switch_notices(&stack).is_empty(), "it has not started");
-        control::default_changed(&stack.deps, "claude-code").await;
+        follow_rule(&stack.deps).await;
         assert_eq!(stored(&stack, "s1").await.unwrap(), due);
         round(&stack).await;
-        control::default_changed(&stack.deps, "claude-code").await;
+        follow_rule(&stack.deps).await;
         round(&stack).await;
         let turns = stack.calls(TURN);
         assert_eq!(turns.len(), 2, "{by:?}");
@@ -1318,11 +1320,10 @@ async fn a_waiting_chat_follows_the_rule_at_once_and_says_so_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_matching_automatic_default_switch_changes_the_wait() {
     for case in [
-        "manual", "session", "project", "family", "off", "provider", "from", "to",
+        "manual", "session", "project", "off", "provider", "from", "to",
     ] {
         let (stack, _dir) = rule_chat().await;
         hit(&stack).await;
-        let mut family = "claude-code";
         stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
         match case {
             "manual" => stack.data.lock().unwrap().tmux["last_switch"]["auto"] = json!(false),
@@ -1351,7 +1352,6 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
                     .project;
                 stack.data.lock().unwrap().metadata = json!({ "project_id": project.id });
             }
-            "family" => family = "codex",
             "off" => {
                 control::dont_wait(
                     &stack.deps,
@@ -1377,12 +1377,12 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
             _ => unreachable!(),
         }
         let before = stored(&stack, "s1").await.unwrap();
-        control::default_changed(&stack.deps, family).await;
+        follow_rule(&stack.deps).await;
         round(&stack).await;
         assert_eq!(stored(&stack, "s1").await.unwrap(), before, "{case}");
         assert_eq!(stack.calls(TURN).len(), 1, "{case}");
         assert!(switch_notices(&stack).is_empty());
-        if case != "off" && case != "family" {
+        if case != "off" {
             came(&stack, "s1", 0).await;
             round(&stack).await;
             assert_eq!(state(&stack).await, Some(WaitState::Off), "{case}");
@@ -1399,17 +1399,26 @@ async fn an_undone_switch_restores_the_wait_and_is_checked_at_the_start() {
         hit(&stack).await;
         let before = stored(&stack, "s1").await.unwrap().shown.due_at_ms;
         stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
-        control::default_changed(&stack.deps, "claude-code").await;
+        follow_rule(&stack.deps).await;
         stack.data.lock().unwrap().tmux = rule_accounts("main", false, "");
         if last_check {
-            assert_eq!(start(&stack.deps, "s1").await.unwrap(), Look::Settled);
-        } else {
-            round(&stack).await;
-            let restored = stored(&stack, "s1").await.unwrap();
-            assert_eq!(restored.shown.due_at_ms, before);
-            assert_eq!(restored.shown.state, WaitState::Waiting);
-            assert!(restored.rule_early.is_none());
+            // Undone between the look and the start.
+            let _ = start(&stack.deps, "s1").await;
+            assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+            store::update(&stack.deps, "s1", |wait| {
+                let mut wait = wait.cloned().unwrap();
+                wait.shown.last_tried_at_ms = None;
+                Ok(Some(wait))
+            })
+            .await
+            .unwrap();
         }
+        round(&stack).await;
+        let restored = stored(&stack, "s1").await.unwrap();
+        assert_eq!(restored.shown.due_at_ms, before);
+        assert_eq!(restored.picked.as_deref(), Some("main"));
+        assert_eq!(restored.shown.state, WaitState::Waiting);
+        assert!(restored.moved.is_none());
         assert_eq!(stack.calls(TURN).len(), 1);
         assert!(switch_notices(&stack).is_empty());
     }
@@ -1421,7 +1430,7 @@ async fn the_new_accounts_limit_is_the_one_the_chat_waits_for() {
     let (stack, _dir) = rule_chat().await;
     hit(&stack).await;
     stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
-    control::default_changed(&stack.deps, "claude-code").await;
+    follow_rule(&stack.deps).await;
     round(&stack).await;
     let turn = stack.record("s1").await.turn_id;
     let reset = AgentMessage::now_ms() + 2 * HOUR;
@@ -1429,19 +1438,19 @@ async fn the_new_accounts_limit_is_the_one_the_chat_waits_for() {
     let wait = stored(&stack, "s1").await.unwrap();
     assert_eq!(wait.picked.as_deref(), Some("work"));
     assert_eq!(wait.shown.due_at_ms, Some(reset));
-    assert!(wait.rule_early.is_none());
-    control::default_changed(&stack.deps, "claude-code").await;
+    assert!(wait.moved.is_none());
+    follow_rule(&stack.deps).await;
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
     assert_eq!(switch_notices(&stack).len(), 1);
 }
 
-// Prevents: an event reading the store or the accounts when no chat waits.
+// Prevents: the store and the accounts read every minute though no chat waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_default_change_costs_no_reads_without_waits() {
+async fn the_rule_costs_no_reads_without_waits() {
     let stack = Stack::new().await;
     let before = stack.data.lock().unwrap().calls.len();
-    control::default_changed(&stack.deps, "claude-code").await;
+    follow_rule(&stack.deps).await;
     assert_eq!(stack.data.lock().unwrap().calls.len(), before);
 }
 
@@ -1457,7 +1466,7 @@ async fn iiis_first_step_follows_only_the_rule_it_still_finds() {
         put_turn(&stack, &turn).await;
         turn_ended(&stack.deps, &turn).await;
         stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
-        control::default_changed(&stack.deps, "claude-code").await;
+        follow_rule(&stack.deps).await;
         starting(&stack.deps, "s1", Trier::Harness).await.unwrap();
         turn.turn_id = "t2".into();
         turn.status = TurnStatus::Running;
@@ -1470,16 +1479,22 @@ async fn iiis_first_step_follows_only_the_rule_it_still_finds() {
         turn.account =
             Some(serde_json::from_value(json!({ "id": "work", "source": "global" })).unwrap());
         if undone {
-            stack.data.lock().unwrap().tmux = rule_accounts("main", false, "");
+            turn.account.as_mut().unwrap().id = "main".into();
         }
         let checked = try_account(&stack.deps, &turn).await.unwrap();
+        // Back on the old one it asks nobody, and the wait stays.
         let expected = if undone {
-            TryAccount::Another
+            TryAccount::Gone
         } else {
             TryAccount::Same
         };
         assert_eq!(checked, expected);
-        try_account(&stack.deps, &turn).await.unwrap();
+        if !undone {
+            for _ in 0..2 {
+                let account = turn.account.as_ref();
+                tell_moved(&stack.deps, "s1", account, &turn.turn_id).await;
+            }
+        }
         assert_eq!(switch_notices(&stack).len(), usize::from(!undone));
     }
 }
@@ -1504,18 +1519,18 @@ async fn a_child_follows_its_parent() {
     turn_ended(&stack.deps, &child).await;
     let before = stored(&stack, "s1").await.unwrap();
     stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
-    control::default_changed(&stack.deps, "claude-code").await;
+    follow_rule(&stack.deps).await;
     assert_eq!(stored(&stack, "s1").await.unwrap(), before);
     parent.account.as_mut().unwrap().id = "work".into();
     put_turn(&stack, &parent).await;
-    control::default_changed(&stack.deps, "claude-code").await;
+    follow_rule(&stack.deps).await;
     assert!(decide::is_due(
         &stored(&stack, "s1").await.unwrap(),
         AgentMessage::now_ms()
     ));
 }
 
-// Prevents: a default-change event never reaching the waits, with no client observing.
+// Prevents: a chat that hears of the switch only a minute later while a client is open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_accounts_feed_makes_the_wait_due_for_each_family() {
     for family in ["claude-code", "codex"] {
@@ -1534,6 +1549,9 @@ async fn the_accounts_feed_makes_the_wait_due_for_each_family() {
             (stack, dir)
         };
         hit(&stack).await;
+        // What the wait itself said.
+        let changed = &stack.deps.limit_waits.changed;
+        let _ = tokio::time::timeout(Duration::from_millis(1), changed.notified()).await;
         let event = async |source: &str, output: Value| {
             crate::accounts_facade::deliver(&stack.deps, source, output).await;
         };
@@ -1557,18 +1575,11 @@ async fn the_accounts_feed_makes_the_wait_due_for_each_family() {
             )
             .await;
         }
-        let due = async {
-            loop {
-                let wait = stored(&stack, "s1").await.unwrap();
-                if decide::is_due(&wait, AgentMessage::now_ms()) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), due)
+        // The event wakes the loop, which looks for itself.
+        tokio::time::timeout(Duration::from_secs(5), changed.notified())
             .await
-            .expect("the event reaches the wait");
+            .expect("the event reaches the loop");
+        follow_rule(&stack.deps).await;
         round(&stack).await;
         let notices = switch_notices(&stack);
         assert_eq!(notices.len(), 1, "{family}");
@@ -1586,7 +1597,7 @@ async fn a_retry_that_did_not_start_says_nothing_about_switching() {
     let (stack, _dir) = rule_chat().await;
     hit(&stack).await;
     stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
-    control::default_changed(&stack.deps, "claude-code").await;
+    follow_rule(&stack.deps).await;
     stack.data.lock().unwrap().fail_turn = true;
     round(&stack).await;
     assert!(switch_notices(&stack).is_empty());
