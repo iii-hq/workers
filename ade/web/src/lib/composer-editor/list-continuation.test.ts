@@ -1,6 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as listContinuation from './list-continuation'
 
 import { nextOrderedMarkerText } from './list-continuation'
 import { listIndentForTab, listOutdentForTab } from './list-edit-indent'
@@ -339,3 +340,28 @@ describe('a list item that goes on in the next line', () => {
     )
   })
 })
+
+// A selected list must not rescan every token for every item it moves.
+it.each([
+  ['indent', listIndentForTab, '    '],
+  ['outdent', listOutdentForTab, ''],
+] as const)(
+  'scans tokens once when %s moves many single-line items',
+  (_, edit, indent) => {
+    const lines = Array.from(
+      { length: 80 },
+      (_, index) => `  - #file(file${index}.ts)`,
+    )
+    const value = lines.join('\n')
+    const scan = vi.spyOn(listContinuation, 'inlineTokenRanges')
+    try {
+      const result = edit(value, 0, value.length)!
+      expect(applyEdit(value, result)).toBe(
+        lines.map((line) => indent + line.slice(2)).join('\n'),
+      )
+      expect(scan).toHaveBeenCalledTimes(1)
+    } finally {
+      scan.mockRestore()
+    }
+  },
+)
