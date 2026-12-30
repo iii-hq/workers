@@ -368,6 +368,28 @@ describe('Stat chart', () => {
     expect(r.byTag('s').querySelector('.nui-stat-value')?.textContent).toBe('picked 3')
   })
 
+  it('draws and answers in its own px when it is shown smaller than it is', async () => {
+    // A window 600 px wide drawn at a third of its size.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 40))
+    const r = await app(
+      ['Chart', 'createSignal'],
+      `defineApp({ catalog: 4, pages: { root: () => {
+        const [at, setAt] = createSignal(-1)
+        return <Chart testTag={'at ' + at()} kind="bar" height={120} series={[1, 2, 3, 4]} onSelect={setAt} />
+      } } })`,
+    )
+    const plot = r.byTag('at -1').querySelector('.nui-chart-plot') as HTMLElement
+    expect(plot.querySelector('svg')?.getAttribute('width')).toBe('600')
+    // 190 px of the 200 it takes on the screen are 570 of its own: the last bar.
+    pointer(plot, 'pointerdown', 190)
+    pointer(plot, 'pointerup', 190)
+    await r.settle()
+    expect(r.byTag('at 3')).toBeTruthy()
+    vi.restoreAllMocks()
+  })
+
   it('drops the backdrop when the text leaves it under 24 px, and keeps the text', async () => {
     const rect = (width: number, height: number) =>
       ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect

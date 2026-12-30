@@ -79,6 +79,7 @@ import {
   wavePeaks,
   xAt,
 } from './data-math'
+import { pointIn } from './files'
 import { useTextWidth } from './measure'
 import type { NodeComponent, NodeProps } from './node'
 import { Diamond, Disc, hueOf, Lines, stateFill, toneOf } from './parts'
@@ -108,7 +109,10 @@ interface Box {
   h: number
 }
 
-/** An element's size, kept current by a ResizeObserver; `fallback` where nothing measures (0 × 0, as under jsdom). */
+/**
+ * An element's own size, kept current by a ResizeObserver, whatever scale it is drawn at (a preview shown smaller
+ * than its window); `fallback` where nothing measures (0 × 0, as under jsdom).
+ */
 function useBox(fallback: Box): [(el: HTMLElement | null) => void, Box] {
   const [el, setEl] = useState<HTMLElement | null>(null)
   const [box, setBox] = useState<Box | null>(null)
@@ -116,8 +120,10 @@ function useBox(fallback: Box): [(el: HTMLElement | null) => void, Box] {
     if (!el) return
     const measure = () => {
       const r = el.getBoundingClientRect()
-      const w = r.width || el.clientWidth
-      const h = r.height || el.clientHeight
+      // The rect has the fractions, and is the scaled one when there is a scale: then the element's own px.
+      const own = (seen: number, whole: number) => (whole && Math.abs(seen - whole) >= 1 ? whole : seen || whole)
+      const w = own(r.width, el.offsetWidth)
+      const h = own(r.height, el.offsetHeight)
       setBox((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }))
     }
     measure()
@@ -152,7 +158,7 @@ type PointerHandlers = {
 
 /** The x of a pointer event inside its element (the element's own left edge is 0). */
 function localX(e: ReactPointerEvent<HTMLElement>): number {
-  return e.clientX - e.currentTarget.getBoundingClientRect().left
+  return pointIn(e, e.currentTarget).x
 }
 
 function capture(e: ReactPointerEvent<HTMLElement>): void {
@@ -1310,8 +1316,7 @@ function Meter({ p, parent }: NodeProps): ReactNode {
   })
   // A tap goes to the nearest segment, never to the empty track.
   const onClick = (e: ReactMouseEvent<HTMLElement>) => {
-    const bar = e.currentTarget.getBoundingClientRect()
-    const x = e.clientX - bar.left
+    const { x } = pointIn(e, e.currentTarget)
     const all = meterParts(values, total, box.w).filter((part) => part.segment !== null)
     const far = (part: { from: number; width: number }) => Math.max(part.from - x, 0, x - part.from - part.width)
     const hit = all.reduce<(typeof all)[number] | null>((a, b) => (a && far(a) <= far(b) ? a : b), null)
