@@ -79,6 +79,9 @@ pub struct Deps {
     pub needs_you: crate::needs_you::NeedsYou,
     /// Which chats stand at a usage limit; see [`crate::limit_wait`].
     pub limit_waits: crate::limit_wait::LimitWaits,
+    /// The jobs `shell::exec_bg` left running, by conversation; see
+    /// [`crate::background`].
+    pub background: crate::background::Background,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
@@ -131,6 +134,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             limit_waits: crate::limit_wait::LimitWaits::default(),
+            background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
