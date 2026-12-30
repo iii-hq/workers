@@ -22,6 +22,7 @@ import {
   setPaneChatShown,
 } from '@/lib/chats-on-screen'
 import { ClosedPagesContext } from '@/lib/closed-pages'
+import { expandPane, showAllPanes } from '@/lib/full-pane'
 import { subscribePanelOpen } from '@/lib/panel-context'
 import { publishSessionParents } from '@/lib/session-parents'
 import { registerExtPage } from '@/lib/ui-slots'
@@ -269,6 +270,45 @@ it('a page closed from inside its pane tab gives the keyboard back to the chat',
   expect(document.activeElement).toBe(
     document.querySelector('[data-workspace-panel="0"]'),
   )
+})
+
+it("a sub-agent's page gives the keyboard back to the chat it stands beside", async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  await render(false)
+  await run(() => workspace.activateTab('home'))
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
+  await run(() =>
+    commandsRef.current?.split('right', {
+      paneId: workspace.activeTab.paneIds?.at(-1) ?? '',
+      screen: 'traces',
+    }),
+  )
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide', 'traces'])
+  const panel = (column: number) =>
+    document.querySelector<HTMLElement>(`[data-workspace-panel="${column}"]`)
+  panel(1)?.focus()
+  expect(document.activeElement).toBe(panel(1))
+  await run(() => closePage.ide?.())
+  expect(workspace.activeTab.screens).toEqual(['chat', 'traces'])
+  expect(document.activeElement).toBe(panel(0))
+})
+
+it('the button shows a page that is out of sight instead of closing it', async () => {
+  await render(false)
+  const opened = vi.fn()
+  const off = subscribePanelOpen(opened)
+  await run(() => workspace.activateTab('home'))
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'a' }))
+  const [chat] = workspace.activeTab.paneIds ?? []
+  await run(() => expandPane(workspace.activeTab, chat))
+  await run(() => chatPane.actions?.togglePage('ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  expect(opened).toHaveBeenCalledOnce()
+  await run(showAllPanes)
+  await run(() => chatPane.actions?.togglePage('ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat'])
+  expect(opened).toHaveBeenCalledOnce()
+  off()
 })
 
 it('a page brought back is in front on a phone', async () => {
