@@ -2,7 +2,7 @@
 
 [package]
 name = "canvas"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Screens an agent draws, kept in folders: played, noted and redrawn in rounds"
 license = "Apache-2.0"

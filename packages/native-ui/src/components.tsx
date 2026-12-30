@@ -43,6 +43,8 @@ import type {
   PinProps,
   ProgressProps,
   RemoteScreenProps,
+  RingProps,
+  RoadProps,
   RowProps,
   ScrollProps,
   SegmentedProps,
@@ -50,6 +52,7 @@ import type {
   SheetProps,
   SliderProps,
   SpacerProps,
+  SpineProps,
   SpinnerProps,
   StatProps,
   StatusDotProps,
@@ -58,6 +61,7 @@ import type {
   SwitchProps,
   TextFieldProps,
   TextProps,
+  TilesProps,
   TimelineProps,
   TimePickerProps,
   TimestampProps,
@@ -648,3 +652,24 @@ export const Blocks = /* @__PURE__ */ make<BlocksProps>('Blocks')
 
 /** A note's number as a Canvas draws it (catalogue 7), beside the note's words in a list. */
 export const Pin = /* @__PURE__ */ make<PinProps>('Pin')
+
+// ── Made of parts (catalogue 8) ─────────────────────────────────────────────
+
+/**
+ * How far something made of parts is: the whole inside, an arc for each of
+ * its pieces outside. `onSelect(id)` gets the arc tapped, null in the middle.
+ */
+export const Ring = /* @__PURE__ */ make<RingProps>('Ring')
+
+/** Where something is between its start, the day it is due and the day it will land (catalogue 8). */
+export const Road = /* @__PURE__ */ make<RoadProps>('Road')
+
+/**
+ * A board of tiles that arranges itself by its width (catalogue 8): the
+ * children are the tiles, one for each of `ids`, and `layouts` says which
+ * stands where from which width on.
+ */
+export const Tiles = /* @__PURE__ */ make<TilesProps>('Tiles')
+
+/** A line of time down the page (catalogue 8): one child per entry of `items`, each with its date and its mark. */
+export const Spine = /* @__PURE__ */ make<SpineProps>('Spine')

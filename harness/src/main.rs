@@ -8,10 +8,11 @@
 //!   3. Register the config schema (+ seed) and fetch the authoritative,
 //!      env-expanded value (a required boot dependency).
 //!   4. Register the observable functions the harness hosts (readiness + turn
-//!      events + the six hook points), each with its observer hooks set by id
+//!      events + the hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events, and restore the Needs-you index's revision (required).
+//!      events, restore the Needs-you index's revision (required), and follow
+//!      the shells' background jobs.
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -149,11 +150,13 @@ async fn main() -> Result<()> {
     // The queue worker may already have restored the harness-turn consumer
     // from durable configuration. Seed discovery before registering
     // harness::turn, because target registration is what releases any held
-    // delivery waiting for this worker to come back.
-    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
-    discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    // delivery waiting for this worker to come back. Changes are observed
+    // first, the skills' too: one that comes while a seed reads is read after it.
+    let changes =
+        discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms, &changes).await;
+    harness::skills::observe_skill_changes(&iii, skills_cell.clone(), cfg.dispatch_timeout_ms);
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
-    harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
     // Before anything serves or changes the Needs-you index
     // (`harness::needs-you::list`, the ask writers, recovery): its revision
@@ -162,6 +165,14 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Claim the private state namespace before its first read (the background
+    // jobs', then recover), so that read never misses the not-yet-registered
+    // `harness::state::*`.
+    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // The shells' background jobs, in their conversations: their notices, and
+    // what they answer at boot and on each engine worker change. Before
+    // harness::turn, as the turns it releases may start some.
+    harness::background::register(&deps);
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -196,9 +207,6 @@ async fn main() -> Result<()> {
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
 
-    // Claim the private state namespace before its first read (recover), so
-    // that read never misses the not-yet-registered `harness::state::*`.
-    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
@@ -272,7 +280,6 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
-
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
     iii.shutdown_async().await;
