@@ -163,26 +163,41 @@ eachApp('the tabs', () => {
     expect(exists(host, 'screen')).toBe(false)
   })
 
-  it('closing the open tab moves to the right neighbour, then the left, then the list', async () => {
+  it('closing the open tab goes to the next that is awake, else to the one before, else to none', async () => {
     const { host, fake } = await start({ tabs: TABS })
     await openTab(host, 't1')
     await crossTab(host, 't1')
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([{ session_id: 't1' }])
-    expect(host.find('screen').props).toMatchObject({ session: 't2', placeholder: 'Waking the tab…' })
+    // Not t2, which sleeps.
+    expect(host.find('screen').props?.session).toBe('t3')
     await host.tick(0)
     expect(fake.tabs.map((t) => t.session_id)).toEqual(['t2', 't3'])
 
-    // t3 (incognito) is the last row: closing it goes left, to t2.
-    await openTab(host, 't3')
+    // Only the sleeping one is left: nobody picked it, so it sleeps on.
     await crossTab(host, 't3')
-    expect(host.find('screen').props?.session).toBe('t2')
+    await host.tick(0)
+    expect(exists(host, 'screen')).toBe(false)
+    expect(host.find('tabs-split').props?.showDetail ?? false).toBe(false)
+    expect(ids(host)).toEqual(['t2'])
+    expect(fake.tabs[0].active).toBe(false)
 
-    // The last tab: back to the list (no detail), and the empty state.
+    // None at all: the empty state.
     await crossTab(host, 't2')
     await host.tick(0)
-    expect(host.find('tabs-split').props?.showDetail ?? false).toBe(false)
-    expect(ids(host)).toEqual([])
     expect(exists(host, 'no-tabs')).toBe(true)
+  })
+
+  it('and to the left where nothing on the right is awake, the nearest first', async () => {
+    const tab = (n: number, active = true) => ({
+      session_id: `t${n}`,
+      url: `https://acme.example/${n}`,
+      title: '',
+      active,
+    })
+    const { host } = await start({ tabs: [tab(1), tab(2), tab(3, false), tab(4), tab(5, false)] })
+    await openTab(host, 't4')
+    await crossTab(host, 't4')
+    expect(host.find('screen').props?.session).toBe('t2')
   })
 
   it('closing a tab that is not open leaves the open one', async () => {

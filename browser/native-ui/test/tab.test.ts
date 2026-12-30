@@ -768,11 +768,11 @@ eachApp('the page menu', ({ grid }) => {
     expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 't1', url: 'https://example.com/old' }])
   })
 
-  it('Close tab closes it and opens the neighbour', async () => {
+  it('Close tab closes it and opens the next that is awake', async () => {
     const { host } = await opened('t1', { ui: choose('Close tab') })
     await host.press('tab-menu')
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([{ session_id: 't1' }])
-    expect(host.find('screen').props?.session).toBe('t2')
+    expect(host.find('screen').props?.session).toBe('t3')
   })
 })
 

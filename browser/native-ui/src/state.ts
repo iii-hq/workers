@@ -185,6 +185,21 @@ export function heardHandoff(tab: OpenTab, next: (queue: readonly Handoff[]) => 
   tab.setHandoffs(next)
 }
 
+/** What was asked by `id` is over, or is being answered. */
+export function handoffOver(tab: OpenTab, id: string): void {
+  tab.setDone((ids) => (ids.includes(id) ? ids : [...ids, id]))
+  heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+}
+
+/** What `tab` waits for the person to do: the queue's first, else what its holder says before the queue is there. */
+export function askedOf(tab: OpenTab): Handoff | null {
+  const first = tab.handoffs()[0]
+  if (first) return first
+  const holder = sessionOf(tab.id)?.holder
+  const request = holder?.kind === 'asked' ? holder.request : undefined
+  return request && !tab.done().includes(request.handoff_id) ? handoffOf(request) : null
+}
+
 /** Answers on their way to the worker: a read may still list what they answer. */
 const answering = new Set<string>()
 
@@ -192,11 +207,12 @@ const answering = new Set<string>()
 export async function answerHandoff(tab: OpenTab, id: string): Promise<void> {
   answering.add(id)
   const asked = tab.handoffs().find((h) => h.id === id)
-  heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+  handoffOver(tab, id)
   try {
     await browser.handoffDone(tab.id, id)
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
+    tab.setDone((ids) => ids.filter((other) => other !== id))
     // Without waiting for a read, which may not get through either.
     if (asked && !tab.closed()) heardHandoff(tab, (queue) => [asked, ...queue.filter((h) => h.id !== id)])
   } finally {
@@ -401,9 +417,13 @@ export async function closeTab(id: string): Promise<void> {
   const info = unwrap(known)[id]
   const wasOpen = selected() === id
   if (wasOpen) {
+    // Nobody picked the next one: it is the one that opened this, or one that is awake.
     const all = tabOrder()
     const i = all.indexOf(id)
-    select(openerOf(id) ?? all[i + 1] ?? all[i - 1] ?? null)
+    const awake = [...all.slice(i + 1), ...all.slice(0, i).reverse()].find(
+      (other) => sessionOf(other)?.active !== false,
+    )
+    select(openerOf(id) ?? awake ?? null)
   }
   if (since(3) && info) {
     const at = order().indexOf(id)
@@ -445,14 +465,10 @@ export function closeNow(): void {
   for (const stop of [...undoable.values()]) stop()
 }
 
-const [taking, setTaking] = createSignal(false)
-
-export { taking }
-
 /** Takes the page for the person, or gives it back. */
 export async function hold(tab: OpenTab, mine: boolean): Promise<void> {
-  if (taking() || tab.closed()) return
-  setTaking(true)
+  if (tab.taking() || tab.closed()) return
+  tab.setTaking(true)
   try {
     const r = await (mine ? browser.take(tab.id) : browser.giveBack(tab.id))
     if (r && 'holder' in r) heard(tab.id, { holder: holderOf(r.holder) })
@@ -460,7 +476,7 @@ export async function hold(tab: OpenTab, mine: boolean): Promise<void> {
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
   } finally {
-    setTaking(false)
+    tab.setTaking(false)
     refreshSoon(0)
   }
 }
@@ -612,6 +628,12 @@ export interface OpenTab {
   /** Opened asleep: the live view wakes it. */
   waking: Accessor<boolean>
   setWaking: Setter<boolean>
+  /** *Take over* or *Give it back* waiting for its answer. */
+  taking: Accessor<boolean>
+  setTaking: Setter<boolean>
+  /** What was asked and is over, or is being answered: the holder may still say it. */
+  done: Accessor<readonly string[]>
+  setDone: Setter<readonly string[]>
   /** Of one opened asleep: when it was last used, in ms. */
   lastUsed?: number
   /** Its page loads as this app wakes it: nobody did anything there since. */
@@ -644,6 +666,8 @@ export function openTab(id: string): OpenTab {
   const [busy, setBusy] = createSignal<HistoryAction | null>(null)
   const [steps, setSteps] = createSignal<readonly Step[]>([])
   const [waking, setWaking] = createSignal(false)
+  const [taking, setTaking] = createSignal(false)
+  const [done, setDone] = createSignal<readonly string[]>([])
   tab = {
     id,
     url,
@@ -673,6 +697,10 @@ export function openTab(id: string): OpenTab {
     setSteps,
     waking,
     setWaking,
+    taking,
+    setTaking,
+    done,
+    setDone,
     navigating: 0,
   }
   openTabs.set(id, tab)

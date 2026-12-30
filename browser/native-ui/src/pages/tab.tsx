@@ -44,11 +44,13 @@ import {
 import { readable, stamp } from '../format'
 import {
   answerHandoff,
+  askedOf,
   closeTab,
   currentStep,
   desk,
   framed,
   handoffOf,
+  handoffOver,
   heardHandoff,
   heardSteps,
   history,
@@ -63,7 +65,6 @@ import {
   sessionOf,
   since,
   starting,
-  taking,
 } from '../state'
 import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
@@ -119,7 +120,7 @@ export function TabPage(props: TabPageProps) {
         heardHandoff(tab, (queue) => (queue.some((h) => h.id === p.handoff_id) ? queue : [...queue, handoffOf(p)]))
       }),
       listen<HandoffResolved>(EVENT.handoffResolved, source, (p) => {
-        if (p.session_id === tab.id) heardHandoff(tab, (queue) => queue.filter((h) => h.id !== p.handoff_id))
+        if (p.session_id === tab.id) handoffOver(tab, p.handoff_id)
       }),
       listen<StepEvent>(EVENT.step, source, (p) => {
         const step = p.session_id === tab.id && stepOf(p.step)
@@ -144,7 +145,7 @@ export function TabPage(props: TabPageProps) {
     if (!tab.waking()) browser.zoom(tab.id, 'read').then(tab.setZoom, () => {})
   })
 
-  const handoff = () => tab.handoffs()[0] ?? null
+  const handoff = createMemo(() => askedOf(tab))
   // A request that takes another one's place, whoever ended that, must not be
   // answered unread by a tap meant for the first.
   // Only another front request counts, not every change of the queue behind it.
@@ -239,7 +240,7 @@ export function TabPage(props: TabPageProps) {
         icon: 'hand',
         title: 'You have the page',
         sub: 'Agents wait until you give it back',
-        button: { tag: 'give-back', text: 'Give it back', loading: taking(), press: () => void hold(tab, false) },
+        button: { tag: 'give-back', text: 'Give it back', loading: tab.taking(), press: () => void hold(tab, false) },
       }
     }
     if (holder?.kind !== 'agent') return null
@@ -252,7 +253,7 @@ export function TabPage(props: TabPageProps) {
       sub: nameOf(holder),
       button: readOnly()
         ? undefined
-        : { tag: 'take-over', text: 'Take over', loading: taking(), press: () => void hold(tab, true) },
+        : { tag: 'take-over', text: 'Take over', loading: tab.taking(), press: () => void hold(tab, true) },
     }
   })
   const steps = useSteps(say, tab)

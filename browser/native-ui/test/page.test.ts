@@ -135,6 +135,60 @@ eachApp('who has the page', ({ grid }) => {
   })
 })
 
+eachApp('what was asked, and who takes the page', () => {
+  const request = { handoff_id: 'h1', instructions: 'Sign in to acme admin', confirm_label: 'I’m signed in' }
+  const asked = { kind: 'asked', conversation: CHECKOUT, since: NOW, request }
+
+  it('shows as soon as the holder says it, before what tells of the request itself', async () => {
+    const { host, fake } = await opened([{ ...SHOP, holder: agent() }])
+    await updated(host, { holder: asked })
+    expect(title(host)).toBe('Sign in to acme admin')
+    // Then the request comes too: one line, and one button.
+    await host.emitObserved('browser::on-handoff-requested', { session_id: 's1', ...request })
+    expect(host.findAll('handoff-done')).toHaveLength(1)
+    fake.hold('browser::handoff::confirm')
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 's1', handoff_id: 'h1' }])
+    // The holder still says it, while it is being answered and after.
+    await updated(host, { holder: { ...asked } })
+    expect(exists(host, 'handoff')).toBe(false)
+    fake.release('browser::handoff::confirm')
+    await host.settle()
+    await updated(host, { holder: { ...asked } })
+    expect(exists(host, 'handoff')).toBe(false)
+    // What is asked next is another.
+    await updated(host, { holder: { ...asked, request: { ...request, handoff_id: 'h2', instructions: 'Pay' } } })
+    expect(title(host)).toBe('Pay')
+  })
+
+  it('comes back if the answer didn’t arrive, and not once it was answered elsewhere', async () => {
+    const { host, fake } = await opened([{ ...SHOP, holder: agent() }])
+    fake.tabs[0].holder = asked
+    await updated(host, { holder: asked })
+    fake.hold('browser::handoff::confirm')
+    await host.press('handoff-done')
+    fake.waiting('browser::handoff::confirm')[0].reject(new Error('the engine is gone'))
+    await host.settle()
+    expect(title(host)).toBe('Sign in to acme admin')
+    await host.emitObserved('browser::on-handoff-resolved', { session_id: 's1', handoff_id: 'h1' })
+    expect(exists(host, 'handoff')).toBe(false)
+  })
+
+  it('a page being taken says nothing of another', async () => {
+    const { host, fake } = await opened([
+      { ...SHOP, holder: agent() },
+      { ...DOCS, active: true, holder: agent() },
+    ])
+    fake.hold('browser::sessions::take')
+    await host.press('take-over')
+    expect(props(host, 'take-over').loading).toBe(true)
+    await openTab(host, 's2')
+    expect(props(host, 'take-over').loading ?? false).toBe(false)
+    await host.press('take-over')
+    expect(callsOf(host, 'browser::sessions::take').map((call) => call.session_id)).toEqual(['s1', 's2'])
+  })
+})
+
 eachApp('what the agent did', () => {
   it('a tap on the line opens the steps, the newest first, and closes them', async () => {
     const { host, fake } = await opened([{ ...SHOP, holder: agent() }])

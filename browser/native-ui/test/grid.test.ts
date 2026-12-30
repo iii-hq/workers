@@ -1,7 +1,7 @@
 /** The grid of tabs (screens.md §5, Phone-Tabs, Fold-Page, Desk-Page): who comes first, what a cell says, Undo, a new tab. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { callsOf, choose, exists, FakeBrowser, type FakeTab, ids, start } from './fake'
+import { callsOf, choose, crossTab, exists, FakeBrowser, type FakeTab, ids, openTab, start } from './fake'
 
 const SHOP: FakeTab[] = [
   { session_id: 's1', url: 'https://shop.acme.example/checkout', title: 'Where should it go?' },
@@ -354,6 +354,14 @@ describe('a wide window', () => {
   /** What stands side by side, from the left. */
   const side = (host: TestHost) =>
     (host.find('beside').slots?.children ?? []).map((n) => (n.props?.testTag === 'tabs-panel' ? 'tabs' : n.type))
+
+  it('has nothing beside the tabs once the open one is closed and the others sleep', async () => {
+    const { host } = await wide('android', { tabs: [SHOP[0], { ...SHOP[1], active: false }] })
+    await openTab(host, 's1')
+    await crossTab(host, 's1')
+    expect(exists(host, 'no-tab-open')).toBe(true)
+    expect(ids(host)).toEqual(['s2'])
+  })
 
   it('has the tabs beside the page: at its right in the hands, at its left on a computer', async () => {
     const hands = await wide('android')
