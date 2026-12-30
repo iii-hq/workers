@@ -42,6 +42,7 @@ export function useUndoableList(
 ) {
   const pin = useCallback(
     (id: string) => {
+      tellListFailure(null)
       const at = pinnedIds.indexOf(id)
       const stands = togglePin(id)
       const takeBack = offerUndo({

@@ -416,7 +416,13 @@ describe('dragging down from an archive button', () => {
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
-    await pointer('pointerup', document, 2)
+    // Back over the button it began on: the browser makes that a click.
+    await pointer('pointerup', button('archive a'), 0)
+    await act(async () => {
+      button('archive a')?.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, detail: 1 }),
+      )
+    })
     expect(archived()).toEqual([])
   })
 

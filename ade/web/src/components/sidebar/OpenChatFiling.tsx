@@ -23,6 +23,7 @@ export function OpenChatFiling({
   conversations,
   archive,
   pinning,
+  order,
   onArchiving,
 }: {
   commands: PageCommandsApi | undefined
@@ -32,19 +33,14 @@ export function OpenChatFiling({
   archive: ArchivedConversations
   /** The pins the engine keeps; without them they are this browser's. */
   pinning: ChatPinning | undefined
+  /** The main chats as the list would show them. */
+  order: () => readonly string[]
   onArchiving: ChatArchiving
 }) {
   const pins = usePinnedConversations(pinning)
   const filing = useChatListArrangement()
   const undoable = useUndoableList(pins, filing, archive, (id, refused) =>
-    onArchiving(
-      id,
-      refused,
-      conversations
-        .filter((c) => !c.draft && !isChildSession(c))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((c) => c.id),
-    ),
+    onArchiving(id, refused, order()),
   )
   const held = useMemo(
     () => [...conversations, ...archive.chats, ...archive.below],

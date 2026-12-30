@@ -52,6 +52,7 @@ async function pressPin(pinning: ChatPinning) {
         conversations={[chat]}
         archive={archive}
         pinning={pinning}
+        order={() => ['open']}
         onArchiving={() => {}}
       />,
     ),

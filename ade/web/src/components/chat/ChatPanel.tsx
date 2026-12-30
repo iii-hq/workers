@@ -70,8 +70,10 @@ import {
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
+import { orderWithoutList, type SeenOrder } from '@/lib/list-order'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { loadPinnedConversationIds } from '@/lib/pinned-conversations'
 import { useSeenFailures } from '@/lib/seen-failures'
 import { useWokenChats } from '@/lib/seen-wakes'
 import {
@@ -787,9 +789,19 @@ export function ChatPanel({
     openId: pinned ? null : (displayedId ?? null),
     onLeave: goOnTo,
   })
+  /** The order of the list beside the chat, also while it is out of sight. */
+  const seenOrder = useRef<SeenOrder>({ read: null, last: null })
+  const listOrder = () =>
+    seenOrder.current.read?.() ??
+    orderWithoutList(
+      seenOrder.current.last,
+      listedConversations,
+      pinning?.available ? pinning.now() : loadPinnedConversationIds(),
+    )
   const snooze = useSnoozeActions({
     snoozing,
     conversations: listedConversations,
+    listOrder,
     goOn,
   })
   const onArchiving = useLeaveArchived(goOn)
@@ -929,6 +941,7 @@ export function ChatPanel({
               archive={archive}
               commands={commands}
               onArchiving={onArchiving}
+              seenOrder={seenOrder}
               snooze={snooze}
               woken={woken}
               needsKnown={needsAreKnown(needs)}
@@ -985,6 +998,7 @@ export function ChatPanel({
             conversations={listedConversations}
             archive={archive}
             pinning={pinning}
+            order={listOrder}
             onArchiving={onArchiving}
           />
         ) : null}

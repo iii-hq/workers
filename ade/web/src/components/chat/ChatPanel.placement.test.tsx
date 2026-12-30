@@ -438,6 +438,31 @@ describe('archive and pin with the list out of sight', () => {
     expect(calls.select).toHaveBeenCalledExactlyOnceWith('b')
   })
 
+  it('goes on as the list would, not to a chat it hides', async () => {
+    const chats = [
+      chat('a', { updatedAt: 9 }),
+      chat('robot', { updatedAt: 8, kind: 'automation' }),
+      chat('b', { updatedAt: 7 }),
+      chat('c', { updatedAt: 6 }),
+    ]
+    await narrow(chats, 'a')
+    await run('Archive chat')
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('b')
+    calls.select.mockClear()
+    await run('Snooze chat: In 1 hour')
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('b')
+    calls.select.mockClear()
+    // As the list was seen last; one that came since stands behind.
+    mocks.narrow = false
+    await render(chats, 'a')
+    const seen = list().seenOrder
+    if (!seen) throw new Error('the list is not asked for its order')
+    seen.current = { read: null, last: ['a', 'c'] }
+    await narrow(chats, 'a')
+    await run('Archive chat')
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
+  })
+
   it('asks before it archives one that waits, and leaves one that works', async () => {
     await narrow([chat('a'), chat('b')], 'a', [['a', 'question']])
     await run('Archive chat')

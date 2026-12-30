@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ChatSnoozing, SnoozeWish } from '@/hooks/use-chat-placement'
-import { isChildSession } from '@/lib/archive-calls'
 import {
   approvalHolds,
   asksAfter,
@@ -38,17 +37,20 @@ const chats = (count: number, done: string) =>
 export function useSnoozeActions({
   snoozing: { available, set, now },
   conversations,
+  listOrder,
   goOn,
 }: {
   snoozing: ChatSnoozing
   /** The list's chats, with what waits on the person. */
   conversations: readonly Conversation[]
+  /** The main chats as the list shows them, or would. */
+  listOrder: () => readonly string[]
   /** Leaves the open chat when it is one of those that go to sleep. */
   goOn: GoOn
 }): SnoozeActions {
-  const latest = useRef({ conversations })
+  const latest = useRef({ conversations, listOrder })
   useEffect(() => {
-    latest.current = { conversations }
+    latest.current = { conversations, listOrder }
   })
 
   const run = useCallback(
@@ -139,12 +141,7 @@ export function useSnoozeActions({
           ? null
           : `Not snoozed: ${held.map((c) => `“${c.title}”`).join(', ')} ${held.length === 1 ? 'needs' : 'need'} your approval first`,
       )
-      const list =
-        order ??
-        before
-          .filter((c) => !c.draft && !isChildSession(c))
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .map((c) => c.id)
+      const list = order ?? latest.current.listOrder()
       const going = ids.filter((id) => !holds.has(id))
       const failed = change(going, 'snooze', to, keyboard)
       goOn(
