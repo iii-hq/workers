@@ -182,6 +182,28 @@ it('reads the place the iii app gave a file as no words of the draft', async () 
   off()
 })
 
+it('follows a file that was only moved in the words, and saves nothing for it', async () => {
+  const places = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
+  await boot('make @attachment(id="plan") it  red', 'plan')
+  const off = onDraftReplaced('s_1', refilled)
+  await open()
+  elsewhere('make  it @attachment(id="plan") red', 'plan')
+  await comeBack()
+  expect(text()).toBe('make  it  red')
+  expect(places()).toEqual(['make  it '.length])
+  expect(refilled).toHaveBeenCalledOnce()
+  await comeBack()
+  expect(refilled).toHaveBeenCalledOnce()
+  // Once written on here, the place is this composer's to say.
+  await type('make  it  red, please')
+  elsewhere('make @attachment(id="plan") it  red', 'plan')
+  await comeBack()
+  expect(places()).toEqual(['make  it '.length])
+  await wait(600)
+  expect(setSessionDraft).toHaveBeenCalledOnce()
+  off()
+})
+
 it('leaves the composer alone when nothing has changed', async () => {
   await boot('one', 'plan')
   const off = onDraftReplaced('s_1', refilled)
