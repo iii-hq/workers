@@ -1,8 +1,9 @@
 import type { Editor } from '@tiptap/core'
+import { isHistoryTransaction } from '@tiptap/pm/history'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { useEffect, useRef, useState } from 'react'
 import { type AtMatch, useAtTrigger } from '@/lib/mentions/at-trigger'
-import { isDraftLoad } from './draft'
+import { caretShift, isDraftLoad, isWrittenElsewhere } from './draft'
 import { isPasted } from './paste'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
@@ -33,6 +34,8 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
+  /** Those that an undo took out, for as long as a redo can bring them back. */
+  const undone = useRef<number[]>([])
   /** Where the signs stand that were followed before this edit. */
   const followed = useRef<Array<number | null>>([])
   // A draft that was put in whole asks for nothing until it is edited.
@@ -55,15 +58,25 @@ export function useComposerTrigger(
     } = {}) => {
       if (editor.isDestroyed) return
       const { doc } = editor.state
+      const all = transaction ? [transaction, ...appendedTransactions] : []
       // A file that arrives in front of a sign moves it.
-      for (const { mapping } of transaction
-        ? [transaction, ...appendedTransactions]
-        : []) {
+      for (const tr of all) {
+        const shift = caretShift(tr)
         dismissed.current = dismissed.current.map((from) => {
-          const { pos, deletedAfter } = mapping.mapResult(from)
+          if (shift !== undefined) return from + shift
+          const { pos, deletedAfter } = tr.mapping.mapResult(from)
           return deletedAfter ? from : pos
         })
       }
+      const history = all.some(isHistoryTransaction)
+      if (history) {
+        dismissed.current.push(...undone.current)
+      } else if (
+        all.some((tr) => tr.docChanged && tr.getMeta('addToHistory') !== false)
+      ) {
+        undone.current = []
+      }
+      if (isWrittenElsewhere(editor)) return
       if (transaction && isDraftLoad(transaction)) untouched.current = doc
       const asks = doc !== untouched.current
       let next = asks
@@ -113,12 +126,14 @@ export function useComposerTrigger(
         dropAt()
       }
       // An Escape counts as long as its sign or its search is there.
-      dismissed.current = dismissed.current.filter(
-        (from) => from === next?.from || from === searched,
-      )
+      const there = (from: number) => from === next?.from || from === searched
+      if (history) {
+        undone.current = dismissed.current.filter((from) => !there(from))
+      }
+      dismissed.current = dismissed.current.filter(there)
       // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
       // into an open menu, the text is searched for.
-      if (transaction && isPasted(transaction)) {
+      if (all.some(isPasted)) {
         for (const from of [next?.from, searched]) {
           if (from != null && !followed.current.includes(from)) {
             dismissed.current.push(from)

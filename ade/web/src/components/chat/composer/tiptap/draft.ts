@@ -335,7 +335,25 @@ export function applyMarkdownEdit(
     TextSelection.create(tr.doc, positionAt(map, edit.cursorAfter) + before),
   )
   tr.setStoredMarks(marksAtOffset(map, edit.cursorAfter, tr.selection.$head))
+  tr.setMeta(CARET_SHIFT, tr.selection.from - state.selection.from)
   editor.view.dispatch(tr.scrollIntoView())
+}
+
+const CARET_SHIFT = 'composerCaretShift'
+
+/**
+ * How far an edit that built the whole draft again moved the caret, and the
+ * word it stands in with it. Such an edit's mapping knows no place any more.
+ */
+export function caretShift(tr: Transaction): number | undefined {
+  return tr.getMeta(CARET_SHIFT)
+}
+
+const written = new WeakSet<Editor>()
+
+/** Whether the caret is only away for text that comes in by itself. */
+export function isWrittenElsewhere(editor: Editor): boolean {
+  return written.has(editor)
 }
 
 /** Run `edit` and put the caret back where the person had it. */
@@ -350,8 +368,13 @@ export function keepingSelection(editor: Editor, edit: () => void): void {
     }
   }
   editor.on('transaction', follow)
-  edit()
-  editor.off('transaction', follow)
+  written.add(editor)
+  try {
+    edit()
+  } finally {
+    written.delete(editor)
+    editor.off('transaction', follow)
+  }
   const { doc, tr } = editor.state
   editor.view.dispatch(tr.setSelection(kept.resolve(doc)))
 }

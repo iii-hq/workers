@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import type { FileHit } from '@/lib/file-search'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import {
@@ -155,10 +156,15 @@ const open = async (text: string, harness?: string, page?: SlashCommand[]) => {
   await render(harness, page)
   await type(text)
 }
-const press = async (key: string) => {
+const press = async (key: string, init: KeyboardEventInit = {}) => {
   await act(async () => {
     field().dispatchEvent(
-      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
     )
   })
   await settle()
@@ -413,6 +419,72 @@ it('stays closed when something comes in front of its sign', async () => {
   expect(rows()).toEqual([])
   await press('Enter')
   expect(onSubmit.mock.lastCall?.[0].text).toBe('Please see /rev')
+})
+
+// Prevents: a menu that is back under the next Enter, though nobody typed a sign.
+describe('a menu that was closed', () => {
+  beforeEach(() => {
+    answers = { [SKILLS]: () => skills('review') }
+  })
+  const history = (redo = false) => press('z', { ctrlKey: true, shiftKey: redo })
+
+  it.each([
+    ['Tab', '- a\n  - b\n- /rev', false],
+    ['Shift+Tab', '- a\n  - b\n  - /rev', true],
+  ])('stays closed when %s moves its line in a list', async (_, text, back) => {
+    await render(undefined, undefined, { initialText: text })
+    await type('i')
+    expect(rows()).toEqual(['review'])
+    await press('Escape')
+    const before = editor().state.doc
+    await press('Tab', { shiftKey: back })
+    expect(editor().state.doc.eq(before)).toBe(false)
+    expect(rows()).toEqual([])
+    // Another sign is another question.
+    await type(' /rev')
+    expect(rows()).toEqual(['review'])
+  })
+
+  it('stays closed when a page adds a line below', async () => {
+    await open('see /rev')
+    await press('Escape')
+    await act(async () => insertIntoComposer('More.', { focus: false }))
+    await settle()
+    expect(words()).toBe('see /rev\nMore.')
+    expect(rows()).toEqual([])
+  })
+
+  it('is still open when a page adds a line below an open one', async () => {
+    await open('see /rev')
+    await act(async () => insertIntoComposer('More.', { focus: false }))
+    await settle()
+    expect(rows()).toEqual(['review'])
+  })
+
+  it('stays closed when a paste is undone and done again', async () => {
+    await render()
+    await paste('see /rev')
+    await history()
+    expect(words()).toBe('')
+    await history(true)
+    expect(words()).toBe('see /rev')
+    expect(rows()).toEqual([])
+    // What is typed instead of the redo is a question again.
+    await history()
+    await type('see /rev')
+    expect(rows()).toEqual(['review'])
+  })
+
+  it('stays closed for a paste behind a style an undo has opened up', async () => {
+    await render()
+    await type('so **bold**')
+    await type(' x')
+    await history()
+    await history()
+    await paste(' /rev')
+    expect(words()).toMatch(/\/rev$/)
+    expect(rows()).toEqual([])
+  })
 })
 
 // Prevents: a command that acts at once and takes the draft with it.
