@@ -302,6 +302,33 @@ When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.
 
+An `allow` rule with `"modes": ["auto"]` and no `args` seeds the auto-mode trust
+list: in auto mode its function runs whatever the arguments, before `rules` are
+read. One with `args` stays a rule, checked on every call, so in auto mode:
+
+- a `deny` line above it in `rules` wins over it;
+- a call its `args` do not cover goes on to the lines below it, then to the
+  `policy` function, which may allow or deny it; without one it holds (or the
+  chat's own limits judge it, where the person said they do the asking);
+- a caller of `approval::evaluate` that cannot show a card (an observer or its
+  condition, a restricted read in `mcp-server`) refuses such a call.
+
+The rule decides in chats that stored trust in its function from an earlier
+configuration too. An `always_allow` entry marked `seed` does not count while
+`rules` has an `allow` with `args` for exactly that pattern that applies in auto
+mode (`"modes": ["auto"]`, or no `modes`), or an entry for it the gate cannot
+read, and no `allow` with `"modes": ["auto"]` and no `args`; the next change to
+that chat's settings removes it. Until then it counts again once that rule is
+deleted or becomes a `deny`: to end the trust itself, use
+`approval::remove-always-allow` or `approval::clear-settings` for the chat, or
+put the function in `never`.
+
+An entry marked `user_click` (from `approval::add-always-allow`) counts as
+before. The ADE reads these rules too: update it before the gate, or with it. An
+earlier ADE could add such an entry for a rule with `args`, or save the rule
+without them, so after the update check `rules` and the `always_allow` lists of
+existing chats for a function you meant to limit.
+
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or
@@ -312,9 +339,10 @@ lines (each that compiles), so a typo in one line never loosens another's
 deny; the list itself allows nothing (a call a deny line matches is denied,
 even one an earlier `allow` shadowed; any other holds), a
 grant does not lift `always_ask`, and nothing is seeded into auto mode; mode
-`full`, grants and auto-mode trust already stored still apply as they do
-before any list, while a session first stored during that time starts with
-no auto-mode trust and keeps none after the list is fixed. The gate logs which entry broke it by its place in the
+`full`, grants and auto-mode trust already stored (but for the `seed` entries
+above) still apply as they do before any list, while a session first stored
+during that time starts with no auto-mode trust and keeps none after the list is
+fixed. The gate logs which entry broke it by its place in the
 list, never its content. The
 `policy` function is not asked about an unmatched call then (it would decide
 calls the broken lines meant to deny); on the `always_ask` path, where it
