@@ -2,6 +2,7 @@ import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import type { ItemAction, ItemText } from '../types'
+import { Also } from './Also'
 import { lines } from './edits'
 import { useItemActions } from './item-actions'
 
@@ -113,6 +114,7 @@ export function TextEditor({
           {why}
         </p>
       ) : null}
+      <Also action={edit} />
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" disabled={!!busy} onClick={onCancel}>
           Cancel

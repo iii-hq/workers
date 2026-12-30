@@ -12,7 +12,7 @@ import { WritingHelp } from './writing/WritingHelp'
 
 /** Can be changed only where `edit` names it: never after a cut text. */
 export function Description() {
-  const { answer, busy, drafts, run } = useItemActions()
+  const { answer, busy, drafts, save } = useItemActions()
   const { body, can, item } = answer
   const isIssue = item.kind === 'issue'
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
@@ -50,7 +50,7 @@ export function Description() {
           onCancel={typing.cancel}
           onSave={(edit, text) =>
             field &&
-            void run(edit, { [field]: text }, undefined, () =>
+            void save(edit, { [field]: text }, undefined, () =>
               typing.saved(text),
             )
           }

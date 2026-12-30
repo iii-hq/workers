@@ -37,7 +37,17 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
  * counts for this commit and this base only.
  */
 export function ActionDialog({
-  question: { action, filled, still, about, check, onDone, comments, settled },
+  question: {
+    action,
+    filled,
+    isWhole,
+    still,
+    about,
+    check,
+    onDone,
+    comments,
+    settled,
+  },
   onClose,
 }: {
   question: Question
@@ -73,7 +83,7 @@ export function ActionDialog({
   )
   const chosen = choices.find(({ id }) => id === values[chosenBy?.field ?? ''])
   const all = [...(action.needs ?? []), ...(chosen?.needs ?? [])]
-  const needs = all.filter(canFill)
+  const needs = isWhole ? [] : all.filter(canFill)
   const onLines = all
     .filter((need) => need.of === 'line_comments')
     .flatMap(({ field }) => (values[field] as unknown[] | undefined) ?? [])
@@ -97,15 +107,19 @@ export function ActionDialog({
     event.preventDefault()
     if (!ready || busy || over) return
     // What belongs to another choice isn't sent.
-    const extra = Object.fromEntries(
-      all
-        .map(({ field }) => [field, values[field]] as const)
-        .filter(([, value]) => !isEmpty(value)),
-    )
+    const extra = isWhole
+      ? values
+      : Object.fromEntries(
+          all
+            .map(({ field }) => [field, values[field]] as const)
+            .filter(([, value]) => !isEmpty(value)),
+        )
     const send = () => {
       // What went along is there already; only the action itself is left.
       if (isPosted || !still) return extra
       const now = still()
+      // An emptied text is a change as well.
+      if (isWhole) return now
       return (
         now &&
         Object.fromEntries(

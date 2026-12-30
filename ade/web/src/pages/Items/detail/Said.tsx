@@ -64,7 +64,7 @@ export function SaidBody({
   entry: Talk | TalkReply
   className?: string
 }) {
-  const { answer, busy, drafts, run, ask } = useItemActions()
+  const { answer, busy, drafts, save, ask } = useItemActions()
   const { edit: typed, ...typing } = useEdit(drafts, entry.id)
   // Saving a cut text would lose its rest; other markup would open raw.
   const edit =
@@ -97,7 +97,7 @@ export function SaidBody({
           onChange={typing.write}
           onCancel={typing.cancel}
           onSave={(edit, text) =>
-            void run(edit, { [textField(edit)]: text }, entry.id, () =>
+            void save(edit, { [textField(edit)]: text }, entry.id, () =>
               typing.saved(text),
             )
           }
