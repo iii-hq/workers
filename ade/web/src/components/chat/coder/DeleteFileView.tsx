@@ -72,7 +72,7 @@ export function DeleteFileView({
       </div>
 
       <TableViewport>
-        <TableFrame className="px-3">
+        <TableFrame>
           <Table density="compact">
             <TableHeader>
               <TableRow>
@@ -98,7 +98,11 @@ export function DeleteFileView({
 
                 return (
                   <TableRow key={path}>
-                    <TableCell className="font-code">{path}</TableCell>
+                    <TableCell>
+                      <span className="font-code break-all whitespace-normal">
+                        {path}
+                      </span>
+                    </TableCell>
                     <TableCell>
                       <span className={outcome.tone}>{outcome.label}</span>
                     </TableCell>

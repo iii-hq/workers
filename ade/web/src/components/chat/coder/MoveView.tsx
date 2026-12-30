@@ -62,7 +62,7 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
       </div>
 
       <TableViewport>
-        <TableFrame className="px-3">
+        <TableFrame>
           <Table density="compact">
             <TableHeader>
               <TableRow>
@@ -91,7 +91,7 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
                 return (
                   <TableRow key={`${spec.from}→${spec.to}`}>
                     <TableCell>
-                      <div className="flex flex-wrap items-baseline gap-2 font-code">
+                      <div className="flex flex-wrap items-baseline gap-2 font-code break-all whitespace-normal">
                         <span>{from}</span>
                         <span className="text-ink-ghost">→</span>
                         <span>{to}</span>
@@ -108,7 +108,7 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
                         ) : null}
                       </div>
                       {result?.error ? (
-                        <div className="mt-1 break-words text-meta text-warn">
+                        <div className="mt-1 text-meta wrap-anywhere whitespace-normal text-warn">
                           {result.error.message}
                         </div>
                       ) : null}

@@ -144,18 +144,22 @@ function ConfigSection({ title, rows }: { title: string; rows: ConfigRow[] }) {
         {title}
       </div>
       <TableViewport className="mb-1">
-        <TableFrame className="px-3">
+        <TableFrame>
           <Table density="compact" aria-label={title}>
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.label}>
-                  <TableCell className="whitespace-nowrap font-code text-ink-faint">
-                    {row.label}
+                  <TableCell>
+                    <span className="font-code wrap-anywhere whitespace-normal text-ink-faint">
+                      {row.label}
+                    </span>
                   </TableCell>
-                  <TableCell className="break-all font-code tabular-nums">
-                    {row.value}
+                  <TableCell>
+                    <span className="font-code whitespace-normal tabular-nums">
+                      {row.value}
+                    </span>
                     {row.note ? (
-                      <span className="font-sans text-ink-ghost">
+                      <span className="font-sans whitespace-normal text-ink-ghost">
                         {' '}
                         · {row.note}
                       </span>
