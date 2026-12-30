@@ -416,8 +416,9 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
-- the call was already released for this dir in a session with no folder of its
-  own: the harness stamps no scope there, so the call cannot carry the dir;
+- the call was already released for this dir: it carries the dir and is refused
+  all the same, or it cannot carry it (a session with no folder of its own: the
+  harness stamps no scope there);
 - the harness doesn't implement the workspace-grant control plane at all
   (`harness::filesystem::grants` fails) — the watch stands down entirely
   rather than looping.

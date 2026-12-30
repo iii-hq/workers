@@ -81,6 +81,19 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
     // something a re-ask fixes. Deliver the error, don't loop. A harness
     // without this control plane (harness missing filesystem grant functions) also lands
     // here: fail-open, standing the watch down entirely.
+    // A released call carries the folder it was given, in any namespace and for
+    // any duration; `session` and `always` are stored only after it ran.
+    let carries_it = call.arguments["fs_scope"]["grants"]
+        .as_array()
+        .is_some_and(|grants| {
+            grants
+                .iter()
+                .filter_map(|grant| grant.as_str())
+                .any(|root| filesystem_access::dir_contains(root, &hint.requested_root))
+        });
+    if carries_it {
+        return HookOutput::Continue;
+    }
     match harness::filesystem_grants(iii, &input.session_id).await {
         Ok(roots) => {
             // A stored grant is stamped only on calls in the implicit namespace, so in another
@@ -744,6 +757,33 @@ mod tests {
             assert_eq!(asked, HookOutput::Hold);
             let released = handle(&stack.deps, input).await.unwrap();
             assert_eq!(released, HookOutput::Continue);
+        })
+        .await;
+    }
+
+    /// `session` and `always` are stored after the released call ran, so what
+    /// says that the folder was given is the call itself, whatever the duration.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_that_carries_the_folder_is_not_held_again() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let asked = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")).await;
+            assert_eq!(asked.unwrap(), HookOutput::Hold);
+
+            let released = |refused: &str| {
+                let mut input = jail_input("s_1", "c_1", refused);
+                input.call.as_mut().unwrap().arguments["fs_scope"]["grants"] = json!(["/a/b"]);
+                input
+            };
+            for refused in ["/a/b", "/a/b/c"] {
+                let again = handle(&stack.deps, released(refused)).await;
+                assert_eq!(again.unwrap(), HookOutput::Continue, "{refused}");
+            }
+            // A folder the call was not given is still asked for.
+            let other = handle(&stack.deps, released("/c/d")).await;
+            assert_eq!(other.unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(held["access_request"]["requested_root"], json!("/c/d"));
         })
         .await;
     }
