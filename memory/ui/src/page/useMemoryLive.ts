@@ -1,12 +1,13 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { KeptView } from './kept-view'
 import {
-  MEMORIES_PAGE_SIZE,
   listBanks,
   listMemories,
   listRules,
   listTags,
+  MEMORIES_PAGE_SIZE,
   type MemoryBank,
   type MemoryItem,
   type MemoryRule,
@@ -62,11 +63,19 @@ export interface MemoryLive extends MemorySnapshot {
   refresh: () => void
 }
 
-export function useMemoryLive(host: Host): MemoryLive {
-  const [selected, setSelected] = useState<string | null>(null)
+export function useMemoryLive(
+  host: Host,
+  /** Where the page was left. */
+  left: KeptView,
+  /** The open bank is gone, and another one is shown instead. */
+  onGone: () => void,
+): MemoryLive {
+  const [selected, setSelected] = useState(left.bank)
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const [offset, setOffset] = useState(0)
-  const [includeSuperseded, setIncludeSuperseded] = useState(false)
-  const [tag, setTag] = useState<string | null>(null)
+  const [includeSuperseded, setIncludeSuperseded] = useState(left.includeSuperseded)
+  const [tag, setTag] = useState(left.tag)
 
   const { data, loading, error, live, refresh } = useWorkerLive<MemorySnapshot>({
     iii: host.iii,
@@ -77,14 +86,31 @@ export function useMemoryLive(host: Host): MemoryLive {
       // Keep the selection stable across refreshes; adopt a sensible
       // default on first load (prefer `main`, else the first bank).
       let bank = selected
-      if (!bank || !banks.some((b) => b.name === bank)) {
-        bank =
+      const gone = bank !== null && !banks.some((b) => b.name === bank)
+      if (!bank || gone) {
+        const next =
           banks.find((b) => b.name === 'main')?.name ?? banks[0]?.name ?? null
-        setSelected(bank)
+        // Unless one was opened while the list was on its way.
+        if (selectedRef.current === selected) {
+          setSelected(next)
+          if (gone) {
+            setTag(null)
+            setOffset(0)
+            onGone()
+          }
+        }
+        bank = next
       }
       if (!bank) return { ...EMPTY, banks }
       const [page, rules, tags] = await Promise.all([
-        listMemories(host, bank, includeSuperseded, offset, MEMORIES_PAGE_SIZE, tag),
+        listMemories(
+          host,
+          bank,
+          includeSuperseded,
+          gone ? 0 : offset,
+          MEMORIES_PAGE_SIZE,
+          gone ? null : tag,
+        ),
         listRules(host, bank),
         listTags(host, bank),
       ])
