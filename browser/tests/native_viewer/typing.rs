@@ -123,6 +123,20 @@ impl Typing {
             .await
     }
 
+    /// The state once the field has this value: what a page changes by itself is
+    /// known a moment later, when it is looked at again.
+    async fn has(&self, value: &str) -> Value {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = self.get().await;
+            if state["field"]["secret_value"] == value {
+                return state;
+            }
+            assert!(Instant::now() < end, "not {value:?}: {state}");
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Edits of this viewer, numbered on.
     async fn edit(&mut self, field: &Value, edits: Value) -> Value {
         let mut edits = edits;
@@ -402,9 +416,8 @@ async fn a_step_among_the_letters_waits_for_those_before_it() {
     let mut on = Typing::on(&h, FORM).await;
     on.page("document.getElementById('name').focus(); true")
         .await;
-    let name = on.get().await;
+    let name = on.field("Name").await;
     let (id, rev) = (&name["field"]["id"], &name["rev"]);
-    assert_eq!(name["field"]["label"], "Name");
     let card = on
         .edit(
             id,
@@ -463,9 +476,8 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
         for at_once in [false, true] {
             let begin = format!("out.focus(); {field}.value = ''; {field}.focus(); true");
             on.page(&begin).await;
-            let mut state = on.get().await;
+            let mut state = on.has("").await;
             let id = state["field"]["id"].clone();
-            assert_eq!(state["field"]["secret_value"], "", "{state}");
             if at_once {
                 let rev = state["rev"].clone();
                 let edits: Vec<Value> = letters
@@ -491,7 +503,7 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
 
     on.page("out.focus(); amount.value = ''; amount.focus(); true")
         .await;
-    let state = on.get().await;
+    let state = on.has("").await;
     let id = state["field"]["id"].clone();
     let pasted = json!([{ "rev": state["rev"], "from": 0, "to": 0, "text": "1,234.50" }]);
     let state = on.edit(&id, pasted).await;
@@ -500,7 +512,7 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
     let state = on.edit(&id, point).await;
     assert_eq!(state["field"]["secret_value"], "7.", "{state}");
     on.page("amount.value = '9'; true").await;
-    assert_eq!(on.get().await["field"]["secret_value"], "9");
+    on.has("9").await;
     on.client.shutdown_async().await;
 }
 
@@ -666,7 +678,7 @@ async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
     assert_eq!(state["field"]["secret_value"], "abcde");
     // Room for one unit, and an emoji is two.
     on.page("mail.value = 'abcd'; true").await;
-    let state = on.get().await;
+    let state = on.has("abcd").await;
     let state = on
         .edit(&mail["field"]["id"], write(&state, "\u{1f600}"))
         .await;
