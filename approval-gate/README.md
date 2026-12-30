@@ -85,6 +85,12 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=allow
 iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny reason="not on prod"
 ```
 
+A call can be held again under the same ids, for example for a folder. Send the
+`pending_at` of the record the person was shown and the answer settles that hold
+only: when the call is held at another time by then, it changes nothing and
+returns `resolved: false`. It returns that too when the harness no longer waits
+on the call. Without `pending_at` it settles the hold there is.
+
 ## Permission model
 
 Per-session mode plus two allow-lists, under a deployment floor no mode
@@ -438,6 +444,9 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
+- the call was already released for this dir: it carries the dir and is refused
+  all the same, or it cannot carry it (a session with no folder of its own: the
+  harness stamps no scope there);
 - the harness doesn't implement the workspace-grant control plane at all
   (`harness::filesystem::grants` fails) — the watch stands down entirely
   rather than looping.
@@ -448,10 +457,11 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | Scope | Effect |
 |---|---|
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
-| `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
+| `session` | Released like `once`, THEN `harness::filesystem::grant` (durable for the rest of the session) once the harness took the answer — the harness stamps the grant on every subsequent call itself. If the grant call fails, the folder was open for this one call and the next one asks again. |
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
+When the harness did not take the answer (the call already runs, or is over), they grant nothing.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

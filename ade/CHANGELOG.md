@@ -118,8 +118,18 @@
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
-  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
-  keeps waiting. A call of the open chat was approved once and announced as approved always.
+  It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
+  can't be stored, the chat says so: the call was approved, and the function asks again.
+- **An answer to an approval is for the request on the card.** The console sends which request it
+  shows, so an answer that comes late, when the call was answered elsewhere or waits for something
+  else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
+  confirmation closes when another request takes its place.
+- The approve, deny and always commands answer the row of the chat you last clicked or focused, also
+  when it is in a group of calls. While that row waits for no answer, because it is a message, a
+  group's header or an answered call, they are off: click or focus the waiting call first. When you
+  used no row yet, they answer the only waiting call.
+- "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
+  "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

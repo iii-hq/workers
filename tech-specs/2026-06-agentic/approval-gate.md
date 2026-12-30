@@ -696,9 +696,10 @@ type ResolveRequest = {
   function_call_id: string;
   decision: "allow" | "deny";
   reason?: string | null;          // surfaced to the model on deny
+  pending_at?: number | null;      // the record's, as shown: the answer settles that hold only
 };
 type ResolveResponse = {
-  resolved: boolean;               // false: unknown/already-resolved pending call
+  resolved: boolean;               // false: unknown/already-resolved call, or held at another pending_at
   turn_resumed?: boolean;          // passthrough from harness::function::resolve
 };
 ```
@@ -766,7 +767,8 @@ type AlwaysAllowMutationResponse = { settings: ApprovalSettings };
 ### `approval::approve-always`
 
 Record a per-session "approve always" grant (honoured in **every** mode). Typically called by the
-console from an approval prompt, immediately before `approval::resolve { decision: "allow" }`.
+console from an approval prompt, right after an `approval::resolve { decision: "allow" }` that
+answered `resolved: true`.
 
 - Invocation: **sync**
 
