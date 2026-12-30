@@ -25,7 +25,7 @@ import {
 } from '../../model-picker-presentation'
 import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
-import { makerOf } from './makers'
+import { agentModelNames, makerOf } from './makers'
 import { selectableProviderOptionChoices } from './model-options'
 import { serviceTierSpeed } from './model-traits'
 import type {
@@ -183,7 +183,9 @@ export function pickerModels(
     loading?: boolean
   },
 ): ModelEsque[] {
-  const names = options.map((option) => formatModelLabel(option.label))
+  const names = input.byMaker
+    ? agentModelNames(options)
+    : options.map((option) => formatModelLabel(option.label))
   const models = options.map((option, index): ModelEsque => {
     const name = names[index]
     const provider = providerForModel(option.id)

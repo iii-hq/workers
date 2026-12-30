@@ -1,4 +1,5 @@
-import type { ModelOption } from '@/types/chat'
+import { CATALOG_MODEL_KEY_SEP, type ModelOption } from '@/types/chat'
+import { formatModelLabel } from '../../model-picker-presentation'
 
 const BY_NAME: ReadonlyArray<[RegExp, string]> = [
   [/^(gpt|codex|o\d)\b/i, 'openai'],
@@ -16,3 +17,35 @@ export const makerOf = ({
   label,
 }: Pick<ModelOption, 'maker' | 'label'>): string | null =>
   maker ?? BY_NAME.find(([name]) => name.test(label.trim()))?.[1] ?? null
+
+const BRACKETS = /\(([^)]+)\)\s*$/
+
+/**
+ * What an agent's models are called: short, as everywhere, but what stands in
+ * brackets stays where the name is no longer the only one without it, and two
+ * that are called the same go by their ids.
+ */
+export function agentModelNames(
+  options: ReadonlyArray<Pick<ModelOption, 'id' | 'label'>>,
+): string[] {
+  const short = options.map(({ label }) => formatModelLabel(label))
+  const whole = apart(short, (index) => {
+    const inside = options[index]?.label.match(BRACKETS)?.[1]
+    return inside
+      ? `${short[index]} (${formatModelLabel(inside)})`
+      : (short[index] ?? '')
+  })
+  return apart(
+    whole,
+    (index) => options[index]?.id.split(CATALOG_MODEL_KEY_SEP).at(-1) ?? '',
+  )
+}
+
+/** The names, with another one for each that isn't the only one. */
+function apart(names: string[], other: (index: number) => string): string[] {
+  const count = new Map<string, number>()
+  for (const name of names) count.set(name, (count.get(name) ?? 0) + 1)
+  return names.map((name, index) =>
+    (count.get(name) ?? 0) > 1 ? other(index) : name,
+  )
+}
