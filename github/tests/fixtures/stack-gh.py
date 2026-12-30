@@ -35,6 +35,9 @@ if args == ["-X", "POST", "--input", "-"]:
     body = json.load(sys.stdin)
     repo.setdefault("posts", []).append([path, body])
     state.write_text(json.dumps(repo))
+    if "garbled" in repo:
+        print("<html>")
+        sys.exit()
     answer = stack(layers + body["pull_requests"])
 elif path.startswith("stacks?pull_request="):
     assert not args

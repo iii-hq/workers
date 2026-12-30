@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::steps::unsent;
 use crate::config::Config;
 use crate::reads::gh::{Repo, args, classify, failure, push_host, rest, run};
 use crate::repo;
@@ -45,10 +46,11 @@ pub struct StackResponse {
     pub reason: Option<String>,
 }
 
+/// Of a look before the write.
 fn invalid() -> Error {
     failure(
         "github_error",
-        "GitHub sent an incomplete stack or pull request.",
+        "GitHub sent an incomplete stack or pull request. Nothing was stacked.",
     )
 }
 
@@ -80,7 +82,8 @@ fn read_stack(repo: &Repo, value: &Value) -> Result<Stack, Error> {
 }
 
 // `None`: this host has no stacks. Only a read says that; GitHub also answers a
-// write with 404 when the login may not write there.
+// write with 404 when the login may not write there. A write that went through
+// with an answer nobody can read is null: it is done all the same.
 async fn stacks(
     cfg: &Config,
     repo: &Repo,
@@ -100,9 +103,11 @@ async fn stacks(
         }
         return Err(classify(&out));
     }
-    serde_json::from_str(&out.stdout)
-        .map(Some)
-        .map_err(|_| invalid())
+    match serde_json::from_str(&out.stdout) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if !added.is_empty() => Ok(Some(Value::Null)),
+        Err(_) => Err(invalid()),
+    }
 }
 
 // A base branch always belongs to the target, even when the head is in a fork.
@@ -146,35 +151,37 @@ async fn below(cfg: &Config, repo: &Repo, branch: &str) -> Result<Option<Value>,
 
 pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackResponse, Error> {
     let repo = Repo::from(&request.repo);
+    // A number alone does not say where, and the caller has to know that
+    // nothing was written.
+    let name = |number: u64| format!("{}#{number}", repo.full());
+    let refused =
+        |code: &'static str, why: String| failure(code, format!("{why} Nothing was stacked."));
     let too_tall = || {
-        failure(
-            "stack_too_tall",
-            format!("This worker stacks at most {MAX_LAYERS} pull requests."),
-        )
+        let why = format!("This worker stacks at most {MAX_LAYERS} pull requests.");
+        refused("stack_too_tall", why)
     };
     let mut number = request.number;
     let mut added = Vec::new();
     let mut heads = Vec::new();
     // Read first: a repository the login can't see is no host without stacks.
     let path = repo.path(&format!("pulls/{number}"));
-    let mut pull = rest(cfg, repo.host.as_deref(), &path).await?;
+    let pull = rest(cfg, repo.host.as_deref(), &path).await;
+    let mut pull = pull.map_err(unsent)?;
     let onto = loop {
         if pull["state"] != "open" {
-            return Err(failure(
-                "pr_not_open",
-                format!("Pull request #{number} is not open."),
-            ));
+            let why = format!("{} is not open.", name(number));
+            return Err(refused("pr_not_open", why));
         }
         let Some(head) = local_head(&repo, &pull) else {
-            return Err(failure(
-                "stack_fork",
-                format!(
-                    "Pull request #{number} comes from a fork. GitHub stacks only branches of one repository."
-                ),
-            ));
+            let why = format!(
+                "{} comes from a fork. GitHub stacks only branches of one repository.",
+                name(number)
+            );
+            return Err(refused("stack_fork", why));
         };
         let lookup = format!("stacks?pull_request={number}");
-        let Some(found) = stacks(cfg, &repo, &lookup, &[]).await? else {
+        let found = stacks(cfg, &repo, &lookup, &[]).await.map_err(unsent)?;
+        let Some(found) = found else {
             return Ok(StackResponse {
                 reason: Some("stacks_unavailable".into()),
                 ..Default::default()
@@ -194,22 +201,19 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
                 });
             }
             if let Some(above) = layers.get(pos + 1) {
-                return Err(failure(
-                    "stack_branched",
-                    format!(
-                        "Pull request #{number} already has #{above} above it in stack #{}.",
-                        stack.number
-                    ),
-                ));
+                let why = format!(
+                    "{} already has #{above} above it in stack {}.",
+                    name(number),
+                    stack.url
+                );
+                return Err(refused("stack_branched", why));
             }
             if layers.len() + added.len() > MAX_LAYERS {
                 return Err(too_tall());
             }
             if heads.contains(&stack.base) {
-                return Err(failure(
-                    "stack_cycle",
-                    "The stack leads back to a branch above it.",
-                ));
+                let why = format!("Stack {} leads back to a branch above it.", stack.url);
+                return Err(refused("stack_cycle", why));
             }
             break Some(stack.number);
         }
@@ -224,15 +228,13 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
         {
             break None;
         }
-        let Some(next) = below(cfg, &repo, branch).await? else {
+        let Some(next) = below(cfg, &repo, branch).await.map_err(unsent)? else {
             break None;
         };
         number = next["number"].as_u64().ok_or_else(invalid)?;
         if added.contains(&number) {
-            return Err(failure(
-                "stack_cycle",
-                format!("The base branches lead back to #{number}."),
-            ));
+            let why = format!("The base branches lead back to {}.", name(number));
+            return Err(refused("stack_cycle", why));
         }
         if added.len() == MAX_LAYERS {
             return Err(too_tall());
@@ -259,7 +261,10 @@ pub(crate) async fn link(cfg: &Config, request: &StackRequest) -> Result<StackRe
         .ok_or_else(|| {
             failure(
                 "github_error",
-                "GitHub took the stack and sent an answer nobody can read. Look at the pull request before you call this again.",
+                format!(
+                    "GitHub took the stack and sent an answer nobody can read. Look at {} before you call this again.",
+                    name(request.number)
+                ),
             )
         })?;
     Ok(StackResponse {

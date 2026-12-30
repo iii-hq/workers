@@ -862,7 +862,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
             repo: r.repo.as_str().into(),
             items: vec![(Kind::PullRequest, r.number)],
         },
-        |cfg, r| async move { stack::link(&cfg, &r).await },
+        |cfg, r| async move { stack::link(&cfg, &r).await.map_err(crate::reads::gh::coded) },
     );
     register_viewed(iii, cell, emitter);
     register_write(

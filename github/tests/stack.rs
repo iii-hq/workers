@@ -135,6 +135,56 @@ async fn only_a_missing_stacks_endpoint_means_stacks_are_unavailable() {
     );
 }
 
+// Prevents: a lost connection taken for a stack that was made, or the other way
+// round. Whoever gets that wrong calls again, or never does.
+#[tokio::test]
+async fn a_lost_connection_says_whether_it_can_have_happened() {
+    let refused = |error: Value, code: &str, words: &str| {
+        assert_eq!(error["code"], code, "{error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(words),
+            "{error}"
+        );
+    };
+    let mut before = chain(2);
+    before["error"] = json!("Get \"https://api.github.com/repos/acme/shop/stacks\": EOF");
+    let error = link(2, before, json!([])).await.unwrap_err();
+    refused(error, "offline", "Nothing was sent");
+    let mut write = chain(2);
+    write["refused"] = json!("Bad Gateway (HTTP 502)");
+    let error = link(2, write, json!([])).await.unwrap_err();
+    refused(error, "unavailable", "may have happened or not");
+    // It went through, and the answer is none.
+    let mut garbled = chain(2);
+    garbled["garbled"] = json!(true);
+    let sent = json!([["stacks", { "pull_requests": [1, 2] }]]);
+    let error = link(2, garbled, sent).await.unwrap_err();
+    refused(error, "github_error", "Look at acme/shop#2 before");
+}
+
+// Prevents: a refusal that names a number without its repository, or leaves open
+// whether something was written.
+#[tokio::test]
+async fn a_refusal_says_where_and_that_nothing_was_stacked() {
+    let mut closed = chain(3);
+    closed["closed"] = json!(3);
+    let mut branched = chain(3);
+    branched["stack"] = json!([1, 2, 9]);
+    let fork = json!({"pulls":[[3,"b3","main","someone/shop"]]});
+    let cycle = json!({"pulls":[[3,"b3","b2"],[2,"b2","b3"]]});
+    for (repo, about) in [
+        (closed, "acme/shop#3 is not open"),
+        (branched, "acme/shop#2 already has #9"),
+        (fork, "acme/shop#3 comes from a fork"),
+        (cycle, "lead back to acme/shop#3"),
+    ] {
+        let error = link(3, repo, json!([])).await.unwrap_err();
+        let said = error["message"].as_str().unwrap();
+        assert!(said.contains(about), "{error}");
+        assert!(said.ends_with("Nothing was stacked."), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn refuses_a_closed_pull_request_a_fork_and_a_cycle() {
     let fork = json!({"pulls":[[1,"b1","main"],[2,"b2","b1","someone/shop"]]});
