@@ -48,8 +48,9 @@ use tokio_postgres::{Client, Error, Statement};
 static RESET: RecyclingMethod = RecyclingMethod::Clean;
 
 /// A connection that was in use this recently is not asked whether it still
-/// answers. One that the server closed is noticed anyway: only a connection cut
-/// without a word (no FIN, no RST) within this time reaches a caller.
+/// answers. One that the server closed is noticed anyway, once its close has
+/// been read. So what reaches a caller is a connection closed in the very moment
+/// it is drawn, or one cut without a word (no FIN, no RST) within this time.
 const ANSWERED_LATELY: Duration = Duration::from_millis(500);
 
 /// How long a statement stays prepared at most.
@@ -329,7 +330,9 @@ fn has_a_plan(sql: &str) -> bool {
 /// Whether a later statement of the same transaction may read otherwise than on
 /// a new session: after `SET LOCAL timezone`, `'2026-01-01'::timestamptz` is
 /// another constant from the moment the statement is prepared. A function or a
-/// trigger that changes a setting by itself goes unnoticed: see [`has_string`].
+/// trigger that changes a setting by itself goes unnoticed: [`has_string`] covers
+/// what is read by it, but not a `search_path` that leads to a table of the same
+/// name and other types (README, `statement_cache`).
 pub(crate) fn may_change_reading(sql: &str) -> bool {
     !has_a_plan(sql) || sql.to_ascii_lowercase().contains("set_config")
 }
