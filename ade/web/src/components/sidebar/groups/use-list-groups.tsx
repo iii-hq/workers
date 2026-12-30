@@ -10,6 +10,7 @@ import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
+import type { SettleActions } from '../../chat/use-settle-actions'
 import type { SnoozeActions } from '../../chat/use-snooze-actions'
 import type { ProjectMoves } from '../projects/use-project-moves'
 import {
@@ -26,6 +27,7 @@ const NO_CHATS: readonly Conversation[] = []
 export function useListGroups({
   actions,
   snooze,
+  settle,
   held,
   pinned,
   archivedIds,
@@ -40,6 +42,7 @@ export function useListGroups({
   /** Absent on an engine without groups. */
   actions: GroupActions | undefined
   snooze: SnoozeActions | undefined
+  settle: SettleActions | undefined
   /** Every chat this list knows, the archived ones too. */
   held: readonly Conversation[]
   pinned: ReadonlySet<string>
@@ -60,6 +63,19 @@ export function useListGroups({
     () => chatGroupsOf(available ? held : NO_CHATS),
     [available, held],
   )
+  // A filter or a snooze can put some members out of sight.
+  const members = useMemo(() => {
+    const byGroup = new Map<string, Conversation[]>()
+    if (!available || !settle?.available) return byGroup
+    for (const chat of held) {
+      if (!chat.chatGroup || archivedIds.has(chat.id)) continue
+      const { id } = chat.chatGroup
+      const list = byGroup.get(id)
+      if (list) list.push(chat)
+      else byGroup.set(id, [chat])
+    }
+    return byGroup
+  }, [available, settle?.available, held, archivedIds])
   const groupOf = (id: string) => held.find((c) => c.id === id)?.chatGroup
   /* The last request stays for the dialog's way out. */
   const [asked, setAsked] = useState<{
@@ -104,23 +120,48 @@ export function useListGroups({
   const headerActions = ({
     chatGroup,
     roots,
+    shelf,
   }: ConversationGroup & { chatGroup: ChatGroup }): GroupHeaderActions => {
     const chats = roots.map((node) => node.conversation)
     const pins = chats.filter((c) => pinned.has(c.id))
+    // A heading under Settled acts only on the chats there. In the main
+    // list a partial group needs both actions, each with its own Undo.
+    const all = members.get(chatGroup.id) ?? NO_CHATS
+    const open = shelf ? [] : all.filter((c) => !c.settled)
+    const settled = shelf ? chats : all.filter((c) => c.settled)
     return {
       onNewChat:
         onNewChat && ((folder?: string) => onNewChat(chatGroup, folder)),
-      onTogglePin: () => {
-        for (const chat of pins.length > 0 ? pins : chats) onPin(chat.id)
-      },
-      onSnooze: snooze?.available
-        ? (to, keyboard) =>
-            snooze.snooze(
-              chats.map((c) => c.id),
-              to,
-              { order: awakeOrder(), keyboard },
-            )
-        : undefined,
+      onTogglePin: shelf
+        ? undefined
+        : () => {
+            for (const chat of pins.length > 0 ? pins : chats) onPin(chat.id)
+          },
+      onSettle:
+        settle?.available && open.length > 0
+          ? (keyboard) =>
+              settle.settle(
+                open.map((c) => c.id),
+                { keyboard, group: true, order: awakeOrder() },
+              )
+          : undefined,
+      onReopen:
+        settle?.available && settled.length > 0
+          ? (keyboard) =>
+              settle.reopen(
+                settled.map((c) => c.id),
+                { keyboard, group: true },
+              )
+          : undefined,
+      onSnooze:
+        !shelf && snooze?.available
+          ? (to, keyboard) =>
+              snooze.snooze(
+                chats.map((c) => c.id),
+                to,
+                { order: awakeOrder(), keyboard },
+              )
+          : undefined,
       onArchive: () => {
         // One that works or asks stays, and is named; the rest goes.
         const stay = new Map<string, string>()

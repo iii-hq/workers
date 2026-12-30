@@ -78,7 +78,7 @@ export interface ConversationGroup {
   chatGroup?: ChatGroup
   /** One of its chats is pinned, so the group stands under Pinned. */
   lifted?: boolean
-  /** Pinned: how many chats stand under it in groups. */
+  /** Pinned or Settled: how many chats stand under it in groups. */
   inGroups?: number
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string

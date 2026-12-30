@@ -175,6 +175,11 @@
   a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
   and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
   need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
+- **Settle a group of chats.** Choose "Settle group" in its menu. Chats still at work settle when
+  they finish. Pinned chats, chats with drafts and chats that need you stay open, and the list says
+  how many and why. One Undo takes back the change. "Reopen group" brings back the settled chats
+  even if others stayed open. When the whole group is settled, find its menu under Settled.
+  A group's colour now shows lightly behind its heading and chats.
 - **A Working section.** It gathers the chats at work: a folded section below the others, the one
   you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

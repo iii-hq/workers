@@ -7,11 +7,13 @@
  * time (the sleeping chats of a group stand under Snoozed).
  */
 import {
+  Check,
   ChevronRight,
   Ellipsis,
   Pencil,
   Pin,
   PinOff,
+  RotateCcw,
   SquarePen,
   X,
 } from '@iii-workers/icons'
@@ -51,7 +53,9 @@ import { GroupMark } from './GroupMark'
 export interface GroupHeaderActions {
   /** Absent when no new chat can be started from here. */
   onNewChat?: (folder?: string) => void
-  onTogglePin: () => void
+  onTogglePin?: () => void
+  onSettle?: (keyboard: boolean) => void
+  onReopen?: (keyboard: boolean) => void
   onSnooze?: (to: { until?: number }, keyboard: boolean) => void
   onArchive: () => void
   onEdit: () => void
@@ -69,6 +73,7 @@ export function GroupHeader({
   narrow = false,
   status,
   pinned,
+  settled,
   folders,
   reorder,
   touch = false,
@@ -84,6 +89,8 @@ export function GroupHeader({
   status?: (iconOnly: boolean) => ReactNode
   /** One of its chats is pinned, so it stands under Pinned. */
   pinned: boolean
+  /** This heading is under Settled. */
+  settled: boolean
   /** The folders its chats run in, for a new one. */
   folders: readonly string[]
   reorder?: ReorderHandlers
@@ -128,6 +135,7 @@ export function GroupHeader({
         trigger={
           <Pressable
             aria-expanded={!collapsed}
+            aria-label={settled ? `${name}, settled, ${count}` : undefined}
             onClick={onToggle}
             className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
           >
@@ -229,10 +237,28 @@ export function GroupHeader({
               New chat in group
             </ChatMenuItem>
           )}
-          <ChatMenuItem onClick={actions.onTogglePin}>
-            {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-            {pinned ? 'Unpin group' : 'Pin group'}
-          </ChatMenuItem>
+          {actions.onTogglePin ? (
+            <ChatMenuItem onClick={actions.onTogglePin}>
+              {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+              {pinned ? 'Unpin group' : 'Pin group'}
+            </ChatMenuItem>
+          ) : null}
+          {actions.onSettle ? (
+            <ChatMenuItem
+              onClick={(event) => actions.onSettle?.(event.detail === 0)}
+            >
+              <Check aria-hidden />
+              Settle group
+            </ChatMenuItem>
+          ) : null}
+          {actions.onReopen ? (
+            <ChatMenuItem
+              onClick={(event) => actions.onReopen?.(event.detail === 0)}
+            >
+              <RotateCcw aria-hidden />
+              Reopen group
+            </ChatMenuItem>
+          ) : null}
           <SnoozeMenuEntry onSnooze={actions.onSnooze} noun="group" />
           <ArrangeMenuItems
             move={reorder}
