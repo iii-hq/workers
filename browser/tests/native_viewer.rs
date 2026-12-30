@@ -2246,6 +2246,93 @@ async fn a_finger_that_comes_over_a_frame_of_another_site_scrolls_on() {
     client.shutdown_async().await;
 }
 
+/// A frame of another site that comes under a finger that already scrolls the
+/// page never has the finger's place read as one in the frame: the page jumped
+/// by 540 px, the frame's place, or by one and a half of it. It did when a touch
+/// was on its way as the frame came (here the page works for 40 ms then, which
+/// forces it), and when the frame showed later than it came, as a bar does that
+/// hides until it has loaded. Nor of two fingers that do. A tap that began
+/// before it ends where it was put.
+#[tokio::test]
+async fn a_frame_that_comes_under_a_finger_never_moves_the_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let far = other_site(&serve_html("<!doctype html><body style='background:#eee'>"));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <div style='height:4000px'></div>{HEARS}<script>for (const type of ['touchend', 'click']) addEventListener(type,\
+         (e) => at.push((e.changedTouches?.[0] ?? e).clientY), true); window.bar = (busy, hides) => {{\
+         window.shows = false; window.frame?.remove(); window.frame = document.createElement('iframe');\
+         frame.src = '{far}'; frame.width = 412; frame.height = 220;\
+         frame.style = 'position:fixed;left:0;bottom:0;border:0'; if (hides) frame.style.display = 'none';\
+         frame.onload = () => {{ frame.style.display = ''; shows = true }}; document.body.append(frame);\
+         setTimeout(() => {{ const until = performance.now() + busy; while (performance.now() < until); }}) }}</script>"
+    );
+    let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.readyState === 'complete'").await;
+    let begin = |bar: &str| {
+        format!(
+            "window.frame?.remove(); scrollTo(0, 1500); window.at = []; window.ys = [];\
+             setTimeout(() => bar({bar}), 200); true"
+        )
+    };
+
+    for (bar, second, times) in [
+        ("40, false", "", 6),
+        ("0, true", "", 3),
+        ("0, false", ", [8, 200, 570 + i * 4]", 2),
+    ] {
+        for time in 0..times {
+            let lease = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+            call(&client, "browser::stream::renew", lease).await;
+            evaluate(&client, &id, &begin(bar)).await;
+            // All of it where the frame will be, which begins at 540.
+            let moves = format!(
+                "const at = (i) => [[7, 90, 560 + i * 4]{second}]; send('s', at(0), 0);\
+                 for (let i = 1; i <= 40; i++) {{ await wait(16); send('m', at(i), i * 16) }}"
+            );
+            move_fingers(&client, &watcher, &moves).await;
+            sleep(Duration::from_millis(250)).await;
+            let what = format!("bar({bar}){second}, time {time}");
+            let ys = evaluate(&client, &id, "[...ys, scrollY]").await;
+            let ys: Vec<f64> = ys
+                .as_array()
+                .expect("places")
+                .iter()
+                .filter_map(Value::as_f64)
+                .collect();
+            // 160 px less what a finger moves before it scrolls.
+            let at = ys[ys.len() - 1];
+            assert!((1339.0..=1380.0).contains(&at), "{what}: {at}, {ys:?}");
+            assert!(
+                ys.windows(2).all(|two| two[1] <= two[0] + 1.0),
+                "{what}, a step back: {ys:?}"
+            );
+            // It rested before it left: nothing goes on, and the frame is there.
+            move_fingers(&client, &watcher, "send('e', [], 900)").await;
+            wait_for(&client, &id, "shows").await;
+            sleep(Duration::from_millis(150)).await;
+            let end = evaluate(&client, &id, "scrollY")
+                .await
+                .as_f64()
+                .expect("px");
+            assert!((end - at).abs() < 2.0, "{what}: {at} -> {end}");
+        }
+    }
+
+    evaluate(&client, &id, &begin("0, false")).await;
+    let tap = "send('s', [[7, 90, 600]], 0); await wait(400); send('e', [], 400)";
+    move_fingers(&client, &watcher, tap).await;
+    wait_for(&client, &id, "shows && at.length > 0").await;
+    sleep(Duration::from_millis(400)).await;
+    let at = evaluate(&client, &id, "at.every((y) => y === 600) || at.join()").await;
+    assert_eq!(at, true, "the tap was at 600");
+    client.shutdown_async().await;
+}
+
 /// A page without frames of other sites gets the fingers as they come: at
 /// once, as touches and nothing else, with nothing asked of the page.
 #[tokio::test]

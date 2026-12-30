@@ -576,7 +576,7 @@ const WATCHER = `(() => {
 async function attachDebugger(tabId) {
   let debuggee = debuggees.get(tabId)
   if (!debuggee) {
-    debuggee = { tabId, target: { tabId }, refs: 0, scale: 1, frames: new Map() }
+    debuggee = { tabId, target: { tabId }, refs: 0, scale: 1, frames: new Map(), touches: new Set() }
     debuggees.set(tabId, debuggee)
     debuggee.ready = watchPage(debuggee)
   }
@@ -614,10 +614,10 @@ async function watchPage({ target }) {
     runImmediately: true,
   })
   // The page's frames of other sites (see `seeFrames`), those there and those
-  // to come. Nothing is asked of their sessions.
+  // to come, which wait for `letIn`. Nothing else is asked of their sessions.
   settle('Target.setAutoAttach', {
     autoAttach: true,
-    waitForDebuggerOnStart: false,
+    waitForDebuggerOnStart: true,
     flatten: true,
     filter: [{ type: 'iframe' }],
   })
@@ -637,17 +637,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe') {
     const debuggee = debuggees.get(source.tabId)
     if (!debuggee) return
-    const { frames, hand } = debuggee
+    const { frames } = debuggee
     if (frames.size >= FRAMES_MOST) {
       const all = [...frames.values()]
       frames.delete((all.find(({ box }) => box === null) ?? all[0]).id)
     }
     const id = params.targetInfo.targetId
-    const frame = { id, session: params.sessionId, came: performance.now() }
+    const frame = { id, session: params.sessionId, came: params.waitingForDebugger ? 0 : performance.now() }
     frames.set(id, frame)
-    // It may have come under a finger.
-    const finger = hand?.last ?? hand?.landed
-    if (finger) seeFrames(debuggee, finger, [frame])
+    letIn(debuggee, frame)
     return
   }
   if (method === 'Target.detachedFromTarget') {
@@ -814,8 +812,9 @@ const TOUCH_SLOP = 8
  * `box` is where the frame is in the picture, and `seen` where the finger was
  * when that was asked. `still`: the finger moves and the frame doesn't, or
  * nobody knows yet.
- * `came`: when it did, until it was seen once. `asking`: what waits for the
- * page's answer, `FRAMES_MS` at most.
+ * `came`: when it did, until it was seen once, for one that did not wait to be
+ * let in (`letIn`). `asking`: what waits for the page's answer, `FRAMES_MS` at
+ * most.
  */
 function seeFrames(debuggee, seen, frames) {
   const send = (method, params) => chrome.debugger.sendCommand(debuggee.target, method, params)
@@ -830,6 +829,11 @@ function seeFrames(debuggee, seen, frames) {
   }
   const note = (frame, asking, box) => {
     if (frame.asking !== asking) return
+    // The page has a frame nowhere for some ms while it takes it up.
+    if (!box && frame.came && performance.now() - frame.came < FRAMES_MS) {
+      frame.asking = null
+      return
+    }
     const same = frame.box && box?.every((edge, i) => Math.abs(edge - frame.box[i]) < 1)
     if (!frame.seen || Math.hypot(seen.x - frame.seen.x, seen.y - frame.seen.y) > 1) {
       frame.still = !frame.seen || !!same
@@ -890,6 +894,44 @@ function seeMove(debuggee, finger) {
     near.push(...frames.slice(0, FRAMES_AT_ONCE))
   }
   seeFrames(debuggee, finger, [...new Set(near)])
+}
+
+/**
+ * A frame of another site that comes while a finger is on the page. Chromium
+ * looks up what is under a touch only when the page has painted next, so the
+ * touches on their way as the frame shows would be read as places in it, and
+ * the page jump by its place. So Chromium has the frame wait with its document
+ * (`waitForDebuggerOnStart`: nothing of it shows, and no touch goes to it),
+ * until it is known where it is, a finger over it is a mouse, and the touches
+ * sent before that are answered. What may still be a tap, or a pinch, ends
+ * first. One that is nowhere may show at any moment (a bar that hides until it
+ * has loaded): it waits for the finger to leave. A page that is stuck keeps its
+ * frames waiting, but could not show them either. Without a finger on the page
+ * they come at once.
+ */
+async function letIn(debuggee, frame) {
+  const waits = () => {
+    const { hand } = debuggee
+    if (!hand || hand.mouse || frame.gone || debuggees.get(debuggee.tabId) !== debuggee) return false
+    // `trail` is empty with several fingers.
+    if (!frame.box || !hand.trail.length) return true
+    return !!hand.landed && frameUnder(debuggee, hand.last) === frame
+  }
+  try {
+    do {
+      while (waits()) {
+        const { last, landed } = debuggee.hand
+        await seeFrames(debuggee, last ?? landed, [frame])
+        if (waits()) await new Promise((resolve) => setTimeout(resolve, 16))
+      }
+      debuggee.hand?.leaves?.(frame)
+      await Promise.all(debuggee.touches)
+    } while (waits())
+  } finally {
+    chrome.debugger
+      .sendCommand({ tabId: debuggee.tabId, sessionId: frame.session }, 'Runtime.runIfWaitingForDebugger')
+      .catch(() => {})
+  }
 }
 
 /** The frame of another site that a finger is over, as they were last seen.
@@ -988,6 +1030,8 @@ function takeHand(stream, begin) {
     landed: null,
     /** Where the page last had it. */
     last: undefined,
+    /** A frame comes in under it: it leaves the page's touches (`letIn`). */
+    leaves: null,
     /** When the first finger landed. */
     since: performance.now(),
     /** The frames with something over them (`seeCover`). */
@@ -1023,9 +1067,20 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
   debuggee.hand = null
   if (mouse) return mouse.leave(type === 'touchCancel', timestamp)
   if (!down) return undefined
-  return chrome.debugger
-    .sendCommand(debuggee.target, 'Input.dispatchTouchEvent', { type, touchPoints: [], timestamp })
+  return dispatchTouch(debuggee, type, [], timestamp)
+}
+
+/** A touch for the page. Resolves once the page has it; `letIn` waits for all
+ * that are on their way, but not for an answer that went with its page. */
+function dispatchTouch({ target, touches }, type, touchPoints, timestamp) {
+  const sent = chrome.debugger
+    .sendCommand(target, 'Input.dispatchTouchEvent', { type, touchPoints, timestamp })
     .catch(() => {})
+  const lost = new Promise((resolve) => setTimeout(resolve, FRAMES_LOST_MS))
+  const known = Promise.race([sent, lost])
+  touches.add(known)
+  known.then(() => touches.delete(known))
+  return sent
 }
 
 /** The viewer is gone, or may be: fingers, mouse buttons and keys it holds
@@ -1141,8 +1196,10 @@ function inputPump(stream) {
     turn(params)
   }
 
-  const sendTouch = (type, touchPoints, timestamp) =>
-    send('Input.dispatchTouchEvent', { type, touchPoints, timestamp }).catch(() => {})
+  const sendTouch = (type, touchPoints, timestamp) => {
+    const debuggee = debuggees.get(stream.tabId)
+    return debuggee ? dispatchTouch(debuggee, type, touchPoints, timestamp) : Promise.resolve()
+  }
   let touchesOut = 0
   /** The moves that wait go as slots come free, and all of them before what
    * comes after them (`all`). */
@@ -1317,6 +1374,9 @@ function inputPump(stream) {
     const hand = takeHand(stream, begins)
     if (!hand) return
     const debuggee = debuggees.get(stream.tabId)
+    hand.leaves ??= (frame) => {
+      if (hand.down && !hand.mouse && frameUnder(debuggee, hand.last) === frame) leaveTouches(hand)
+    }
     const timestamp = hand.time(ts)
     if (debuggee.fling && begins) {
       // A finger that stops a flick clicks nothing.
@@ -1352,6 +1412,14 @@ function inputPump(stream) {
     })
   }
 
+  /** The page's touches are over for a finger that scrolls: a frame of another
+   * site is where it is now. The wheel goes on from there. */
+  const leaveTouches = (hand, timestamp) => {
+    flushMoves(true)
+    sendTouch('touchCancel', [], timestamp)
+    hand.mouse = mouseHand(hand, hand.last, null)
+  }
+
   /** Fingers that landed or moved: true when they were not for the page's
    * touches, because of a frame of another site. */
   const overFrames = (hand, kind, points, timestamp) => {
@@ -1383,7 +1451,7 @@ function inputPump(stream) {
     // Fingers that both landed on the page keep what is under them.
     if (points.length > 1) return false
     seeMove(debuggee, finger)
-    // One that just came may be under the finger: known in a moment.
+    // One that came unasked may be under the finger: known in a moment.
     const now = performance.now()
     const came = [...debuggee.frames.values()].some((one) => one.came && now - one.came < FRAMES_MS)
     const over = !came && frameUnder(debuggee, finger)
@@ -1392,9 +1460,7 @@ function inputPump(stream) {
     hand.last = last
     // Still a tap, of what it landed on.
     if (came || hand.landed) return true
-    flushMoves(true)
-    sendTouch('touchCancel', [], timestamp)
-    hand.mouse = mouseHand(hand, last, null)
+    leaveTouches(hand, timestamp)
     hand.mouse.move(points)
     return true
   }
