@@ -196,6 +196,8 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
+  itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
 - **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
   had read, so a pinned chat left it once 200 newer ones were there.

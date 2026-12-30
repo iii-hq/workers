@@ -48,7 +48,6 @@ import {
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
   PINNED_GROUP_KEY,
-  PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
 import { listItemSlotPx } from '@/lib/conversation-list-heights'
 import {
@@ -855,7 +854,9 @@ export function ConversationSidebar({
           ...(group.chatProject &&
           !folded &&
           !group.archived &&
-          (hidden > 0 || (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
+          (hidden > 0 ||
+            (expanded &&
+              capProjectRoots(group.roots, false, activeId).hidden > 0))
             ? [
                 {
                   kind: 'more' as const,
@@ -876,6 +877,7 @@ export function ConversationSidebar({
       headers,
       isFolded,
       projectsExpanded,
+      activeId,
       rowContext,
       rowViewOf,
       runningSubagents,
