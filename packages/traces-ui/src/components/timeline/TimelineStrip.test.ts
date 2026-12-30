@@ -3,6 +3,7 @@ import type { TimelineSpan } from './layout'
 import {
   buildHierarchyLayout,
   desiredViewNow,
+  pixelMs,
   placeBars,
 } from './TimelineStrip'
 
@@ -255,5 +256,19 @@ describe('placeBars at the edge', () => {
     const b = placed.findIndex((p) => p.span.id === 'b')
     expect(rects[b].ahead).toBe(true)
     expect(rects[b].left + rects[b].width).toBeLessThanOrEqual(EDGE + 0.001)
+  })
+})
+
+describe('pixelMs', () => {
+  it('waits for a pixel to move, not for the next frame', () => {
+    // A minute over 590 px at 2x: some twenty steps a second.
+    expect(Math.round(pixelMs(590 / 60_000, 2))).toBe(51)
+    expect(Math.round(pixelMs(590 / 60_000, 1))).toBe(102)
+  })
+
+  it('stays within a frame and a quarter of a second', () => {
+    expect(pixelMs(10, 2)).toBe(16)
+    expect(pixelMs(0, 2)).toBe(250)
+    expect(pixelMs(1 / 60_000, 0)).toBe(250)
   })
 })

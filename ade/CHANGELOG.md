@@ -106,6 +106,7 @@
 - **The console rests when nothing happens.** The dots beside a working chat and the ring of a "live"
   dot kept the browser repainting the page for as long as they were on it, which made every click and
   pointer move slower. They look the same and no longer do. A failed chat's red cross stands still.
+  The live timeline in Traces moves when it has a pixel to move, not for every frame.
   Behind Settings, which covers the window, nothing is drawn any more, so the chat behind it no longer
   shows through for a moment when the theme changes.
 - **A call that waits for your approval shows the function and the request that will run.** The card

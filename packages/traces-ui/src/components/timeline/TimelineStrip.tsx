@@ -141,6 +141,14 @@ const FREEZE_MARGIN_MS = 1_500
 const FOLLOW_IDLE_MS = 10_000
 /** exponential catch-up time constant — a 30s gap whooshes in well under 1s */
 const CATCH_UP_TAU_MS = 100
+/** Further behind than this the view glides; nearer it follows step by step. */
+const GLIDE_PX = 6
+
+/** How long the track takes for one pixel of the screen, within reason. */
+export function pixelMs(pxPerMs: number, devicePixelRatio: number): number {
+  const ms = 1 / (pxPerMs * (devicePixelRatio || 1))
+  return Math.min(Math.max(ms, 16), 250)
+}
 /** A root subtree at least this long (or nested, or running) packs before
  *  lone short spans; see `packSubtrees`. */
 const SIGNIFICANT_MS = 500
@@ -802,7 +810,7 @@ function Timeline({
   const applyMotion = useCallback(() => {
     const m = motionRef.current
     const track = trackRef.current
-    if (!track || m.width <= 0) return
+    if (!track || m.width <= 0) return false
 
     const wallNow = Date.now()
     const clock = clockRef.current
@@ -840,13 +848,14 @@ function Timeline({
 
     const viewNow = clock.viewNow
     const shift = `translate3d(${m.width - (viewNow - m.timeBase) * m.pxPerMs}px, 0, 0)`
-    track.style.transform = shift
+    if (track.style.transform !== shift) track.style.transform = shift
     const ruler = rulerTrackRef.current
-    if (ruler) ruler.style.transform = shift
+    if (ruler && ruler.style.transform !== shift) ruler.style.transform = shift
     const nowEdge = (viewNow - m.timeBase) * m.pxPerMs
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
     }
+    return (desired - viewNow) * m.pxPerMs > GLIDE_PX
   }, [lastActivity])
 
   // Measure the viewport (px-per-ms scale) before first paint.
@@ -864,9 +873,12 @@ function Timeline({
   }, [])
 
   // Re-position after every commit so newly mounted bars never flash at x=0.
-  useLayoutEffect(applyMotion)
+  useLayoutEffect(() => void applyMotion())
 
-  // The continuous loop. Falls back to a 2Hz step under reduced motion.
+  // The loop. Frame by frame only while the view glides to catch up. Else the
+  // track goes about ten pixels a second, or nowhere: a step for each pixel of
+  // the screen looks the same, and a parked view asks for no frame at all.
+  // Falls back to a 2Hz step under reduced motion.
   useEffect(() => {
     const reduced = window.matchMedia(
       '(prefers-reduced-motion: reduce)',
@@ -875,11 +887,21 @@ function Timeline({
       const interval = setInterval(applyMotion, 500)
       return () => clearInterval(interval)
     }
-    let raf = requestAnimationFrame(function loop() {
-      applyMotion()
-      raf = requestAnimationFrame(loop)
-    })
-    return () => cancelAnimationFrame(raf)
+    let raf = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const step = () => {
+      if (applyMotion()) {
+        raf = requestAnimationFrame(step)
+        return
+      }
+      const { pxPerMs } = motionRef.current
+      timer = setTimeout(step, pixelMs(pxPerMs, window.devicePixelRatio))
+    }
+    step()
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+    }
   }, [applyMotion])
 
   // Coarse structural tick: prune, extend ticks, refresh live widths. Reads

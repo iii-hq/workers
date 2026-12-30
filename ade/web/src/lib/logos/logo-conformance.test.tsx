@@ -58,6 +58,7 @@ describe('one set of logos', () => {
         'components/projects/ProjectDot.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
+        'components/ui/DotMatrix.tsx',
         'components/ui/ObserverIcon.tsx',
         'components/ui/SplitBar.tsx',
         'components/ui/Wordmark.tsx',

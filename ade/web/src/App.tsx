@@ -4,6 +4,7 @@ import {
   Fragment,
   type MutableRefObject,
   type DragEvent as ReactDragEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -641,11 +642,7 @@ export function App({
       }}
     >
       <Sheet>
-        {/* Settings covers all of it. Out of sight it keeps its state and its
-            scroll, but is not painted with every change of theme. */}
-        <div
-          className={cn('contents', view === 'configuration' && 'invisible')}
-        >
+        <BehindSettings covered={view === 'configuration'}>
           <WorkspaceHeader
             workspace={workspace}
             mobilePanelIndex={mobilePanelIndex}
@@ -672,7 +669,7 @@ export function App({
               decisionCaller.current = { tabId: activeTabId, paneId }
             }}
           />
-        </div>
+        </BehindSettings>
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />
@@ -713,6 +710,20 @@ export function App({
         />
       </Sheet>
     </ConversationsProvider>
+  )
+}
+
+/** What Settings covers. Out of sight it keeps its layout, its state and its
+ *  scroll, but is not painted. */
+function BehindSettings({
+  covered,
+  children,
+}: {
+  covered: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={cn('contents', covered && 'invisible')}>{children}</div>
   )
 }
 
