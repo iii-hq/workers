@@ -29,6 +29,13 @@
       "url"
     ],
     "properties": {
+      "asked": {
+        "description": "What the page asked meanwhile: whether to leave it.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Asked"
+        }
+      },
       "moved": {
         "description": "False when back/forward had no entry to move to.",
         "type": "boolean"
@@ -39,6 +46,86 @@
       "url": {
         "description": "URL after the action. `back`/`forward` at the history edge is a no-op with ok=true.",
         "type": "string"
+      }
+    },
+    "definitions": {
+      "Answered": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AskKind": {
+        "description": "What is asked.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "list",
+              "date",
+              "color",
+              "file"
+            ]
+          },
+          {
+            "description": "Whether to leave a page with something unsaved.",
+            "type": "string",
+            "enum": [
+              "leave"
+            ]
+          }
+        ]
+      },
+      "Asked": {
+        "description": "What a page asked during an act, for the agent that acted.",
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "answered": {
+            "description": "None while it is open, waiting for the person who watches.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Answered"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "denied": {
+            "description": "Why nobody was asked, or could answer: a rule of the operator's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "For `browser::ask::answer`, while nobody answered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/AskKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       }
     }
   }
