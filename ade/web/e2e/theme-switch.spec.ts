@@ -177,11 +177,14 @@ test('so does the contrast', async ({ page }) => {
 test('the disc of the theme switch still slides', async ({ page }) => {
   await open(page)
   await page.keyboard.press('Escape')
-  await page.getByRole('radio', { name: 'Dark theme' }).click()
-  const moving = await page.evaluate(async () => {
-    await new Promise((done) => requestAnimationFrame(done))
-    const disc = document.querySelector('[data-keeps-moving]')
-    return disc?.getAnimations().length
-  })
+  // Both in one call: the slide is over before a second one gets there.
+  const moving = await page
+    .getByRole('radio', { name: 'Dark theme' })
+    .evaluate(async (dark: HTMLElement) => {
+      dark.click()
+      await new Promise((done) => requestAnimationFrame(done))
+      const disc = document.querySelector('[data-keeps-moving]')
+      return disc?.getAnimations().length
+    })
   expect(moving).toBe(1)
 })
