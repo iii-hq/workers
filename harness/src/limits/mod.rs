@@ -131,8 +131,9 @@ fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
 
 /// Whether `function_id` writes state.
 fn writes_state(function_id: &str) -> bool {
-    function_of("state::", function_id)
-        .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
+    function_of("state::", function_id).is_some_and(|function| {
+        !["get", "list", "list_keys", "entries", "watchers"].contains(&function)
+    })
 }
 
 /// Whether `function_id` changes files through the ide. One that is added there

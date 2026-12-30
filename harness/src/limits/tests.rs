@@ -663,7 +663,10 @@ async fn no_agent_writes_what_holds_it() {
             let outcome = called(&fake.deps, &turn, function, args.clone()).await;
             assert!(denied(&outcome), "{function} {scope}");
         }
-        assert!(runs(&called(&fake.deps, &turn, "state::get", args).await));
+        for function in ["state::get", "state::watchers"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(runs(&outcome), "{function} {scope}");
+        }
     }
     // The kits write in `wf-…` and `dw-…`.
     for scope in ["notes", "workflow_notes", "wf-r1", "dw-r1"] {
