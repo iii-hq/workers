@@ -171,6 +171,15 @@ class TestTarballContents:
         )
 
 
+    def test_the_version_in_the_code_is_no_change_and_the_rest_of_its_file_is(self):
+        def packed(version, more=""):
+            code = f"export const SDK_VERSION = '{version}'\n{more}"
+            return release.tarball_contents(tarball({"package.json": {"version": version}, "src/version.ts": code}))
+
+        assert packed("0.3.0") == packed("0.4.0")
+        assert packed("0.3.0") != packed("0.3.0", "export const MORE = 1\n")
+
+
 class TestWriteVersion:
     def test_rewrites_only_the_package_version(self, tmp_path):
         text = '{\n  "name": "x",\n  "version": "0.4.0",\n  "dependencies": {\n    "version": "1.0.0"\n  }\n}\n'
@@ -182,6 +191,21 @@ class TestWriteVersion:
         (tmp_path / "package.json").write_text('{"name": "x", "version": "0.4.0"}')
         with pytest.raises(ValueError):
             release.write_version(tmp_path, "0.5")
+
+    def test_the_version_in_the_code_follows(self, tmp_path):
+        (tmp_path / "package.json").write_text('{\n  "version": "0.1.0"\n}\n')
+        (tmp_path / "src").mkdir()
+        source = tmp_path / "src" / "version.ts"
+        source.write_text("/** Sent in `ready`. */\nexport const SDK_VERSION = '0.1.0'\n")
+        release.write_version(tmp_path, "0.2.0")
+        assert source.read_text() == "/** Sent in `ready`. */\nexport const SDK_VERSION = '0.2.0'\n"
+
+    def test_a_version_file_it_cannot_read_stops_the_release(self, tmp_path):
+        (tmp_path / "package.json").write_text('{\n  "version": "0.1.0"\n}\n')
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "version.ts").write_text("export const SDK_VERSION = read()\n")
+        with pytest.raises(ValueError, match="SDK_VERSION"):
+            release.write_version(tmp_path, "0.2.0")
 
 
 class TestHistory:
@@ -224,6 +248,15 @@ class TestWorkflow:
         text = WORKFLOW.read_text(encoding="utf-8")
         assert "--message 'chore(release): sync package manifests to published versions'" in text
         assert "gh workflow run deploy-descriptor-index.yml --ref main" in text
+
+    def test_the_sync_commit_takes_every_file_the_version_is_in(self):
+        assert '--message "$NAME@$SYNC" -- "$PACKAGE_DIR"\n' in WORKFLOW.read_text()
+
+    def test_native_ui_says_its_version_where_the_release_writes_it(self):
+        package = ROOT / "packages" / "native-ui"
+        version = release.read_manifest(package)["version"]
+        said = release.SOURCE_VERSION_RE.findall((package / release.SOURCE_VERSION).read_text())
+        assert [v for _, v, _ in said] == [version]
 
     def test_the_token_only_stages_and_an_hourly_run_syncs_approvals(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))

@@ -164,9 +164,10 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ -n "$SYNC" ]; then
             python3 .github/scripts/npm_package_release.py set-version --package-dir "$PACKAGE_DIR" --version "$SYNC"
+            # package.json, and src/version.ts where the package says its version in code.
             # Release Control's drift skips commits with exactly this subject.
             git commit --quiet --message 'chore(release): sync package manifests to published versions' \
-              --message "$NAME@$SYNC" -- "$PACKAGE_DIR/package.json"
+              --message "$NAME@$SYNC" -- "$PACKAGE_DIR"
             for attempt in 1 2 3; do
               git push origin HEAD:main && break
               if [ "$attempt" = 3 ]; then exit 1; fi
