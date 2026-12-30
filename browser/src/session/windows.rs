@@ -46,7 +46,7 @@ pub struct Window {
     pub opener: String,
     /// The first of the tabs that opened one another. It stays when that one
     /// closes, so that windows that open windows are counted together.
-    first: String,
+    pub(super) first: String,
     /// Whose act it was opened for.
     pub by: By,
 }

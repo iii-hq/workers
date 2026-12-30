@@ -3,7 +3,7 @@
 //! `profile-tabs.json`: a worker from before reads `tabs.json` alone and knows
 //! no profiles, so it would open such a tab with the default one's sign-ins.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{Sessions, TabRecord, TabStore};
@@ -30,7 +30,7 @@ fn read(path: &Path) -> TabStore {
     })
 }
 
-/// Both files as one list, in strip order: tabs are only ever added at its end.
+/// Both files as one list, in strip order, with windows beside their opener.
 /// A worker that knew nothing of the second file may have given one of its
 /// numbers again; the tab in a profile then gets a new one.
 fn merge(mut tabs: TabStore, others: TabStore) -> TabStore {
@@ -43,14 +43,34 @@ fn merge(mut tabs: TabStore, others: TabStore) -> TabStore {
         .unwrap_or(0);
     tabs.next_slot = tabs.next_slot.max(others.next_slot).max(highest);
     let taken: HashSet<String> = tabs.tabs.iter().map(|record| record.id.clone()).collect();
+    let mut renamed = HashMap::new();
+    let mut remap = |id: &mut String| {
+        if taken.contains(id) {
+            let replacement = renamed.entry(id.clone()).or_insert_with(|| {
+                tabs.next_slot += 1;
+                format!("b{}", tabs.next_slot)
+            });
+            id.clone_from(replacement);
+        }
+    };
     for mut record in others.tabs {
-        if taken.contains(&record.id) {
-            tabs.next_slot += 1;
-            record.id = format!("b{}", tabs.next_slot);
+        remap(&mut record.id);
+        if let Some(window) = &mut record.window {
+            remap(&mut window.opener);
+            remap(&mut window.first);
         }
         tabs.tabs.push(record);
     }
-    tabs.tabs.sort_by_key(|record| record.created_ms);
+    // The files keep the order within a family. Sort families as a whole.
+    let mut opened = HashMap::new();
+    for record in &tabs.tabs {
+        let first = record.window.as_ref().map_or(&record.id, |w| &w.first);
+        opened.entry(first.clone()).or_insert(record.created_ms);
+    }
+    tabs.tabs.sort_by_key(|record| {
+        let first = record.window.as_ref().map_or(&record.id, |w| &w.first);
+        opened[first]
+    });
     tabs
 }
 
@@ -131,6 +151,21 @@ mod tests {
             [("b1", None), ("b2", Some("a1")), ("b4", None)]
         );
         assert_eq!(merged.next_slot, 5);
+    }
+
+    #[test]
+    fn windows_follow_their_own_opener_when_an_older_worker_reused_its_id() {
+        let mut work = store(3, &[("b1", Some("a1"), 10), ("b3", Some("a1"), 30)]);
+        work.tabs[1].window = Some(super::super::Window {
+            opener: "b1".into(),
+            first: "b1".into(),
+            by: crate::field::By::Page,
+        });
+        let merged = merge(store(2, &[("b1", None, 20)]), work);
+        assert_eq!(ids(&merged), [("b4", Some("a1")), ("b3", Some("a1")), ("b1", None)]);
+        let window = merged.tabs[1].window.as_ref().unwrap();
+        assert_eq!(window.opener, "b4");
+        assert_eq!(window.first, "b4");
     }
 
     #[test]
