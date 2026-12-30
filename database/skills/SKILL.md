@@ -47,9 +47,30 @@ without a `folder` has nowhere to save one: say so. `database::saveQuery` is
 something else — a console-only snippet list in the `state` worker, not a
 file — so never answer "saved as t3_status.sql" after calling it.
 
+### A database the person has and this worker does not
+
+Never ask for its password in the conversation. Ask with a private form, for
+this worker, with the fields it reads; suggest what you know, and the person
+corrects it:
+
+```json
+{ "title": "Connect the shop's database", "why": "to read the orders", "for": "database", "name": "shop-db",
+  "fields": [
+    { "id": "server", "label": "Server", "kind": "text", "hint": "host or host:port", "suggested": "db.acme.example" },
+    { "id": "database", "label": "Database", "kind": "text", "suggested": "shop" },
+    { "id": "user", "label": "User", "kind": "text" },
+    { "id": "password", "label": "Password", "kind": "secret" } ] }
+```
+
+That is `secrets::form::ask`. For MySQL add
+`{ "id": "driver", "label": "Kind", "kind": "text", "suggested": "mysql" }`. The form tries
+the connection before it keeps anything. When it is filled, call
+`database::addPrivateConnection { ref: "secret://shop-db", name: "shop" }` and
+use `db: "shop"`.
+
 Connections are managed by people (the console, the iii app): agents cannot
-read a stored entry (`getConnection`), save, delete or test one. Never ask for or
-handle database passwords; connections reference them as `secret://NAME`.
+read a stored entry (`getConnection`), save, delete or test one. Never ask for a
+database password in the conversation; connections reference them as `secret://NAME`.
 
 ## When to Use
 

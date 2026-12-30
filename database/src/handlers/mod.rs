@@ -48,6 +48,7 @@ pub mod insert_row;
 pub mod list_databases;
 pub mod mentions;
 pub mod prepare;
+pub mod private;
 pub mod query;
 pub mod rollback_transaction;
 pub mod run_statement;

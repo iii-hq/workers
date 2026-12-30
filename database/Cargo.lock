@@ -756,6 +756,7 @@ dependencies = [
  "futures-util",
  "iii-console-ui",
  "iii-helpers",
+ "iii-private-values",
  "iii-sdk",
  "iii-worker-paths",
  "mention-contract",
@@ -1634,6 +1635,14 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-private-values"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "serde_json",
 ]
 
 [[package]]

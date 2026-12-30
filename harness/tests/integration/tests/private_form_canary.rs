@@ -11,6 +11,7 @@
 //!
 //! ```text
 //! PRIVATE_FORM_BIN_ROOT=<workers checkout>  # <worker>/target/debug/<worker>
+//! PRIVATE_FORM_POSTGRES=<host:port/database/user/password>  # optional: `database` too
 //! III_ENGINE_BIN=/abs/iii III_TEST_ENGINE_PORT=<port> \
 //!   cargo test -p harness-integration --test private_form_canary -- --ignored
 //! ```
@@ -844,6 +845,72 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         .unwrap();
     assert!(!forms.to_string().contains("canary-here"), "{forms}");
 
+    // The first worker that is no stand-in: a database's password, wrong and
+    // then right, and a connection the agent makes and reads with.
+    let mut password = None;
+    if let Ok(server) = std::env::var("PRIVATE_FORM_POSTGRES") {
+        let [server, database, user, right] = server
+            .split('/')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("server/database/user/password");
+        stack.worker("database");
+        registered(&app, &["database::addPrivateConnection"]).await;
+        let shop = Chat {
+            app: &app,
+            model: &model,
+            id: "canary-shop".into(),
+        };
+        let text = |id: &str, label: &str, suggested: &str| json!({ "id": id, "label": label, "kind": "text", "suggested": suggested });
+        shop.say("Use my shop's database.", [Says::Calls(
+            "secrets::form::ask",
+            json!({ "title": "Connect the shop's database", "why": "to read the orders", "for": "database",
+                "name": "shop-db", "fields": [
+                    text("server", "Server", server), text("database", "Database", database),
+                    text("user", "User", user),
+                    { "id": "password", "label": "Password", "kind": "secret" } ] }),
+        )])
+        .await;
+        let form = shop.form(1).await;
+        assert_eq!(form["keep_options"], json!(["until-removed"]));
+        let typed = |password: &str| json!({ "server": server, "database": database, "user": user, "password": password });
+        let refused = shop.fill(&form, typed(REFUSED), None).await;
+        assert_eq!(refused["refused"]["field"], "password", "{refused}");
+        let nowhere = json!({ "server": "127.0.0.1:1", "database": database, "user": user, "password": right });
+        let refused = shop.fill(&form, nowhere, None).await;
+        assert_eq!(refused["refused"]["field"], "server", "{refused}");
+        model.will(
+            &shop.id,
+            [
+                Says::Calls("database::checkPrivateConnection", json!({ "values": {} })),
+                Says::Calls(
+                    "database::addPrivateConnection",
+                    json!({ "ref": "secret://shop-db", "name": "shop" }),
+                ),
+                Says::Calls(
+                    "database::query",
+                    json!({ "db": "shop", "sql": "select 40 + 2 as answer" }),
+                ),
+                Says::Calls("database::listDatabases", json!({})),
+                Says::Text("Connected."),
+            ],
+        );
+        let filled = shop.fill(&form, typed(right), None).await;
+        assert_eq!(filled["state"], "filled", "{filled}");
+        let added = shop.results("database::addPrivateConnection", 1).await;
+        assert_eq!(
+            added[0]["details"],
+            json!({ "name": "shop", "ready": true }),
+            "{}",
+            added[0]
+        );
+        let read = shop.results("database::query", 1).await;
+        assert!(read[0].to_string().contains("42"), "{}", read[0]);
+        shop.results("database::listDatabases", 1).await;
+        shop.quiet().await;
+        password = Some(right.to_owned());
+    }
+
     // 5. A call that is no turn's, from this harness's own pipeline.
     let direct = call(
         &app,
@@ -933,6 +1000,9 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         "what the model was sent",
         json!(*model.asked.lock().unwrap()).to_string(),
     );
+    if password.is_some() {
+        stack.stop("database");
+    }
     for name in [
         "harness",
         "context-manager",
@@ -974,6 +1044,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE] {
         private.extend(spellings(value));
     }
+    private.extend(password.iter().flat_map(|value| spellings(value)));
     private.push(TOKEN.to_owned());
     let mut found = search(&stack.root, &private);
     for (place, text) in &said {

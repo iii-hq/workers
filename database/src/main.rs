@@ -20,6 +20,7 @@ use database::handlers::{
     insert_row::{self, InsertRowReq},
     list_databases::{self, ListDatabasesReq},
     prepare::{self, PrepareReq},
+    private,
     query::{self, QueryReq},
     rollback_transaction::{self, RollbackTxReq},
     run_statement::{self, RunReq},
@@ -175,6 +176,11 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("building initial connection pools")?;
+
+    // The payloads of these hold a password. The configuration was read, so
+    // the traces are up.
+    iii_private_values::quiet_traces(&[private::CHECK_ID, private::ADD_ID]);
+    private::register(&iii, &state);
 
     let _evictor = handles.spawn_evictor();
     let _tx_watcher = transactions.spawn_timeout_watcher(log.clone(), Some(row_changes.clone()));
