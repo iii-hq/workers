@@ -25,6 +25,7 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { holdComposerPlace } from '@/lib/composer-place'
 import { ComposerSendingContext } from '@/lib/composer-send'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
@@ -555,6 +556,7 @@ function makeHost(
           }),
         )
       },
+      holdPlace: (at) => holdComposerPlace(at?.near),
       compose(draft) {
         // Addressed to one chat (a card inside it): that chat's composer or
         // nothing. Never the chat used last, which may be another session.

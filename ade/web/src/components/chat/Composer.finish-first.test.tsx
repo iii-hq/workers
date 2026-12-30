@@ -3,6 +3,7 @@ import { act, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { type ComposerPlace, holdComposerPlace } from '@/lib/composer-place'
 import { ComposerSendingContext } from '@/lib/composer-send'
 import type { ComposerSending } from '@/types/injectable-ui'
 import { Composer } from './Composer'
@@ -69,6 +70,24 @@ describe('a send while an action still has words for the draft', () => {
     expect(finish).toHaveBeenCalledOnce()
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit.mock.calls[0]?.[0].text).toBe('Bring bread and milk')
+  })
+  it('sends words that went to the place marked for them', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    let place: ComposerPlace | null = null
+    await act(async () => {
+      place = holdComposerPlace(document.querySelector('[contenteditable]'))
+    })
+    const marked = place as ComposerPlace | null
+    expect(marked?.sessionId).toBe('one')
+    sending?.finishFirst(async () => marked?.insert(' and milk') ?? false)
+    await press('send message')
+    await wait()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0]?.[0].text).toContain(' and milk')
+    expect(onSubmit.mock.calls[0]?.[0].text.replace(' and milk', '')).toBe(
+      'Bring bread',
+    )
   })
   it('sends nothing twice, nor the draft alone, when Send is pressed again meanwhile', async () => {
     const onSubmit = vi.fn()

@@ -46,9 +46,30 @@ export function composerForSession(sessionId: string): string | null {
   return target
 }
 
+/** When the caret was last put in each composer, also in a side chat's, which
+ *  takes no outside input and is not in `composers`. */
+const caretIn = new Map<string, number>()
+
 /** The person put the caret in this composer: it is the one used last. */
 export function markComposerUsed(id: string): void {
-  if (composers.has(id)) composers.set(id, ++usedClock)
+  usedClock += 1
+  caretIn.set(id, usedClock)
+  if (composers.has(id)) composers.set(id, usedClock)
+}
+
+/** The one of `ids` the caret was in last; null when it was in none. */
+export function composerUsedLast(ids: Iterable<string>): string | null {
+  let last: string | null = null
+  for (const id of ids) {
+    if ((caretIn.get(id) ?? 0) > (last === null ? 0 : (caretIn.get(last) ?? 0)))
+      last = id
+  }
+  return last
+}
+
+/** A composer left the screen. */
+export function forgetComposer(id: string): void {
+  caretIn.delete(id)
 }
 
 /** How many chat composers could take an insert right now. */

@@ -18,6 +18,8 @@ import { DEFAULT_DICTATION_KEY, type DictationKeyId, dictationKeyLabel } from '.
 import { useDictation } from './dictation'
 import { startOrExplain } from './mic-help'
 import { releaseEndsPushToTalk } from './press'
+import { type Around, fit } from './fit'
+import { type DraftPlace, type PlacedWords, setPressedMic } from './held-place'
 import {
   deepActiveElement,
   editableTarget,
@@ -202,7 +204,10 @@ export function MicButton({
       className={classes}
       onPointerDown={(event?: React.PointerEvent) => {
         // Remember how a dictation that starts on this press was started.
-        if (state === 'idle' || state === 'error') setDictationStartedByTouch(isTouchPointer(event))
+        if (state === 'idle' || state === 'error') {
+          setDictationStartedByTouch(isTouchPointer(event))
+          setPressedMic(event?.currentTarget ?? null)
+        }
         takeFocusOnTouch(event)
         pointer.onPointerDown()
       }}
@@ -217,7 +222,10 @@ export function MicButton({
         event.stopPropagation()
         // The keyboard and a screen reader press without a pointer.
         if (event.detail !== 0) return
-        if (state === 'idle' || state === 'error') setDictationStartedByTouch(false)
+        if (state === 'idle' || state === 'error') {
+          setDictationStartedByTouch(false)
+          setPressedMic(event.currentTarget)
+        }
         pointer.onPointerDown()
         pointer.onPointerUp()
       }}
@@ -232,8 +240,9 @@ export function MicButton({
  * Hand finished dictation over. Like Wispr Flow it is typed into the field
  * you were in (`target`, captured when dictation began; whatever has focus now
  * where nobody looked then, or the field is gone): the IDE's editor or terminal,
- * a search box. The chat composer, or no field (`null`), goes through
- * `host.chat.compose`; the clipboard is the last resort.
+ * a search box. In a chat's draft it goes to the `place` marked as dictation
+ * began, fitted to the words around it; a console that marks none gets it
+ * through `host.chat.compose`. The clipboard is the last resort.
  */
 export async function deliverTranscript(
   host: { chat?: { compose?: (draft: { text?: string; sessionId?: string }) => unknown } },
@@ -243,10 +252,32 @@ export async function deliverTranscript(
   onTyped?: (where: 'field' | 'composer', field: HTMLElement | null) => void,
   /** The chat it is for, and no other one. */
   sessionId?: string,
+  /** The place marked for it, which is in one chat's draft already. */
+  draft?: {
+    place: DraftPlace
+    heard: string
+    lost?(): void
+    /** Told once the words stand in a box, and what was around them. */
+    placed?(words: PlacedWords, around: Around): void
+  } | null,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
+  if (draft) {
+    const around = draft.place.around()
+    const { heard, lost, placed } = draft
+    if (draft.place.insert(fit(text, around), {
+      heard,
+      ...(lost ? { lost } : {}),
+      ...(placed ? { placed: (words: PlacedWords) => placed(words, around) } : {}),
+    })) {
+      if (touch) releaseComposerFocus()
+      return 'composer'
+    }
+    // Its chat is gone or did not take them: no other one gets the words.
+    return (await copyText(text)) ? 'clipboard' : 'failed'
+  }
   // Without a field it is for the message box, also when a search has the focus by now; so it is for a chat that was named.
   const field = target === null || target?.isConnected ? target : sessionId ? null : editableTarget(deepActiveElement())
   if (field && !isChatComposer(field) && typeInto(field, text)) {

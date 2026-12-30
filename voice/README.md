@@ -24,11 +24,14 @@ Three surfaces, one worker:
    in the chat: tap to start and tap to stop, or hold the chord while you
    talk and let go (the palette lists it as `Chat: Dictate`). While you
    speak the mic turns blue and glows with your voice; the cleaned-up text
-   lands in the composer when you stop, ready to edit before sending. `As I said
-   it`, right above the composer, puts the words you said in its place, and
-   another click puts it back.
+   lands in the composer when you stop, ready to edit before sending. It goes in
+   where the caret was when you began, or over what was selected, with spaces, a
+   capital and a full stop that fit the sentence around it, also when you typed
+   on or opened another chat meanwhile. On a console that can't keep the place
+   it goes to the end. `As I said it`, right above the composer, puts the words
+   you said in its place, and another click puts it back.
    In a chat, Send beside Finish stops, writes and sends in one press, and so
-   does Enter.
+   does Enter; both only in the chat you dictate in.
    Escape throws the recording away. What could not be written is kept, also
    while you dictate on, until you try again, throw it away or close the page.
    Every other box where sentences are written has the mic too, in its corner,

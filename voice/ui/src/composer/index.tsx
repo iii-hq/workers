@@ -108,7 +108,7 @@ export function createVoiceComposerAction(
     // unless they are for another chat, or for a field outside, such as the IDE's editor.
     const goHere = () => {
       const to = keys.destination()
-      return to === null || here.current?.closest('[data-chat-session-id]')?.contains(to) === true
+      return to === null ? keys.isIn(sessionId) : here.current?.closest('[data-chat-session-id]')?.contains(to) === true
     }
     useEffect(() => { setIsMine(active && goHere()) }, [active])
 

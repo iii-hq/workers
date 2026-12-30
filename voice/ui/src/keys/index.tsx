@@ -16,6 +16,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { copyText } from '@iii-dev/console-ui/format'
 import { Check, X } from '@iii-workers/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -26,6 +27,8 @@ import { createEscape, onlyHintOpen } from '../lib/escape'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
 import { deepActiveElement, editableTarget, isChatComposer, setDictationStartedByTouch } from '../lib/focus-target'
+import { fit } from '../lib/fit'
+import { followDictation, isWrittenAgain, type PlaceCapableChat, setPressedMic } from '../lib/held-place'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
 
@@ -52,6 +55,8 @@ export interface DictationKeys {
   finish(text: string, sessionId?: string): Promise<boolean>
   /** The remembered field of the running dictation; null when its words go to a composer. */
   destination(): HTMLElement | null
+  /** Whether those words are for that chat's composer, and not for another one that is open. */
+  isIn(sessionId: string | null | undefined): boolean
   /** Whether the words of the running dictation, or of the last one, are for a field and not for a message box. */
   forField(): boolean
   /** Whether the worker hears fn (for tooltips). */
@@ -88,15 +93,39 @@ export function installDictationKeys(host: Host, controller: DictationController
     if (!isIdle()) return
     target = field === undefined ? fieldInFocus() : field
     captured = field !== null
+    // A mic that was let go beside it is not the one that starts this.
+    setPressedMic(null)
   }
   const finish = async (text: string, sessionId?: string): Promise<boolean> => {
     const field = target
     target = null
     const said = controller.lastSaid()
-    const delivered = await deliverTranscript(host, text, field, (where, typedInto) => {
-      if (said) asSaid.begin(said, where, typedInto)
-    }, sessionId)
-    if (delivered === 'clipboard') controller.tell('The chat you dictated in is closed. The text is in your clipboard.')
+    const place = held.take()
+    const tell = (copied: boolean) => {
+      const why = place ? 'The text did not reach the chat you dictated in.' : 'The chat you dictated in is closed.'
+      controller.tell(copied ? `${why} It is in your clipboard.` : `${why} You said: ${text}`)
+    }
+    const delivered = await deliverTranscript(
+      host,
+      text,
+      field,
+      (where, typedInto) => {
+        if (said) asSaid.begin(said, where, typedInto)
+      },
+      sessionId,
+      place && {
+        place,
+        heard: said?.raw ?? text,
+        lost: () => void copyText(text).then(tell),
+        ...(said
+          ? {
+              placed: (words, around) =>
+                asSaid.beginPlaced({ text: fit(said.text, around), raw: fit(said.raw, around) }, words),
+            }
+          : {}),
+      },
+    )
+    if (delivered === 'clipboard' || delivered === 'failed') tell(delivered === 'clipboard')
     return delivered === 'composer'
   }
   const keyToggle = () => {
@@ -217,12 +246,16 @@ export function installDictationKeys(host: Host, controller: DictationController
       return
     }
     if (over) {
-      if (!captured) target = fieldInFocus()
+      // One that is written again goes to its own place, wherever the cursor is by now.
+      if (held.isHeld() && isWrittenAgain(controller.getState())) target = null
+      else if (!captured) target = fieldInFocus()
       forField = target !== null
     }
     over = false
     asSaid.end()
   })
+  // Behind the lines above: whether the words are for a field is known by then.
+  const held = followDictation(controller, host.chat as PlaceCapableChat | undefined, () => target === null)
   const isFromKey = () => fromKey
   root.render(<DictationPill controller={controller} fromKey={isFromKey}
     onFinish={() => void toggleDictation(controller, (text) => void finish(text))} onDiscard={discard} />)
@@ -231,6 +264,7 @@ export function installDictationKeys(host: Host, controller: DictationController
     captureTarget,
     finish,
     destination: () => target,
+    isIn: (sessionId) => held.isIn(sessionId),
     forField: () => forField,
     fnAvailable: () => fnReady,
     subscribeFn: (listener) => {
@@ -250,6 +284,7 @@ export function installDictationKeys(host: Host, controller: DictationController
       offObserver?.()
       offHandler()
       offStatus()
+      held.dispose()
       root.unmount()
       pillHost.remove()
     },
