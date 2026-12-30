@@ -8,8 +8,8 @@ import {
   type KeybindingHandlers,
 } from '@/hooks/use-keybindings'
 import { isConsoleShortcut } from './console-keys'
-import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
 import type { TerminalFiles } from './file-links'
+import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
 import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
@@ -630,7 +630,7 @@ describe('SharedTerminal', () => {
   })
 })
 
-describe('the keys beside a phone\'s keyboard', () => {
+describe("the keys beside a phone's keyboard", () => {
   let sent: string[]
   let field: HTMLTextAreaElement
 
@@ -676,7 +676,10 @@ describe('the keys beside a phone\'s keyboard', () => {
   it('leave the focus where it is, or the keyboard would close', async () => {
     await open(true)
     act(() => field.focus())
-    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    const down = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    })
     act(() => key('Tab')?.dispatchEvent(down))
     expect(down.defaultPrevented).toBe(true)
   })

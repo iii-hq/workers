@@ -7,7 +7,10 @@ describe('the file a line of output names', () => {
     ['./src/a.ts:12', { path: '/repo/src/a.ts', line: 12 }],
     ['../other/b.rs', { path: '/other/b.rs' }],
     ['/etc/hosts:2', { path: '/etc/hosts', line: 2 }],
-    ['file:///repo/a%20b.ts#L7C2', { path: '/repo/a b.ts', line: 7, column: 2 }],
+    [
+      'file:///repo/a%20b.ts#L7C2',
+      { path: '/repo/a b.ts', line: 7, column: 2 },
+    ],
     ['file:///repo/a:7', { path: '/repo/a:7' }],
   ])('%s', (text, target) => {
     expect(terminalFileTarget(text, '/repo')).toEqual(target)
@@ -39,7 +42,10 @@ describe('file links', () => {
     expect(links.isKnown('a.ts')).toBe(false)
     expect(files.exists).not.toHaveBeenCalled()
     await links.hover(['nope/a.ts:3', 'a.ts'])
-    expect(files.exists.mock.calls).toEqual([['/repo/nope/a.ts'], ['/repo/a.ts']])
+    expect(files.exists.mock.calls).toEqual([
+      ['/repo/nope/a.ts'],
+      ['/repo/a.ts'],
+    ])
     expect(links.isKnown('a.ts')).toBe(true)
     expect(links.isKnown('nope/a.ts:3')).toBe(false)
     expect(onKnown).toHaveBeenCalledOnce()

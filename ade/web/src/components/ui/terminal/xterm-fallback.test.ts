@@ -111,7 +111,7 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
-  it('sends the keys beside a phone\'s keyboard as the program wants them', async () => {
+  it("sends the keys beside a phone's keyboard as the program wants them", async () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)
     backend.press({ key: 'ArrowUp', code: 'ArrowUp' })

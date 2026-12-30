@@ -16,12 +16,12 @@ import { cn } from '@/lib/utils'
 import type { PageShortcut } from '@/types/injectable-ui'
 import type { TerminalBackend } from './backend'
 import { isConsoleShortcut } from './console-keys'
+import { createFileLinks, type TerminalFiles } from './file-links'
 import {
   createFinder,
   type TerminalFindResult,
   type TerminalFindStep,
 } from './finder'
-import { createFileLinks, type TerminalFiles } from './file-links'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
