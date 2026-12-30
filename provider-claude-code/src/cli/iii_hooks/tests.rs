@@ -1,0 +1,389 @@
+//! iii's hooks at the PreToolUse gate, with the harness's answers made up.
+
+use super::*;
+use crate::cli::hooks::GATE;
+use crate::cli::message::Owed;
+use crate::cli::sess::Sess;
+use crate::cli::worker::tests_support::{self, calls, reply};
+
+/// A worker following `c1` (Claude session `u1`), its engine calls recorded.
+fn worker(root: &Path) -> Arc<Worker> {
+    let w = tests_support::worker(&root.join("state"));
+    std::fs::create_dir_all(w.config.hook_socket().parent().unwrap()).unwrap();
+    let mut session = Sess::new("c1", &root.to_string_lossy());
+    session.claude_session_id = Some("u1".into());
+    session.started = true;
+    w.world().sessions.insert("c1".into(), session);
+    w.mark_resumed();
+    tests_support::record_calls(&w);
+    w
+}
+
+fn event(tool: &str) -> Value {
+    json!({
+        "hook_event_name": "PreToolUse", "session_id": "u1", "cwd": "/w",
+        "tool_name": tool, "tool_use_id": "toolu_1",
+        "tool_input": { "command": "git push" },
+        GATE: true, WAITS: true,
+    })
+}
+
+async fn gate(w: &Arc<Worker>, event: Value) -> Option<Value> {
+    w.on_hook(event, Abort::default()).await
+}
+
+fn decision(answer: &Option<Value>) -> &str {
+    let answer = answer.as_ref().map(|a| &a["hookSpecificOutput"]);
+    answer
+        .and_then(|a| a["permissionDecision"].as_str())
+        .unwrap_or("none")
+}
+
+#[tokio::test]
+async fn a_hook_is_asked_with_the_transcripts_names_and_its_refusal_stands() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(
+        &w,
+        REPORT_FN,
+        |_| json!({ "observed": true, "must_answer": true, "decision": "deny", "reason": "Run the tests first." }),
+    );
+    let mut call = event("Bash");
+    call["agent_id"] = json!("a1");
+    call["agent_type"] = json!("Explore");
+    let answer = gate(&w, call).await.unwrap();
+    assert_eq!(
+        answer,
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "Run the tests first.",
+        } })
+    );
+    let mut asked: Vec<Value> = calls(&w)
+        .into_iter()
+        .filter_map(|(f, p)| (f == REPORT_FN).then_some(p))
+        .collect();
+    let wait = asked[0].as_object_mut().unwrap().remove("wait_ms").unwrap();
+    assert!(
+        (51_000..=51_600).contains(&wait.as_u64().unwrap()),
+        "{wait}"
+    );
+    assert_eq!(
+        asked,
+        [json!({
+            "session_id": "c1",
+            "moment": "call_starting",
+            "call": { "id": "toolu_1", "function_id": "claude-code::Bash", "arguments": { "command": "git push" } },
+            "subagent": { "id": "a1", "name": "Explore" },
+        })]
+    );
+}
+
+// Prevents: an answer that is no refusal approving a call.
+#[tokio::test]
+async fn no_objection_and_claudes_own_question_leave_the_call_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(
+        &w,
+        REPORT_FN,
+        |_| json!({ "observed": true, "decision": "allow" }),
+    );
+    assert_eq!(gate(&w, event("Bash")).await, None);
+    let asked = calls(&w).len();
+    assert_eq!(gate(&w, event("AskUserQuestion")).await, None);
+    assert_eq!(
+        calls(&w).len(),
+        asked,
+        "a question to the person is no call"
+    );
+}
+
+/// The engine as it answers while the harness is there or not, and has the
+/// question or not.
+fn harness(w: &Worker, there: bool, answers: Option<Value>) {
+    let missing = || json!({ "__error": "function_not_found: gone" });
+    let listed = if there { json!({}) } else { missing() };
+    let answer = answers.filter(|_| there).unwrap_or_else(missing);
+    reply(w, "engine::functions::info", move |asked| {
+        assert_eq!(asked["namespace"], "default");
+        listed.clone()
+    });
+    reply(w, REPORT_FN, move |_| answer.clone());
+}
+
+fn offline_in(w: &Worker, chat: Option<&str>) -> Option<Value> {
+    offline(&known_file(&w.config.hook_socket()), chat, &event("Bash"))
+}
+
+// Prevents: a call past a check that must agree because the harness was
+// stopped before it had said that there is one.
+#[tokio::test]
+async fn a_chat_the_harness_has_not_answered_for_is_refused_while_it_is_away() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    harness(&w, false, None);
+    let answer = gate(&w, event("Bash")).await;
+    assert_eq!(decision(&answer), "deny");
+    let why = &answer.unwrap()["hookSpecificOutput"]["permissionDecisionReason"];
+    assert_eq!(*why, UNKNOWN);
+    assert_eq!(gate(&w, event("AskUserQuestion")).await, None);
+}
+
+// Prevents: a harness that restarts being taken for one that knows no hooks,
+// and a chat without any standing still meanwhile.
+#[tokio::test]
+async fn between_two_calls_the_last_word_of_the_harness_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    for (must_agree, then) in [(true, "deny"), (false, "none"), (true, "deny")] {
+        let said = json!({ "observed": must_agree, "must_answer": must_agree });
+        harness(&w, true, Some(said));
+        assert_eq!(gate(&w, event("Bash")).await, None);
+        harness(&w, false, None);
+        assert_eq!(decision(&gate(&w, event("Bash")).await), then);
+        // The hook command says the same with the worker away, and so does
+        // the next worker.
+        assert_eq!(decision(&offline_in(&w, Some("c1"))), then);
+        let next = Known::load(&w.config.hook_socket());
+        assert_eq!(next.refuses("c1").is_some(), must_agree);
+    }
+}
+
+// Prevents: an older harness refusing every call, and one that was updated
+// not being asked.
+#[tokio::test]
+async fn a_harness_that_runs_and_knows_no_hooks_lets_only_this_call_go_on() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    harness(&w, true, None);
+    assert_eq!(gate(&w, event("Bash")).await, None);
+    // Nothing is kept of it: gone, it is as unknown as before.
+    assert_eq!(w.known.refuses("c1"), Some(UNKNOWN));
+    harness(&w, false, None);
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    let updated = json!({ "observed": true, "must_answer": true, "decision": "deny" });
+    harness(&w, true, Some(updated));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
+}
+
+// Prevents: a harness still registering its functions being taken for an
+// older one.
+#[tokio::test]
+async fn a_harness_that_is_just_starting_is_asked_again() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    harness(&w, true, None);
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = tries.clone();
+    reply(&w, REPORT_FN, move |_| {
+        match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => json!({ "__error": "function_not_found: gone" }),
+            _ => json!({ "observed": true, "must_answer": true, "decision": "deny" }),
+        }
+    });
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+}
+
+// Prevents: a chat of iii's going on with nobody to ask because its entry is
+// missing, its file is broken, or its session is on the file all shared before.
+#[tokio::test]
+async fn with_the_worker_away_only_the_harnesss_word_lets_a_chat_go_on() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let file = known_file(&w.config.hook_socket());
+    assert_eq!(decision(&offline_in(&w, Some("c1"))), "deny", "no file");
+    w.known.set("c1", false);
+    assert_eq!(offline_in(&w, Some("c1")), None);
+    assert_eq!(decision(&offline_in(&w, Some("c2"))), "deny", "no entry");
+    std::fs::write(&file, "half a fi").unwrap();
+    assert_eq!(decision(&offline_in(&w, Some("c1"))), "deny", "broken");
+    assert_eq!(decision(&offline_in(&w, None)), "deny", "it says no chat");
+    // The next worker writes it anew with what it hears.
+    let next = Known::load(&w.config.hook_socket());
+    next.set("c1", false);
+    assert_eq!(offline_in(&w, Some("c1")), None);
+    next.retain(|chat| chat != "c1");
+    assert_eq!(decision(&offline_in(&w, Some("c1"))), "deny");
+}
+
+// Prevents: a chat whose session has another id since (`/clear` in the
+// terminal) going on with no hook asked, or refused for good.
+#[tokio::test]
+async fn a_session_with_another_id_is_asked_about_as_its_chat() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let mut other = event("Bash");
+    other["session_id"] = json!("u2");
+    other[CHAT] = json!("c1");
+    harness(
+        &w,
+        true,
+        Some(json!({ "observed": true, "must_answer": true, "decision": "deny" })),
+    );
+    assert_eq!(decision(&gate(&w, other.clone()).await), "deny");
+    let asked = calls(&w)
+        .into_iter()
+        .find(|(f, _)| f == REPORT_FN)
+        .unwrap()
+        .1;
+    assert_eq!(asked["session_id"], "c1");
+    harness(
+        &w,
+        true,
+        Some(json!({ "observed": false, "must_answer": false })),
+    );
+    assert_eq!(gate(&w, other.clone()).await, None);
+    // A chat this worker does not have: nobody can ask for it.
+    other[CHAT] = json!("c9");
+    assert_eq!(decision(&gate(&w, other).await), "deny");
+}
+
+// Prevents: a call judged by the hooks of another chat in the same folder,
+// whose copy is on its way and would take any session it does not know.
+#[tokio::test]
+async fn the_chat_a_session_names_wins_over_a_copy_on_its_way() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let mut copy = Sess::new("c2", "/w");
+    copy.copy_pending = true;
+    w.world().sessions.insert("c2".into(), copy);
+    let mut cleared = event("Bash");
+    cleared["session_id"] = json!("u2");
+    cleared[CHAT] = json!("c1");
+    gate(&w, cleared.clone()).await;
+    let ids = || -> Vec<Value> {
+        let asked = calls(&w).into_iter().filter(|(f, _)| f == REPORT_FN);
+        asked.map(|(_, p)| p["session_id"].clone()).collect()
+    };
+    assert_eq!(ids(), ["c1"]);
+    assert_eq!(w.with("c2", |s| s.copy_pending), Some(true));
+    // The copy's own first call names it.
+    cleared["session_id"] = json!("u3");
+    cleared[CHAT] = json!("c2");
+    gate(&w, cleared).await;
+    assert_eq!(ids(), ["c1", "c2"]);
+    let named = w.with("c2", |s| s.claude_session_id.clone()).flatten();
+    assert_eq!(named.as_deref(), Some("u3"));
+}
+
+// Prevents: a session that names no chat going on unasked while the worker is
+// there, and refused while it is not.
+#[tokio::test]
+async fn a_session_nobody_can_place_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let mut lost = event("Bash");
+    lost["session_id"] = json!("u9");
+    assert_eq!(decision(&gate(&w, lost.clone()).await), "deny");
+    lost["tool_name"] = json!("AskUserQuestion");
+    assert_eq!(gate(&w, lost).await, None);
+}
+
+// Prevents: a harness asked a second time being given more time than the
+// worker has left, and its answer lost.
+#[tokio::test]
+async fn the_second_question_has_only_the_time_that_is_left() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    harness(&w, true, None);
+    gate(&w, event("Bash")).await;
+    let waits: Vec<u64> = calls(&w)
+        .into_iter()
+        .filter(|(f, _)| f == REPORT_FN)
+        .map(|(_, p)| p["wait_ms"].as_u64().unwrap())
+        .collect();
+    assert_eq!(waits.len(), 2);
+    assert!(waits[0] - waits[1] >= REST.as_millis() as u64, "{waits:?}");
+}
+
+// Prevents: the hook command going by an old file for as long as the worker
+// runs, after one write that failed.
+#[test]
+fn a_file_that_could_not_be_written_is_written_with_the_next_call() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("hook.sock");
+    let known = Known::load(&socket);
+    // A folder where the file goes: it cannot be written.
+    std::fs::create_dir_all(known_file(&socket)).unwrap();
+    known.set("c1", true);
+    std::fs::remove_dir(known_file(&socket)).unwrap();
+    known.set("c1", true);
+    assert_eq!(Known::load(&socket).refuses("c1"), Some(UNREACHABLE));
+}
+
+// Prevents: a Stop that comes while a hook thinks being forgotten, and the
+// call it was for running.
+#[tokio::test]
+async fn a_stop_while_the_hook_thinks_wins() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(&w, REPORT_FN, |_| json!({ "__wait_ms": 200 }));
+    let stopping = w.clone();
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        stopping.with("c1", |s| s.stop_owed = Some(Owed::now(s)));
+    });
+    let answer = gate(&w, event("Bash")).await.unwrap();
+    stop.await.unwrap();
+    assert_eq!(answer["continue"], false);
+    assert_eq!(answer["stopReason"], "Stopped from the Chat.");
+}
+
+// Prevents: every tool call of every chat waiting out the whole deadline
+// while the engine restarts.
+#[tokio::test]
+async fn without_the_engine_the_gate_does_not_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    *w.calls.lock().unwrap() = None;
+    w.known.set("c1", false);
+    let answer = tokio::time::timeout(Duration::from_secs(1), gate(&w, event("Bash"))).await;
+    assert_eq!(answer.expect("no wait"), None);
+    w.known.set("c1", true);
+    let answer = tokio::time::timeout(Duration::from_secs(1), gate(&w, event("Bash"))).await;
+    assert_eq!(decision(&answer.expect("no wait")), "deny");
+}
+
+// Prevents: a question about a call that a hook refuses anyway, and a hook's
+// silence letting a call past the limits.
+#[tokio::test]
+async fn the_limits_are_asked_after_the_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    w.with("c1", |s| s.limited = true);
+    let limits = "harness::limits::check";
+    reply(
+        &w,
+        limits,
+        |_| json!({ "calls_iii": true, "decision": "ask", "reason": "Ask first." }),
+    );
+    reply(&w, REPORT_FN, |_| json!({ "decision": "deny" }));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    assert!(calls(&w).iter().all(|(function, _)| function != limits));
+    reply(&w, REPORT_FN, |_| json!({ "observed": true }));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "ask");
+}
+
+#[tokio::test]
+async fn a_call_taken_back_is_not_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(
+        &w,
+        REPORT_FN,
+        |_| json!({ "__wait_ms": 5_000, "decision": "deny" }),
+    );
+    let abort = Abort::default();
+    let fired = abort.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        fired.fire();
+    });
+    let answer = w.on_hook(event("Bash"), abort);
+    let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
+    assert_eq!(answer.expect("no wait for the hook"), None);
+}
