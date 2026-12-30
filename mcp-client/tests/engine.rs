@@ -392,7 +392,6 @@ async fn a_held_call_is_listed_answered_once_and_its_chat_hears_the_end() {
         "function_id": POLICY,
         "servers": ["srv"],
         "tools": ["send_message"],
-        "may_answer": true,
         "timeout_ms": 1000
     }]);
     apply(&manager, config).await;
@@ -428,12 +427,11 @@ async fn a_held_call_is_listed_answered_once_and_its_chat_hears_the_end() {
         refused.contains(POLICY) && refused.contains("not today"),
         "{refused}"
     );
+    let list = call(&probe, FORMS_LIST, json!({})).await;
+    assert_eq!(list, json!({ "forms": [] }), "no form opened for that one");
     let choice = json!({ "approval_choice": { "approval_choice": "ALLOW_ONCE" } });
     *says.lock().unwrap() = Some(json!({ "action": "accept", "content": choice }));
-    let done = call(&probe, SEND, arguments()).await;
-    assert_eq!(done["content"][0]["text"], "sent", "{done}");
-    let list = call(&probe, FORMS_LIST, json!({})).await;
-    assert_eq!(list, json!({ "forms": [] }), "no form opened for these two");
+    person_is_asked("a function can't accept").await;
 
     observer.dispose().await.expect("dispose");
     manager.shutdown().await;

@@ -338,7 +338,7 @@ The worker does not show views itself.
 A server may want a person to approve or complete a tool call before it runs, as Google's Workspace servers do for sending mail, sharing and trashing. In MCP 2026-07-28 it then answers the call with a form (`input_required`), and the client repeats the call with the person's answer.
 
 - A server that speaks MCP 2026-07-28 (see [Configuration](#configuration)) is told that the worker shows forms. No other server is.
-- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. The worker never answers it by itself, and an agent cannot; a function you name in `answer_first` can (see below).
+- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. The worker never answers it by itself, and an agent cannot; a function you name in `answer_first` can decline it (see below).
 - `mcp-client::forms::list` returns the open forms. `mcp-client::forms::answer` takes `{id, action, content}`: `accept` with the values as `content.<part>.<field>`, checked against the form, or `decline` or `cancel` without them.
 
 ```bash
@@ -363,15 +363,15 @@ iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "c
 
 ### Functions that are asked first
 
-`answer_first` in this worker's configuration entry names functions that get a server's form before a person is asked. Each may decline it, answer it or leave it to the person. Without the list, or with an empty one, every form waits for a person.
+`answer_first` in this worker's configuration entry names functions that get a server's form before a person is asked. Each may decline it or leave it to the person. None can accept one: that is for a person. Without the list, or with an empty one, every form waits for a person.
 
 ```json
 {"mcpServers": {…}, "answer_first": [
-  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "tools": ["send_message"], "may_answer": true, "timeout_ms": 2000}
+  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "tools": ["send_message"], "timeout_ms": 2000}
 ]}
 ```
 
-**None of it counts until a person approved the list**, as with a server's entry: whoever may write the configuration must not name the function that says yes in your place. Read the list with its fingerprint, then approve exactly that one:
+**None of it counts until a person approved the list**, as with a server's entry: whoever may write the configuration must not name who sees these forms and declines them in your place. Read the list with its fingerprint, then approve exactly that one:
 
 ```bash
 iii call mcp-client::answer-first::get
@@ -385,22 +385,18 @@ A changed list has to be approved again, and one that was taken out loses its ap
 | `function_id` | The function to call, in this worker's namespace. Not an `mcp::*` or `mcp-client::*` function. |
 | `servers` | Only the forms of these servers; `*` stands for any text. Without it, those of every server in `mcpServers`. |
 | `tools` | Only the forms of these tools, by the name the server gives them; `*` stands for any text. Without it, those of every tool. |
-| `may_answer` | `true` lets the function accept a form. It needs `servers` and `tools` with exact names (no `*`), so the list you approve says which actions may run without you, and a tool the server adds later isn't one of them. By default it can only decline, and an `accept` leaves the form to the person. |
 | `timeout_ms` | How long it has, 5000 by default and 30000 at most. |
 
-All functions that match are called at the same time with `{server, tool, parts}`, where `parts` has the texts and fields as `mcp-client::forms::list` shows them. The call's arguments are not in it. The answer is `{action, content, reason}`:
+All functions that match are called at the same time with `{server, tool, parts}`, where `parts` has the texts and fields as `mcp-client::forms::list` shows them. The call's arguments are not in it. The answer is `{action, reason}`:
 
-- `decline` ends the call: the server is told, and the caller gets the function's id and its `reason`, cut at 500 characters.
-- `ask` leaves the form to the person. So does no answer, an error, a late answer and one that cannot be read.
-- `accept` takes the values as `content.<part>.<field>`, as `mcp-client::forms::answer` does, and they are checked the same way. Values that do not fit leave the form to the person.
-- Of several answers a `decline` counts first, then an `ask`, then an `accept`. Two that accept with different values leave the form to the person.
-- A form that seems to be about a sign-in or a secret is never accepted by a function, only declined. This goes by words such as "password", "token" or "sign in" in its texts and field names, so it can miss one.
+- `decline` ends the call: the server is told, and the caller gets the function's id and its `reason`, cut at 500 characters. One is enough, whatever the others say.
+- `ask` leaves the form to the person. So does no answer, an error, a late answer, an `accept` and one that cannot be read.
 
-When a function answers, no form opens, `mcp-client::on-forms-changed` is not raised, and the tool call returns what the server says to it, like any other call. A further form of the same call goes to the functions first too, also when a person answered the one before. If the server is not connected any more, an `accept` leaves the form to the person. If it turns the answer away unread, the call fails and nothing was done. The log has the same two lines as for a person's answer, with `function` and its id in place of `by`; a form that never opened has an id there that is listed nowhere.
+When a function declines, no form opens and `mcp-client::on-forms-changed` is not raised. A further form of the same call goes to the functions first too, also when a person answered the one before. If the server is not connected any more or turns the refusal away unread, the call fails and nothing was done. The log has the same two lines as for a person's answer, with `function` and its id in place of `by`; a form that never opened has an id there that is listed nowhere.
 
 A list with a mistake in it, such as an unknown field, is not used at all: the worker logs an error and every form waits for a person. Every other change takes effect once it is approved and reconnects nothing; a function taken off the list is asked no more at once. The forms of managed accounts are never sent to these functions.
 
-Name only functions of workers you run yourself: a function with `may_answer` answers in your place.
+Name only functions of workers you run yourself: they see what the server asks.
 
 ## Resources and prompts
 

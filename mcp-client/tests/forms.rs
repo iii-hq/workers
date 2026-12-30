@@ -1067,9 +1067,9 @@ async fn a_decline_nobody_confirmed_stays_a_decline_for_the_chat() {
 const MAIL: &str = "policy::mail";
 const LEGAL: &str = "policy::legal";
 
-/// An entry that lets `id` accept the forms of `send_message`.
-fn accepts(id: &str) -> Value {
-    json!({"function_id": id, "servers": ["srv"], "tools": ["send_message"], "may_answer": true})
+/// An entry that shows `id` the forms of `send_message`.
+fn entry(id: &str) -> Value {
+    json!({"function_id": id, "servers": ["srv"], "tools": ["send_message"]})
 }
 
 /// `srv` with `first` as its `answer_first`, which a running worker takes over
@@ -1096,7 +1096,11 @@ async fn write_first(mock: &McpMock, m: &Arc<Manager>, first: Value) {
     apply(m, config).await;
 }
 
-/// A function's answer that lets the call go on.
+fn declines() -> Value {
+    json!({"action": "decline"})
+}
+
+/// What would let the call go on if a function could say so.
 fn allows() -> Value {
     let choice = json!({"approval_choice": {"approval_choice": "ALLOW_ONCE"}});
     json!({"action": "accept", "content": choice})
@@ -1114,6 +1118,10 @@ async fn waits_for_a_person(mock: &McpMock, host: &FakeHost, m: &Manager) {
         .unwrap();
 }
 
+fn no_form_is_open(m: &Manager) {
+    assert!(m.forms().forms.is_empty());
+}
+
 /// Nothing a person or a page could have seen of a form.
 fn no_form_was_open(host: &FakeHost, m: &Manager) {
     assert!(m.forms().forms.is_empty());
@@ -1125,7 +1133,7 @@ fn no_form_was_open(host: &FakeHost, m: &Manager) {
 #[tokio::test]
 async fn an_empty_list_leaves_every_form_to_the_person() {
     let (mock, host, m) = ready().await;
-    host.set_function(MAIL, Some(allows()));
+    host.set_function(MAIL, Some(declines()));
     waits_for_a_person(&mock, &host, &m).await;
     ask_first(&mock, &m, json!([])).await;
     waits_for_a_person(&mock, &host, &m).await;
@@ -1163,92 +1171,47 @@ async fn a_function_declines_and_no_form_opens() {
     assert!(!payload.to_string().contains("private words"), "{payload}");
 }
 
-/// Prevents a function that was only let in to decline from approving.
+/// Prevents a function from saying yes in the person's place, with whatever
+/// it fills in.
 #[tokio::test]
-async fn an_accept_without_may_answer_asks_the_person() {
-    let (mock, host, m) = ready_first(json!([{"function_id": MAIL}])).await;
-    host.set_function(MAIL, Some(allows()));
+async fn a_function_cannot_accept_a_form() {
+    let (mock, host, m) = ready_first(json!([entry(MAIL)])).await;
+    for reply in [allows(), json!({"action": "accept"})] {
+        host.set_function(MAIL, Some(reply));
+        waits_for_a_person(&mock, &host, &m).await;
+    }
+    assert_eq!(host.asked().len(), 2);
+}
+
+/// Prevents one function that wants the person, or gives no answer that counts,
+/// from overruling another that declines.
+#[tokio::test]
+async fn one_decline_of_several_functions_is_enough() {
+    let (mock, host, m) = ready_first(json!([entry(MAIL), entry(LEGAL)])).await;
+    let ask = json!({"action": "ask"});
+    host.set_function(MAIL, Some(ask.clone()));
+    host.set_function(LEGAL, Some(ask.clone()));
     waits_for_a_person(&mock, &host, &m).await;
-    assert_eq!(host.asked().len(), 1);
-}
-
-/// Prevents an accepted form from being opened as well, and its answer from
-/// going out with other arguments or another state than a person's would.
-#[tokio::test]
-async fn an_accept_with_may_answer_runs_the_call() {
-    let (mock, host, m) = ready_first(json!([accepts(MAIL)])).await;
-    host.set_function(MAIL, Some(allows()));
-    let done = host.call(SEND, arguments()).await.unwrap();
-    assert_eq!(done["content"][0]["text"], "sent");
-    let sent = calls(&mock).await;
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1]["arguments"], arguments());
-    let kept: Value = serde_json::from_str(sent[1]["requestState"].as_str().unwrap()).unwrap();
-    assert_eq!(kept["requestBinding"], arguments());
-    assert_eq!(
-        sent[1]["inputResponses"],
-        json!({"approval_choice": {"action": "accept", "content": {"approval_choice": "ALLOW_ONCE"}}})
-    );
-    no_form_was_open(&host, &m);
-}
-
-/// Prevents a function's values from passing where a person's would not.
-#[tokio::test]
-async fn an_accept_that_does_not_fit_the_form_asks_the_person() {
-    let (mock, host, m) = ready_first(json!([accepts(MAIL)])).await;
-    for content in [
-        json!(null),
-        json!({}),
-        json!("ALLOW_ONCE"),
-        json!({"approval_choice": {"approval_choice": "ALLOW"}}),
-        json!({"approval_choice": {"approval_choice": "ALLOW_ONCE", "x": 1}}),
-        json!({"approval_choice": {"approval_choice": "ALLOW_ONCE"}, "other": {}}),
-    ] {
-        host.set_function(MAIL, Some(json!({"action": "accept", "content": content})));
-        waits_for_a_person(&mock, &host, &m).await;
-    }
-}
-
-/// Prevents one function that accepts from overruling another that declines,
-/// that wants the person, or that would have answered otherwise.
-#[tokio::test]
-async fn of_several_answers_the_strictest_counts() {
-    let both = json!([accepts(MAIL), accepts(LEGAL)]);
-    let (mock, host, m) = ready_first(both).await;
-    let always = json!({"approval_choice": {"approval_choice": "ALLOW_TOOL_ALWAYS"}});
-    for (one, other) in [
-        (allows(), json!({"action": "ask"})),
-        (json!({"action": "ask"}), allows()),
-        (allows(), json!({"action": "accept", "content": always})),
-    ] {
-        host.set_function(MAIL, Some(one));
-        host.set_function(LEGAL, Some(other));
-        waits_for_a_person(&mock, &host, &m).await;
-    }
     let events = host.form_events().len();
-    let decline = json!({"action": "decline"});
-    for other in [allows(), json!({"action": "ask"})] {
-        host.set_function(MAIL, Some(other));
-        host.set_function(LEGAL, Some(decline.clone()));
-        let refused = host.call(SEND, arguments()).await.unwrap_err();
-        assert!(refused.contains("`policy::legal` declined"), "{refused}");
+    for other in [Some(ask), Some(allows()), None] {
+        for (one, declining) in [(MAIL, LEGAL), (LEGAL, MAIL)] {
+            host.set_function(one, other.clone());
+            host.set_function(declining, Some(declines()));
+            let refused = host.call(SEND, arguments()).await.unwrap_err();
+            let says = format!("`{declining}` declined");
+            assert!(refused.contains(&says), "{refused}");
+        }
     }
-    // Two that agree are one answer.
-    host.set_function(MAIL, Some(allows()));
-    host.set_function(LEGAL, Some(allows()));
-    host.call(SEND, arguments()).await.unwrap();
     assert_eq!(host.form_events().len(), events);
 }
 
-/// Prevents a function that is slow, gone or broken from letting a call
-/// through or losing its form, also beside one that accepts.
+/// Prevents a function that is slow, gone or broken from ending a call or
+/// losing its form.
 #[tokio::test]
 async fn a_function_that_gives_no_answer_asks_the_person() {
-    let mut hurried = accepts(MAIL);
+    let mut hurried = entry(MAIL);
     hurried["timeout_ms"] = json!(20);
-    let first = json!([hurried, accepts(LEGAL)]);
-    let (mock, host, m) = ready_first(first).await;
-    host.set_function(LEGAL, Some(allows()));
+    let (mock, host, m) = ready_first(json!([hurried])).await;
     // Not there at all.
     waits_for_a_person(&mock, &host, &m).await;
     for reply in [
@@ -1267,60 +1230,61 @@ async fn a_function_that_gives_no_answer_asks_the_person() {
 #[tokio::test]
 async fn a_function_sees_the_forms_of_its_servers_only() {
     let only = |name: &str| {
-        let mut entry = accepts(MAIL);
-        entry["servers"] = json!([name]);
-        json!([entry])
+        let mut only = entry(MAIL);
+        only["servers"] = json!([name]);
+        json!([only])
     };
     let (mock, host, m) = ready_first(only("linear")).await;
-    host.set_function(MAIL, Some(allows()));
+    host.set_function(MAIL, Some(declines()));
     waits_for_a_person(&mock, &host, &m).await;
     assert!(host.asked().is_empty());
     ask_first(&mock, &m, only("srv")).await;
-    host.call(SEND, arguments()).await.unwrap();
+    host.call(SEND, arguments()).await.unwrap_err();
+    no_form_is_open(&m);
     assert_eq!(host.asked().len(), 1);
 }
 
-/// Prevents a yes for one tool from covering another of the same server, such
-/// as one the server adds later.
+/// Prevents a function from seeing the forms of tools it was not named for.
 #[tokio::test]
 async fn a_function_sees_the_forms_of_its_tools_only() {
     let only = |tool: &str| {
-        let mut entry = accepts(MAIL);
-        entry["tools"] = json!([tool]);
-        json!([entry])
+        let mut only = entry(MAIL);
+        only["tools"] = json!([tool]);
+        json!([only])
     };
     let (mock, host, m) = ready_first(only("send_messages")).await;
-    host.set_function(MAIL, Some(allows()));
+    host.set_function(MAIL, Some(declines()));
     waits_for_a_person(&mock, &host, &m).await;
     assert!(host.asked().is_empty());
     ask_first(&mock, &m, only("send_message")).await;
-    host.call(SEND, arguments()).await.unwrap();
+    host.call(SEND, arguments()).await.unwrap_err();
+    no_form_is_open(&m);
     assert_eq!(host.asked().len(), 1);
 }
 
 /// Prevents a misspelled field from widening what a function may do, and a
-/// list that is half read from leaving out the function that would have asked.
+/// list that is half read from being used as if a person had approved that.
 #[tokio::test]
 async fn a_list_with_a_mistake_in_it_asks_nobody_but_the_person() {
-    let accepts = accepts(MAIL);
-    let (mock, host, m) = ready_first(json!([accepts])).await;
-    host.set_function(MAIL, Some(allows()));
+    let (mock, host, m) = ready_first(json!([entry(MAIL)])).await;
+    host.set_function(MAIL, Some(declines()));
     let wrong = json!({"function_id": LEGAL, "server": "google-*"});
-    ask_first(&mock, &m, json!([accepts, wrong])).await;
+    ask_first(&mock, &m, json!([entry(MAIL), wrong])).await;
     waits_for_a_person(&mock, &host, &m).await;
     assert!(host.asked().is_empty());
 }
 
-/// Prevents an agent that may write the configuration from naming the function
-/// that says yes in the person's place: a new list, a changed one, one that was
-/// taken out and put back, and one approved by its old fingerprint.
+/// Prevents an agent that may write the configuration from naming who sees the
+/// forms and declines them in the person's place: with a new list, a changed
+/// one, one that was taken out and put back, and one approved by its old
+/// fingerprint.
 #[tokio::test]
 async fn a_list_nobody_approved_asks_nobody_but_the_person() {
     let (mock, host, m) = ready().await;
-    host.set_function(MAIL, Some(allows()));
-    host.set_function(LEGAL, Some(allows()));
-    let entry = |id: &str| json!([accepts(id)]);
-    write_first(&mock, &m, entry(MAIL)).await;
+    host.set_function(MAIL, Some(declines()));
+    host.set_function(LEGAL, Some(declines()));
+    let list = |id: &str| json!([entry(id)]);
+    write_first(&mock, &m, list(MAIL)).await;
     let mail = m.answer_first();
     assert!(!mail.approved);
     waits_for_a_person(&mock, &host, &m).await;
@@ -1328,20 +1292,21 @@ async fn a_list_nobody_approved_asks_nobody_but_the_person() {
 
     m.approve_answer_first(&mail.fingerprint).await.unwrap();
     assert!(m.answer_first().approved);
-    assert!(host.call(SEND, arguments()).await.is_ok());
+    assert!(host.call(SEND, arguments()).await.is_err());
+    no_form_is_open(&m);
     assert_eq!(host.asked().len(), 1);
 
-    write_first(&mock, &m, entry(LEGAL)).await;
+    write_first(&mock, &m, list(LEGAL)).await;
     assert!(!m.answer_first().approved);
     let old = m.approve_answer_first(&mail.fingerprint).await;
     assert!(old.unwrap_err().contains("not the list"));
     waits_for_a_person(&mock, &host, &m).await;
 
     // What a person approved stays approved while it stands there.
-    write_first(&mock, &m, entry(MAIL)).await;
+    write_first(&mock, &m, list(MAIL)).await;
     assert!(m.answer_first().approved);
     write_first(&mock, &m, json!([])).await;
-    write_first(&mock, &m, entry(MAIL)).await;
+    write_first(&mock, &m, list(MAIL)).await;
     assert!(!m.answer_first().approved);
     waits_for_a_person(&mock, &host, &m).await;
     assert_eq!(host.asked().len(), 1);
@@ -1351,7 +1316,7 @@ async fn a_list_nobody_approved_asks_nobody_but_the_person() {
 /// worker was off, and from counting when somebody puts the list back.
 #[tokio::test]
 async fn a_list_taken_out_while_the_worker_was_off_loses_its_approval() {
-    let list = json!([accepts(MAIL)]);
+    let list = json!([entry(MAIL)]);
     let (mock, host, m) = ready_first(list.clone()).await;
     m.shutdown().await;
     let m = connect_with(&host, keyed(&mock), fast_timings()).await;
@@ -1374,8 +1339,8 @@ async fn a_list_taken_out_while_the_worker_was_off_loses_its_approval() {
 /// Prevents an approval that somebody else wrote into the vault from counting.
 #[tokio::test]
 async fn a_foreign_change_of_the_approvals_takes_the_list_back_too() {
-    let (mock, host, m) = ready_first(json!([accepts(MAIL)])).await;
-    host.set_function(MAIL, Some(allows()));
+    let (mock, host, m) = ready_first(json!([entry(MAIL)])).await;
+    host.set_function(MAIL, Some(declines()));
     let stored = host.vault("MCP_CLIENT_APPROVALS").unwrap();
     host.set_secret("secret://MCP_CLIENT_APPROVALS", &format!("{stored} "));
     let change = json!({"name": "MCP_CLIENT_APPROVALS", "action": "rotated"});
@@ -1386,74 +1351,58 @@ async fn a_foreign_change_of_the_approvals_takes_the_list_back_too() {
     assert!(calls(&mock).await.is_empty());
 }
 
-/// Prevents a function from filling in a password or a sign-in; it may still
-/// turn one down.
-#[tokio::test]
-async fn a_form_about_a_secret_is_never_accepted_by_a_function() {
-    let (mock, host, m) = ready_first(json!([accepts(MAIL)])).await;
-    let form = json!({"details": {"method": "elicitation/create", "params": {
-        "message": "One more step", "requestedSchema": {
-            "type": "object", "properties": {"pass": {"type": "string", "title": "Password"}}}}}});
-    let content = json!({"details": {"pass": "x"}});
-    host.set_function(MAIL, Some(json!({"action": "accept", "content": content})));
-    mock.on_next_call("send_message", input_required(form.clone(), "s"))
-        .await;
-    waits_for_a_person(&mock, &host, &m).await;
-
-    host.set_function(MAIL, Some(json!({"action": "decline"})));
-    mock.on_next_call("send_message", input_required(form, "s"))
-        .await;
-    let ended = json!({"content": [{"type": "text", "text": "no"}], "isError": true});
-    mock.on_next_call("send_message", ended).await;
-    let refused = host.call(SEND, arguments()).await.unwrap_err();
-    assert!(refused.contains("`policy::mail` declined"), "{refused}");
-    assert!(m.forms().forms.is_empty());
-}
-
 /// Prevents the next form of a call from skipping the functions, from opening
-/// although one answered it, and from going out with the first form's state.
+/// although one declined it, and from going out with the first form's state.
 #[tokio::test]
-async fn a_function_answers_the_next_form_of_a_call_a_person_began() {
+async fn a_function_declines_the_next_form_of_a_call_a_person_began() {
     let (mock, host, m) = ready().await;
     let id = iii_sdk::scope(from_chat("s_1"), ask(&host, &m)).await;
-    ask_first(&mock, &m, json!([accepts(MAIL)])).await;
-    let named = json!({"details": {"name": "Inbox"}});
-    host.set_function(MAIL, Some(json!({"action": "accept", "content": named})));
+    ask_first(&mock, &m, json!([entry(MAIL)])).await;
+    host.set_function(MAIL, Some(declines()));
     let folder = json!({"details": {"method": "elicitation/create", "params": {
         "message": "Which folder?", "requestedSchema": {
             "type": "object", "properties": {"name": {"type": "string"}}}}}});
     mock.on_next_call("send_message", input_required(folder, "state-2"))
         .await;
-    let ended = json!({"content": [{"type": "text", "text": "moved"}]});
+    let ended = json!({"content": [{"type": "text", "text": "not moved"}], "isError": true});
     mock.on_next_call("send_message", ended).await;
     let done = m.answer_form(allow(&id)).await.unwrap();
-    assert_eq!(done.outcome, FormOutcome::Done);
-    assert_eq!(done.result.unwrap()["content"][0]["text"], "moved");
+    assert_eq!(done.outcome, FormOutcome::Failed);
+    let says = done.message.unwrap();
+    for part in ["`policy::mail` declined", "not moved"] {
+        assert!(says.contains(part), "{says}");
+    }
     let last = calls(&mock).await.pop().unwrap();
     assert_eq!(last["requestState"], "state-2");
     assert_eq!(
         last["inputResponses"],
-        json!({"details": {"action": "accept", "content": {"name": "Inbox"}}})
+        json!({"details": {"action": "decline"}})
     );
-    assert!(m.forms().forms.is_empty());
+    no_form_is_open(&m);
     let changes: Vec<FormChange> = host.form_events().iter().map(|e| e.change).collect();
     assert_eq!(changes, [FormChange::Opened, FormChange::Settled]);
-    assert_eq!(host.told().len(), 1);
+    let told = host.told();
+    assert_eq!(told.len(), 1);
+    assert!(format!("{told:?}").contains("was declined"), "{told:?}");
 }
 
-/// Prevents a server and a function from going on forever between themselves.
+/// Prevents a server that asks again after a decline from asking on forever,
+/// or from getting a person's form after all.
 #[tokio::test]
-async fn a_function_answers_only_so_many_forms_of_one_call() {
-    let (mock, host, m) = ready_first(json!([accepts(MAIL)])).await;
-    host.set_function(MAIL, Some(allows()));
-    for round in 0..=MAX_ROUNDS {
-        let again = input_required(approval_form(), &format!("s{round}"));
+async fn a_server_that_asks_again_after_a_decline_ends_the_call() {
+    let (mock, host, m) = ready_first(json!([entry(MAIL)])).await;
+    host.set_function(MAIL, Some(declines()));
+    for state in ["s1", "s2"] {
+        let again = input_required(approval_form(), state);
         mock.on_next_call("send_message", again).await;
     }
     let ended = host.call(SEND, arguments()).await.unwrap_err();
-    assert!(ended.contains("more than 5 forms"), "{ended}");
-    assert_eq!(calls(&mock).await.len(), MAX_ROUNDS as usize + 1);
-    assert_eq!(host.asked().len(), MAX_ROUNDS as usize);
+    assert!(
+        ended.contains("asked again after the form was declined"),
+        "{ended}"
+    );
+    assert_eq!(calls(&mock).await.len(), 2);
+    assert_eq!(host.asked().len(), 1);
     no_form_was_open(&host, &m);
 }
 
@@ -1461,15 +1410,15 @@ async fn a_function_answers_only_so_many_forms_of_one_call() {
 /// its values from being written there.
 #[tokio::test]
 async fn the_log_names_the_function_that_answered() {
-    let (_mock, host, _m) = ready_first(json!([accepts(MAIL)])).await;
-    host.set_function(MAIL, Some(allows()));
+    let (_mock, host, _m) = ready_first(json!([entry(MAIL)])).await;
+    host.set_function(MAIL, Some(declines()));
     let (log, _guard) = Log::start();
-    host.call(SEND, arguments()).await.unwrap();
+    host.call(SEND, arguments()).await.unwrap_err();
     let lines = log.answers();
     assert_eq!(lines.len(), 2, "{lines:?}");
-    for (line, outcome) in lines.iter().zip(["sending", "done"]) {
+    for (line, outcome) in lines.iter().zip(["sending", "failed"]) {
         let ends = format!(
-            r#" server="srv" tool="send_message" function="policy::mail" action="accept" outcome="{outcome}""#
+            r#" server="srv" tool="send_message" function="policy::mail" action="decline" outcome="{outcome}""#
         );
         assert!(line.ends_with(&ends), "{line}");
     }

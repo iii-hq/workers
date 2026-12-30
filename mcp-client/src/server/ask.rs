@@ -10,7 +10,7 @@ use super::{
     Server, ServiceError, Stage, State, Value, failure_text, function_id, now_ms, read_id, scrub,
     speaks_forms, tool_result, wire,
 };
-use crate::answer_first::Answered;
+use crate::answer_first::Declined;
 use crate::forms::{
     Account, AnswerRequest, AnswerResponse, Answering, DROPPED, FormAction, FormOutcome, FormsList,
     GONE, MAX_ROUNDS, Question, lost, parts_of,
@@ -88,14 +88,14 @@ impl Server {
         Ok(question)
     }
 
-    /// What a function named in `answer_first` answers to `question`, and the
-    /// session that can carry it. `None`: the person is asked.
-    async fn answered_first(&self, question: &Question) -> Option<(Answered, Option<Arc<Conn>>)> {
+    /// Which function named in `answer_first` declines `question`, and the
+    /// session that can carry that. `None`: the person is asked.
+    async fn answered_first(&self, question: &Question) -> Option<(Declined, Option<Arc<Conn>>)> {
         // The forms of a managed account are its manager's alone.
         if self.storage_key != self.name {
             return None;
         }
-        let answered = self.forms.answered_first(question).await?;
+        let declined = self.forms.answered_first(question).await?;
         // Looked up now: the session may have changed while it was asked.
         let live = self.peer.read().unwrap().clone();
         let account = &question.account;
@@ -105,11 +105,8 @@ impl Server {
                 && conn.account() == *account
                 && self.still(account)
         });
-        // A refusal stands even when the server cannot hear it.
-        if conn.is_none() && answered.action == FormAction::Accept {
-            return None;
-        }
-        Some((answered, conn))
+        // The refusal stands even when the server cannot hear it.
+        Some((declined, conn))
     }
 
     /// Opens the form of `question`, in the place of the one just `answered`
@@ -142,7 +139,7 @@ impl Server {
     }
 
     /// What a call answered `input_required` returns: an error, since the tool
-    /// has not run, unless a function answered the form.
+    /// has not run, unless a function declined the form.
     pub(super) async fn wait_for_person(
         &self,
         asked: InputRequiredResult,
@@ -151,31 +148,25 @@ impl Server {
         let tool = question.params.name.to_string();
         let nothing = |why: String| format!("nothing was done: {why}");
         let question = self.question_of(asked, question).map_err(nothing)?;
-        if let Some((answered, conn)) = self.answered_first(&question).await {
-            // The same call may have been put to a person meanwhile: theirs to
-            // accept then, and this one joins it.
-            let (params, account) = (&question.params, &question.account);
-            let waits = self.forms.waits(&self.name, params, account, None);
-            if answered.action != FormAction::Accept || waits.is_none() {
-                return self.without_person(question, answered, conn).await;
-            }
+        if let Some((declined, conn)) = self.answered_first(&question).await {
+            return self.without_person(question, declined, conn).await;
         }
         self.open_form(question, None).map_err(nothing)?;
         Err(self.waiting(&tool))
     }
 
-    /// Ends a call with what a function `answered` to its form. No form opens,
+    /// Ends a call whose form a function `declined`. No form opens,
     /// and whoever made the call gets the outcome as that of any call.
     async fn without_person(
         &self,
         question: Question,
-        answered: Answered,
+        declined: Declined,
         conn: Option<Arc<Conn>>,
     ) -> Result<Value, String> {
         let tool = question.params.name.to_string();
-        let mut answering = self.forms.unopened(question, &answered)?;
+        let mut answering = self.forms.unopened(question, &declined)?;
         let ended = match conn {
-            Some(conn) => self.carry(conn, &mut answering, answered.responses).await?,
+            Some(conn) => self.carry(conn, &mut answering, declined.responses).await?,
             None => self.told(&answering, AnswerResponse::failed(self.unheard())),
         };
         answering.outcome = Some(ended.outcome);
@@ -190,7 +181,7 @@ impl Server {
         format!("`{}` could not be told", self.name)
     }
 
-    /// `ended`, which says so when it was a function that declined.
+    /// `ended`, which says so when a function declined.
     fn told(&self, answering: &Answering, mut ended: AnswerResponse) -> AnswerResponse {
         if ended.outcome != FormOutcome::Done
             && let Some(refusal) = answering.refusal()
@@ -203,7 +194,7 @@ impl Server {
     }
 
     /// Puts the next form of `answering`'s call to the functions, then to the
-    /// person. The answer to go on with when a function gave one.
+    /// person. The refusal to go on with when a function gave one.
     async fn ask_on(
         &self,
         asked: InputRequiredResult,
@@ -211,13 +202,13 @@ impl Server {
         answering: &mut Answering,
     ) -> Result<Option<(Arc<Conn>, InputResponses)>, String> {
         let next = self.question_of(asked, next)?;
-        let Some((answered, conn)) = self.answered_first(&next).await else {
+        let Some((declined, conn)) = self.answered_first(&next).await else {
             self.open_form(next, Some(answering))?;
             return Ok(None);
         };
-        answering.go_on(next, &answered)?;
+        answering.go_on(next, &declined)?;
         let conn = conn.ok_or_else(|| self.unheard())?;
-        Ok(Some((conn, answered.responses)))
+        Ok(Some((conn, declined.responses)))
     }
 
     fn waiting(&self, tool: &str) -> String {
@@ -254,7 +245,7 @@ impl Server {
     }
 
     /// Sends the answered call, and again for each further form of it that a
-    /// function answers.
+    /// function declines.
     async fn carry(
         &self,
         mut conn: Arc<Conn>,

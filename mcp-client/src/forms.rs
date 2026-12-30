@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::answer_first::{self, Answered, First};
+use crate::answer_first::{self, Declined, First};
 use crate::approvals::Approvals;
 use crate::host::{FormChange, FormEvent, Host};
 use crate::translate::Keep;
@@ -315,8 +315,8 @@ impl Forms {
 
     /// Takes `answer_first` as stored. A list with a mistake in it counts as
     /// none, so that every form waits for a person, and so does one no person
-    /// approved: whoever may write the configuration must not name the function
-    /// that says yes in the person's place.
+    /// approved: whoever may write the configuration must not name who sees the
+    /// forms, or who declines them in the person's place.
     pub fn set_first(&self, stored: &Value) -> Before {
         let (list, problem) = match answer_first::parse(stored) {
             Ok(list) => (list, None),
@@ -365,24 +365,24 @@ impl Forms {
         }
     }
 
-    /// What the functions of `answer_first` say to `question`; `None` leaves
+    /// Whether a function of `answer_first` declines `question`; `None` leaves
     /// it to the person, as a list does that nobody approved or that changed
     /// meanwhile.
-    pub async fn answered_first(&self, question: &Question) -> Option<Answered> {
+    pub async fn answered_first(&self, question: &Question) -> Option<Declined> {
         let first = self.first.read().unwrap().clone();
         if !self.is_approved(&first) {
             return None;
         }
-        let answered = answer_first::ask(&*self.host, &first.list, question).await?;
+        let declined = answer_first::ask(&*self.host, &first.list, question).await?;
         let same = *self.first.read().unwrap() == first && self.is_approved(&first);
-        same.then_some(answered)
+        same.then_some(declined)
     }
 
-    /// The answer a function gave to a form that is not opened for it.
+    /// The refusal of a form that is not opened for it.
     pub fn unopened(
         self: &Arc<Self>,
         question: Question,
-        answered: &Answered,
+        declined: &Declined,
     ) -> Result<Answering, String> {
         Ok(Answering {
             forms: self.clone(),
@@ -390,8 +390,8 @@ impl Forms {
             question,
             out: false,
             outcome: None,
-            action: answered.action,
-            by: By::function(answered),
+            action: FormAction::Decline,
+            by: By::function(declined),
             opened: false,
             over: false,
         })
@@ -592,8 +592,8 @@ enum By {
 }
 
 impl By {
-    fn function(answered: &Answered) -> By {
-        By::Function(answered.function.clone(), answered.reason.clone())
+    fn function(declined: &Declined) -> By {
+        By::Function(declined.function.clone(), declined.reason.clone())
     }
 }
 
@@ -654,12 +654,10 @@ impl Answering {
             return None;
         };
         let reason = reason.as_deref().map(|r| format!(" ({r})"));
-        (self.action != FormAction::Accept).then(|| {
-            format!(
-                "`{id}` declined the form of this call, so no person was asked about it{}. Do not call it again unless the person asks",
-                reason.unwrap_or_default()
-            )
-        })
+        Some(format!(
+            "`{id}` declined the form of this call, so no person was asked about it{}. Do not call it again unless the person asks",
+            reason.unwrap_or_default()
+        ))
     }
 
     /// Tells the chats of a form that was open how it ended.
@@ -669,17 +667,17 @@ impl Answering {
         }
     }
 
-    /// The server asks on, and a function answers `next` in the person's
-    /// place: no form opens for it. An error when the form this began with
+    /// The server asks on, and a function declines `next`: no form opens for
+    /// it. An error when the form this began with
     /// was dropped meanwhile.
-    pub fn go_on(&mut self, next: Question, answered: &Answered) -> Result<(), String> {
+    pub fn go_on(&mut self, next: Question, declined: &Declined) -> Result<(), String> {
         if self.opened && !self.forms.open.lock().unwrap().contains_key(&self.id) {
             return Err(CHANGED.into());
         }
         self.log(FormOutcome::AskedAgain.word());
         self.question = next;
-        self.action = answered.action;
-        self.by = By::function(answered);
+        self.action = FormAction::Decline;
+        self.by = By::function(declined);
         self.out = false;
         Ok(())
     }
