@@ -140,7 +140,10 @@ async fn a_profile_closed_to_agents_refuses_them() {
     }
     for (function, payload) in profile_engine::viewer_calls(id) {
         let refused = ask(true, function, payload).await.expect_err(function);
-        assert!(refused.contains("agents may not use"), "{function}: {refused}");
+        assert!(
+            refused.contains("agents may not use"),
+            "{function}: {refused}"
+        );
     }
     let read = json!({ "session_id": id, "expression": "document.title" });
     let read = ask(false, "browser::evaluate", read).await.unwrap();

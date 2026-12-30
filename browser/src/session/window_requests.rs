@@ -32,9 +32,10 @@ impl Requests {
 
 async fn arm(page: &CdpSession) -> bool {
     let mut patterns = vec![json!({ "urlPattern": "file:*" })];
-    patterns.extend(own_browsers::THIS_MACHINE.map(|url| {
-        json!({ "urlPattern": url, "resourceType": "Document" })
-    }));
+    patterns.extend(
+        own_browsers::THIS_MACHINE
+            .map(|url| json!({ "urlPattern": url, "resourceType": "Document" })),
+    );
     let Ok(enabled) = page.send("Fetch.enable", json!({ "patterns": patterns })) else {
         return false;
     };

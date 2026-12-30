@@ -328,9 +328,12 @@ async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
             let downloads = tab.tab.downloads.lock().unwrap();
             assert_eq!(downloads.len(), 2, "{place}: {downloads:?}");
             for text in [&first, &last] {
-                assert!(downloads.iter().any(|d| {
-                    std::fs::read(folder.join(&d.guid)).is_ok_and(|bytes| bytes == binary(text))
-                }), "{place}: missing {text}");
+                assert!(
+                    downloads.iter().any(|d| {
+                        std::fs::read(folder.join(&d.guid)).is_ok_and(|bytes| bytes == binary(text))
+                    }),
+                    "{place}: missing {text}"
+                );
             }
         }
         assert!(sessions.stop(&tab.id, "stopped").await);
@@ -427,8 +430,15 @@ async fn files_chosen_in_a_profile_are_private_and_open_in_no_tab() {
     let (private, ..) = sessions.open(request).await.unwrap();
     let temporary = private.create_upload_dir().unwrap();
     assert!(!temporary.starts_with(scratch.data_dir()));
-    assert!(sessions.refuse_own_file(&address(&temporary), None).is_err());
-    assert_eq!(temporary.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert!(
+        sessions
+            .refuse_own_file(&address(&temporary), None)
+            .is_err()
+    );
+    assert_eq!(
+        temporary.metadata().unwrap().permissions().mode() & 0o077,
+        0
+    );
     sessions.stop_all().await;
     assert!(!temporary.exists());
     assert!(!folder.exists());

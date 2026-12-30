@@ -207,6 +207,9 @@ pub fn viewer_calls(id: &Value) -> Vec<(&'static str, Value)> {
             "browser::resize",
             json!({"session_id": id, "width":400,"height":700,"fit":true}),
         ),
-        ("browser::history", json!({"session_id": id, "action":"back"})),
+        (
+            "browser::history",
+            json!({"session_id": id, "action":"back"}),
+        ),
     ]
 }

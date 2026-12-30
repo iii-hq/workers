@@ -81,10 +81,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   (`active: false`). Selecting it or calling it opens the remembered URL again.
   Back and forward still work. When the last live tab sleeps, Chromium quits
   and the next tab starts it again.
-- **Work stays open.** A tab stays live while watched, recorded, downloading
-  choosing files, waiting for an answer to a page’s question or waiting for a person through `browser::handoff`. So does a page with text
-  someone typed, a selected file, unmuted media playing or an objection to
-  leaving (`beforeunload`). A page or frame the worker cannot check within
+- **Work stays open.** A tab stays live while it is watched or recorded, while
+  it downloads, while somebody chooses files for it or its page waits for an
+  answer, and while it waits for a person through `browser::handoff`. So does a
+  page with text someone typed, a selected file, unmuted media playing or an
+  objection to leaving (`beforeunload`). A page or frame the worker cannot check within
   half a second stays open too. You can still close any tab yourself.
 - **Room for one more.** At `max_sessions` live tabs (4 by default), opening
   another one puts the least recently used eligible tab to sleep first. If
@@ -1874,7 +1875,7 @@ three functions can be observed. A date or a colour that counts as a password
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
   leaves it is refused. A name that another file of the folder has already
   (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
-  worker keeps each choice in a private folder under the profile’s `uploads`
+  worker keeps each choice in a private folder under the profile's `uploads`
   (a private temporary folder for incognito and attached tabs). No tab opens
   them by address. The folder goes with the tab, or once
   sixteen newer ones came after the page got its files, as those of

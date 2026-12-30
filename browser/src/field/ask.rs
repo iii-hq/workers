@@ -1450,7 +1450,7 @@ impl Session {
         Err(why)
     }
 
-    /// A caller’s permission can change while files are arriving.
+    /// A caller's permission can change while files are arriving.
     async fn give_answer(
         self: &Arc<Self>,
         id: &str,

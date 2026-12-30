@@ -106,8 +106,13 @@ async fn a_closed_profile_is_closed_to_whoever_calls_for_others() {
             assert!(answer.is_err(), "{function} answered {who}: {answer:?}");
         }
         for (function, payload) in profile_engine::viewer_calls(&id) {
-            let refused = as_whom(&client, function, payload).await.expect_err(function);
-            assert!(refused.contains("agents may not use"), "{function} for {who}: {refused}");
+            let refused = as_whom(&client, function, payload)
+                .await
+                .expect_err(function);
+            assert!(
+                refused.contains("agents may not use"),
+                "{function} for {who}: {refused}"
+            );
         }
         for function in ["browser::sessions::list", "browser::profiles::list"] {
             let listed = as_whom(&client, function, json!({})).await.expect("a list");

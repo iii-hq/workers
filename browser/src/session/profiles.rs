@@ -374,7 +374,10 @@ impl Sessions {
                         session.note_streams(&streams);
                         viewers
                     };
-                    let close = viewers.open.values().map(|v| super::close_stream(v, "stopped"));
+                    let close = viewers
+                        .open
+                        .values()
+                        .map(|v| super::close_stream(v, "stopped"));
                     futures::future::join_all(close).await;
                 }
                 if self.stop_recording(&tab.id).await.is_some() {
