@@ -1650,9 +1650,11 @@ watches, an `agent` or the `page` gave it the focus.
 - **A password's value never leaves its page**, only its length (`secret`),
   also once the site shows it. Nothing written is in a log or in an error. One
   the site had shown before anybody watched is known by its `autocomplete`
-  (`current-password`, `new-password`) alone. With tracing on, the SDK keeps
-  what functions take and answer: send the edits of a `secret` field as
-  `secret_edits`, which it leaves out. What goes over the video is in no trace.
+  (`current-password`, `new-password`) alone.
+- **Traces.** With tracing on, the SDK keeps what functions take and answer,
+  but no value whose name has `secret` in it: the native page sends the edits
+  as `secret_edits`, and so should any other app. What goes over the video is
+  in no trace. The answers are: the text of a field that is no password too.
 - **Frames and shadow roots** count, those of other sites too (payment forms).
   A closed shadow root is known once it had the focus.
 - The script behind it runs in a world the page cannot see, and only while
