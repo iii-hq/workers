@@ -103,7 +103,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const dragging = useFileDrop({
     anchorRef: shellRef,
     disabled: state.blocked,
-    onFiles: (picked) => void state.attachFiles(picked),
+    onFiles: (picked, folders) => void state.attachFiles(picked, folders),
     ...mentionDroppedChat({
       sessionId: chat.sessionId,
       chatTitle: host.commands.chatTitle,

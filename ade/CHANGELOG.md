@@ -171,6 +171,8 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - The context pane names a sub-agent once when its title is its display name.
 - **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
   it counted as empty, and the queued message took its place.
