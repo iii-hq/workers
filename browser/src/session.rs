@@ -5292,6 +5292,19 @@ async fn launch_resolved(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
+    // Pages get theirs from the worker (`SharedBrowser::user_agent`), but a
+    // window that a site opens asks for its first document before that, and
+    // sites that refuse "HeadlessChrome" have sign-ins in one. A provider's
+    // browser says what it wants to, and Windows prints no version.
+    let user_agent = match headless && provided.is_none() && !cfg!(windows) {
+        true => {
+            let path = resolved.path.clone();
+            let version = move || crate::functions::doctor::chromium_version(&path);
+            let version = tokio::task::spawn_blocking(version).await.ok().flatten();
+            version.and_then(|version| resize::plain_user_agent(&version))
+        }
+        false => None,
+    };
     let config = |no_sandbox: bool| {
         build_browser_config(
             cfg,
@@ -5301,6 +5314,7 @@ async fn launch_resolved(
             profile,
             live_extension,
             provided,
+            user_agent.as_deref(),
         )
         .map_err(config_failure)
     };
@@ -5534,6 +5548,7 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
+#[allow(clippy::too_many_arguments)]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
@@ -5542,6 +5557,7 @@ fn build_browser_config(
     profile_dir: &std::path::Path,
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
+    user_agent: Option<&str>,
 ) -> Result<BrowserConfig, String> {
     let mut builder = BrowserConfig::builder();
     // A provider that leaves default switches out gets chromiumoxide's
@@ -5604,6 +5620,9 @@ fn build_browser_config(
     };
     if no_sandbox {
         builder = builder.no_sandbox();
+    }
+    if let Some(user_agent) = user_agent {
+        builder = builder.arg(("user-agent", user_agent));
     }
     if let Some(launch) = provided {
         // A switch the browser passes too gets the provider's values after
@@ -7486,6 +7505,7 @@ mod provider_launch_tests {
             &profile,
             None,
             provided,
+            None,
         )
         .unwrap();
         let mut child = config.launch().unwrap();

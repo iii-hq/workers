@@ -29,7 +29,7 @@ const OPENS: &str = "<!doctype html><title>First</title><meta name=viewport cont
 const NEXT: &str = "<!doctype html><title>Next</title><meta name=viewport content='width=device-width'>\
     <link rel=icon href='data:image/png;base64,AAAA'><body style='background:#cfc'>next <b id=tick></b>\
     <script>n = 0; (f = () => { tick.textContent = ++n; requestAnimationFrame(f) })();\
-      opener?.postMessage('here', '*'); alone = !opener</script>";
+      opener?.postMessage('here', '*'); alone = !opener; first = navigator.userAgent</script>";
 
 /// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms, and
 /// `/asks` and `/endless`, which ask before they are pages, and `/stands`, which
@@ -257,6 +257,9 @@ async fn a_window_is_a_tab_beside_the_one_that_opened_it() {
                 "[innerWidth, navigator.maxTouchPoints > 1, /Android/.test(navigator.userAgent)]";
             let phone = evaluate(&on.client, &id, phone).await;
             assert_eq!(phone, json!([412, true, true]), "{button}");
+            // It asked for its page before it was one, and gave no other name.
+            let first = evaluate(&on.client, &id, "first").await;
+            assert!(first.as_str().unwrap().contains(" Chrome/"), "{first}");
             assert_eq!(evaluate(&on.client, &id, "alone").await, !tells, "{button}");
             let told = evaluate(&on.client, &on.id, "told.splice(0)").await;
             assert_eq!(
