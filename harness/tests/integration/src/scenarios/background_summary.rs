@@ -3,8 +3,8 @@
 //!
 //! Autocompact is on at its 20k floor, as in INT-049, and the first message
 //! is long (about 10k tokens). The third step bills 18,000 input tokens, past
-//! 85 % of the setting: the harness has the summary written beside the turn
-//! and tells nobody. The fourth step bills 24,200, past the setting: the
+//! 85 % of the setting: the harness has the summary written beside the turn,
+//! asked for in the conversation's own request, and tells nobody. The fourth step bills 24,200, past the setting: the
 //! conversation is compacted with that summary, at the end of the turn, or
 //! (when the summary is not there yet) before the fifth step, whose request
 //! is too close to the model's limit to go out without it. Either way there
@@ -20,7 +20,9 @@ use crate::fixtures::ScenarioFixture;
 
 const ID: &str = "INT-085";
 const SETTING: u64 = 20_000;
-const SUMMARY: &str = "The user plans a warehouse migration in three waves.";
+/// With the sections a summary has to have when it is asked for in the
+/// conversation's own request.
+const SUMMARY: &str = "## Goal\n- A warehouse migration in three waves.\n\n## Progress\n### Done\n- The plan and its risks.\n\n## Next Steps\n- The announcement.\n\n## Relevant Files\n- (none)";
 const MESSAGES: [&str; 5] = [
     "Plan the warehouse migration.",
     "List the risks of the cutover.",
@@ -117,7 +119,10 @@ pub(super) fn scenario() -> ScenarioFixture {
     scenario
         .generation(
             Generation::new(5)
-                .expect(Request::summary())
+                .expect(
+                    // The conversation's own prompt: the provider reads it from its cache.
+                    Request::summary().system_prompt_sha256("{{system_prompt_sha256}}"),
+                )
                 .respond(Response::text(SUMMARY, 11_000, 14)),
         )
         .generation(
