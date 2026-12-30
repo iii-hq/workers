@@ -139,6 +139,11 @@
   again. When that read failed, or the store did, or the session's own harness
   had not connected yet, the session heard nothing before the observer's
   deadline. The harness now tries again until then.
+- **An observer that fires at once is no failed observe.** When a one-shot observer
+  delivered its event before `harness::observe` was done, as one of a workflow run
+  that already ended can, the agent was told that observing failed, and got the
+  event all the same. It now gets the observer's id. An observer that is refused
+  still fails with the reason.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -722,12 +727,22 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **A send no longer asks the engine for its function list.** Every send looked
+  there for the directory worker, to find a stored default prompt, and waited for
+  the answer: a second on a busy engine. The harness's own copy of the registry
+  is enough now when it lists the worker.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A finished answer is kept while the session store is away.** The last write of
+  an answer was tried once. When `session-manager` was restarting or slow at that
+  moment, the step ran again: the model answered a second time, billed again, and
+  the first answer was overwritten. When its storage failed, the turn ended as
+  failed. The write is tried again for about a minute now. It and the write of a
+  function's result are also tried again when the store went away during the call.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

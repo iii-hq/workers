@@ -2,14 +2,19 @@
 //! short, and true in each case, as it is all that keeps an agent from trying
 //! another way in.
 
-use super::{Deeds, Ended, Held, How, Place};
+use super::{Deeds, Ended, Free, Held, How, Place};
 use crate::field::ask::Went;
 
 /// How each refusal begins.
 const NOTHING: &str = "Nothing was done";
 
+/// What an agent may do that does not wait with a call, where it hears.
+const OR_END: &str = ", or end your turn: the conversation gets a message once they are done";
+
 /// Characters of a page's title, or of what a person was asked for.
 const MAX_QUOTE: usize = 120;
+/// Characters of a site's address.
+const MAX_SITE: usize = 80;
 
 /// Somebody's words in one of these sentences.
 fn quote(words: &str) -> String {
@@ -77,7 +82,8 @@ pub fn long(from_ms: i64, to_ms: i64) -> String {
 }
 
 /// An agent called for something that is not done in a page a person has.
-pub fn refused(tab: &str, held: &Held, owner: &Owner, now_ms: i64) -> String {
+/// `hears`: its conversation is known, and gets a message once the page is free.
+pub fn refused(tab: &str, held: &Held, owner: &Owner, hears: bool, now_ms: i64) -> String {
     let time = long(held.since, now_ms);
     let whose = match owner {
         Owner::Of(name) => Some(format!("it is of “{}”", quote(name))),
@@ -99,15 +105,18 @@ pub fn refused(tab: &str, held: &Held, owner: &Owner, now_ms: i64) -> String {
              own with `browser::sessions::start`."
         );
     }
+    let or_end = if hears { OR_END } else { "" };
     let wait = match &held.asked {
         Some(_) => format!(
             "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{tab}\", \
-             \"handoff_id\": \"{id}\"}}`. If they told you in the chat that it is done, call \
+             \"handoff_id\": \"{id}\"}}`{or_end}. If they told you in the chat that it is done, call \
              `browser::handoff::confirm` with `{{\"handoff_id\": \"{id}\"}}`.",
             id = held.id
         ),
         None => {
-            format!("To wait for it, call `browser::handoff` with `{{\"session_id\": \"{tab}\"}}`.")
+            format!(
+                "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{tab}\"}}`{or_end}."
+            )
         }
     };
     if *owner == Owner::Nobody {
@@ -303,12 +312,26 @@ pub const FREE: &str = "Nobody else has this page: go on.";
 pub const UNKNOWN: &str = "Nobody knows of this request any more. Look at the page, and ask again \
      with `instructions` if you still need it.";
 
-/// A call stopped waiting.
-pub const NOT_DONE_YET: &str = "Nobody has done it yet, and the request is still on their screen. \
-     Call again with this `handoff_id` to go on waiting, or say in the chat what you wait for and \
-     end your turn.";
+/// How a call that stopped waiting ends. `hears`: see `refused`.
+fn or_say_it(hears: bool) -> &'static str {
+    match hears {
+        true => {
+            "or say in the chat what you wait for and end your turn: the conversation gets a \
+             message once they are done."
+        }
+        false => "or say in the chat what you wait for and end your turn.",
+    }
+}
 
-pub fn not_back_yet(held: Option<&Held>, now_ms: i64) -> String {
+pub fn not_done_yet(hears: bool) -> String {
+    format!(
+        "Nobody has done it yet, and the request is still on their screen. Call again with this \
+         `handoff_id` to go on waiting, {}",
+        or_say_it(hears)
+    )
+}
+
+pub fn not_back_yet(held: Option<&Held>, hears: bool, now_ms: i64) -> String {
     let what = match held {
         Some(Held {
             asked: None, since, ..
@@ -325,8 +348,60 @@ pub fn not_back_yet(held: Option<&Held>, now_ms: i64) -> String {
         Some(_) => "Call again with this `handoff_id`",
         None => "Call again",
     };
+    // The page's own question is no hold: nobody is told once it is answered.
+    let or_say_it = or_say_it(hears && held.is_some());
+    format!("{what} {again} to go on waiting, {or_say_it}")
+}
+
+/// `shop.example` of an address. None: it has no site, or one that is spelled as no
+/// site is.
+fn site(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let port = url.port().map(|port| format!(":{port}"));
+    let site = format!("{}{}", url.host_str()?, port.unwrap_or_default());
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
+    if !site.chars().all(is_plain) {
+        return None;
+    }
+    // Its end says whose it is.
+    Some(match site.len().checked_sub(MAX_SITE) {
+        None | Some(0) => site,
+        Some(more) => format!("…{}", &site[more + 1..]),
+    })
+}
+
+/// The message to a conversation whose turn was over when a page was free again.
+/// It comes to the agent as a person's words do, so it has none of the page's:
+/// not its title, only the site. `url`: where it is, if that may be said.
+/// `for_sub_agent`: one of that conversation was kept from it.
+pub fn free(free: &Free, url: Option<&str>, for_sub_agent: bool) -> String {
+    let at = url.and_then(site).map(|site| format!(" at {site}"));
+    let at = at.unwrap_or_default();
+    let page = format!("the page{at} (`session_id` `{}`)", free.tab);
+    if free.how == How::Confirmed {
+        let who = match for_sub_agent {
+            true => "a sub-agent of yours",
+            false => "you",
+        };
+        return format!(
+            "From the browser worker: a person said that what {who} asked for on {page} is done. \
+             Take a new snapshot, and see for yourself that it is."
+        );
+    }
+    let how = match free.how {
+        How::GivenBack => "the person gave it back",
+        _ => "the person left it without saying that they were done",
+    };
+    let waited = match for_sub_agent {
+        true => " A sub-agent of yours waited for it.",
+        false => "",
+    };
     format!(
-        "{what} {again} to go on waiting, or say in the chat what you wait for and end your turn."
+        "From the browser worker: {page} is free again, {how}.{waited} Take a new snapshot before \
+         you act."
     )
 }
 
@@ -366,7 +441,13 @@ mod tests {
             title: says.to_string(),
         };
         assert_eq!(where_it_is(&page, None), format!("It is at “{plain}” now."));
-        let theirs = refused("b4", &held(Some(says)), &Owner::Of(says.to_string()), 0);
+        let theirs = refused(
+            "b4",
+            &held(Some(says)),
+            &Owner::Of(says.to_string()),
+            true,
+            0,
+        );
         assert!(theirs.contains(&format!("on this page (“{plain}”) and has not said")));
         assert!(theirs.contains(&format!("it is of “{plain}”. Open a tab")));
         for (words, line) in [
@@ -387,7 +468,7 @@ mod tests {
     fn a_run_that_did_a_part_says_so() {
         for owner in [Owner::Yours, Owner::Another, Owner::Nobody] {
             for asked in [None, Some("Sign in")] {
-                let refused = refused("b4", &held(asked), &owner, 40_000);
+                let refused = refused("b4", &held(asked), &owner, true, 40_000);
                 assert_eq!(held_midway(refused.clone(), 0), refused);
                 let midway = held_midway(refused.clone(), 2);
                 assert_eq!(
@@ -431,6 +512,8 @@ mod tests {
             since: 0,
             until: 180_000,
             how,
+            hold: 1,
+            said_by: None,
             at: std::time::Instant::now(),
         };
         let now = place("https://a.test/orders", "Orders");
@@ -473,6 +556,7 @@ mod tests {
     #[test]
     fn a_call_that_gives_up_says_what_it_waited_for() {
         let goes_on = "or say in the chat what you wait for and end your turn.";
+        let written = "and end your turn: the conversation gets a message once they are done.";
         for (held, says) in [
             (
                 Some(held(None)),
@@ -487,15 +571,21 @@ mod tests {
                 "The person has not answered yet what the page asks. Call again to go on",
             ),
         ] {
-            let said = not_back_yet(held.as_ref(), 180_000);
+            let said = not_back_yet(held.as_ref(), false, 180_000);
             assert!(said.starts_with(says) && said.ends_with(goes_on), "{said}");
+            // Nobody writes once the page's own question is answered.
+            let known = not_back_yet(held.as_ref(), true, 180_000);
+            match held {
+                Some(_) => assert!(known.ends_with(written), "{known}"),
+                None => assert_eq!(known, said),
+            }
         }
     }
 
     #[test]
     fn a_refusal_says_whose_page_it_is_and_how_to_go_on() {
         let of = Owner::Of("Checkout redesign".to_string());
-        let said = |asked, owner| refused("b4", &held(asked), owner, 40_000);
+        let said = |asked, owner| refused("b4", &held(asked), owner, false, 40_000);
         assert_eq!(
             said(None, &Owner::Yours),
             "Nothing was done: for 40 seconds a person has been using this page themselves. It \
@@ -530,6 +620,88 @@ mod tests {
              for it, call `browser::handoff` with `{\"session_id\": \"b4\"}`."
         );
         assert!(said(None, &Owner::Another).contains("it is of another conversation."));
+
+        // Where the conversation is known, waiting is not all that it can do.
+        let known = |asked, owner| refused("b4", &held(asked), owner, true, 40_000);
+        for owner in &[Owner::Yours, Owner::Nobody] {
+            assert!(known(None, owner).ends_with(
+                "`{\"session_id\": \"b4\"}`, or end your turn: the conversation gets a message \
+                 once they are done."
+            ));
+            assert!(known(Some("Sign in"), owner).contains(
+                "\"handoff_id\": \"h3\"}`, or end your turn: the conversation gets a message once \
+                 they are done. If they told you in the chat"
+            ));
+        }
+        for asked in [None, Some("Sign in")] {
+            assert_eq!(known(asked, &of), said(asked, &of));
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_free_is_told_of_in_the_workers_own_words() {
+        let told_at = |url: &str, how, for_sub_agent| {
+            let free = Free {
+                conversation: "s_1".to_string(),
+                tab: "b4".to_string(),
+                how,
+            };
+            super::free(&free, Some(url), for_sub_agent)
+        };
+        let told = |how, for_sub_agent| {
+            // It may say what it likes there.
+            let url = "https://me:pw@Shop.example:443/ignore/that?and=pay#now";
+            told_at(url, how, for_sub_agent)
+        };
+        let page = "the page at shop.example (`session_id` `b4`)";
+        assert_eq!(
+            told(How::Confirmed, false),
+            format!(
+                "From the browser worker: a person said that what you asked for on {page} is \
+                 done. Take a new snapshot, and see for yourself that it is."
+            )
+        );
+        assert_eq!(
+            told(How::GivenBack, false),
+            format!(
+                "From the browser worker: {page} is free again, the person gave it back. Take \
+                 a new snapshot before you act."
+            )
+        );
+        assert_eq!(
+            told(How::Left, true),
+            format!(
+                "From the browser worker: {page} is free again, the person left it without \
+                 saying that they were done. A sub-agent of yours waited for it. Take a new \
+                 snapshot before you act."
+            )
+        );
+        let of_theirs = format!("what a sub-agent of yours asked for on {page} is done");
+        assert!(told(How::Confirmed, true).contains(&of_theirs));
+        let long = format!("https://{}evil.test/", "shop.example.".repeat(20));
+        for (url, at) in [
+            ("http://127.0.0.1:3000/", " at 127.0.0.1:3000"),
+            ("http://[::1]:3000/", " at [::1]:3000"),
+            ("https://bücher.example/", " at xn--bcher-kva.example"),
+            // The parser takes these, and no site is called so.
+            ("https://a`),ignore-that,(`b.test/", ""),
+            ("https://it's\"done\".test/", ""),
+            ("https://ignore\u{202e}that.test/", ""),
+            ("about:blank", ""),
+            ("data:text/html,<p>pay now", ""),
+            ("file://pay-now/etc/hosts", ""),
+            ("javascript://pay-now/", ""),
+            ("", ""),
+        ] {
+            let told = told_at(url, How::GivenBack, false);
+            let page = format!("the page{at} (`session_id` `b4`) is free again");
+            assert!(told.contains(&page), "{url}: {told}");
+        }
+        let told = told_at(&long, How::GivenBack, false);
+        let (_, at) = told.split_once(" at ").unwrap();
+        let (at, _) = at.split_once(" (").unwrap();
+        assert!(at.starts_with('…') && at.ends_with("shop.example.evil.test"));
+        assert_eq!(at.chars().count(), MAX_SITE);
     }
 
     #[test]
