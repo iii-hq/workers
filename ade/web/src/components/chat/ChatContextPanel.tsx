@@ -164,7 +164,6 @@ import {
   type RegisteredContextSection,
   useExtContextSections,
 } from '@/lib/ui-slots'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
@@ -2901,7 +2900,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
         ref={ref}
         title={title}
         aria-label={ariaLabel}
-        {...part('tree.item')}
+        data-iii-part="tree.item"
 className={cn(uiClasses.treeItem, className)}
         style={description ? { ...TWO_LINE_ROW, ...style } : style}
         onClick={activate}
@@ -2918,7 +2917,7 @@ className={cn(uiClasses.treeItem, className)}
   }
   return (
     <div
-      {...part('tree.item')}
+      data-iii-part="tree.item"
 className={cn(uiClasses.treeItem, className)}
       style={description ? { ...TWO_LINE_ROW, ...style } : style}
     >
@@ -3044,7 +3043,7 @@ function ShowMore({
   if (hidden === 0 && !(expanded && total > cap + 1)) return null
   return (
     <Pressable
-      {...part('tree.item')}
+      data-iii-part="tree.item"
 className={uiClasses.treeItem}
       aria-expanded={expanded}
       onClick={onToggle}

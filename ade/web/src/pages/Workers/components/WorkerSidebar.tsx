@@ -15,7 +15,6 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import {
   searchWorkers,
@@ -270,7 +269,7 @@ export function WorkerSidebar({
                   <Pressable
                     aria-current={selection === PROJECT ? 'page' : undefined}
                     onClick={() => onSelect(PROJECT)}
-                    {...part('nav.item')}
+                    data-iii-part="nav.item"
 className={cn(ROW, selection === PROJECT && ROW_SELECTED)}
                   >
                     <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground">
@@ -406,7 +405,7 @@ const Row = React.forwardRef<
       data-list-item
       onClick={onClick}
       onPointerMove={onHover}
-      {...part('nav.item')}
+      data-iii-part="nav.item"
 className={cn(ROW, active && ROW_ACTIVE, selected && ROW_SELECTED)}
     >
       <span className="flex size-6 shrink-0 items-center justify-center">

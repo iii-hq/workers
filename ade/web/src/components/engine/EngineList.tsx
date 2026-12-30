@@ -17,7 +17,6 @@ import {
   loadSavedEngines,
   subscribeEngines,
 } from '@/lib/engines'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 /** One glyph per kind: this machine, an iii cloud engine, any other host. */
@@ -113,7 +112,7 @@ export function EngineList({
                 onClick={() => {
                   if (!current) onSwitch(choice)
                 }}
-                {...part('nav.item')}
+                data-iii-part="nav.item"
 className={cn(
                   navRowVariants({ size: 'auto' }),
                   'gap-2.5 py-2 text-ink',
@@ -183,7 +182,7 @@ className={cn(
       <Pressable
         data-engine-add
         onClick={onAdd}
-        {...part('nav.item')}
+        data-iii-part="nav.item"
 className={cn(
           navRowVariants({ size: 'auto' }),
           'mt-1 gap-2.5',

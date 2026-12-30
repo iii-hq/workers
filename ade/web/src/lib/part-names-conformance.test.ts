@@ -13,7 +13,7 @@ import {
   partVersions,
 } from '@iii-dev/console-ui/part-names'
 import { describe, expect, it } from 'vitest'
-import { mustShow, part } from './parts'
+import { part } from './parts'
 
 const src = fileURLToPath(new URL('..', import.meta.url))
 const source = globSync('**/*.tsx', { cwd: src })
@@ -26,10 +26,10 @@ const written = (pattern: RegExp) =>
 
 describe('names of shared parts', () => {
   it('are all in the list, and every name in the list is written somewhere', () => {
-    expect(written(/\bpart\(\s*'([^']+)'/g)).toEqual([...partNames].sort())
-    expect(written(/\bmustShow\(\s*'([^']+)'/g)).not.toHaveLength(0)
-    for (const what of written(/\bmustShow\(\s*'([^']+)'/g))
-      expect(mustShowNames).toContain(what)
+    expect(written(/(?:\bpart\(\s*'|data-iii-part=")([^'"]+)/g)).toEqual([...partNames].sort())
+    const marks = written(/data-iii-must-show="([^"]+)"/g)
+    expect(marks).not.toHaveLength(0)
+    for (const what of marks) expect(mustShowNames).toContain(what)
   })
 
   it('are only added: a name and the version it came in stay', () => {
@@ -43,6 +43,5 @@ describe('names of shared parts', () => {
   it('leave a trigger drawn as another part to that part', () => {
     expect(part('menu.trigger')).toEqual({ 'data-iii-part': 'menu.trigger' })
     expect(part('menu.trigger', '<button />')).toBeUndefined()
-    expect(mustShow('stop')).toEqual({ 'data-iii-must-show': 'stop' })
   })
 })

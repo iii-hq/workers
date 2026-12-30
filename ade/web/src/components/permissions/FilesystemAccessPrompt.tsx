@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Pressable } from '@/components/ui/Pressable'
-import { mustShow } from '@/lib/parts'
 
 export type FilesystemAccessAction = 'once' | 'session' | 'always' | 'deny'
 
@@ -68,13 +67,13 @@ export function FilesystemAccessPrompt({
           // visible when truncated, matching the working-dir footer banner.
           dir="rtl"
           className="truncate text-left font-mono text-xs text-ink bg-paper-2 px-2 py-1"
-{...mustShow('approval')}
+data-iii-must-show="approval"
           title={requestedRoot}
         >
           {requestedRoot}
         </div>
         <p
-{...mustShow('approval')}
+data-iii-must-show="approval"
           role="status"
           aria-live="polite"
           className="font-mono text-meta text-ink-faint"
@@ -100,7 +99,7 @@ export function FilesystemAccessPrompt({
         data-approval-actions=""
       >
         <Button
-{...mustShow('approval')}
+data-iii-must-show="approval"
           onClick={() => void run('once')}
           disabled={disabled || !!submitting}
         >
@@ -109,7 +108,7 @@ export function FilesystemAccessPrompt({
         {onceOnly ? null : (
           <>
             <Button
-{...mustShow('approval')}
+data-iii-must-show="approval"
               variant="secondary"
               onClick={() => void run('session')}
               disabled={disabled || !!submitting}
@@ -117,7 +116,7 @@ export function FilesystemAccessPrompt({
               {submitting === 'session' ? 'allowing…' : 'allow this session'}
             </Button>
             <Button
-{...mustShow('approval')}
+data-iii-must-show="approval"
               variant="secondary"
               onClick={() => setConfirmOpen(true)}
               disabled={disabled || !!submitting}
@@ -127,7 +126,7 @@ export function FilesystemAccessPrompt({
           </>
         )}
         <Button
-{...mustShow('approval')}
+data-iii-must-show="approval"
           variant="secondary"
           onClick={() => void run('deny')}
           disabled={disabled || !!submitting}

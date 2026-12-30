@@ -6,7 +6,6 @@ import {
   PanelRightOpen,
 } from '@iii-workers/icons'
 import * as React from 'react'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 
@@ -611,7 +610,7 @@ export function PageSidebar({
     return (
       <aside
         ref={asideRef}
-{...part('page.sidebar')}
+data-iii-part="page.sidebar"
         style={{
           width: effectiveNarrow ? '100%' : (controlledWidth ?? defaultWidth),
           ...style,
@@ -647,7 +646,7 @@ export function PageSidebar({
   return (
     <aside
       ref={asideRef}
-{...part('page.sidebar')}
+data-iii-part="page.sidebar"
       aria-label={rest['aria-label'] ?? label}
       data-collapsed={effectiveCollapsed ? '' : undefined}
       data-resizing={isResizing ? '' : undefined}

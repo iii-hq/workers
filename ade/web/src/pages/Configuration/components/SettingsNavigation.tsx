@@ -22,7 +22,6 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import {
   highlightRanges,
@@ -495,7 +494,7 @@ function NavItem({
         title={title}
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
-        {...part('nav.item')}
+        data-iii-part="nav.item"
 className={cn(ROW_BASE, 'h-9 text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
@@ -567,7 +566,7 @@ function ResultRow({
         onChoose()
       }}
       data-active={selected || undefined}
-      {...part('nav.item')}
+      data-iii-part="nav.item"
 className={cn(
         ROW_BASE,
         'cursor-default',

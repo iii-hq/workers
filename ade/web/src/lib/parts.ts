@@ -9,8 +9,3 @@
 export function part(name: string, render?: unknown) {
   return render ? undefined : { 'data-iii-part': name }
 }
-
-/** Marks what a person has to see to decide or to stop something. */
-export function mustShow(what: 'approval' | 'question' | 'stop') {
-  return { 'data-iii-must-show': what }
-}

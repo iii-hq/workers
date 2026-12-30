@@ -44,4 +44,5 @@ A shared part names itself for styles: `{...part('menu.item')}` from
 `src/lib/parts.ts`, before the caller's props, with a name from
 `packages/console-ui/part-names.mjs`. A trigger passes its `render` along, so a
 button that opens a menu stays a `button`. Names are only added. Text and
-buttons a person needs to decide or to stop something get `{...mustShow(…)}`.
+buttons a person needs to decide or to stop something get
+`data-iii-must-show`.

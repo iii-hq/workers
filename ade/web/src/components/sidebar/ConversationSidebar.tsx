@@ -71,7 +71,6 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -1135,7 +1134,7 @@ export function ConversationSidebar({
               <Pressable
                 onClick={onCreate}
                 title={hoverTitle('New chat', 'chat.new')}
-                {...part('nav.item')}
+                data-iii-part="nav.item"
 className={cn(
                   NAV_ROW,
                   'min-w-0 flex-1',
@@ -1167,7 +1166,7 @@ className={cn(
         {onNewProject && projectsMode ? (
           <Pressable
             onClick={onNewProject}
-            {...part('nav.item')}
+            data-iii-part="nav.item"
 className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
@@ -1180,7 +1179,7 @@ className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           <Pressable
             onClick={onAddProject}
             title={hoverTitle('Add folder', 'project.add')}
-            {...part('nav.item')}
+            data-iii-part="nav.item"
 className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
@@ -1194,7 +1193,7 @@ className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
           title={hoverTitle('Search and commands', 'palette.toggle')}
-          {...part('nav.item')}
+          data-iii-part="nav.item"
 className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
         >
           <Search className="size-4 shrink-0" aria-hidden />
