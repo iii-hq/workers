@@ -1,0 +1,3 @@
+query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id mergeable mergeStateStatus } }
+}

@@ -1,5 +1,5 @@
-query($search: String!) {
-  search(query: $search, type: ISSUE, first: 10) { issueCount nodes { ...IssueCard ... on Issue { repository { ...Counts } } } }
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...IssueCard ... on Issue { repository { ...Counts } } } }
 }
 fragment IssueCard on Issue {
   __typename number title url issueState: state stateReason createdAt updatedAt body

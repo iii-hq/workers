@@ -1,7 +1,21 @@
 /** What the screens say, from what the worker found: short, and only what is known. */
 
 import type { Hue, StepState, Tone } from '@iii-dev/native-ui'
-import type { Can, Card, Check, Entry, Item, Milestone, Outcome, Pending, Person, Problem, Pull, Ref } from './api'
+import type {
+  Can,
+  Card,
+  Check,
+  Entry,
+  Item,
+  Milestone,
+  Outcome,
+  Pending,
+  Person,
+  Problem,
+  Pull,
+  PullFacts,
+  Ref,
+} from './api'
 
 export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`
 
@@ -59,6 +73,25 @@ const waited = (all: readonly Person[], me: Person): string =>
   listed([...all.filter((p) => !isMe(p, me)).map(nameOf), ...(all.some((p) => isMe(p, me)) ? ['you'] : [])])
 
 const broken = (card: Card): number => (card.pr ? card.pr.checks.failed + card.pr.checks.cancelled : 0)
+/** `1 of 5 checks failed`, '' with no checks, or while nobody knows of them. */
+function checksSaid(card: Card): string {
+  const { total = 0, running = 0 } = card.pr?.checks ?? {}
+  const all = count(total, 'check')
+  const failed = broken(card)
+  return failed ? `${failed} of ${all} failed` : running ? `${running} of ${all} running` : total ? `${all} passed` : ''
+}
+
+export type Step = 'answer' | 'review' | 'drafts' | 'fix' | 'merge'
+/** What the person does next with it: the first of these that is so, null when nothing of it is up to them. */
+export function stepOf(card: Card, me: Person): Step | null {
+  const reason = card.waits?.reason
+  if (reason === 'reply') return 'answer'
+  if (reason === 'review') return 'review'
+  if (!reason) return null
+  if (card.pr?.draft && isMe(card.author, me)) return 'drafts'
+  if (reason === 'checks' || reason === 'conflicts' || reason === 'changes') return 'fix'
+  return reason === 'ready' ? 'merge' : null
+}
 
 /** The question itself, without who it is for. */
 export function asked(text: string, max = 80): string {
@@ -106,20 +139,21 @@ export function why(card: Card, me: Person): Said {
     const what = Math.max(pr.additions, pr.deletions) <= 10 ? lines : size
     return { text: `${who ? `${who} wants` : 'Waits for'} your review${what ? `, ${what}` : ''}`, tone: 'default' }
   }
-  if (pr.draft) return { text: 'Draft', tone: 'dim' }
+  const checks = checksSaid(card)
+  if (pr.draft) {
+    if (pr.conflicts) return { text: 'Draft, has conflicts', tone: 'warning' }
+    if (no) return { text: `Draft, ${no} asked for a change`, tone: 'warning' }
+    return { text: checks ? `Draft, ${checks}` : 'Draft', tone: broken(card) ? 'danger' : 'muted' }
+  }
   if (pr.conflicts) return { text: 'Has conflicts', tone: 'warning' }
   const ok = yes.length ? `${listed(yes.slice(0, 2))} approved` : null
-  if (broken(card)) {
-    const failed = `${count(broken(card), 'check')} failed`
-    return { text: ok ? `${ok}, ${failed}` : failed, tone: 'danger' }
-  }
+  if (broken(card)) return { text: ok ? `${ok}, ${checks}` : checks, tone: 'danger' }
   if (no) return { text: `${no} asked for a change`, tone: 'warning' }
   if (waits?.reason === 'reply' && who) return { text: `${who} wrote to you`, tone: 'warning' }
   const lead = mine ? 'Yours, ' : ''
   if (pr.autoMerge) return { text: `${ok ?? 'Goes in by itself'}${ok ? ', goes in by itself' : ''}`, tone: 'muted' }
-  if (pr.ready) return { text: `${lead}${ok ? `${ok}, ready` : 'Ready'}`, tone: 'success' }
-  if (pr.checks.running)
-    return { text: `${ok ? `${ok}, ` : ''}${count(pr.checks.running, 'check')} running`, tone: 'muted' }
+  if (pr.ready) return { text: ok || mine ? `${lead}${ok ? `${ok}, ` : ''}ready` : 'Ready', tone: 'success' }
+  if (pr.checks.running) return { text: `${ok ? `${ok}, ` : ''}${checks}`, tone: 'muted' }
   if (pr.waitsFor.length) return { text: `Waits for ${waited(pr.waitsFor.slice(0, 2), me)}`, tone: 'muted' }
   return { text: ok ?? (mine ? 'Yours, no review yet' : 'No review yet'), tone: 'muted' }
 }
@@ -194,7 +228,8 @@ export function standing(
   else if (yes.length) out.push(`${listed(yes)} approved.`)
   else if (pr.waitsFor.length) {
     out.push(`Waits for ${waited(pr.waitsFor, me)}.`)
-  } else if (pr.decision === 'REVIEW_REQUIRED') out.push('It needs an approval.')
+  } else if (pr.draft) out.push('Nobody is asked to review it yet.')
+  else if (pr.decision === 'REVIEW_REQUIRED') out.push('It needs an approval.')
   const { total, running } = pr.checks
   const failed = broken(card)
   if (failed) out.push(`${failed} of ${count(total, 'check')} failed.`)
@@ -283,6 +318,17 @@ export const took = (from: number | null, to: number | null): string => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
 }
 
+/** `2 min ago`, in a sentence. */
+export const ago = (ms: number): string => {
+  const min = Math.floor(ms / 60_000)
+  if (min < 1) return 'moments ago'
+  return min < 60
+    ? `${min} min ago`
+    : min < 1440
+      ? `${Math.floor(min / 60)} h ago`
+      : `${count(Math.floor(min / 1440), 'day')} ago`
+}
+
 /** The worst first is what a person looks for; the rest keep their order. */
 const ORDER: Record<Outcome, number> = { failed: 0, cancelled: 1, running: 2, passed: 3, skipped: 4 }
 export const byOutcome = (checks: readonly Check[]): Check[] =>
@@ -297,6 +343,75 @@ export const stepState = (o: Outcome): StepState =>
         : o === 'cancelled'
           ? 'blocked'
           : 'skipped'
+
+/** The checks by workflow, the one that needs a look first: how they went, in a few words. `at`: when that was read. */
+export function flows(checks: readonly Check[], at: number | null): { title: string; end: string; state: StepState }[] {
+  const by = new Map<string, Check[]>()
+  for (const c of byOutcome(checks)) {
+    const name = c.workflow ?? 'Other checks'
+    by.set(name, [...(by.get(name) ?? []), c])
+  }
+  return [...by].map(([title, all]) => {
+    const of = (...o: Outcome[]) => all.filter((c) => o.includes(c.outcome))
+    const [bad, now, ok] = [of('failed', 'cancelled'), of('running'), of('passed')]
+    const since = now.map((c) => c.started ?? at ?? 0).sort((a, b) => a - b)[0]
+    const end = bad.length
+      ? `${bad.length} of ${all.length} failed`
+      : now.length
+        ? [`${now.length} running`, took(since, at)].filter(Boolean).join(', ')
+        : ok.length
+          ? `${ok.length} passed`
+          : 'Skipped'
+    return { title, end, state: stepState(all[0].outcome) }
+  })
+}
+
+/** `16 of 18 passed, 2 running`, of the newest commit. */
+export const pipelineSaid = ({ total, passed, failed, cancelled, running }: PullFacts['checks']): string =>
+  [
+    `${passed} of ${total} passed`,
+    failed + cancelled ? `${failed + cancelled} failed` : '',
+    running ? `${running} running` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+const MARKS = 8
+/** A mark for each check. Of more than there is room for, each kind has its share, and never none: one that failed shows. */
+export function ticksOf(passed: number, failed: number, running: number): Tone[] {
+  const all = passed + failed + running
+  const share = (n: number, room: number) =>
+    all <= MARKS ? n : n && Math.min(room, Math.max(1, Math.round((n * MARKS) / all)))
+  const kept = passed ? 1 : 0
+  const bad = share(failed, MARKS - kept - (running ? 1 : 0))
+  const going = share(running, MARKS - kept - bad)
+  const good = all <= MARKS ? passed : passed && MARKS - bad - going
+  const of = (n: number, tone: Tone): Tone[] => Array(n).fill(tone)
+  return [...of(good, 'success'), ...of(bad, 'danger'), ...of(going, 'attention')]
+}
+
+/** This long after a push nothing may have started yet. */
+const JUST = 2 * 60_000
+/** Why there is no check on the newest commit: only what is known. */
+export function noChecks(i: Item): { title: string; detail: string; conflicts?: true } {
+  const { card, talk, readAt } = i
+  const open = card.state === 'OPEN'
+  if (i.problems.length)
+    return { title: 'No checks', detail: 'GitHub kept something of this pull request back, so there may be some.' }
+  if (open && card.pr?.conflicts) {
+    return {
+      title: 'No checks on this commit',
+      detail: `It conflicts with ${i.pull?.base}, and GitHub starts no workflow of a pull request until that is solved.`,
+      conflicts: true,
+    }
+  }
+  const pushed = talk.filter((e) => e.kind === 'commits' || e.kind === 'force_pushed').map((e) => e.at ?? 0)
+  if (open && (readAt ?? 0) - Math.max(card.created ?? 0, ...pushed) < JUST)
+    return { title: 'No checks yet', detail: 'The newest commit is from moments ago: nothing started yet.' }
+  return i.pull?.lastRun
+    ? { title: 'No checks on this commit', detail: 'Nothing ran on it.' }
+    : { title: 'No checks', detail: 'The newest commit has none.' }
+}
 
 /** A name for a check that may be long: `CI / Unit tests` keeps its end. */
 export const checkName = (name: string): string => (name.length > 40 ? `…${name.slice(-39)}` : name)
