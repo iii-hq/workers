@@ -397,6 +397,10 @@ rules:
   - '!harness::limits::get'
   - '!harness::limits::forget'
   - '!harness::limits::always'
+  # A call made for a conversation while no turn makes it (a widget its agent
+  # wrote), and the person's yes to it. The harness, code-runner and fp refuse
+  # these to an agent whatever a policy says.
+  - '!harness::outside::*'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
