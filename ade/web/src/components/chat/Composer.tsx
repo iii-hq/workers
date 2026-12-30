@@ -104,6 +104,7 @@ import {
   type ComposerWorkersHost,
   type HeldDropReason,
   MODELS_LOAD_WITHIN_MS,
+  NO_MODEL_AFTER_MS,
 } from './composer/host'
 import { MicOrSend } from './composer/MicOrSend'
 import {
@@ -163,9 +164,6 @@ import { useModelChords } from './use-model-chords'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
-
-/** How long after the list of models a chat may still get its own. */
-const NO_MODEL_AFTER_MS = 1_000
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {

@@ -64,6 +64,8 @@ export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
 /** A list of models that has not come by then is not waited for any longer. */
 export const MODELS_LOAD_WITHIN_MS = 15_000
+/** The chat takes its model a moment after the list is there. */
+export const NO_MODEL_AFTER_MS = 1_000
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's

@@ -37,7 +37,12 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from '../../queue-history'
-import type { ComposerHost, ComposerSubmitPayload } from '../host'
+import {
+  type ComposerHost,
+  type ComposerSubmitPayload,
+  MODELS_LOAD_WITHIN_MS,
+  NO_MODEL_AFTER_MS,
+} from '../host'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
@@ -56,6 +61,8 @@ interface HeldSend {
   own: boolean
   /** How many texts of pages waited already: they go first. */
   behind?: number
+  /** It waits for the list of models as well, since then. */
+  modelSince?: number
 }
 
 /**
@@ -91,10 +98,11 @@ export function useDraftState(
   // answer with nowhere to go. Once it changes, it is the person's again.
   const waiting = useRef<HeldSend | null>(null)
   // The person's own send that waits, for the button to show it.
-  const [waits, setWaits] = useState(false)
+  const [ownWaits, setOwnWaits] = useState<HeldSend | null>(null)
+  const waits = ownWaits !== null
   const setWaiting = useCallback((next: HeldSend | null) => {
     waiting.current = next
-    setWaits(next?.own === true)
+    setOwnWaits(next?.own ? next : null)
   }, [])
 
   // The queued message in the editor; `null` = the person's own draft.
@@ -182,8 +190,8 @@ export function useDraftState(
   }, [editorRef])
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
-      const { send: now, queue } = hostRef.current
+    (beforeSend?: () => void, modelGivenUp = false) => {
+      const { send: now, queue, models } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
@@ -198,12 +206,24 @@ export function useDraftState(
         setNotice(WAITS_FOR_FILES)
         return
       }
-      if (!canSendRef.current) {
-        if (now.holdSubmit && (browsed !== null || !empty)) {
+      // The list of models still loads: there is one to send with in a moment.
+      // An edit goes back to the queue, which has its model.
+      const waitsForModel =
+        browsed === null &&
+        models.selected === null &&
+        models.loading === true &&
+        !modelGivenUp
+      if (!canSendRef.current || waitsForModel) {
+        const held = now.holdSubmit || canSendRef.current
+        if (held && (browsed !== null || !empty)) {
+          // Pressed again on the same words, it waits no longer for that.
+          const before = waiting.current
+          if (before?.own && before.text === textRef.current) return
           setWaiting({
             text: textRef.current,
             own: true,
             behind: now.heldSends.current.length,
+            modelSince: waitsForModel ? Date.now() : undefined,
           })
         }
         return
@@ -280,10 +300,29 @@ export function useDraftState(
     setNotice(null)
   }, [stopping])
   // Without a model the person's own goes too: the chat says what is missing,
-  // as for any Enter then.
+  // as for any Enter then. Not the one that waits for the model.
   useEffect(() => {
-    if (canSend && !ready && waiting.current?.own) submit()
-  }, [canSend, ready, submit])
+    if (!canSend || ready) return
+    const own = waiting.current
+    if (!own?.own || own.modelSince !== undefined) return
+    setWaiting(null)
+    submit()
+  }, [canSend, ready, setWaiting, submit])
+  // No model came for that one: it goes the usual way, which says so. Not at
+  // once after the list has loaded, as the chat takes its model a moment later;
+  // and a list that never loads is not waited for forever.
+  const { loading } = host.models
+  useEffect(() => {
+    if (!canSend || ready || ownWaits?.modelSince === undefined) return
+    const left = MODELS_LOAD_WITHIN_MS - (Date.now() - ownWaits.modelSince)
+    const timer = setTimeout(
+      () => {
+        if (waiting.current === ownWaits) submit(undefined, true)
+      },
+      loading ? Math.max(NO_MODEL_AFTER_MS, left) : NO_MODEL_AFTER_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [canSend, ready, ownWaits, loading, submit])
   // What waited goes once the composer can send and has a model.
   useEffect(() => {
     if (!ready) return
