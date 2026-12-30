@@ -200,6 +200,8 @@
   start and again at its end. Such a caller is a client without an SDK. Now it
   starts within a quarter of a second, and only a text that would go to a service
   waits at the end.
+- **The end of a dictation is kept when the page is busy as it stops.** The last
+  sound already waited in the browser, and was dropped after 300 ms.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
