@@ -73,6 +73,29 @@ watches a run whose model side was written in advance.
 - **The written runs** (`src/playground/runs.ts`) end on `examples/play-*.tsx`. Their drafts are made from those files, so
   after a change to one, run the tests.
 
+## What is measured
+
+The same as on iii.dev and its docs, with the same accounts: Google Tag Manager with GA4, Common Room and PostHog
+(`src/lib/analytics.ts`). Only the build iii.dev serves has it (`MEASURED` in `src/lib/site.ts`): a local run or a
+preview measures nothing.
+
+- **Nothing loads before the visitor accepts.** The banner (`src/components/analytics.tsx`) and the choice
+  (`iii_cookie_consent`) are iii.dev's: who chose there is not asked again here. PostHog comes from the site's own
+  `/posthog-consent.js` (iii-hq/iii, `website/public`), which calls `window.iiiFlushPostHog` when it is ready.
+- **The playground loads none of it**, because its page holds a visitor's key: its layout has no `<Analytics />`, and its
+  Content-Security-Policy would refuse it. What happens there is noted in `localStorage`, if the visitor has accepted,
+  and the next page of the site they open sends it. Who leaves from the playground and never returns is not counted.
+- **The events** are the type `Events`. They say which provider and which idea, and never what somebody wrote, what a
+  model answered, a key, a model's id or an error's text.
+- Mark what moves by itself with `ph-no-capture`: PostHog's session replay would write down every frame of it.
+
+| Event | When |
+|---|---|
+| `code_copied` | Code, a page's Markdown or an app of the playground is copied or saved. |
+| `playground_asked` | The home page's box sends somebody to the playground. |
+| `playground_key` | A key is tried, and whether it works. |
+| `playground_run`, `playground_app`, `playground_change` | A run starts, its app first runs, something more is asked. |
+
 ## Routes (under `/components`)
 
 | Route | What it is |

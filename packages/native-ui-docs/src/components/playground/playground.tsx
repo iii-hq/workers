@@ -2,7 +2,8 @@
 
 import { ArrowRight, ArrowUp, Square } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { IDEAS } from '@/lib/ideas'
+import { track } from '@/lib/analytics'
+import { IDEAS, ideaOf } from '@/lib/ideas'
 import { count } from '@/playground/loop'
 import { runFor } from '@/playground/runs'
 import type { Effort } from '@/playground/types'
@@ -95,8 +96,12 @@ export function Playground({ children }: { children: ReactNode }) {
 
   // On a phone one of the two is on the screen: the app takes its place when it first runs.
   const there = bench.versions.length > 0
+  const by = seat?.provider.id ?? 'script'
+  // biome-ignore lint/correctness/useExhaustiveDependencies: who sits down later did not write this one
   useEffect(() => {
-    if (there) setView('screen')
+    if (!there) return
+    setView('screen')
+    track('playground_app', { by })
   }, [there])
 
   const run = runFor(ask)
@@ -117,6 +122,7 @@ export function Playground({ children }: { children: ReactNode }) {
     setView('talk')
     window.scrollTo({ top: 0, behavior: 'instant' })
     theirs.current = seat?.provider ?? null
+    track('playground_run', { by, idea: ideaOf(text) })
     start(seat ?? written(run as NonNullable<typeof run>), text)
   }
   const sit = (next: Seat | null) => {
@@ -128,6 +134,7 @@ export function Playground({ children }: { children: ReactNode }) {
   }
   /** Goes on with who sits there now. Another provider can't read this session: it starts one, from the app so far. */
   const go = (text: string | null) => {
+    if (text !== null) track('playground_change', { by })
     if (!seat || seat.provider === theirs.current) return text === null ? retry() : say(text)
     theirs.current = seat.provider
     const last = bench.session.entries.findLast((e) => e.role === 'user')

@@ -93,7 +93,7 @@ export function Live({
 } & Pick<NativeUiPreviewProps, 'env' | 'theme'>) {
   const [ref, near] = useNear(500, keep)
   return (
-    <div ref={ref} className="live" inert={still || undefined}>
+    <div ref={ref} className="live ph-no-capture" inert={still || undefined}>
       {near ? (
         <Fit width={width} narrow={narrow}>
           {(w) => (
