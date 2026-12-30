@@ -58,6 +58,17 @@ for (const reader of ['further up', 'at the end']) {
   })
 }
 
+test('Select all takes what a reply shows as a pill', async ({ page }) => {
+  const say = encodeURIComponent(
+    'The bug is in #file(src/App.tsx), and @fn(shell::run) shows it.',
+  )
+  await openBeside(page, `say=${say}`)
+  await page.keyboard.press('ControlOrMeta+A')
+  expect((await copy(page)).replace(/\s+/g, ' ')).toMatch(
+    /The bug is in \S*App\.tsx ?, and \S*shell::run\S* shows it\./,
+  )
+})
+
 test('a selection from one message to the end stays that part', async ({
   page,
 }) => {

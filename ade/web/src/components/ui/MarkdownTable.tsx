@@ -184,6 +184,7 @@ function CopyTableButton({
   return (
     // Under a finger it is the button's 44px reach that clears the cells.
     <div
+      data-table-copy=""
       className={cn(
         'absolute right-0 bottom-0.5 transition-opacity select-none pointer-coarse:bottom-2.5',
         !open &&

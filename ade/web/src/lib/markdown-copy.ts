@@ -42,6 +42,9 @@ const hasTildePair = (text: string): boolean =>
     return close > open + 1
   })
 
+/** Words as Markdown that says just them. */
+export const wordsMarkdown = (words: string): string => escapeProse(words)
+
 export const isElement = (node: Node): node is Element =>
   node.nodeType === Node.ELEMENT_NODE
 

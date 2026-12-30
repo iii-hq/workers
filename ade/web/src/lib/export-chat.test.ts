@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const mockCall = vi.hoisted(() => vi.fn())
@@ -7,11 +9,12 @@ vi.mock('@/lib/iii-client', () => ({
 }))
 
 import type { Conversation } from '@/types/chat'
-import { exportChat } from './export-chat'
+import { exportChat, useExportNotice } from './export-chat'
 import {
   registerExtObserverActivityRenderer,
   registerExtRenderer,
   setUiAssetsStatus,
+  setWorkerPagesOff,
 } from './ui-slots'
 
 const chat: Conversation = {
@@ -74,7 +77,19 @@ const store = (messages: unknown[]) =>
       : { workers: [] },
   )
 
+/** What the page says about the last export. */
+const noticeShown = () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const Notice = () => useExportNotice()?.text
+  act(() => root.render(createElement(Notice)))
+  const { textContent } = host
+  act(() => root.unmount())
+  return textContent
+}
+
 beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   copied = []
   takes = true
   vi.stubGlobal('ClipboardItem', undefined)
@@ -92,6 +107,7 @@ afterEach(() => {
   for (const off of offs) off()
   offs = []
   setUiAssetsStatus('unavailable')
+  setWorkerPagesOff(false)
   mockCall.mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -109,6 +125,14 @@ it('keeps out what a worker keeps out of its calls, also when its page loads lat
   expect(copied).toHaveLength(1)
   expect(copied[0]).toContain('[hidden]')
   expect(copied[0]).not.toContain('TOPSECRET')
+})
+
+it('says that nothing is held back where worker pages are off', async () => {
+  store(login)
+  setWorkerPagesOff(true)
+  await exportChat('copy', chat)
+  expect(copied[0]).toContain('TOPSECRET')
+  expect(noticeShown()).toMatch(/^Chat copied\. Worker pages are off/)
 })
 
 it('keeps out what a worker keeps out of what its observers report', async () => {

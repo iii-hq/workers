@@ -43,13 +43,19 @@
       .chat-reply-footer,
       .chat-code-block__copy,
       [data-transcript-spacer],
-      [data-history-edge],
+      [data-history-edge]:not(:has([data-started-by])),
+      [data-table-copy],
       .chat-waiting-slot,
       [data-approval-actions],
       [data-mermaid-diagram] button,
       button[aria-label^="Show picture"]
     ) {
     display: none !important;
+  }
+
+  /* The room for the button that copies a table. */
+  [data-print-list] [data-markdown-table] {
+    padding-bottom: 0 !important;
   }
 
   /* What scrolls on the screen would be cut off. */

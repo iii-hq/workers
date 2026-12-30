@@ -21,6 +21,7 @@ import { downloadConversationWithSubagents } from './export-session-full'
 import {
   getExtObserverActivityRenderers,
   getExtRenderers,
+  getWorkerPagesOff,
   whenUiAssetsSettled,
 } from './ui-slots'
 
@@ -120,6 +121,10 @@ function redactMessages(messages: Message[]): Message[] {
 /** After this long the workers' pages aren't coming, and nothing is written. */
 const WORKER_PAGES_TIMEOUT_MS = 30_000
 
+/** Said with an export from an engine whose workers' pages aren't loaded. */
+const NOTHING_HELD_BACK =
+  ' Worker pages are off for this engine, so it can hold values a worker would hide.'
+
 async function run(what: ChatExport, conversation: Conversation) {
   // Before a worker's page is loaded nobody knows what it keeps out.
   const redact = async (): Promise<RedactMessages> => {
@@ -167,6 +172,7 @@ export async function exportChat(
   let text: string
   try {
     text = await run(what, conversation)
+    if (getWorkerPagesOff()) text += NOTHING_HELD_BACK
   } catch (error) {
     console.error('[export] failed', error)
     text =

@@ -4,6 +4,8 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '@/components/chat/MessageList'
+import { PlacedChipsContext } from '@/components/chat/PlacedChips'
+import { markChips } from '@/lib/attachments/chip-marks'
 import { FileNavigationContext } from '@/lib/file-navigation'
 import { Markdown } from '@/lib/markdown'
 import { copyMarkedMarkdown, markedMarkdown } from '@/lib/markdown-selection'
@@ -90,6 +92,29 @@ function copy(target: EventTarget) {
 const TABLE =
   '| Name | Role |\n| :--- | ---: |\n| Ada | Engineer |\n| Bob | Designer |'
 const CODE = '```bash\n  first\n\nsecond\n```'
+
+it('keeps the name of a picture that stands in a sentence', async () => {
+  const chips = ['shop_v2.png · 45 kb', 'b.png'].map((name, index) => ({
+    id: String(index),
+    name,
+    size: 1,
+    type: 'image/png',
+  }))
+  const text = markChips('Make  look like **this**: ', [
+    { index: 0, offset: 5 },
+    { index: 1, offset: 26 },
+  ])
+  await render(
+    <PlacedChipsContext.Provider value={{ chips }}>
+      {reply(text)}
+    </PlacedChipsContext.Provider>,
+  )
+  mark('Make', 'b.png')
+  expect(marked()).toBe('Make shop_v2.png look like **this**: b.png')
+  const { flavors } = copy(find('Make')[0])
+  expect(flavors.get('text/html')).toContain('Make shop_v2.png look like')
+  expect(flavors.get('text/html')).toContain('b.png')
+})
 
 describe('a marked part of a reply', () => {
   // T3 Code's cases, with what iii shows for them.

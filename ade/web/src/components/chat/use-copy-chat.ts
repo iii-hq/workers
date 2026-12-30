@@ -16,10 +16,12 @@ const rangeAround = (content: HTMLElement) => {
  */
 const holds = (selection: Selection, chat: Range) => {
   if (selection.rangeCount === 0) return false
-  const selected = selection.getRangeAt(0)
+  // Firefox gives one selection in pieces, around what can't be selected.
+  const first = selection.getRangeAt(0)
+  const last = selection.getRangeAt(selection.rangeCount - 1)
   return (
-    selected.compareBoundaryPoints(Range.START_TO_START, chat) <= 0 &&
-    selected.compareBoundaryPoints(Range.END_TO_END, chat) >= 0
+    first.compareBoundaryPoints(Range.START_TO_START, chat) <= 0 &&
+    last.compareBoundaryPoints(Range.END_TO_END, chat) >= 0
   )
 }
 

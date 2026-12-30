@@ -60,3 +60,22 @@ test('a print says that older messages are missing', async ({ page }) => {
   await open(page, 'turns=20&more=1')
   expect(await print(page)).toMatchObject({ first: true, older: true })
 })
+
+test('the button that copies a table is not on the paper', async ({ page }) => {
+  const table = '| A | B |\n| - | - |\n| 1 | 2 |'
+  await open(page, `say=${encodeURIComponent(table)}`)
+  await page.emulateMedia({ media: 'print' })
+  const paper = await page.evaluate(() => {
+    window.dispatchEvent(new Event('beforeprint'))
+    const button = document.querySelector('[data-print-list] [data-table-copy]')
+    const seen = {
+      button: button?.checkVisibility(),
+      table: document
+        .querySelector('[data-print-list] table')
+        ?.checkVisibility(),
+    }
+    window.dispatchEvent(new Event('afterprint'))
+    return seen
+  })
+  expect(paper).toEqual({ button: false, table: true })
+})

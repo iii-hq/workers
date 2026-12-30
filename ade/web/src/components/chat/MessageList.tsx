@@ -1881,6 +1881,7 @@ export function MessageList({
         aria-label="conversation messages"
         tabIndex={-1}
         data-transcript-opening={opening ? '' : undefined}
+        data-copying={copying ? '' : undefined}
         className={cn(
           // Scroll anchoring is off: the prepend restoration above is the one
           // adjustment, and it must not add to the browser's own.
@@ -2070,7 +2071,11 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span className="truncate" title={startedBy}>
+        <span
+          className="truncate"
+          title={startedBy}
+          data-started-by={startedBy ? '' : undefined}
+        >
           {startedBy ?? 'beginning of conversation'}
         </span>
       ) : onLoadOlder ? (
