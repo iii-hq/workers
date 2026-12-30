@@ -175,6 +175,26 @@ async fn fake_cloud() -> String {
             }),
         )
         .route(
+            "/api/v1/teams/team1/projects/summary",
+            get(
+                |headers: HeaderMap, axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                    if bearer(&headers).as_deref() != Some(&format!("Bearer {TOKEN}")) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    assert_eq!(query.as_deref(), Some("period=1h"));
+                    Json(json!({ "projects": [{
+                        "id": "p1", "name": "registry", "endpoint_slug": "registry",
+                        "environments": [],
+                    }] }))
+                    .into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/v1/teams/busy/projects/summary",
+            get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .route(
             "/api/v1/teams/team1/computers/c1",
             axum::routing::delete(|headers: HeaderMap| async move {
                 if bearer(&headers).as_deref() != Some(&format!("Bearer {TOKEN}")) {
@@ -260,6 +280,8 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
     }
     assert_eq!(session["signed_in"], true, "{session}");
     assert_eq!(session["team_id"], "team1");
+    // Where the page's links to a project go.
+    assert_eq!(session["cloud_url"], format!("http://{cloud}"));
     assert_eq!(session["user"]["name"], "Ada");
     assert!(
         !session.to_string().contains(TOKEN),
@@ -276,6 +298,18 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
     assert_eq!(sizes["sizes"][0]["memory_gib"], 2);
     let (status, _) = page_get(&http, &ade, "/cloud/teams/..%2Fme/computers").await;
     assert_eq!(status, 400);
+    let (status, list) = page_get(&http, &ade, "/cloud/teams/team1/projects").await;
+    assert_eq!(status, 200);
+    assert_eq!(list["projects"][0]["name"], "registry");
+    let (status, _) = page_get(&http, &ade, "/cloud/teams/..%2Fme/projects").await;
+    assert_eq!(status, 400);
+    let (status, busy) = page_get(&http, &ade, "/cloud/teams/busy/projects").await;
+    assert_eq!(status, 503);
+    let said = busy["message"].as_str().unwrap();
+    assert!(
+        said.contains("projects") && !said.contains("computers"),
+        "{said}"
+    );
 
     let mut req = format!("ws://{ade}/cloud/teams/team1/computers/c1/ws")
         .into_client_request()

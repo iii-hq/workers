@@ -1,5 +1,5 @@
-//! iii Cloud from the ADE: sign in, see the team's computers, and open a
-//! computer's engine as the page's engine.
+//! iii Cloud from the ADE: sign in, see the team's computers and projects,
+//! and open a computer's engine as the page's engine.
 //!
 //! A computer is a team's Linux container with iii on it (iii-cloud's
 //! `contracts/openapi/cloud-v1.yaml`, `/teams/{team}/computers`): its console
@@ -140,6 +140,8 @@ impl IntoResponse for Failure {
 
 /// The ADE's iii Cloud account.
 pub struct Cloud {
+    /// Its console, where a person opens a project.
+    url: String,
     api: String,
     http: reqwest::Client,
     file: PathBuf,
@@ -151,8 +153,10 @@ impl Cloud {
     /// The account for `cloud_url` (its API is `<cloud_url>/api/v1`), kept in `file`.
     pub fn new(cloud_url: &str, file: PathBuf, device_name: String) -> Arc<Self> {
         let session = read_session(&file);
+        let url = cloud_url.trim_end_matches('/').to_string();
         Arc::new(Self {
-            api: format!("{}/api/v1", cloud_url.trim_end_matches('/')),
+            api: format!("{url}/api/v1"),
+            url,
             http: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
@@ -198,6 +202,7 @@ impl Cloud {
         match &inner.session {
             Some(s) => json!({
                 "signed_in": true,
+                "cloud_url": self.url,
                 "user": s.user,
                 "teams": s.teams,
                 "team_id": s.team_id,
@@ -800,6 +805,36 @@ async fn sizes_handler(
     }
 }
 
+/// The team's projects with their environments (`projects.summary`). They are
+/// apps on iii Cloud, not engines: the page links to them there. `1h` is the
+/// shortest traffic the summary reads, which the page doesn't show.
+async fn projects_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+) -> Response {
+    let cloud = guard!(state, headers);
+    ids!(team);
+    match cloud
+        .signed_call(
+            Method::GET,
+            &format!("teams/{team}/projects/summary?period=1h"),
+            None,
+        )
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        // A 503 without the cloud's own words reads as "no computers".
+        Err(f) if f.code == "HTTP_503" => Failure::new(
+            503,
+            &f.code,
+            "iii Cloud can't list projects right now. Try again in a minute.",
+        )
+        .into_response(),
+        Err(f) => f.into_response(),
+    }
+}
+
 async fn computer_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1061,6 +1096,7 @@ pub fn routes() -> axum::Router<AppState> {
             get(computers_handler).post(create_handler),
         )
         .route("/cloud/teams/{team}/computer-sizes", get(sizes_handler))
+        .route("/cloud/teams/{team}/projects", get(projects_handler))
         .route(computer, get(computer_handler).delete(delete_handler))
         .route(&format!("{computer}/power/{{action}}"), post(power_handler))
         .route(&format!("{computer}/ws"), get(ws_handler))
