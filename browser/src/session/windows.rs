@@ -533,9 +533,11 @@ impl Sessions {
                 .as_ref()
                 .is_some_and(|now| Arc::ptr_eq(now, shared))
         };
+        let current = self.get(&opener.id);
+        let browser = opener.shared_browser();
         if !runs().await
-            || !self.get(&opener.id).is_some_and(|live| Arc::ptr_eq(&live, &opener))
-            || !opener.shared_browser().is_some_and(|its| Arc::ptr_eq(&its, shared))
+            || current.is_none_or(|live| !Arc::ptr_eq(&live, &opener))
+            || browser.is_none_or(|its| !Arc::ptr_eq(&its, shared))
         {
             return Err("its browser or tab is closed".to_string());
         }

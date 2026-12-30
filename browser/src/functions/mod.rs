@@ -717,16 +717,20 @@ async fn guard_closed(sessions: &Sessions, by: &Asking, id: &str) -> Result<(), 
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
 async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
-    guard_closed(sessions, &Asking::now(), id).await?;
-    sessions.begin_call(id).await.map_err(handler_err)
+    let by = Asking::now();
+    guard_closed(sessions, &by, id).await?;
+    let session = sessions.begin_call(id).await.map_err(handler_err)?;
+    guard_closed(sessions, &by, id).await?;
+    Ok(session)
 }
 
 /// The same for a viewer, who does not wait for the page to load, and for what
 /// brings another page.
 async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
-    guard_closed(sessions, &Asking::now(), id).await?;
+    let by = Asking::now();
+    guard_closed(sessions, &by, id).await?;
     let session = sessions.activate_to_watch(id).await.map_err(handler_err)?;
-    guard_closed(sessions, &Asking::now(), id).await?;
+    guard_closed(sessions, &by, id).await?;
     Ok(session)
 }
 
