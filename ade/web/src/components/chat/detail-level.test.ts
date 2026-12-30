@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { callFailed } from '@/components/function-call/call-failed'
 import type { ChatDetail } from '@/lib/chat-detail'
+import { createModelTroubles } from '@/lib/model-trouble'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -250,6 +251,39 @@ describe('work that still runs', () => {
     expect(hiddenActivity(writing, hiddenIds, 'answering')).toBe(
       'writing the reply',
     )
+  })
+})
+
+describe('trouble around the model', () => {
+  const failure = (code: string) =>
+    notice('failed', {
+      kind: 'turn-failure',
+      technicalDetails: { code, provider: 'openai' },
+    })
+  const spells = (messages: Message[], working = false) =>
+    createModelTroubles()(messages, { working, carriesOnAt: null })
+
+  it.each([
+    ['a sign-in that ended', 'router/provider_auth_expired'],
+    ['a used-up limit', 'llm.usage_limit'],
+    ['a refused key', 'router/provider_rejected'],
+    ['a provider that is away', 'router/provider_unavailable'],
+  ])('shows %s at every level', (_, code) => {
+    const messages = spells([ask('ask'), call('a'), failure(code)])
+    expect(messages.at(-1)).toMatchObject({ kind: 'model-trouble' })
+    for (const level of LEVELS) {
+      expect(view(messages, level).hiddenIds.has('failed'), level).toBe(false)
+    }
+  })
+
+  it('leaves it out in Zen once it is over', () => {
+    const over = notice('trouble', {
+      kind: 'model-trouble',
+      trouble: { state: 'over', events: [failure('x')], since: 0 },
+    } as Partial<SystemMessage>)
+    const messages = [ask('ask'), over, say('done')]
+    expect(drawn(messages, 'zen')).toBe('ask +1 done')
+    expect(drawn(messages, 'hide-all')).toBe('ask trouble done')
   })
 })
 

@@ -3,6 +3,7 @@ import { callFailed } from '@/components/function-call/call-failed'
 import { reportsFailure } from '@/components/function-call/command-outcome'
 import { firstRendered } from '@/components/function-call/renderer-registry'
 import { type ChatDetail, leavesOut } from '@/lib/chat-detail'
+import { isTroubleOver, turnFailedOn } from '@/lib/model-trouble'
 import { harnessTurnOf } from '@/lib/turn-summary'
 import type {
   AssistantMessage,
@@ -161,6 +162,8 @@ function showsCall(
 function showsNoticeInZen(message: SystemMessage): boolean {
   if (message.tone === 'warn' || message.tone === 'error') return true
   if (message.observer?.outcome === 'delivery_failed') return true
+  // It holds the turn up, or waits for the person: a sign-in, a used-up limit.
+  if (message.kind === 'model-trouble') return !isTroubleOver(message)
   switch (message.kind) {
     case 'compaction':
     case 'turn-failure':
@@ -216,8 +219,7 @@ const isBlank = (message: AssistantMessage) =>
 function wasCut(turn: readonly Message[]): boolean {
   const noted = turn.some(
     (m) =>
-      (m.role === 'system' &&
-        (m.kind === 'turn-failure' || m.id.endsWith('_stopped'))) ||
+      (m.role === 'system' && (turnFailedOn(m) || m.id.endsWith('_stopped'))) ||
       (m.role === 'assistant' && m.stopReason === 'aborted'),
   )
   if (noted) return true
