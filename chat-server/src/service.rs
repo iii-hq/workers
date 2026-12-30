@@ -259,14 +259,15 @@ impl Inner {
     }
 
     /// Whether a machine that is not in the chat reads the open channels: a new one of somebody who is in it, while
-    /// it waits to be let in. Not one that was in and was taken out, whatever keys it shows now.
+    /// it waits to be let in. Not one that was in and was taken out, whatever keys it shows now: its place on the team
+    /// tells, so without one it reads nothing.
     fn may_look(&self, caller: &Caller) -> Res<bool> {
+        let Some(door) = &caller.door else {
+            return Ok(false);
+        };
         if self.chain(&caller.name).is_none() {
             return Ok(false);
         }
-        let Some(door) = &caller.door else {
-            return Ok(true);
-        };
         let before = self.store.came_by(&caller.name, door)?;
         Ok(
             (before.is_empty() || before.iter().any(|m| self.in_use(&caller.name, m)))

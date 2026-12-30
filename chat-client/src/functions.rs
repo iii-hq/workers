@@ -1079,6 +1079,7 @@ fn people(chat: &Arc<Chat>) {
         "The number this person and another compare, by voice or face to face, to know that nobody is in between.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             let core = session.core();
             let known = core.people.get(&name);
@@ -1096,6 +1097,7 @@ fn people(chat: &Arc<Chat>) {
         "Remember that the safety numbers were compared and are the same, or, with `verified: false`, forget it.",
         async |chat: Arc<Chat>, input: VerifyInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().set_verified(&name, input.verified)?;
             session.note(session::Note::Lists);
@@ -1109,6 +1111,7 @@ fn people(chat: &Arc<Chat>) {
         "Accept that a person's security key is another now, because they started over. Private messages to them can be sent again.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().trust(&name)?;
             session.note(session::Note::Lists);

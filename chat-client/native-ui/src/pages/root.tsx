@@ -26,14 +26,16 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { plain } from '../../../ui/src/plain'
-import type { Conversation } from '../api'
+import { type Conversation, inside, lockedWords } from '../api'
 import { firstName, LEAD } from '../parts'
 import {
   conversations,
+  invitePeople,
   machines,
   me,
   online,
   open,
+  outside,
   problem,
   recovery,
   refresh,
@@ -142,8 +144,27 @@ function Conversations() {
     list.set([...(threads().length > 0 ? [threadsLine(unreadThreads())] : []), ...lines(conversations(), open())]),
   )
   const cameIn = () => machines().filter((m) => m.new)
+  /** What waits for this machine to be let in, and the code that the other one shows, too. */
+  const opens = () => {
+    const now = status()
+    return now?.locked ? ` ${lockedWords(now)} ${now.locked === 1 ? 'opens' : 'open'} then, too.` : ''
+  }
   const Notices = () => (
     <Column gap={8} padding={[8, 12, 0, 12]}>
+      <Show when={outside()}>
+        <StatusPanel
+          testTag="outside"
+          variant="warn"
+          icon="laptop"
+          headline={status()?.pairing_code ? `Let this machine in: ${status()?.pairing_code}` : 'Let this machine in'}
+          detail={`You read the open channels meanwhile. Open Team chat on another machine of yours and see the same code there.${opens()}`}
+          action={
+            <Button testTag="let-in" small onPress={() => void iii.nav.push('let-in')}>
+              Other ways
+            </Button>
+          }
+        />
+      </Show>
       <Show when={waiting()[0]} keyed={false}>
         {(ask) => (
           <StatusPanel
@@ -197,7 +218,7 @@ function Conversations() {
       source={list}
       onRefresh={() => void refresh()}
       header={
-        <Show when={waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
+        <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
           <Notices />
         </Show>
       }
@@ -228,17 +249,20 @@ function Conversations() {
 
 export function RootPage() {
   onMount(start)
-  const ready = createMemo(() => status()?.stage === 'ready' && !recovery())
+  const ready = createMemo(() => inside(status()) && !recovery())
+  const writes = () => ready() && !outside()
   let plus: NodeRef | undefined
   const add = async () => {
     const which = await iii.ui.actionMenu(plus ?? null, {
       actions: [
         { label: 'New direct message', icon: 'message-circle' },
         { label: 'New channel', icon: 'hash' },
+        { label: 'Invite people', icon: 'user-plus' },
       ],
     })
     if (which === 0) void iii.nav.push('direct')
     if (which === 1) void iii.nav.push('channel')
+    if (which === 2) void invitePeople()
   }
   return (
     <Page
@@ -257,7 +281,7 @@ export function RootPage() {
           testTag="machines"
           icon="laptop"
           label="Your machines"
-          visible={ready()}
+          visible={writes()}
           onPress={() => void iii.nav.push('machines')}
         />,
         <IconButton
@@ -267,7 +291,7 @@ export function RootPage() {
           }}
           icon="plus"
           label="New conversation"
-          visible={ready()}
+          visible={writes()}
           onPress={() => void add()}
         />,
       ]}
@@ -279,7 +303,11 @@ export function RootPage() {
               variant="warn"
               icon="wifi-off"
               headline="Offline"
-              detail="You can read and write; messages go out when the team's server is back."
+              detail={
+                outside()
+                  ? "You read what this machine has; it can be let in when the team's server is back."
+                  : "You can read and write; messages go out when the team's server is back."
+              }
             />
           </Column>
         </Show>

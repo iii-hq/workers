@@ -12,6 +12,7 @@ import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage, MembersPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
+import { LetInPage } from './pages/setup'
 import { ThreadsPage } from './pages/threads'
 
 defineApp({
@@ -24,6 +25,7 @@ defineApp({
     picture: PicturePage,
     machines: MachinesPage,
     members: MembersPage,
+    'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },
   },

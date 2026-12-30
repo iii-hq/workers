@@ -6,10 +6,13 @@ import {
   Card,
   Checkbox,
   Column,
+  createEffect,
   createSignal,
   EmptyState,
   For,
   iii,
+  on,
+  Page,
   Row,
   Scroll,
   Show,
@@ -17,10 +20,11 @@ import {
   StatusPanel,
   Text,
   TextField,
+  usePage,
 } from '@iii-dev/native-ui'
-import { act, call } from '../api'
+import { act, call, type Found } from '../api'
 import { reading, Tile } from '../parts'
-import { keptRecovery, postponeRecovery, recovery, refresh, setRecovery, status } from '../state'
+import { keptRecovery, outside, postponeRecovery, recovery, refresh, setRecovery, status } from '../state'
 
 function Step(props: { icon: IconName; title: string; words?: string | null; children?: JSX.Element }) {
   return (
@@ -136,6 +140,113 @@ function Invite(props: { hint: string }) {
   )
 }
 
+/** The teams that this person's account leads to. Those they are on from another machine open by themselves. */
+function FindTeam() {
+  const [found, setFound] = createSignal<Found | null>(null)
+  const [looking, setLooking] = createSignal(false)
+  const [invited, setInvited] = createSignal(false)
+  const { busy, run } = useBusy()
+  const look = async () => {
+    if (looking()) return
+    setLooking(true)
+    try {
+      setFound(await call<Found>('team::find', {}, 90_000))
+    } catch {
+      // An invite leads there, too.
+      setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
+    }
+    setLooking(false)
+    if (found()?.opened) await refresh()
+  }
+  // Signing in happens elsewhere, and whoever did it comes back here.
+  createEffect(
+    on(
+      () => iii.env.visible,
+      (here) => here && void look(),
+    ),
+  )
+  const teams = () => found()?.teams ?? []
+  const opening = () => !!found()?.opened
+  const nothing = () => !!found() && !found()?.sign_in && !opening() && teams().length === 0
+  return (
+    <Step
+      icon="messages-square"
+      title="Join your team's chat"
+      words="Channels, direct messages and files, only for your team, on a server that is yours."
+    >
+      <Show when={opening() || (looking() && teams().length === 0)}>
+        <Row testTag="looking" gap={10} align="center">
+          <Spinner />
+          <Text tone="muted" weight={1}>
+            {opening() ? 'You are on it already. Opening your chat…' : 'Looking for your team…'}
+          </Text>
+        </Row>
+      </Show>
+      <Show when={teams().length > 0}>
+        <Column gap={8}>
+          <For each={teams()}>
+            {(team) => (
+              <Card testTag={`team-${team.id}`} padding={[10, 12]}>
+                <Row gap={12} align="center">
+                  <Tile icon="users" />
+                  <Column gap={2} weight={1}>
+                    <Text role="strong">{team.computer}</Text>
+                    <Text role="small" tone="muted">
+                      {team.name ? `You are @${team.name} there` : team.id}
+                    </Text>
+                  </Column>
+                  <Button
+                    testTag={`join-${team.id}`}
+                    small
+                    kind="primary"
+                    enabled={!busy()}
+                    onPress={() => void run(() => call('team::join', { invite: team.address }, 90_000))}
+                  >
+                    {team.name ? 'Open' : 'Join'}
+                  </Button>
+                </Row>
+              </Card>
+            )}
+          </For>
+          <Text role="small" tone="muted">
+            {`Your account opens ${teams().length === 1 ? 'this computer' : 'these computers'}. On the team, its people see your name and picture.`}
+          </Text>
+        </Column>
+      </Show>
+      <Show when={found()?.sign_in && !looking()}>
+        <StatusPanel
+          testTag="sign-in"
+          variant="info"
+          icon="cloud"
+          headline="Sign in to iii cloud"
+          detail="Open iii cloud in this Home, sign in, and come back: your team shows up here. If you are on it already, your chat opens by itself."
+        />
+      </Show>
+      <Show when={nothing() && !looking()}>
+        <Text testTag="no-team-found" tone="muted">
+          No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it,
+          or send you an invite.
+        </Text>
+      </Show>
+      <Show when={(nothing() || found()?.sign_in) && !looking()}>
+        <Button testTag="look-again" icon="refresh-cw" onPress={() => void look()}>
+          Look again
+        </Button>
+      </Show>
+      <Show
+        when={nothing() || invited()}
+        fallback={
+          <Button testTag="have-invite" kind="ghost" visible={!opening()} onPress={() => setInvited(true)}>
+            I have an invite
+          </Button>
+        }
+      >
+        <Invite hint="Whoever set the team up, or an admin, sends you one." />
+      </Show>
+    </Step>
+  )
+}
+
 function NewMachine() {
   const [code, setCode] = createSignal('')
   const { busy, run } = useBusy()
@@ -184,6 +295,19 @@ function NewMachine() {
   )
 }
 
+/** The ways in, over the open channels that this machine shows already. */
+export function LetInPage() {
+  const page = usePage()
+  createEffect(() => {
+    if (!outside()) void page.pop()
+  })
+  return (
+    <Page testTag="let-in-page" title="Let this machine in">
+      <NewMachine />
+    </Page>
+  )
+}
+
 export function Setup() {
   const { busy, run } = useBusy()
   const team = () => (status()?.team?.host ? `${status()?.team?.host}'s team` : 'the team')
@@ -202,13 +326,7 @@ export function Setup() {
         />
       </Show>
       <Show when={is('no_team')}>
-        <Step
-          icon="messages-square"
-          title="Join your team's chat"
-          words="Channels, direct messages and files, only for your team, on a server that is yours."
-        >
-          <Invite hint="Whoever set the team up, or an admin, sends you one." />
-        </Step>
+        <FindTeam />
       </Show>
       <Show when={is('choose_team')}>
         <Step

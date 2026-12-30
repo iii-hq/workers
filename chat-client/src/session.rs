@@ -210,7 +210,7 @@ impl Session {
         })
     }
 
-    fn need_ready(&self) -> Res<()> {
+    pub fn need_ready(&self) -> Res<()> {
         if self.stage() == Stage::Ready {
             Ok(())
         } else {

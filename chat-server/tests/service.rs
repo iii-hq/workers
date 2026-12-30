@@ -808,3 +808,100 @@ fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
     let ana = world.state("ana").full.unwrap();
     assert!(!ana.reads.contains_key(chat) && ana.threads.is_empty());
 }
+
+#[test]
+fn a_machine_that_waits_reads_the_open_channels_and_only_them() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana", "bia"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], &open)
+        .unwrap();
+    let (direct, _) = world.direct();
+    for chat in [&open, &direct] {
+        let read = json!({ "conversation": chat, "seq": 1 });
+        world.call("ana", api::READ, read).unwrap();
+        let mute = json!({ "conversation": chat, "muted": true });
+        world.call("ana", api::MUTE, mute).unwrap();
+    }
+    let door = |name: &str, door: &str, machine: Option<String>| Caller {
+        name: name.into(),
+        machine,
+        door: Some(door.into()),
+    };
+    let ask = |caller: &Caller, call: &str, payload: Value| {
+        let done = world.service.call(caller, call, payload, NOW);
+        done.map(|(answer, _)| answer).map_err(|e| e.code)
+    };
+    let new = door("ana", "new", None);
+    let state = ask(&new, api::STATE, json!({})).unwrap();
+    assert!(
+        !state.to_string().contains(&direct),
+        "not even that it is there, by its id: {state:#}"
+    );
+    let state: StateAnswer = serde_json::from_value(state).unwrap();
+    assert_eq!(state.heads, BTreeMap::from([(open.clone(), 1)]));
+    let full = state.full.unwrap();
+    assert_eq!(full.locked, Some(1));
+    assert!(full.keys.is_empty() && full.boxes.is_empty() && full.asks.is_empty());
+    assert_eq!(full.muted.len(), 1);
+
+    let of = |chat: &str| json!({ "conversation": chat });
+    let read = ask(&new, api::ENTRIES, of(&open)).unwrap();
+    assert_eq!(read["entries"].as_array().unwrap().len(), 1);
+    let file = |chat: &str| json!({ "conversation": chat, "id": id(), "index": 0 });
+    for (call, payload) in [(api::ENTRIES, of(&direct)), (api::FILE_GET, file(&direct))] {
+        assert_eq!(ask(&new, call, payload).unwrap_err(), "NOT_FOUND", "{call}");
+    }
+    // Of an open channel it may ask; this file was never there.
+    let gone = ask(&new, api::FILE_GET, file(&open)).unwrap_err();
+    assert_eq!(gone, "FILE_GONE");
+    let hello = world
+        .author("ana", &open, &id())
+        .content(Kind::Open, None, &say("hi"))
+        .unwrap();
+    for (call, payload) in [
+        (api::APPEND, json!({ "entry": hello, "keys": [] })),
+        (api::READ, json!({ "conversation": open, "seq": 1 })),
+        (api::MUTE, json!({ "conversation": open, "muted": false })),
+        (api::TYPING, of(&open)),
+        (api::MACHINE_DISMISS, json!({ "machine": "x" })),
+        (api::KEYS_ADD, json!({ "keys": [] })),
+    ] {
+        let refused = ask(&new, call, payload).unwrap_err();
+        assert_eq!(refused, "MACHINE_NOT_IN_USE", "{call}");
+    }
+    // Who never opened the chat has nothing to wait for, and who is not on the team is nobody.
+    for name in ["dani", "eve"] {
+        let nobody = ask(&door(name, "new", None), api::STATE, json!({}));
+        assert!(nobody.is_err(), "{name}");
+        assert!(!world.service.hears_open(&door(name, "new", None)));
+    }
+    assert!(world.service.hears_open(&new));
+}
+
+#[test]
+fn a_machine_that_was_taken_out_reads_nothing_with_other_keys() {
+    let world = World::new();
+    let at = |door: &str, machine: Option<String>| Caller {
+        name: "ana".into(),
+        machine,
+        door: Some(door.into()),
+    };
+    let looks = |caller: &Caller| {
+        world
+            .service
+            .call(caller, api::STATE, json!({}), NOW)
+            .is_ok()
+    };
+    // In use, the place of a machine is no reason against the next one there, as after a disk was lost.
+    let own = world.people["ana"].keys.id();
+    world.service.came_in(&at("laptop", Some(own))).unwrap();
+    assert!(looks(&at("laptop", None)));
+    // One that the person took out: whatever keys come from its place, they wait without reading.
+    let gone = MachineKeys::generate().id();
+    world.service.came_in(&at("old", Some(gone))).unwrap();
+    assert!(!looks(&at("old", None)));
+    assert!(!world.service.hears_open(&at("old", None)));
+    // It is this place, not the person.
+    assert!(looks(&at("new", None)));
+}

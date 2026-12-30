@@ -19,6 +19,7 @@ import type {
   Status,
   ThreadItem,
 } from './api'
+import { inside } from './api'
 import { merge, withEvent, withNewer } from './order'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { say } from './say'
@@ -237,7 +238,7 @@ export class ChatModel {
   refresh = async (): Promise<void> => {
     try {
       this.#stand(await this.call<Status>('status'))
-      if (this.#state.status?.stage === 'ready') await this.#ready()
+      if (inside(this.#state.status)) await this.#ready()
     } catch (error) {
       this.#set({ problem: say(error) })
     }
@@ -257,7 +258,7 @@ export class ChatModel {
   /** False while a worker that starts again finds out where it stood: nobody is taken away from what they write. */
   #stand(status: Status): boolean {
     const before = this.#state.status
-    const settled = before?.stage !== 'ready' || !['starting', 'connecting'].includes(status.stage)
+    const settled = !before || !inside(before) || !['starting', 'connecting'].includes(status.stage)
     this.#set({ status: settled ? status : { ...before, online: false }, problem: null })
     return settled
   }
@@ -267,10 +268,11 @@ export class ChatModel {
       case 'status': {
         const before = this.#state.status
         if (!this.#stand(event.status)) break
-        const team = (status: Status | null) => `${status?.team?.id} ${status?.team?.name} ${status?.stage}`
+        const team = (status: Status | null) =>
+          `${status?.team?.id} ${status?.team?.name} ${status?.stage} ${status?.locked}`
         if (team(before) === team(event.status)) break
-        if (event.status.stage === 'ready') void this.#ready()
-        else if (before?.stage === 'ready' && !event.status.team) this.#forget()
+        if (inside(event.status)) void this.#ready()
+        else if (inside(before) && !event.status.team) this.#forget()
         else if (event.status.stage === 'refused') this.#forget()
         break
       }

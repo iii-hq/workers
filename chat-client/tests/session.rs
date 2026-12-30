@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use iii_chat_client::session::{Note, Stage, offline, text};
 use iii_chat_client::store::Item;
+use iii_chat_client::view;
 use iii_chat_protocol::codes;
 use iii_chat_protocol::conversation::{Kind, Op};
 use iii_chat_protocol::entry::Content;
@@ -131,8 +132,12 @@ async fn a_new_machine_reads_the_open_channels_until_it_is_let_in() {
         .session
         .queue(&general, Item::Content { content: words });
     assert_eq!(refused.unwrap_err().code, "NOT_READY");
+    let shown = |device: &Device| view::conversations(&device.session.core()).unwrap();
+    let blocked = shown(&new)[0].blocked.clone();
+    assert!(blocked.unwrap().contains("Let this machine in"));
 
     pair(&new, &ana).await;
+    assert!(shown(&new).iter().all(|c| c.blocked.is_none()));
     assert_eq!(new.session.locked(), None);
     assert_eq!(new.said(&direct), ["ana: só para você", "bia: segredo"]);
     assert_eq!(new.said(&general).len(), 3);
@@ -148,10 +153,8 @@ async fn a_machine_that_was_taken_out_or_turned_away_does_not_look_in_as_a_new_o
     pair(&old, &ana).await;
     let general = ana.general();
     ana.hear().await;
-    ana.session
-        .remove_machine(&old.session.core().keys.id())
-        .await
-        .unwrap();
+    let id = old.session.core().keys.id();
+    ana.session.remove_machine(&id).await.unwrap();
     ana.say(&general, "depois").await;
     old.disconnect();
     // The same place on the team, with keys that nobody saw.
