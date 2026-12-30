@@ -229,6 +229,9 @@
      A value counts for all of them. */
   --selected-weight: initial;
   --selected-ink: initial;
+  /* The text of everything beside it that can be chosen: rows, entries, tabs
+     and segments. What can't be chosen now stays paler. */
+  --row-ink: initial;
   /* How wide the bar at the start of a chosen row is (lists, trees and
      navigation). */
   --selected-bar: 0px;

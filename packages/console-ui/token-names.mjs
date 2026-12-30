@@ -49,6 +49,7 @@ export const tokenNames = Object.freeze([
   '--selected-ink',
   '--selected-bar',
   '--selected-tick',
+  '--row-ink',
   '--color-popover-surface',
   '--color-scrim',
   '--color-popover-edge',

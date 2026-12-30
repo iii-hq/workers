@@ -33,7 +33,7 @@ export const Chip = React.forwardRef<HTMLSpanElement, ChipProps>(
       className={cn(
         'h-6 max-w-full gap-1.5 rounded-sm border-transparent px-2 py-0.5 font-sans text-xs font-medium',
         TONE[tone],
-        selected && 'border-selected-edge bg-selected [color:var(--selected-ink,var(--foreground))] [font-weight:var(--selected-weight,var(--font-weight-medium))]',
+        selected && 'border-selected-edge bg-selected text-[color:var(--selected-ink,var(--foreground))] [font-weight:var(--selected-weight,var(--font-weight-medium))]',
         className,
       )}
       {...props}

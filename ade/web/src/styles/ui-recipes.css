@@ -42,7 +42,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--color-ink);
+  color: var(--row-ink, var(--color-ink));
   font-family: var(--font-sans);
   text-align: left;
   transition:
@@ -205,7 +205,7 @@ a.iii-ui-list-item,
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-medium);
@@ -1070,7 +1070,7 @@ a.iii-ui-tree-item {
   padding: 0.5rem 0.125rem;
   border: 0;
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-semibold);
@@ -1190,7 +1190,7 @@ a.iii-ui-tree-item {
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-medium);

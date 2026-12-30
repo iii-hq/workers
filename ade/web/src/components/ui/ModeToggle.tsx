@@ -80,7 +80,7 @@ export function SegmentedControl<T extends string>({
             title={renderIconOnly ? undefined : opt.title}
             data-selected={active || undefined}
             className={cn(
-              'text-muted-foreground aria-pressed:[color:var(--selected-ink,var(--foreground))] aria-pressed:[font-weight:var(--selected-weight,var(--font-weight-medium))]',
+              'text-[color:var(--row-ink,var(--muted-foreground))] aria-pressed:text-[color:var(--selected-ink,var(--foreground))] aria-pressed:[font-weight:var(--selected-weight,var(--font-weight-medium))]',
               !joined &&
                 'aria-pressed:bg-selected aria-pressed:hover:bg-selected-hover',
               joined &&

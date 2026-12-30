@@ -140,10 +140,12 @@ The chosen one is marked by more than its fill:
 | Token | Without a style | Read by |
 | --- | --- | --- |
 | `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects |
-| `--selected-ink` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments |
+| `--selected-ink` | unset, every part keeps its own | the same |
+| `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
 | `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
 | `--selected-tick` (`hidden` takes it away) | unset | menus, selects |
 
+The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
 Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.
