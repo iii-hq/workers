@@ -247,7 +247,12 @@ async fn a_tab_with_only_thumbnails_sleeps_and_shows_its_last_picture() {
         took >= Duration::from_millis(3_500),
         "it slept after {took:?}"
     );
-    // Its last picture comes with the news, for whoever was waiting.
+    // Its last picture comes with the news, or with the next call of one whose
+    // own ended while it was taken.
+    let slept = match slept["frame"].is_string() {
+        true => slept,
+        false => cell.ask(3_000).await,
+    };
     let picture = slept["frame"].as_str().expect("the last picture");
     assert!(like(middle(picture), GREEN), "{:?}", middle(picture));
     assert_eq!(slept["active"], true);
