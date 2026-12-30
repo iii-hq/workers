@@ -1,214 +1,127 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { normalizeMermaidSvg, renderMermaid } from './mermaid'
+import { beforeEach, expect, it, vi } from 'vitest'
 
-const { globalReset, initialize, render } = vi.hoisted(() => ({
-  globalReset: vi.fn(),
-  initialize: vi.fn(),
-  render: vi.fn(),
-}))
-vi.mock('@/lib/mermaid-frame', () => ({
-  mermaidFrame: async () => ({
-    mermaid: { mermaidAPI: { globalReset }, initialize, render },
-    document,
-  }),
-}))
+const draw = vi.fn()
+const FLOW = 'flowchart LR\n A[Hello] --> B[World]'
+let mermaid: typeof import('./mermaid')
 
-const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 60" />'
-
-beforeEach(() => {
-  // jsdom has no SVG layout; browser coverage below exercises the real API.
-  Object.defineProperty(SVGElement.prototype, 'getBBox', {
-    configurable: true,
-    value: vi.fn(() => ({ x: 0, y: 0, width: 0, height: 0 })),
+/** The real renderer, with its calls counted. */
+function online() {
+  vi.doMock('pele/lazy', async () => {
+    const pele = await vi.importActual<typeof import('pele/lazy')>('pele/lazy')
+    draw.mockImplementation(pele.renderAsync)
+    return { renderAsync: draw }
   })
-  globalReset.mockReset()
-  initialize.mockReset()
-  render.mockReset().mockImplementation(async (_id, _source, host: Element) => {
-    host.append(document.createElement('span'))
-    return { svg: SVG }
-  })
+}
+
+beforeEach(async () => {
+  draw.mockReset()
+  vi.resetModules()
+  online()
+  mermaid = await import('./mermaid')
+  document.documentElement.style.setProperty('--color-ink', 'black')
 })
 
-afterEach(() => {
-  delete (SVGElement.prototype as SVGElement & { getBBox?: unknown }).getBBox
+it('a theme switch does not draw again', async () => {
+  const light = await mermaid.renderMermaid(FLOW, 'light')
+  expect(light).toContain('--pele-fg:black;')
+  document.documentElement.style.setProperty('--color-ink', 'white')
+  const dark = mermaid.cachedMermaidSvg(FLOW, 'dark')
+  expect(dark).toContain('--pele-fg:white;')
+  expect(dark).not.toContain('--pele-fg:black;')
+  expect(await mermaid.renderMermaid(FLOW, 'dark')).toBe(dark)
+  expect(draw).toHaveBeenCalledTimes(1)
 })
 
-describe('Mermaid rendering boundary', () => {
-  it('locks down security and size settings and removes the temporary host', async () => {
-    const children = document.body.childElementCount
-    expect(await renderMermaid('flowchart LR\nA --> B', 'light')).toBe(
-      normalizeMermaidSvg(SVG),
-    )
-    expect(initialize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        securityLevel: 'strict',
-        startOnLoad: false,
-        htmlLabels: false,
-        suppressErrorRendering: true,
-        maxTextSize: 50_000,
-        maxEdges: 500,
-        secure: expect.arrayContaining([
-          'secure',
-          'securityLevel',
-          'maxEdges',
-          'maxTextSize',
-        ]),
-      }),
-    )
-    expect(document.body.childElementCount).toBe(children)
-  })
-
-  it("drops the last diagram's own settings before the next one", async () => {
-    await renderMermaid('its own settings', 'light')
-    expect(globalReset).toHaveBeenCalledTimes(1)
-    expect(globalReset.mock.invocationCallOrder[0]).toBeLessThan(
-      initialize.mock.invocationCallOrder[0],
-    )
-  })
-
-  it('serializes diagrams so a second theme cannot change an in-flight render', async () => {
-    let finish!: (value: { svg: string }) => void
-    let started!: () => void
-    const ready = new Promise<void>((resolve) => {
-      started = resolve
-    })
-    render.mockImplementationOnce(() => {
-      started()
-      return new Promise((resolve) => {
-        finish = resolve
-      })
-    })
-    const first = renderMermaid('first', 'light')
-    const second = renderMermaid('second', 'dark')
-    await ready
-    expect(initialize).toHaveBeenCalledTimes(1)
-    finish({ svg: SVG })
-    await Promise.all([first, second])
-    expect(initialize.mock.calls.map(([config]) => config.theme)).toEqual([
-      'default',
-      'dark',
-    ])
-    expect(render.mock.calls[0][0]).not.toBe(render.mock.calls[1][0])
-  })
-
-  it('renders a diagram requested twice before it finishes only once', async () => {
-    const [first, second] = await Promise.all([
-      renderMermaid('requested twice', 'light'),
-      renderMermaid('requested twice', 'light'),
-    ])
-    expect(render).toHaveBeenCalledTimes(1)
-    expect(second).toBe(first)
-  })
-
-  it('cleans up failures without blocking later diagrams', async () => {
-    const children = document.body.childElementCount
-    render.mockRejectedValueOnce(new Error('parse failed'))
-    await expect(renderMermaid('broken', 'light')).rejects.toThrow(
-      'parse failed',
-    )
-    expect(document.body.childElementCount).toBe(children)
-    await expect(renderMermaid('valid', 'light')).resolves.toBe(
-      normalizeMermaidSvg(SVG),
-    )
-  })
-
-  it('rejects oversized input before invoking Mermaid', async () => {
-    await expect(renderMermaid('x'.repeat(50_001), 'light')).rejects.toThrow(
-      'size limit',
-    )
-    expect(initialize).not.toHaveBeenCalled()
-    expect(render).not.toHaveBeenCalled()
-  })
-})
-
-describe('standalone Mermaid SVG dimensions', () => {
-  it('exports intrinsic dimensions and a padded viewport for a wide diagram', () => {
-    const result = normalizeMermaidSvg(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 837.1 63" style="max-width: 837.1px; height: 100%; background: white"><g /></svg>',
-    )
-    const svg = new DOMParser().parseFromString(
-      result,
-      'image/svg+xml',
-    ).documentElement
-    expect(svg.getAttribute('width')).toBe('869.1')
-    expect(svg.getAttribute('height')).toBe('95')
-    expect(svg.getAttribute('viewBox')).toBe('-16 -16 869.1 95')
-    expect(svg.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet')
-    expect(svg.getAttribute('style')).not.toContain('max-width')
-    expect(svg.getAttribute('style')).not.toContain('height')
-    expect(svg.getAttribute('style')).toContain('background')
-    expect(svg.querySelector('g')).not.toBeNull()
-  })
-
-  it('keeps negative origins and tall or fractional diagrams intact', () => {
-    const svg = new DOMParser().parseFromString(
-      normalizeMermaidSvg(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40,-20,100.5,1200.25" />',
-      ),
-      'image/svg+xml',
-    ).documentElement
-    expect(svg.getAttribute('viewBox')).toBe('-56 -36 132.5 1232.25')
-    expect(svg.getAttribute('width')).toBe('132.5')
-    expect(svg.getAttribute('height')).toBe('1232.25')
-  })
-
-  it.each(['', '0 0 0 20', '0 0 20 -1', '0 0 NaN 20'])(
-    'rejects an invalid viewport instead of silently clipping it: %s',
-    (viewBox) => {
-      expect(() => normalizeMermaidSvg(`<svg viewBox="${viewBox}" />`)).toThrow(
-        'viewport',
-      )
-    },
+it('writes the colours into the root, whatever the text says', async () => {
+  const svg = await mermaid.renderMermaid(
+    `---\ntitle: a style="x" $& b\n---\n${FLOW}`,
+    'light',
   )
+  const root = new DOMParser().parseFromString(
+    svg,
+    'image/svg+xml',
+  ).documentElement
+  expect(root.localName).toBe('svg')
+  expect(root.getAttribute('style')).toMatch(/^color-scheme:light;--pele-fg:/)
+  expect(root.textContent).toContain('a style="x" $& b')
+})
 
-  it('expands a stale viewport to include bottom and right-hand nodes', () => {
-    vi.mocked(
-      (SVGElement.prototype as SVGGraphicsElement).getBBox,
-    ).mockReturnValue({
-      x: 8,
-      y: 8,
-      width: 1020,
-      height: 310,
-    } as DOMRect)
-    const xml = normalizeMermaidSvg(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 868 218"><g /></svg>',
-    )
-    const svg = new DOMParser().parseFromString(
-      xml,
-      'image/svg+xml',
-    ).documentElement
-    expect(svg.getAttribute('viewBox')).toBe('-16 -16 1060 350')
-    expect(svg.getAttribute('width')).toBe('1060')
-    expect(svg.getAttribute('height')).toBe('350')
+// The browser itself remembers a failed import until the page is reloaded.
+it('forgets a failed load', async () => {
+  vi.doMock('pele/lazy', () => {
+    throw new Error('offline')
   })
+  await expect(mermaid.renderMermaid(FLOW, 'light')).rejects.toThrow()
+  expect(mermaid.cachedMermaidSvg(FLOW, 'light')).toBeUndefined()
+  online()
+  await expect(mermaid.renderMermaid(FLOW, 'light')).resolves.toContain('Hello')
+})
 
-  it('includes content at negative coordinates without shrinking reserved margins', () => {
-    vi.mocked(
-      (SVGElement.prototype as SVGGraphicsElement).getBBox,
-    ).mockReturnValue({
-      x: -60,
-      y: -40,
-      width: 100,
-      height: 90,
-    } as DOMRect)
-    const xml = normalizeMermaidSvg(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" />',
-    )
-    expect(xml).toContain('viewBox="-76 -56 892 672"')
-  })
+it("two diagrams don't wait for each other", async () => {
+  await mermaid.renderMermaid(FLOW, 'light')
+  let finish!: (drawn: { svg: string }) => void
+  draw.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const slow = mermaid.renderMermaid('flowchart LR\n Slow', 'light')
+  await expect(
+    mermaid.renderMermaid('flowchart LR\n Quick', 'light'),
+  ).resolves.toContain('Quick')
+  finish({ svg: '<svg style=""/>' })
+  await slow
+})
 
-  it('measures in an attached shadow root and always removes the measurement host', () => {
-    const children = document.body.childElementCount
-    vi.mocked(
-      (SVGElement.prototype as SVGGraphicsElement).getBBox,
-    ).mockImplementation(function (this: SVGGraphicsElement) {
-      expect(this.isConnected).toBe(true)
-      expect(this.getRootNode()).toBeInstanceOf(ShadowRoot)
-      throw new Error('measurement failed')
-    })
-    expect(() => normalizeMermaidSvg(SVG)).toThrow('measurement failed')
-    expect(document.body.childElementCount).toBe(children)
-  })
+it('a drawing still under way is not forgotten for newer ones', async () => {
+  await mermaid.renderMermaid(FLOW, 'light')
+  let finish!: (drawn: { svg: string }) => void
+  draw.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const slow = 'flowchart LR\n Slow'
+  const first = mermaid.renderMermaid(slow, 'light')
+  for (let i = 0; i < 70; i++) {
+    await mermaid.renderMermaid(`flowchart LR\n Quick${i}`, 'light')
+  }
+  const second = mermaid.renderMermaid(slow, 'light')
+  finish({ svg: '<svg style=""/>' })
+  await Promise.all([first, second])
+  expect(draw.mock.calls.filter(([source]) => source === slow)).toHaveLength(1)
+})
+
+it('draws a diagram asked for twice at once only once', async () => {
+  const [first, second] = await Promise.all([
+    mermaid.renderMermaid(FLOW, 'light'),
+    mermaid.renderMermaid(FLOW, 'light'),
+  ])
+  expect(second).toBe(first)
+  expect(draw).toHaveBeenCalledTimes(1)
+})
+
+it('refuses broken, very long, very empty and very dense sources', async () => {
+  const edges = Array.from({ length: 501 }, (_, i) => `a${i} --> b${i}`)
+  for (const source of [
+    'flowchart LR\n A -->',
+    `flowchart LR\n A[${'x'.repeat(50_000)}]`,
+    `flowchart LR\n A${'\n'.repeat(1_000)} B`,
+    `flowchart LR\n${edges.join('\n')}`,
+  ]) {
+    await expect(mermaid.renderMermaid(source, 'light')).rejects.toThrow()
+    expect(mermaid.cachedMermaidSvg(source, 'light')).toBeUndefined()
+  }
+})
+
+it('leaves out characters an SVG cannot hold', async () => {
+  const svg = await mermaid.renderMermaid(
+    'flowchart LR\n A["a\uffffb"]',
+    'light',
+  )
+  expect(svg).not.toContain('\uffff')
 })

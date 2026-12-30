@@ -1,120 +1,131 @@
 /// <reference lib="dom" />
 
-import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import ts from 'typescript'
+import { buildPage, open, show } from './markdown-page'
 
-// Exercise the production export code with real SVG layout, not jsdom's
-// mocked getBBox. No engine, chat data, network or development server needed.
-const moduleSource = ts.transpileModule(
-  readFileSync(new URL('../src/lib/mermaid.ts', import.meta.url), 'utf8'),
-  {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-    },
-  },
-).outputText
+// The picture as the chat shows it and as it is saved: one SVG file that has
+// to hold the whole drawing and its colours.
+test.describe.configure({ mode: 'default' })
 // Optional local override when Playwright's bundled Chromium is not installed.
 test.use({ channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL, video: 'off' })
 
-for (const theme of ['light', 'dark']) {
-  test(`SVG export contains the entire drawing in ${theme} theme`, async ({
-    page,
-  }) => {
-    await page.setContent(`
-      <style>
-        /* Host application CSS must not contaminate standalone SVG metrics. */
-        svg text { font-size: 80px !important; }
-      </style>
-      <div id="result"></div>
-    `)
-    const checkExport = async ({
-      moduleSource,
-      theme,
-    }: {
-      moduleSource: string
-      theme: string
-    }) => {
-      const moduleUrl = URL.createObjectURL(
-        new Blob([moduleSource], { type: 'text/javascript' }),
-      )
-      const { normalizeMermaidSvg } = await import(/* @vite-ignore */ moduleUrl)
-      URL.revokeObjectURL(moduleUrl)
-      // Reproduce the screenshot's failure: drawing outside an 868 x 218
-      // viewport, including translated bottom and right-hand nodes.
-      const source = `<svg xmlns="http://www.w3.org/2000/svg" width="868" height="218" viewBox="0 0 868 218">
-        <style>text{font:16px sans-serif;fill:${theme === 'dark' ? '#eee' : '#111'}}</style>
-        <g transform="translate(90 65)">
-          <rect x="350" y="0" width="250" height="65" fill="red"/>
-          <text x="365" y="35">ObserverRegistry</text>
-          <g transform="translate(0 170)">
-            <rect width="260" height="75" fill="red"/>
-            <text x="10" y="35">Observer</text>
-            <rect x="330" width="260" height="75" fill="red"/>
-            <text x="340" y="35">Function + hooks</text>
-            <rect x="660" width="260" height="75" fill="red"/>
-            <text x="670" y="35">BindingLifecycle</text>
-          </g>
-        </g>
-      </svg>`
-      const baseline = document.body.childElementCount
-      const normalized = normalizeMermaidSvg(source)
-      const cleanedUp = document.body.childElementCount === baseline
-      const url = URL.createObjectURL(
-        new Blob([normalized], { type: 'image/svg+xml' }),
-      )
-      const image = new Image()
-      image.src = url
-      await image.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = image.naturalWidth
-      canvas.height = image.naturalHeight
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('Canvas unavailable')
-      ctx.drawImage(image, 0, 0)
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data
-      let paintedRight = 0
-      let paintedBottom = 0
-      for (let y = 0; y < canvas.height; y++) {
-        for (let x = 0; x < canvas.width; x++) {
-          if (pixels[(y * canvas.width + x) * 4 + 3] > 0) {
-            paintedRight = Math.max(paintedRight, x)
-            paintedBottom = Math.max(paintedBottom, y)
-          }
-        }
-      }
-      URL.revokeObjectURL(url)
-      const parsed = new DOMParser().parseFromString(
-        normalized,
-        'image/svg+xml',
-      )
-      return {
-        cleanedUp,
-        viewBox: parsed.documentElement.getAttribute('viewBox'),
-        width: image.naturalWidth,
-        height: image.naturalHeight,
-        paintedRight,
-        paintedBottom,
-        labels: [...parsed.querySelectorAll('text')].map(
-          (el) => el.textContent,
-        ),
-      }
-    }
-    const result = await page.evaluate(checkExport, { moduleSource, theme })
-    expect(result.cleanedUp).toBe(true)
-    expect(result.viewBox).toBe('-16 -16 1042 342')
-    expect(result.width).toBe(1042)
-    expect(result.height).toBe(342)
-    expect(result.paintedRight).toBe(1025)
-    expect(result.paintedBottom).toBe(325)
-    expect(result.width - result.paintedRight).toBeGreaterThan(15)
-    expect(result.height - result.paintedBottom).toBeGreaterThan(15)
-    expect(result.labels).toEqual([
-      'ObserverRegistry',
-      'Observer',
-      'Function + hooks',
-      'BindingLifecycle',
-    ])
-  })
+test.beforeAll(async () => {
+  test.setTimeout(240_000)
+  await buildPage()
+})
+
+const DIAGRAMS = {
+  flowchart: `flowchart TD
+    A[ObserverRegistry] -->|a long label on an edge| B{日本語のラベル}
+    B --> C[Function + hooks]
+    B --> D([BindingLifecycle 👩‍💻])
+    subgraph S[A group with a title of its own]
+      D --> D
+    end`,
+  sequence: `sequenceDiagram
+    participant A as A participant with a long name
+    A->>A: a message to itself, longer than the box
+    Note right of A: a note at the right-hand edge
+    A->>B: $$x^2$$`,
+  class: `classDiagram
+    class Registry { +register(id, handler) Promise~void~ }
+    Registry "1" o-- "*" Observer : holds`,
 }
+
+for (const theme of ['light', 'dark']) {
+  for (const [type, source] of Object.entries(DIAGRAMS)) {
+    test(`the picture holds the entire ${type} in ${theme} theme`, async ({
+      page,
+    }) => {
+      await open(page)
+      // The page's own CSS must not change how the drawing is measured.
+      await page.addStyleTag({
+        content: 'svg text { font-size: 80px !important; }',
+      })
+      await page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme
+      }, theme)
+      await show(page, `\`\`\`mermaid\n${source}\n\`\`\``)
+      const picture = page.getByAltText('Mermaid diagram')
+      await expect(picture).not.toHaveJSProperty('naturalWidth', 0)
+      const drawn = await picture.evaluate(async (image: HTMLImageElement) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = image.naturalWidth
+        canvas.height = image.naturalHeight
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Canvas unavailable')
+        ctx.drawImage(image, 0, 0)
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        let [left, top, right, bottom] = [canvas.width, canvas.height, 0, 0]
+        let darkest = 255
+        let lightest = 0
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] === 0) continue
+          const x = (i / 4) % canvas.width
+          const y = Math.floor(i / 4 / canvas.width)
+          left = Math.min(left, x)
+          top = Math.min(top, y)
+          right = Math.max(right, x)
+          bottom = Math.max(bottom, y)
+          if (data[i + 3] < 255) continue
+          darkest = Math.min(darkest, data[i])
+          lightest = Math.max(lightest, data[i])
+        }
+        const root = new DOMParser().parseFromString(
+          await (await fetch(image.src)).text(),
+          'image/svg+xml',
+        ).documentElement
+        return {
+          margins: [
+            left,
+            top,
+            canvas.width - 1 - right,
+            canvas.height - 1 - bottom,
+          ],
+          darkest,
+          lightest,
+          size: [image.naturalWidth, image.naturalHeight],
+          declared: ['width', 'height'].map((name) =>
+            Number(root.getAttribute(name)),
+          ),
+        }
+      })
+      // A drawing that reaches past the edge leaves no margin there.
+      for (const margin of drawn.margins) {
+        expect(margin).toBeGreaterThanOrEqual(12)
+      }
+      for (const [i, size] of drawn.size.entries()) {
+        expect(Math.abs(size - drawn.declared[i])).toBeLessThanOrEqual(1)
+      }
+      // The ink and the shapes are the theme's: near-black on light grey, or
+      // near-white on dark grey.
+      if (theme === 'light') expect(drawn.darkest).toBeLessThan(40)
+      else expect(drawn.lightest).toBeGreaterThan(230)
+      if (theme === 'light') expect(drawn.lightest).toBeGreaterThan(230)
+      else expect(drawn.darkest).toBeLessThan(50)
+    })
+  }
+}
+
+test('a theme switch repaints the picture without moving the page', async ({
+  page,
+}) => {
+  await open(page)
+  await show(page, `\`\`\`mermaid\n${DIAGRAMS.flowchart}\n\`\`\``)
+  const picture = page.getByAltText('Mermaid diagram')
+  await expect(picture).not.toHaveJSProperty('naturalWidth', 0)
+  const heights = await page.evaluate(async () => {
+    const figure = document.querySelector<HTMLElement>('[data-mermaid-diagram]')
+    const before = figure?.querySelector('img')?.src
+    const seen = new Set([figure?.offsetHeight])
+    document.documentElement.dataset.theme = 'light'
+    let frames = 0
+    while (frames < 10) {
+      await new Promise(requestAnimationFrame)
+      seen.add(figure?.offsetHeight)
+      if (figure?.querySelector('img')?.src !== before) frames++
+    }
+    return [...seen]
+  })
+  expect(heights).toHaveLength(1)
+})

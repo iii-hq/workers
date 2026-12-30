@@ -1,96 +1,19 @@
 /// <reference lib="dom" />
 
-import { fileURLToPath, URL } from 'node:url'
 import { expect, type Page, test } from '@playwright/test'
-import tailwindcss from '@tailwindcss/vite'
-import react from '@vitejs/plugin-react'
-import { build, type Rollup } from 'vite'
+import { ADE, buildPage, open, show } from './markdown-page'
 
-// The real Markdown component in a real browser, no engine: only a browser
-// says what a reply makes it fetch. Every request to another origin is
-// counted here and answered by this file, so nothing leaves the machine.
-const ADE = 'http://ade.test'
+// Only a browser says what a reply makes it fetch.
 const STRANGER = 'https://stranger.example'
-const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64',
-)
-const web = (path: string) =>
-  fileURLToPath(new URL(`../${path}`, import.meta.url))
 
 // One build for the file: the tests share a worker.
 test.describe.configure({ mode: 'default' })
 test.use({ channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL, video: 'off' })
 
-const files = new Map<string, string | Uint8Array>()
-
 test.beforeAll(async () => {
   test.setTimeout(240_000)
-  const result = (await build({
-    configFile: false,
-    root: web('.'),
-    base: './',
-    publicDir: false,
-    logLevel: 'error',
-    plugins: [react(), tailwindcss()],
-    resolve: { alias: { '@': web('src') }, dedupe: ['react', 'react-dom'] },
-    build: {
-      write: false,
-      minify: false,
-      rollupOptions: { input: web('e2e/remote-pictures.fixture.tsx') },
-    },
-  })) as Rollup.RollupOutput
-  let head = ''
-  for (const file of result.output) {
-    files.set(
-      `/${file.fileName}`,
-      file.type === 'chunk' ? file.code : file.source,
-    )
-    if (file.type === 'chunk' && file.isEntry) {
-      head += `<script type="module" src="./${file.fileName}"></script>`
-    } else if (file.fileName.endsWith('.css')) {
-      head += `<link rel="stylesheet" href="./${file.fileName}">`
-    }
-  }
-  files.set(
-    '/',
-    `<!doctype html><html data-theme="dark"><head>${head}</head><body class="bg-bg text-ink font-sans"><div id="root"></div></body></html>`,
-  )
+  await buildPage()
 })
-
-const TYPES: Record<string, string> = {
-  js: 'text/javascript',
-  css: 'text/css',
-  svg: 'image/svg+xml',
-}
-
-/** Opens the page; the list grows with each request that leaves the ADE. */
-async function open(page: Page): Promise<string[]> {
-  const left: string[] = []
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.origin !== ADE) {
-      left.push(url.href)
-      return route.fulfill({ contentType: 'image/png', body: PNG })
-    }
-    const body = files.get(url.pathname)
-    if (body === undefined) return route.fulfill({ status: 404 })
-    return route.fulfill({
-      contentType: TYPES[url.pathname.split('.').pop() ?? ''] ?? 'text/html',
-      body: typeof body === 'string' ? body : Buffer.from(body),
-    })
-  })
-  await page.goto(`${ADE}/`)
-  await page.waitForFunction(() => 'showReply' in window)
-  return left
-}
-
-const show = (page: Page, reply: string) =>
-  page.evaluate(
-    (text) =>
-      (window as unknown as { showReply(text: string): void }).showReply(text),
-    reply,
-  )
 
 /** Longer than the hover card's delay and a lazy image's first look. */
 const settle = (page: Page) => page.waitForTimeout(1_000)
@@ -207,23 +130,54 @@ const DIAGRAMS: Record<string, string> = {
   themeCSS: `%%{init: {"themeCSS": "rect{mask-image:url(${STRANGER}/a.png)} svg{background-image:url(${STRANGER}/b.png)}"}}%%\nflowchart TD\n A[x]`,
   "an actor's icon": `sequenceDiagram\n participant A\n properties A: {"icon": "${STRANGER}/a.png"}\n A->>A: x`,
   "a block's style": `block-beta\n a["x"]\n style a fill:url(${STRANGER}/a.png)`,
+  'an escaped url()': `block-beta\n a["x"]\n style a fill:u\\72l(${STRANGER}/a.png)`,
+  'HTML in a label': `flowchart TD\n A["<img src=${STRANGER}/a.png onerror=alert(1)><script>alert(1)</script>"]`,
+  'its links': `flowchart TD\n A[x]\n click A "javascript:alert(1)"\n B[y]\n click B "${STRANGER}/b"`,
+  'its font': `%%{init: {"fontFamily": "x;background:url(${STRANGER}/f.png)", "themeVariables": {"fontFamily": "url(${STRANGER}/g)"}}}%%\nflowchart TD\n A[x]`,
+  'its title': `---\ntitle: "\\"><image href='${STRANGER}/a.png'/>"\n---\nflowchart TD\n A[x]`,
+  'its palette': `%%{init: {"theme":"base","themeVariables": {"pie1": "url(${STRANGER}/a.png)", "pie2":"red;background:url(${STRANGER}/b)"}}}%%\npie\n "a": 1\n "b": 2`,
+  'an icon': 'architecture-beta\n service db(logos:aws)[DB]',
 }
 
 for (const [part, source] of Object.entries(DIAGRAMS)) {
-  test(`a Mermaid diagram asks nobody: ${part}`, async ({ page }) => {
+  test(`a diagram asks nobody: ${part}`, async ({ page }) => {
     const left = await open(page)
-    const fence = (text: string) => `\`\`\`mermaid\n${text}\n\`\`\``
-    // The one after it is drawn, so the first one is over, drawn or not.
-    await show(page, `${fence(source)}\n\n${fence('flowchart LR\n A --> B')}`)
-    const drawn = page.locator('[data-mermaid-diagram] img')
-    await expect(drawn.last()).toHaveJSProperty('complete', true)
-    await expect(page.getByText('Rendering diagram')).toHaveCount(0)
+    await show(page, `\`\`\`mermaid\n${source}\n\`\`\``)
+    // Drawn: a refused source would ask nobody either, and prove nothing.
+    await expect(page.getByAltText('Mermaid diagram')).toBeVisible()
     await settle(page)
     expect(left).toEqual([])
+
+    // Nor does the picture's own markup, saved and opened as a page: text that
+    // looks like markup is still text.
+    const asking = await page.evaluate(async () => {
+      const picture = document.querySelector<HTMLImageElement>(
+        '[data-mermaid-diagram] img',
+      )
+      if (!picture) return ['no picture']
+      const svg = new DOMParser().parseFromString(
+        await (await fetch(picture.src)).text(),
+        'image/svg+xml',
+      )
+      return [...svg.querySelectorAll('*')].flatMap((node) => [
+        ...(/^(script|style|a|image|foreignObject|iframe|use|parsererror)$/i.test(
+          node.localName,
+        )
+          ? [node.localName]
+          : []),
+        ...[...node.attributes]
+          .filter(
+            ({ name, value }) =>
+              /^on|href$|^src/i.test(name) || /url\((?!#)|\\/i.test(value),
+          )
+          .map(({ name, value }) => `${name}=${value}`),
+      ])
+    })
+    expect(asking).toEqual([])
   })
 }
 
-test('a diagram with a colour Mermaid cannot read spoils no other one', async ({
+test('a diagram with a colour that cannot be read spoils no other one', async ({
   page,
 }) => {
   await open(page)
@@ -234,6 +188,13 @@ test('a diagram with a colour Mermaid cannot read spoils no other one', async ({
       .map((text) => `\`\`\`mermaid\n${text}\n\`\`\``)
       .join('\n\n'),
   )
-  await expect(page.getByText('Rendering diagram')).toHaveCount(0)
-  await expect(page.locator('[data-mermaid-diagram] img')).toHaveCount(1)
+  const pictures = page.getByAltText('Mermaid diagram')
+  await expect(pictures).toHaveCount(2)
+  await expect
+    .poll(() =>
+      pictures.evaluateAll((all) =>
+        all.map((one) => (one as HTMLImageElement).naturalWidth > 0),
+      ),
+    )
+    .toEqual([true, true])
 })
