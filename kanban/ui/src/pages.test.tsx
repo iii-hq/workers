@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { Host } from '@iii-dev/console-ui'
-import { Activity, act, type ComponentProps, type ReactNode } from 'react'
+import { Activity, act, Children, type ComponentProps, isValidElement, type ReactNode, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import setup from '../page'
@@ -24,7 +25,21 @@ vi.mock('@iii-dev/console-ui', () => {
         </header>
       ),
       ShadcnDialog: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null,
-      ShadcnDropdownMenu: () => null,
+      ShadcnDialogContent: ({ className, children }: { className?: string; children: ReactNode }) =>
+        className?.includes('kb-ticket-dialog') ? createPortal(<div role="dialog">{children}</div>, document.body) : children,
+      ShadcnDropdownMenu: function Menu({ children }: { children: ReactNode }) {
+        const [open, setOpen] = useState(false)
+        const [trigger, content] = Children.toArray(children)
+        if (!isValidElement<{ render?: ReactNode }>(trigger)) return null
+        const button = trigger.props.render
+        if (!isValidElement<{ 'aria-label'?: string }>(button) || button.props['aria-label'] !== 'Ticket actions') return null
+        return <>
+          <button type="button" onClick={() => setOpen(true)}>Ticket actions</button>
+          {open && createPortal(<div role="menu">{content}</div>, document.body)}
+        </>
+      },
+      ShadcnDropdownMenuItem: 'button',
+      ShadcnCard: 'div',
       Popover: () => null,
       ShadcnButton: 'button',
       ShadcnInput: 'input',
@@ -78,7 +93,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
+let contextId = 0
+function page(entry: ComponentProps<typeof KanbanPage>['entry'], context?: { join?: string; board?: 'team' }) {
   let observers = 0
   const handlers = new Set<(event: unknown) => void>()
   const read = vi.fn(async (_board: string) => board)
@@ -86,8 +102,10 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
   const settings = { columns: board.columns, board_file: 'local', remote }
   const config = vi.fn(async (): Promise<Omit<typeof settings, 'remote'> & { remote: typeof remote | null }> => settings)
   const delaySettings = () => {
-    let answer!: (info: Awaited<ReturnType<typeof config>>) => void
-    config.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    let answer!: (info: Awaited<ReturnType<typeof config>> | Error) => void
+    config.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      answer = (info) => info instanceof Error ? reject(info) : resolve(info)
+    }))
     act(() => {
       for (const handle of [...handlers]) handle({ event: 'config.updated' })
     })
@@ -113,7 +131,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
         if (id === 'kanban::member::list') return { team: true, admin: true, people: [], invites: [] }
         if (id === 'kanban::inbox::list') return { unread: 0, notices: [] }
         if (id === 'kanban::ticket::get') return get(String(args.id))
-        if (id === 'kanban::comment::create' || id.endsWith('::update')) return write(id, args)
+        if (id === 'kanban::team::join' || id === 'kanban::comment::create' || id.endsWith('::update')) return write(id, args)
         if (id === 'kanban::ticket::links') return { mentions: [], mentioned_by: [] }
         return { agents: [], columns: board.columns }
       },
@@ -124,9 +142,10 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
       observe,
     },
   } as unknown as Host
-  const panelContext = entry === 'ticket' ? { pageId: 'kanban-ticket', id: 10, context: { id: card.key, board: 'local' } } : undefined
-  let contextId = 100
-  const render = async (mode: 'hidden' | 'visible', which?: 'local' | 'team', readingSettings = false) => {
+  const panelContext = entry === 'ticket'
+    ? { pageId: 'kanban-ticket', id: ++contextId, context: { id: card.key, board: context?.board ?? 'local' } }
+    : context ? { pageId: 'kanban-board', id: ++contextId, context } : undefined
+  const render = async (mode: 'hidden' | 'visible', which?: 'local' | 'team') => {
     const context = which ? { pageId: 'kanban-board', id: ++contextId, context: { board: which } } : panelContext
     await act(async () => root.render(
       <Activity mode={mode}>
@@ -134,7 +153,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
       </Activity>,
     ))
     const notices = observe.mock.calls.filter(([source]) => source === 'kanban::on-notice').length
-    expect(observers).toBe((mode === 'visible' ? (entry === 'ticket' || readingSettings ? 1 : 2) : 0) + notices)
+    expect(observers).toBe((mode === 'visible' ? (entry === 'ticket' ? 1 : 2) : 0) + notices)
     expect(handlers.size).toBe(observers)
   }
   return { host, render, read, config, settings, delaySettings, handlers, observe, get, write }
@@ -330,7 +349,7 @@ it('keeps each board’s cards and changes on that board', async () => {
   expect(element.textContent).toContain('Updating…')
 })
 
-it('checks which team is connected before reading or reusing its board on return', async () => {
+it('shows the previous list while checking which team is connected on return', async () => {
   localStorage.setItem('kanban:which:pane', JSON.stringify('team'))
   const { render, read, config, settings } = page('board')
   await render('visible')
@@ -340,8 +359,10 @@ it('checks which team is connected before reading or reusing its board on return
   let answer!: (info: Awaited<ReturnType<typeof config>>) => void
   config.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
   read.mockImplementation(() => new Promise(() => {}))
-  await render('visible', undefined, true)
-  expect(element.textContent).toContain('Reading board settings')
+  await render('visible')
+  expect(element.textContent).not.toContain('Reading board settings')
+  expect(element.textContent).toContain('Paint')
+  expect(element.querySelector<HTMLButtonElement>('header button')?.disabled).toBe(true)
   expect(read).toHaveBeenCalledTimes(1)
   await act(async () => answer({ ...settings, remote: { ...settings.remote, server: 'other.example' } }))
   expect(read).toHaveBeenCalledTimes(2)
@@ -357,6 +378,8 @@ it('keeps the ticket reply when reading settings fails and Retry succeeds', asyn
   config.mockRejectedValueOnce(new Error('Settings unavailable'))
   await render('visible')
   expect(element.textContent).toContain('Settings unavailable')
+  expect(body().value).toBe('Blue')
+  expect(send().disabled).toBe(true)
   await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
   expect(body().value).toBe('Blue')
   expect(send().textContent).toBe('Reply')
@@ -382,19 +405,78 @@ it('keeps a local ticket draft while the previously selected team is still absen
   expect(title().value).toBe('Paint blue')
 })
 
-it('keeps an invite name on reconnect and drops it when the team changes', async () => {
+it('keeps an invite name on reconnect and drops it when the team member changes', async () => {
   const { render, settings, delaySettings } = page('board')
   await render('visible')
   await act(async () => clickButton('Team'))
   clickButton('Invite one person by name')
   const name = () => element.querySelector<HTMLInputElement>('input[placeholder="bruno"]')
   type(name()!, 'Sam')
+  const invite = () => element.querySelector<HTMLButtonElement>('.kb-team-form button[type="submit"]')!
   const reconnect = delaySettings()
+  expect(invite().disabled).toBe(true)
   await act(async () => reconnect(settings))
+  expect(invite().disabled).toBe(false)
   expect(name()?.value).toBe('Sam')
   const replace = delaySettings()
-  await act(async () => replace({ ...settings, remote: { ...settings.remote, server: 'other.example' } }))
+  await act(async () => replace({ ...settings, remote: { ...settings.remote, user: 'Pat' } }))
   expect(name()).toBeNull()
+  clickButton('Invite one person by name')
+  expect(name()?.value).toBe('')
+})
+
+it.each(['board', 'ticket'] as const)('holds writes in %s portals until settings confirm the member', async (entry) => {
+  localStorage.setItem('kanban:which:pane', JSON.stringify('team'))
+  const { render, settings, config, delaySettings, write } = page(entry, { board: 'team' })
+  await render('visible')
+  if (entry === 'board') await act(async () => element.querySelector<HTMLElement>('[data-ticket-card]')!.click())
+  const dialog = entry === 'board' ? document.body.querySelector<HTMLElement>('[role="dialog"]')! : element
+  const comment = dialog.querySelector<HTMLTextAreaElement>('.kb-composer textarea')!
+  type(comment, 'Paint blue')
+  const submit = dialog.querySelector<HTMLButtonElement>('.kb-composer__foot button')!
+  const actions = Array.from(dialog.querySelectorAll('button')).find((item) => item.textContent === 'Ticket actions')!
+  act(() => actions.click())
+  const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+  const remove = Array.from(menu.querySelectorAll('button')).find((item) => item.textContent === 'Delete ticket')!
+  expect(submit.disabled).toBe(false)
+  expect(remove.disabled).toBe(false)
+  const check = () => {
+    expect(dialog.contains(comment)).toBe(true)
+    expect(comment.value).toBe('Paint blue')
+    expect(submit.disabled).toBe(true)
+    expect(remove.isConnected).toBe(true)
+    expect(remove.disabled).toBe(true)
+    act(() => submit.click())
+    expect(write).not.toHaveBeenCalled()
+  }
+  const answer = delaySettings()
+  check()
+  await act(async () => answer(new Error('Settings unavailable')))
+  check()
+  config.mockResolvedValueOnce({ ...settings, remote: { ...settings.remote, user: 'Pat' } })
+  await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
+  if (entry === 'board') expect(dialog.isConnected).toBe(false)
+  else expect(element.contains(comment)).toBe(false)
+  expect(menu.isConnected).toBe(false)
+})
+
+it('keeps a link open and resets its name when another member signs in on the same server', async () => {
+  const { render, settings, delaySettings, write } = page('board', { join: 'https://invite.example/#idl_test' })
+  await render('visible')
+  const name = () => element.querySelector<HTMLInputElement>('input[placeholder="ana"]')!
+  const submit = () => element.querySelector<HTMLButtonElement>('.kb-team-form button[type="submit"]')!
+  type(name(), 'Sam')
+  expect(submit().disabled).toBe(false)
+  const answer = delaySettings()
+  expect(submit().disabled).toBe(true)
+  act(() => { submit().form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+  expect(write).not.toHaveBeenCalled()
+  await act(async () => answer(settings))
+  expect(name().value).toBe('Sam')
+  const replace = delaySettings()
+  await act(async () => replace({ ...settings, remote: { ...settings.remote, user: 'Pat' } }))
+  expect(name().value).toBe('')
+  expect(submit().disabled).toBe(true)
 })
 
 it('keeps one notice watcher while pages hide and return', async () => {
