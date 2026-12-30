@@ -2471,8 +2471,8 @@ async fn launch(
         // Drops run last to first: Chromium is killed before its profile is removed.
         let profile = TempProfile::new()?;
         let mut command = launch_command(path, &profile.path, options, stealth, gate, no_sandbox);
-        // shortcut: no size limit while the browser lives (it goes with the
-        // profile), read it through a pipe if that matters.
+        // shortcut: no size limit while the browser lives (it is in the
+        // profile's folder), read it through a pipe if that matters.
         let log = profile.path.join("stderr.log");
         if !no_sandbox {
             let log = std::fs::File::create(&log);
