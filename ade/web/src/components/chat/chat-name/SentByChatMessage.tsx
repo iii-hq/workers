@@ -101,11 +101,7 @@ export function SentByChatMessage({
       ? view.view.label
       : view.status === 'missing' && view.label) || sender.title?.trim()
   const name = (
-    <ChatName
-      sessionId={sender.sessionId}
-      fallbackTitle={sender.title}
-      quiet
-    />
+    <ChatName sessionId={sender.sessionId} fallbackTitle={sender.title} quiet />
   )
   if (self || !senderTitle) {
     const label = self ? 'This chat wrote to itself' : 'Another chat'
