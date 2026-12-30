@@ -3815,7 +3815,7 @@ mod child_reports {
         let ask = json!({"questions":[{"header":"Builds","question":"How?",
             "options":[{"label":"Isolate"},{"label":"Allow-list"}]}]});
         let ask = serde_json::from_value(ask).unwrap();
-        let entry = crate::ask_store::accept_from_turn(&stack.deps, &c, "q", &ask)
+        let entry = crate::ask_store::accept_from_turn(&stack.deps, &c, "q", &ask, false)
             .await
             .unwrap();
         assert_eq!(entry.parent_session_id.as_deref(), Some("p"));
@@ -3876,8 +3876,9 @@ mod child_reports {
         for (field, value) in fields.as_object().unwrap() {
             ask[field] = value.clone();
         }
+        let classed = crate::ask::names_class(&ask);
         let ask = serde_json::from_value(ask).unwrap();
-        crate::ask_store::accept_from_turn(&stack.deps, &c, "q", &ask)
+        crate::ask_store::accept_from_turn(&stack.deps, &c, "q", &ask, classed)
             .await
             .unwrap()
     }
@@ -4014,10 +4015,17 @@ mod child_reports {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_direct_parent_answers_and_only_plain_questions() {
         use crate::ask_store::AskState;
-        for class in ["security", "publish", "external_cost", "data"] {
+        // The last one names none, so nobody said what is at stake.
+        let named = ["security", "publish", "external_cost", "data"];
+        for class in named.map(Some).into_iter().chain([None]) {
             let stack = Stack::new().await;
             parent_agent(&stack, TurnStatus::Completed).await;
-            let entry = child_asks(&stack, class).await;
+            let about = class.map_or(
+                json!({"why": "It shapes the runner."}),
+                |class| json!({ "class": class }),
+            );
+            let entry = child_asks_with(&stack, json!({ "about": about })).await;
+            let class = class.unwrap_or("none named");
             assert_eq!(entry.waits_on, None, "{class}");
             assert!(crate::needs_you::ask_draft(&entry, None).is_some());
             assert!(reply(&stack, "p", picks()).await.is_error, "{class}");

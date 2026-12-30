@@ -17,6 +17,10 @@
 
 ### Changed
 
+- **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
+  an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
+  didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
+  screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
@@ -37,6 +41,15 @@
   read once.
 - **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
   asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
+  moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
+  [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
+  the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
+  iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
+  between the words. Before, the pictures came last, without a name, in the order you added them, and
+  with two screenshots the agent often took the wrong one.
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is

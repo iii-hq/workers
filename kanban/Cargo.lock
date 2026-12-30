@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "iii-kanban"
-version = "0.3.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -793,6 +793,7 @@ dependencies = [
  "iii-worker-paths",
  "indexmap",
  "mention-contract",
+ "percent-encoding",
  "schemars",
  "serde",
  "serde_json",

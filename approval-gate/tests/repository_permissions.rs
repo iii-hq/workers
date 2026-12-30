@@ -206,6 +206,7 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::handoff::stop",
             "iii-cloud::agent::send",
             "iii-cloud::agent::answer",
+            "iii-cloud::agents::allow",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",

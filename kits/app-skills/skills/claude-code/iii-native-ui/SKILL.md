@@ -1,6 +1,6 @@
 ---
 name: iii-native-ui
-description: Gives a worker of the iii engine its own native screen in the iii app (iPhone, iPad, Mac, Android). Use it whenever the user wants a worker (one they have, or one you write for them) to show an app, a screen, a page or a UI in the iii app, wants to see or drive a worker's data from their phone, mentions a "native UI", a "worker app" or @iii-dev/native-ui, or asks why a worker's app does not show up in the iii app's Home. Covers the app (TSX with the iii native UI SDK), its tests, the function that serves it from the worker, hot reload, and a check of what the iii app will see. Finds the engine by itself; nothing to configure.
+description: Gives a worker of the iii engine its own native screen in the iii app (iPhone, iPad, Mac, Android). Use it whenever the user wants a worker (one they have, or one you write for them) to show an app, a screen, a page or a UI in the iii app, wants to see or drive a worker's data from their phone, mentions a "native UI", a "worker app" or @iii-dev/native-ui, asks for a screen for a worker without saying where it opens, or asks why a worker's app does not show up in the iii app's Home. Covers the app (TSX with the iii native UI SDK), its tests, the function that serves it from the worker, hot reload, and a check of what the iii app will see. Finds the engine by itself; nothing to configure.
 ---
 
 # iii native UI: a worker's own screen in the iii app
@@ -24,6 +24,20 @@ The app is TSX written with the SDK `@iii-dev/native-ui` (Solid signals, `create
 
 Every command works in bash (3.2 or later) and zsh, on Linux and macOS. Copy each block whole and change only the
 lines at its top that say so; values go in single quotes (a `'` inside is written `'\''`).
+
+## Where the user opens it
+
+Only the iii app draws this screen. The ADE, iii's web console, does not, and the iii app does not show a page made for
+the ADE. Settle it before you write anything:
+
+- **The user said it:** "in the iii app", "on my phone", "native UI" is this skill: go on. "A page in the ADE" or "in the
+  console" is another thing: leave this skill and follow the ADE's, which the engine serves (`directory::skills::get`):
+  `ade/iii-node` for a Node worker in a project of its own, `ade/injectable-ui` for the others.
+- **They did not:** ask once. Say that the native screen opens in the iii app (a phone, a tablet, a computer) and not in
+  the ADE, and give the two: a native screen in the iii app, or a page in the ADE. If you can't ask, because another
+  agent gave you the work and its task does not say, report the question instead of choosing.
+
+A worker can have both: a native screen never takes away the page a worker already has in the ADE.
 
 ## What you need
 
@@ -686,7 +700,7 @@ without `NATIVE_UI_WATCH`).
 
 ## 7. Tell the user
 
-Say what the app shows and does, and where to find it: in the iii app, the environment of this engine, **Home**
+Say what the app shows and does, and where to find it: in the iii app (not the ADE), the environment of this engine, **Home**
 (and its Apps view), by its title and icon with the `<ns>` badge; a long press adds it to the toolbar. It is there
 while the worker runs: when it stops, the app stays listed as "Start" or "Install". If you started the worker, say so
 and that it stops with this session or when asked. How it keeps running (the engine's compose file, a service, a

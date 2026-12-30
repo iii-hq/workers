@@ -79,6 +79,8 @@ export type Status = {
   override_choices?: Record<string, OverrideChoice>
   /** The cloud warning codes the person skipped for now (`problem::skip`) in the selected environment, sorted. */
   skipped_problems?: string[]
+  /** The person lets any agent on this machine deploy to the selected environment; false in production. */
+  agents_deploy?: boolean
 }
 
 /** A deploy still moving, with where it was made from. A field is null when the worker never knew it (a deploy it first saw in another session). */
@@ -435,6 +437,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** An agent made it, in this hand-off or in none; absent when a person did. */
+  by?: { agent: string | null } | null
   /** A `.env` couldn't be read, so a value of it may be in the lines: which. An event has no lines then. */
   unhidden?: string
 }

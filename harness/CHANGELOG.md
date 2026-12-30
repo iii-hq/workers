@@ -31,7 +31,8 @@
   follows from the task, or passes the question to the person. Its answer is
   marked as an agent's (`origin.parent_answer`), so a handoff, memory and search
   don't take it for the person's. Questions about
-  access, publishing, money and data always go to the person. An entry that
+  access, publishing, money and data always go to the person, and so does one that
+  doesn't name its class (`about.class`). An entry that
   waits for the parent carries `waits_on: "agent"`; `harness::on-ask` fires,
   and `expires_in_min` begins, when the person is asked.
 - **Sub-agents can ask.** `harness::ask` no longer refuses a sub-agent. While
@@ -44,6 +45,9 @@
   doesn't finish. One its parent agent answered is missing from that harness's
   lists, and its entry stays when the chat is deleted there. Starting this
   version again puts both right.
+- **`harness::harnesses::list` says which agents read a file's name in the
+  sentence** (`capabilities.attachment_mentions`): an app writes
+  `@attachment(id="…")` into a message only for those. iii's own does.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
