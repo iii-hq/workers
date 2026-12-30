@@ -287,3 +287,31 @@ async fn a_page_stuck_in_a_script_still_takes_calls_after_a_rest() {
     drop(call);
     sessions.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_pulling_viewer_keeps_the_tab_drawing_until_it_leaves() {
+    use browser::functions::frame::ViewerLease;
+    use browser::pull::Answer;
+
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |cfg| cfg.inactive_after_ms = 0);
+    let tab = open(&sessions, None, serve_site()).await;
+    let lease = ViewerLease {
+        viewer_id: "phone".into(),
+        scale: 1.0,
+        lease_ms: 120_000,
+    };
+    sessions.join_viewer(&tab, &lease, false).await.unwrap();
+    let pull = tab.pulls.pull("phone", None, tab.latest_seq(), Duration::from_secs(3));
+    assert!(!matches!(pull.await, Answer::Gone));
+    two_minutes().await;
+    assert!(tab.watched());
+    assert!(!minimized(&tab).await);
+    assert!(sessions.leave_viewer(&tab, "phone").await);
+    assert!(!tab.watched());
+    rest(&tab).await;
+    sessions.stop_all().await;
+}

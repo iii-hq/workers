@@ -231,8 +231,10 @@ agents may use it at all: "Agents may use it" in the console, or
 `browser::profiles::set-agents`. When not, an agent can neither open a tab in it
 nor act in or read its tabs, `browser::profiles::list` and
 `browser::sessions::list` leave it out. When that is switched off, recordings of
-its tabs are stopped, since any of them may be an agent's, and `browser::run` ends
-before its next step; another call under way still finishes. Agents can't make,
+its tabs and live video connections are stopped, since any of them may be an
+agent's. Viewers can reconnect. `browser::run` ends before its next step. A
+call already under way can finish, but no pictures, fields or questions are
+returned to an agent after the profile closes. Agents can't make,
 rename or remove a profile, nor change who may use it, and clear only one they may
 use.
 

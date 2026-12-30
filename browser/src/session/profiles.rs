@@ -352,6 +352,18 @@ impl Sessions {
         let mut ended = Vec::new();
         if closes {
             for tab in self.tabs_of(profile) {
+                if let Some(session) = self.get(&tab.id) {
+                    session.asks().screens_only();
+                    // The video peer can still see and operate the page without
+                    // another call. Have each viewer connect again.
+                    let viewers = {
+                        let mut streams = session.streams.lock().await;
+                        let viewers = std::mem::take(&mut *streams);
+                        session.note_streams(&streams);
+                        viewers
+                    };
+                    futures::future::join_all(viewers.open.values().map(|v| super::close_stream(v, "stopped"))).await;
+                }
                 if self.stop_recording(&tab.id).await.is_some() {
                     ended.push(tab.id.clone());
                 }

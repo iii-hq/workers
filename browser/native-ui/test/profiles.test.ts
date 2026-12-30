@@ -29,6 +29,21 @@ describe('browser profiles', () => {
     expect(rows(host).find((r) => r.key === 'n1')).toMatchObject({ kind: 3, badge: 'Work' })
   })
 
+  it('shows the profile of a new window before the next list arrives', async () => {
+    const { host } = await start({
+      tabs: [{ session_id: 'a', url: 'https://a.test/', title: 'A', active: true, profile: work }],
+    })
+    await host.itemPress('tabs', 'a')
+    await host.emitObserved('browser::on-session-started', {
+      session_id: 'b',
+      opener: 'a',
+      url: 'https://b.test/',
+      by: 'person',
+    })
+    expect(host.find('screen').props?.session).toBe('b')
+    expect(rows(host).find((r) => r.key === 'b')).toMatchObject({ kind: 3, badge: 'Work' })
+  })
+
   it('a press on + opens a tab in the default profile', async () => {
     const { host } = await start({ fake: withProfiles() })
     await host.press('new-tab')

@@ -317,6 +317,7 @@ struct Asking {
     open: Vec<Open>,
     /// When `browser::ask::get` was called, and when an observer was last seen.
     looked: Option<Instant>,
+    others_looked: Option<Instant>,
     seen: Option<Instant>,
     /// The page (by the tab's generation) that asked lately, when, and whether
     /// it was told to stop.
@@ -343,7 +344,7 @@ struct Asking {
 impl Asking {
     fn is_watched(&self, now: Instant) -> bool {
         let within = |at: Option<Instant>, time| at.is_some_and(|at| now - at < time);
-        within(self.looked, LOOKED) || within(self.seen, BACK)
+        within(self.looked, LOOKED) || within(self.others_looked, LOOKED) || within(self.seen, BACK)
     }
 
     fn push(&mut self, ask: Ask, of: Of) {
@@ -475,7 +476,14 @@ impl Asks {
     }
 
     pub(crate) fn pending(&self) -> bool {
-        !self.lock().open.is_empty()
+        self.lock().open.iter().any(|open| open.is_held() || open.since.elapsed() < waits())
+    }
+
+    pub(crate) fn screens_only(&self) {
+        let mut inner = self.lock();
+        inner.others_looked = None;
+        inner.seen = None;
+        self.changed.notify_one();
     }
 
     /// The folders of files that are still coming.
@@ -1150,7 +1158,7 @@ impl Session {
             (false, true) => {
                 // The page hears that nothing was chosen.
                 for id in self.asks().of_fields() {
-                    let _ = self.give_answer(&id, Answer::with(false), false).await;
+                    let _ = self.give_answer(&id, Answer::with(false), None).await;
                 }
                 let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
@@ -1175,9 +1183,13 @@ impl Session {
     }
 
     /// `browser::ask::get`.
-    pub async fn read_asks(self: &Arc<Self>, emitter: &Arc<Emitter>) -> Result<AskEvent, String> {
+    pub async fn read_asks(self: &Arc<Self>, emitter: &Arc<Emitter>, for_others: bool) -> Result<AskEvent, String> {
         if self.has_fields() {
-            self.asks().lock().looked = Some(Instant::now());
+            if for_others {
+                self.asks().lock().others_looked = Some(Instant::now());
+            } else {
+                self.asks().lock().looked = Some(Instant::now());
+            }
             // Not while a question holds the page: nothing in it answers.
             let stands = self.asks().lock().window().is_some();
             if !stands {
@@ -1342,7 +1354,7 @@ impl Session {
             let session = self.clone();
             tokio::spawn(async move {
                 let answer = Answer::with(ok);
-                if let Err(error) = session.give_answer(&id, answer, false).await {
+                if let Err(error) = session.give_answer(&id, answer, None).await {
                     tracing::debug!(session_id = %session.id, %error, "a page's question was not answered");
                 }
             });
@@ -1397,11 +1409,11 @@ impl Session {
     }
 
     /// `browser::ask::answer`: false when nothing waits for it any more.
-    pub async fn answer_ask(self: &Arc<Self>, id: &str, answer: Answer) -> Result<bool, String> {
+    pub(crate) async fn answer_ask(self: &Arc<Self>, id: &str, answer: Answer, allowed: &(dyn Fn() -> bool + Sync)) -> Result<bool, String> {
         if answer.ok != Some(false) {
             self.end_denied(id).await?;
         }
-        self.give_answer(id, answer, true).await
+        self.give_answer(id, answer, Some(allowed)).await
     }
 
     /// The rules may be others than when files were asked for: then the page
@@ -1418,7 +1430,7 @@ impl Session {
         let Some(why) = self.fields.denies_files(&owners) else {
             return Ok(());
         };
-        let _ = self.give_answer(id, Answer::with(false), false).await;
+        let _ = self.give_answer(id, Answer::with(false), None).await;
         let mut inner = self.asks().lock();
         if let Some(logged) = inner.log.iter_mut().find(|logged| logged.id == id) {
             logged.denied = Some(why.clone());
@@ -1426,13 +1438,16 @@ impl Session {
         Err(why)
     }
 
-    /// `theirs`: somebody answered, and not the worker for nobody.
+    /// A caller’s permission can change while files are arriving.
     async fn give_answer(
         self: &Arc<Self>,
         id: &str,
         answer: Answer,
-        theirs: bool,
+        allowed: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> Result<bool, String> {
+        if allowed.is_some_and(|check| !check()) {
+            return Ok(false);
+        }
         /// What an answer needs once the lock is gone.
         enum To {
             Dialog(AskKind),
@@ -1495,7 +1510,7 @@ impl Session {
                 }
             }
             To::Files(doc, n, node, folder, came) => {
-                let given = self.give_files(&doc, n, node, folder, came, ok).await;
+                let given = self.give_files(&doc, n, node, folder, came, || allowed.is_none_or(|check| check()).then_some(ok)).await;
                 given.map(|(done, given)| {
                     files = ok.then_some(given);
                     done
@@ -1521,7 +1536,7 @@ impl Session {
         };
         drop(inner);
         self.closed(closed, ok);
-        if theirs && done == Ok(true) {
+        if allowed.is_some() && done == Ok(true) {
             // Never what was chosen or written, nor the page's words.
             tracing::info!(session_id = %self.id, ?kind, ok, options, files, "a page's question was answered");
         } else {
@@ -1537,9 +1552,10 @@ impl Session {
         node: i64,
         folder: bool,
         came: Arc<tokio::sync::Mutex<Came>>,
-        ok: bool,
+        permission: impl Fn() -> Option<bool>,
     ) -> Result<(bool, usize), String> {
         let mut came = came.lock_owned().await;
+        let ok = permission().ok_or("the profile is closed to agents")?;
         let (paths, mut came) = match ok {
             false => (Vec::new(), came),
             true => tokio::task::spawn_blocking(move || {
@@ -1550,6 +1566,12 @@ impl Session {
             .map_err(|_| "the files could not be kept")??,
         };
         let mut done = true;
+        if permission().is_none() {
+            if ok {
+                came.clear();
+            }
+            return Err("the profile is closed to agents".to_string());
+        }
         if !paths.is_empty() {
             let give = json!({ "files": paths, "backendNodeId": node });
             let given = self
@@ -1571,7 +1593,7 @@ impl Session {
     }
 
     /// `browser::ask::file`: false when nothing waits for it any more.
-    pub async fn ask_file(self: &Arc<Self>, id: &str, piece: Piece) -> Result<bool, String> {
+    pub(crate) async fn ask_file(self: &Arc<Self>, id: &str, piece: Piece, allowed: &(dyn Fn() -> bool + Sync)) -> Result<bool, String> {
         let data = {
             let data = STANDARD.decode(&piece.data);
             data.map_err(|_| "the piece is not base64")?
@@ -1605,7 +1627,7 @@ impl Session {
         let mut came = came.lock_owned().await;
         // It may be over since: then its files are gone, and this one with them.
         let stands = |open: &Open| open.ask.id == id && !open.answering;
-        if !self.asks().lock().open.iter().any(stands) {
+        if !allowed() || !self.asks().lock().open.iter().any(stands) {
             return Ok(false);
         }
         let dir = match &came.dir {

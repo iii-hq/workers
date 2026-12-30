@@ -725,7 +725,9 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession
 /// brings another page.
 async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
     guard_closed(sessions, &Asking::now(), id).await?;
-    sessions.activate_to_watch(id).await.map_err(handler_err)
+    let session = sessions.activate_to_watch(id).await.map_err(handler_err)?;
+    guard_closed(sessions, &Asking::now(), id).await?;
+    Ok(session)
 }
 
 /// The tab record, live or asleep.
@@ -1131,6 +1133,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     // Asked whether to leave the page of now, or by the next
                     // one: it goes on once a person answered.
                     () = session.asks().until_page_waits(from) => {
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
                         return Ok(navigate::NavigateOutput {
                             ok: true,
                             url: session.tab.url(),
@@ -1169,6 +1172,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }
                 session.touch();
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
                     url,
@@ -1770,6 +1774,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // It would come to the page once somebody answered, long after.
                 let from = tokio::time::Instant::now();
                 if session.asks().page_waits(None) {
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(act::ActOutput {
                         ok: false,
                         detail: "nothing was done: the page asks something (see `asked`) and \
@@ -1798,6 +1803,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if by_agent {
                     came = sx.until_windows_came(&session).await;
                     session.asks().until_files_are_asked().await;
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     (asked, opened) = (session.asks().asked(), sx.take_opened(&session));
                 }
                 Ok::<_, Error>(act::ActOutput {
@@ -3976,6 +3982,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 drop(sent);
                 if stayed {
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(history::HistoryOutput {
                         ok: true,
                         url: session.tab.url(),
@@ -3997,6 +4004,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }
                 session.touch();
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(history::HistoryOutput {
                     ok: true,
                     url,
@@ -4410,9 +4418,12 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let request = req.request().map_err(handler_err)?;
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
-                sx.stream_start(&session, &request)
-                    .await
-                    .map_err(handler_err)
+                let offered = sx.stream_start(&session, &request).await.map_err(handler_err)?;
+                if let Err(error) = guard_closed(&sx, &Asking::now(), &session.id).await {
+                    sx.stream_stop(&session, &request.viewer_id).await;
+                    return Err(error);
+                }
+                Ok(offered)
             }
         })
         .description(STREAM_START_DESC)
@@ -4494,10 +4505,13 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let tab = get_tab(&sx, &req.session_id).await?;
                 let viewer = viewer_name(req.viewer_id.as_deref())?;
                 match sx.get(&req.session_id) {
-                    Some(session) => session
+                    Some(session) => {
+                        let result = session
                         .field(&sx.emitter, viewer.as_deref())
-                        .await
-                        .map_err(handler_err),
+                        .await;
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
+                        result.map_err(handler_err)
+                    },
                     None => Ok(tab.asleep(None, &[])),
                 }
             }
@@ -4520,10 +4534,11 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::field::edit")?;
                 session.touch();
-                session
+                let result = session
                     .edit_field(&sx.emitter, viewer, req.field, req.secret_edits)
-                    .await
-                    .map_err(handler_err)
+                    .await;
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
+                result.map_err(handler_err)
             }
         })
         .description(FIELD_EDIT_DESC)
@@ -4547,10 +4562,11 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::field::step")?;
                 session.touch();
-                session
+                let result = session
                     .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step)
-                    .await
-                    .map_err(handler_err)
+                    .await;
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
+                result.map_err(handler_err)
             }
         })
         .description(FIELD_STEP_DESC)
@@ -4592,7 +4608,14 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 get_tab(&sx, &req.session_id).await?;
                 match sx.get(&req.session_id) {
-                    Some(session) => session.read_asks(&sx.emitter).await.map_err(handler_err),
+                    Some(session) => {
+                        let by = Asking::now();
+                        let for_others = by.is_for_others(&sx.iii).await;
+                        guard_closed(&sx, &by, &session.id).await?;
+                        let answer = session.read_asks(&sx.emitter, for_others).await;
+                        guard_closed(&sx, &by, &session.id).await?;
+                        answer.map_err(handler_err)
+                    }
                     None => Ok(crate::field::ask::AskEvent {
                         session_id: req.session_id,
                         asks: Vec::new(),
@@ -4616,7 +4639,12 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::ask::answer")?;
                 session.touch();
-                let ok = session.answer_ask(&req.ask_id, req.secret_answer).await;
+                let by = Asking::now();
+                let for_others = by.is_for_others(&sx.iii).await;
+                guard_closed(&sx, &by, &session.id).await?;
+                let allowed = || !for_others || sx.open_to_agents(&session.tab);
+                let ok = session.answer_ask(&req.ask_id, req.secret_answer, &allowed).await;
+                guard_closed(&sx, &by, &session.id).await?;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
@@ -4635,7 +4663,12 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     return Ok(ask::AskAnswerOutput { ok: false });
                 };
                 ensure_writable(&session, "browser::ask::file")?;
-                let ok = session.ask_file(&req.ask_id, req.secret_file).await;
+                let by = Asking::now();
+                let for_others = by.is_for_others(&sx.iii).await;
+                guard_closed(&sx, &by, &session.id).await?;
+                let allowed = || !for_others || sx.open_to_agents(&session.tab);
+                let ok = session.ask_file(&req.ask_id, req.secret_file, &allowed).await;
+                guard_closed(&sx, &by, &session.id).await?;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
@@ -4708,6 +4741,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .pulls
                         .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
                         .await;
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(pulled_output(&session, answer, req.since_frame));
                 }
                 let active = session.screencast_on();
@@ -4737,6 +4771,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         active,
                     },
                 };
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(output)
             }
         })

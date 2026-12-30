@@ -41,10 +41,16 @@ const OTHERS: [&str; 5] = [
     "x::iii::a::console-12345678",
     "harness::observer::deliver",
 ];
-/// Two of the events, and two of the functions themselves.
-const FUNCTIONS: [&str; 4] = [
+const BY_SESSION: [&str; 3] = [
+    events::ON_FRAME_EVENT_FN,
+    events::ON_FIELD_EVENT_FN,
+    events::ON_ASK_EVENT_FN,
+];
+const FUNCTIONS: [&str; 6] = [
     events::ON_NAVIGATED_FN,
     events::ON_FRAME_EVENT_FN,
+    events::ON_FIELD_EVENT_FN,
+    events::ON_ASK_EVENT_FN,
     functions::NAVIGATE_ID,
     functions::ACT_ID,
 ];
@@ -87,9 +93,12 @@ async fn use_tab(world: &World, tab: &Value, url: &str) {
         frame_seq: 1,
         timestamp: 0,
     };
-    Emitter::for_iii(world.worker.clone())
-        .emit(EventKind::FrameEvent, id, &frame)
-        .await;
+    let emitter = Emitter::for_iii(world.worker.clone());
+    emitter.emit(EventKind::FrameEvent, id, &frame).await;
+    let field = json!({"session_id": id, "rev": 1, "field": null, "ack": {}});
+    emitter.emit(EventKind::FieldEvent, id, &field).await;
+    let questions = json!({"session_id": id, "asks": []});
+    emitter.emit(EventKind::AskEvent, id, &questions).await;
 }
 
 /// Use both tabs, "Private" first, and return what everybody was told of it.
@@ -109,7 +118,7 @@ async fn told_of(
         everybody()
             .flat_map(|who| FUNCTIONS.map(|function| (who, function)))
             .filter(|(who, function)| {
-                let wanted = 1 + usize::from(*function == events::ON_FRAME_EVENT_FN);
+                let wanted = 1 + usize::from(BY_SESSION.contains(function));
                 times(&told, who, function, open) < wanted
             })
             .collect::<Vec<_>>()
@@ -161,12 +170,13 @@ async fn a_closed_profile_is_told_of_to_the_persons_screens_alone() {
             }),
         );
         let one_tab = |tab: &Value| {
-            Source::function(events::ON_FRAME_EVENT_FN).args(json!({ "session_id": tab }))
+            BY_SESSION.map(|id| Source::function(id).args(json!({ "session_id": tab })))
         };
         let sources = FUNCTIONS
             .map(Source::function)
             .into_iter()
-            .chain([one_tab(private), one_tab(open)]);
+            .chain(one_tab(private))
+            .chain(one_tab(open));
         for source in sources {
             let observer = somebody.observe(source, target);
             timeout(Duration::from_secs(30), observer.ready())
@@ -184,17 +194,17 @@ async fn a_closed_profile_is_told_of_to_the_persons_screens_alone() {
         set.expect("a person says who may use it");
         let told = told_of(&world, &told, (private, open), &url).await;
         for function in FUNCTIONS {
-            let frames = function == events::ON_FRAME_EVENT_FN;
+            let keyed = BY_SESSION.contains(&function);
             for who in SCREENS {
                 let heard = times(&told, who, function, private);
-                assert!(heard > usize::from(frames), "{who}, {function}: {heard}");
+                assert!(heard > usize::from(keyed), "{who}, {function}: {heard}");
             }
             for who in OTHERS {
                 let heard = times(&told, who, function, private);
                 if closed {
                     assert_eq!(heard, 0, "{who}, {function}");
                 } else {
-                    assert!(heard > usize::from(frames), "{who}, {function}: {heard}");
+                    assert!(heard > usize::from(keyed), "{who}, {function}: {heard}");
                 }
             }
         }
@@ -204,5 +214,48 @@ async fn a_closed_profile_is_told_of_to_the_persons_screens_alone() {
         let _ = observer.dispose().await;
     }
     somebody.shutdown_async().await;
+    world.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_all_tab_observer_cannot_hold_a_closed_profiles_question() {
+    if !private_home::in_child() {
+        return;
+    }
+    let Some(world) = World::start().await else { return };
+    let site = serve_site();
+    let start = json!({"url": format!("{site}/check")});
+    let tab = world.ask(false, functions::SESSIONS_START_ID, start).await.unwrap();
+    let id = tab["session_id"].as_str().unwrap();
+    let observer = OTHERS[0];
+    world.caller.register_function(observer, RegisterFunction::new(|_: Value| {
+        Ok::<_, iii_sdk::errors::Error>(json!(null))
+    }));
+    let all = world.caller.observe(Source::function(events::ON_ASK_EVENT_FN), observer);
+    timeout(Duration::from_secs(30), all.ready()).await.unwrap().unwrap();
+    let emitter = Emitter::for_iii(world.worker.clone());
+    assert!(emitter.is_observed(EventKind::AskEvent, id));
+    let read = json!({"session_id": id});
+    world.ask(true, functions::ASK_GET_ID, read.clone()).await.unwrap();
+    let script = "setTimeout(() => document.title = confirm('Stay?') ? 'yes' : 'no', 1); 0";
+    world.ask(false, functions::EVALUATE_ID, json!({"session_id": id, "expression":script})).await.unwrap();
+    let question = timeout(Duration::from_secs(10), async {
+        loop {
+            let pending = world.ask(true, functions::ASK_GET_ID, read.clone()).await.unwrap();
+            if let Some(ask) = pending["asks"].get(0) {
+                break ask["id"].clone();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the agent sees the question before the change");
+    world.ask(false, "browser::profiles::set-agents", json!({"profile":"default", "agents":false})).await.unwrap();
+    assert!(!emitter.is_observed(EventKind::AskEvent, id));
+    let late = json!({"session_id":id,"ask_id":question,"secret_answer":{"ok":true}});
+    let refused = world.ask(true, functions::ASK_ANSWER_ID, late).await.unwrap_err();
+    assert!(refused.contains("agents may not use"), "{refused}");
+    let title = json!({"session_id":id, "expression":"document.title"});
+    let result = timeout(Duration::from_secs(8), world.ask(false, functions::EVALUATE_ID, title)).await;
+    assert_eq!(result.expect("nobody eligible watches").unwrap()["value"], "no");
+    all.dispose().await.unwrap();
     world.end().await;
 }

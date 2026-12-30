@@ -1317,3 +1317,25 @@ async fn a_page_that_asks_once_it_is_loaded_holds_no_call() {
     }
     on.done().await;
 }
+
+#[tokio::test]
+async fn an_open_list_survives_pressure_and_a_phone_coming_back() {
+    let Some(h) = boot("  inactive_after_ms: 2500\n  max_sessions: 1\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html("<!doctype html><meta name=viewport content='width=device-width'><select id=pick><option>One<option>Two</select>");
+    let mut on = Asking::on(&h, &url).await;
+    on.tap("pick").await;
+    let question = on.ask("list").await;
+    on.leave().await;
+    call(&on.client, "browser::sessions::start", json!({})).await;
+    sleep(Duration::from_secs(3)).await;
+    on.watch().await;
+    let read = call(&on.client, "browser::ask::get", json!({"session_id":on.id})).await;
+    assert_eq!(read["asks"][0]["id"], question["id"], "{read}");
+    assert!(on.answer(&question, json!({"ok": false})).await);
+    on.nothing().await;
+    on.sleeps(Duration::from_secs(10)).await;
+    on.done().await;
+}
