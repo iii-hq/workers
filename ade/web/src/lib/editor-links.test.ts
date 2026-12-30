@@ -140,6 +140,13 @@ describe('editorUrl, over SSH', () => {
     }
   })
 
+  it('sends an address that starts like a digit in hex as that form too', () => {
+    const url = (host: string) =>
+      editorUrl('vscode', { kind: 'folder', path: '/w' }, { host })
+    expect(url('34.120.5.6')).not.toContain('34.120.5.6')
+    expect(url('10.0.0.7')).toContain('ssh-remote+10.0.0.7/')
+  })
+
   it('gives Zed the user and the port as an ssh address', () => {
     expect(
       editorUrl(

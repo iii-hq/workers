@@ -71,12 +71,12 @@ function positiveLine(line: number | undefined): number | null {
  * The machine as VS Code's SSH extension names it in a link. VS Code
  * lowercases that part and the extension splits it on "+", so a name with
  * either, or with a port, goes in the extension's own hex form. So does one
- * that starts like that form (`{` or a space before it, in hex): a reader
- * would use what is in it, which `parseSshHost` never saw.
+ * that starts like that form: a reader takes `{` or a space in hex, and also
+ * a digit (`34.120.5.6` starts with a "4"), for the form itself.
  */
 function remoteAuthority(ssh: SshHost): string {
   const plain = sshHostText(ssh)
-  if (ssh.port === undefined && !/[A-Z+]|^(?:7b|20|09|0a|0d)/.test(plain)) {
+  if (ssh.port === undefined && !/[A-Z+]|^(?:7b|20|09|0a|0d|3\d)/.test(plain)) {
     return encodeURIComponent(plain)
   }
   const json = JSON.stringify({

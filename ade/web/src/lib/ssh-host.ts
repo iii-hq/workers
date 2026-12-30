@@ -1,5 +1,5 @@
 import {
-  activeSavedEngine,
+  connectedSavedEngine,
   engineKind,
   getHomeEngineAddress,
   savedEngineKind,
@@ -49,11 +49,10 @@ export function sshHostText({ host, user, port }: SshHost): string {
   return `${user === undefined ? '' : `${user}@`}${host}${port === undefined ? '' : `:${port}`}`
 }
 
-/** An engine elsewhere has an answer of its own by its address: the ADE worker
- * behind this page can be started against another one. */
+/** An engine has an answer of its own by its address: the ADE worker behind
+ * this page can be started against another one, also behind a tunnel. */
 function storageKey(): string {
-  const { url, kind } = engineAddress()
-  return kind === 'local' ? KEY : `${KEY}:${new URL(url).host}`
+  return `${KEY}:${new URL(engineAddress().at).host}`
 }
 
 /** Null: the files are on this computer. Undefined: nobody has said yet. */
@@ -76,8 +75,10 @@ export function saveSshHost(host: SshHost | null): void {
 }
 
 function engineAddress() {
-  const saved = activeSavedEngine()
-  if (saved) return { url: saved.url, kind: savedEngineKind(saved) }
+  const saved = connectedSavedEngine()
+  if (saved) {
+    return { url: saved.url, kind: savedEngineKind(saved), at: saved.url }
+  }
   const reported = getHomeEngineAddress()
   // A loopback address is the ADE worker's own machine, which is the one
   // this page came from.
@@ -85,7 +86,7 @@ function engineAddress() {
     reported && engineKind(reported) !== 'local'
       ? reported
       : window.location.href
-  return { url, kind: engineKind(url) }
+  return { url, kind: engineKind(url), at: reported ?? url }
 }
 
 /** The engine's address names another machine, so its files are likely there. */

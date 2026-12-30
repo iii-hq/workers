@@ -2,7 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { scopedStorage } from './engine-storage'
 import {
+  removeSavedEngine,
   setActiveEngine,
+  setConnectedEngine,
   setHomeEngineAddress,
   upsertSavedEngine,
 } from './engines'
@@ -19,6 +21,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   setHomeEngineAddress(undefined)
+  setConnectedEngine(undefined)
 })
 
 const engine = (url: string) => {
@@ -84,7 +87,8 @@ describe('the saved host', () => {
   })
 
   it('counts a stored value that does not parse as never asked', () => {
-    localStorage.setItem('iii-editor-ssh-host', 'box/../etc')
+    saveSshHost({ host: 'build-box' })
+    localStorage.setItem(localStorage.key(0) ?? '', 'box/../etc')
     expect(loadSshHost()).toBeUndefined()
   })
 
@@ -102,8 +106,17 @@ describe('the saved host', () => {
 
   it('is each engine’s own', () => {
     saveSshHost({ host: 'build-box' })
+    const key = localStorage.key(0) ?? ''
+    expect(localStorage.getItem(key)).toBe('build-box')
     const other = scopedStorage(localStorage, 'iii-engine:engine-1:')
-    expect(other.getItem('iii-editor-ssh-host')).toBeNull()
+    expect(other.getItem(key)).toBeNull()
+  })
+
+  it('is not that of another engine on this computer, such as a tunnel', () => {
+    setHomeEngineAddress('ws://localhost:50000')
+    saveSshHost({ host: 'build-box' })
+    setHomeEngineAddress('ws://localhost:49134')
+    expect(loadSshHost()).toBeUndefined()
   })
 })
 
@@ -131,6 +144,15 @@ describe('where the engine is', () => {
     expect(filesAreElsewhere()).toBe(true)
     expect(suggestedSshHost()).toBe('console.example')
     vi.unstubAllGlobals()
+  })
+
+  it('stays with the engine this page is on when another tab removes it', () => {
+    const url = 'ws://build-box.example:49134'
+    engine(url)
+    setConnectedEngine({ id: 'engine-1', name: 'One', url, addedAt: 1 })
+    removeSavedEngine('engine-1')
+    expect(filesAreElsewhere()).toBe(true)
+    expect(suggestedSshHost()).toBe('build-box.example')
   })
 
   it('goes by a picked engine, not by the console’s own', () => {

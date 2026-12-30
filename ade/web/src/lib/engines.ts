@@ -167,6 +167,20 @@ export function setHomeEngineAddress(url: string | undefined): void {
 }
 
 /** Undefined before `/runtime` answers, and from an older ADE worker. */
+/** The engine this page connected to. It stays that when the engine is
+ * renamed, changed or removed in another tab. Undefined before it connects. */
+let connected: SavedEngine | null | undefined
+export function setConnectedEngine(engine: SavedEngine | null | undefined) {
+  connected = engine
+}
+
+/** The saved engine of this page; `undefined` on the home engine. */
+export function connectedSavedEngine(): SavedEngine | undefined {
+  return connected === undefined
+    ? activeSavedEngine()
+    : (connected ?? undefined)
+}
+
 export function getHomeEngineAddress(): string | undefined {
   return homeEngineAddress
 }

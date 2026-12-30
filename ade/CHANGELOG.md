@@ -47,19 +47,19 @@
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
 - **Open in VS Code, Cursor or Zed, always in reach.** The chat header has a button that opens the
   chat's folder in your preferred editor, the one you picked last. Its menu and the
   context pane's folder menu list all three; the palette has the preferred one. The key is ⌃⌘O on a
   Mac and Alt+Shift+O elsewhere. In VS Code and Cursor a folder opens in a window of its own instead
   of replacing the last one; Zed follows its own setting.
-- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
-  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
-  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
-  settings…" in the same menu. When the engine's address is another machine, the first open asks
+  settings…" in that menu. When the engine's address is another machine, the first open asks
   for it. VS Code and Cursor need their Remote SSH extension.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
