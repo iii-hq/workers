@@ -33,7 +33,8 @@ export function FoldedMessageHeader(props: {
     'text-muted-foreground',
     props.fitLabel === true
       ? 'shrink-0'
-      : 'min-w-0 truncate @lg:max-w-1/2 @lg:shrink-0',
+      : // Narrow, a long name is cut beside its icon instead of taking a line.
+        'min-w-0 truncate @max-lg:flex-1 @max-lg:basis-0 @lg:max-w-1/2 @lg:shrink-0',
   )
   return (
     <div
