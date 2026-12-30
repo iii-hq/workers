@@ -18,4 +18,7 @@ pub struct HistoryOutput {
     pub url: String,
     /// False when back/forward had no entry to move to.
     pub moved: bool,
+    /// What the page asked meanwhile: whether to leave it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<crate::field::ask::Asked>,
 }

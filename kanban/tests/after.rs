@@ -41,6 +41,7 @@ fn moment() -> Moment {
     Moment {
         calendar: Calendar::new(instant(AT).unwrap(), zone(None).unwrap()),
         workers: Vec::new(),
+        person: Default::default(),
     }
 }
 
@@ -616,6 +617,7 @@ fn rows_say_it_only_where_there_is_something_to_say() {
     let moment = Moment {
         calendar: Calendar::new(now, zone(None).unwrap()),
         workers: Vec::new(),
+        person: Default::default(),
     };
     let long = "A title of many words ".repeat(20);
     let id = |board: &Board, key: &str| find_ticket(board, key).unwrap().id.clone();
@@ -670,6 +672,7 @@ fn it_changes_no_order_no_agent_no_pace_and_no_day() {
     let moment = Moment {
         calendar: Calendar::new(now, zone(None).unwrap()),
         workers: Vec::new(),
+        person: Default::default(),
     };
     fn without(value: &mut Value) {
         match value {
@@ -890,7 +893,8 @@ async fn two_writers_at_once_close_no_circle() {
                     ..UpdatePatch::default()
                 };
                 let write = |board: &mut Board, _: &KanbanConfig| {
-                    update_ticket(board, key, &patch, "user", &context(), AT).map(|_| ())
+                    update_ticket(board, key, &patch, "user", &context(), AT)?;
+                    Ok(())
                 };
                 shared.update(write).await
             })
@@ -924,7 +928,8 @@ async fn one_who_adds_and_one_who_takes_away_undo_nothing_of_each_other() {
             tokio::spawn(async move {
                 let patch = edited(remove, add);
                 let write = |board: &mut Board, _: &KanbanConfig| {
-                    update_ticket(board, "KAN-4", &patch, "user", &context(), AT).map(|_| ())
+                    update_ticket(board, "KAN-4", &patch, "user", &context(), AT)?;
+                    Ok(())
                 };
                 shared.update(write).await
             })
