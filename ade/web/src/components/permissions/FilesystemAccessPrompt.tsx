@@ -73,7 +73,6 @@ data-iii-must-show="approval"
           {requestedRoot}
         </div>
         <p
-data-iii-must-show="approval"
           role="status"
           aria-live="polite"
           className="font-mono text-meta text-ink-faint"

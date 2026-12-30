@@ -220,7 +220,6 @@ export function ConversationRow({
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
-data-iii-part="tree.item"
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       data-menu-open={menuOpen || undefined}

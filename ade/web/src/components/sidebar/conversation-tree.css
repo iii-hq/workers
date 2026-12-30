@@ -16,7 +16,7 @@
 
 /* 32px rows: the list is for scanning many chats, not for a few big ones. */
 .iii-ui-tree.conversation-tree:not([data-narrow]) {
-  --iii-ui-tree-row: var(--spacing-row-md);
+  --iii-ui-tree-row: 2rem;
 }
 
 .conversation-tree .iii-ui-tree-item {
@@ -37,17 +37,17 @@
    `surface-active`, so selected never reads as hovered. */
 @media (hover: hover) and (pointer: fine) {
   .conversation-tree .iii-ui-tree-item:hover {
-    background-color: var(--color-surface-hover);
+    background: var(--color-surface-hover);
   }
 }
 
 .conversation-tree .iii-ui-tree-item[aria-current="page"] {
-  background-color: var(--color-selected);
+  background: var(--color-surface-selected);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .conversation-tree .iii-ui-tree-item[aria-current="page"]:hover {
-    background-color: var(--color-selected-hover);
+    background: var(--color-surface-active);
   }
 }
 
@@ -57,7 +57,7 @@
    keep the cluster in flow and the row washed so the trigger does not
    vanish from under its own menu. */
 .conversation-tree .iii-ui-tree-item[data-menu-open] {
-  background-color: var(--color-surface-selected);
+  background: var(--color-surface-selected);
 }
 
 .conversation-tree .iii-ui-tree-item[data-menu-open] .iii-ui-tree-item__action {
