@@ -36,7 +36,8 @@ enum Turn {
     Over(String),
     /// This one goes on.
     Runs(String),
-    /// Nobody is to be written to: a person stopped it, or it is not known.
+    /// Nobody is to be written to: a person stopped it or archived it, or it is not
+    /// known.
     Stopped,
 }
 
@@ -46,21 +47,34 @@ async fn turn_of<F: Future<Output = Result<Value, Error>>>(
     ask: impl Fn(&'static str, Value) -> F,
 ) -> Result<Turn, Error> {
     let mut id = conversation.to_string();
+    let mut to = None;
     for _ in 0..MAX_PARENTS {
         let whose = json!({ "session_id": id });
-        let status = ask("harness::status", whose.clone()).await?;
-        match status["status"].as_str() {
-            Some("completed" | "failed") => {}
-            Some("running" | "awaiting_functions") => return Ok(Turn::Runs(id)),
-            _ => return Ok(Turn::Stopped),
+        if to.is_none() {
+            let status = ask("harness::status", whose.clone()).await?;
+            match status["status"].as_str() {
+                Some("completed" | "failed") => {}
+                Some("running" | "awaiting_functions") => return Ok(Turn::Runs(id)),
+                _ => return Ok(Turn::Stopped),
+            }
         }
         let session = ask("session::get", whose).await?;
-        // A side chat is its own to write to. A sub-agent that is written to
-        // answers nobody.
-        let parent = session.pointer("/meta/metadata/parent_session_id");
-        match parent.and_then(Value::as_str).filter(|id| !id.is_empty()) {
-            Some(parent) => id = parent.to_string(),
-            None => return Ok(Turn::Over(id)),
+        let metadata = &session["meta"]["metadata"];
+        // Whoever archives a chat is done with it, and with all below it.
+        if metadata["archived_at"].is_number() {
+            return Ok(Turn::Stopped);
+        }
+        let above = |key: &str| metadata[key].as_str().filter(|id| !id.is_empty());
+        // A sub-agent that is written to answers nobody.
+        if let Some(parent) = above("parent_session_id") {
+            id = parent.to_string();
+            continue;
+        }
+        // A side chat is its own to write to, whatever its chat does.
+        let to = to.get_or_insert(id);
+        match above("side_chat_of") {
+            Some(chat) => id = chat.to_string(),
+            None => return Ok(Turn::Over(to.clone())),
         }
     }
     Ok(Turn::Stopped)
@@ -174,9 +188,11 @@ impl Sessions {
     }
 
     async fn send(&self, hold: u64, free: &Free, to: &str) -> Result<(), Error> {
-        let Some(place) = self.tab(&free.tab).map(|tab| tab.place()) else {
+        let Some(tab) = self.tab(&free.tab) else {
             return Ok(());
         };
+        // Conversations are kept, and nothing of a private tab is.
+        let url = (!tab.incognito).then(|| tab.url());
         // Once at most, so it counts as told before it is.
         if !self.read_holds(|holds| holds.tells(hold, free, to)) {
             return Ok(());
@@ -186,7 +202,7 @@ impl Sessions {
         // answer isn't tried again.
         let message = json!({
             "session_id": to,
-            "message": words::free(free, &place, to != free.conversation),
+            "message": words::free(free, url.as_deref(), to != free.conversation),
             "options": { "require_existing_session": true },
         });
         self.ask("harness::send", message, SEND_MS).await?;
@@ -229,7 +245,13 @@ mod tests {
                 "agent_at_work" => ("running", json!({ "parent_session_id": "chat" })),
                 "stopped" => ("cancelled", Value::Null),
                 "agent_of_stopped" => ("completed", json!({ "parent_session_id": "stopped" })),
+                "archived" => ("completed", json!({ "archived_at": 1_798_000_000_000_i64 })),
+                "agent_of_archived" => ("completed", json!({ "parent_session_id": "archived" })),
+                "side_of_archived" => ("completed", json!({ "side_chat_of": "archived" })),
+                "side_of_asks" => ("completed", json!({ "side_chat_of": "asks" })),
+                "agent_of_side" => ("completed", json!({ "parent_session_id": "side" })),
                 "loop" => ("completed", json!({ "parent_session_id": "loop" })),
+                "side_loop" => ("completed", json!({ "side_chat_of": "side_loop" })),
                 "away" => return Err(Error::NotConnected),
                 _ => return Ok(Value::Null),
             };
@@ -255,8 +277,14 @@ mod tests {
             ("agent_at_work", runs("agent_at_work")),
             ("stopped", Turn::Stopped),
             ("agent_of_stopped", Turn::Stopped),
+            ("archived", Turn::Stopped),
+            ("agent_of_archived", Turn::Stopped),
+            ("side_of_archived", Turn::Stopped),
+            ("side_of_asks", over("side_of_asks")),
+            ("agent_of_side", over("side")),
             ("unknown", Turn::Stopped),
             ("loop", Turn::Stopped),
+            ("side_loop", Turn::Stopped),
         ] {
             assert_eq!(said(conversation).await.unwrap(), turn, "{conversation}");
         }

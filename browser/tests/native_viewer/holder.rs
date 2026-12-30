@@ -111,7 +111,7 @@ impl Shop {
         assert_eq!(given["ok"], true, "{given}");
     }
 
-    async fn row(&self, id: &str) -> Value {
+    pub async fn row(&self, id: &str) -> Value {
         let list = call(&self.client, "browser::sessions::list", json!({})).await;
         let mut rows = list["sessions"].as_array().expect("sessions").iter();
         rows.find(|row| row["session_id"] == id)
