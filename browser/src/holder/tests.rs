@@ -692,7 +692,9 @@ fn an_agent_that_asked_hears_how_it_went_if_a_person_ever_came() {
     let hears = |holds: &mut Holds| -> Vec<Free> {
         let heard = hear(holds);
         let all = heard.iter().flat_map(|(hold, all)| {
-            let told = all.iter().filter(|free| holds.tells(*hold, free, "nobody"));
+            let told = all
+                .iter()
+                .filter(|free| holds.tells(*hold, free, &free.conversation));
             told.cloned().collect::<Vec<_>>()
         });
         all.collect()
@@ -949,6 +951,34 @@ fn a_conversation_hears_once_of_a_hold_however_late_its_refusals_are_written() {
     assert_eq!(others, [free("b", "b1", How::Confirmed)]);
     assert!(late(&mut holds, "b1", "a", &id).is_empty());
     assert_eq!(holds.owed(hold).unwrap(), others);
+}
+
+// Prevents: a conversation with two sub-agents that were stopped gets a message for
+// each.
+#[test]
+fn a_conversation_hears_once_of_a_hold_for_itself_and_all_its_sub_agents() {
+    let (mut holds, clock) = (Holds::default(), Clock::new());
+    let ends = |holds: &mut Holds| {
+        holds.take("b1", "phone", &None, at("In"), clock.0);
+        for agent in ["sub_1", "sub_2", "chat", "other"] {
+            is_stopped(holds, "b1", agent, clock.0);
+        }
+        holds.give_back("b1", clock.0);
+        hear(holds).remove(0)
+    };
+    // Again for the next hold.
+    for _ in 0..2 {
+        let (hold, all) = ends(&mut holds);
+        let told = all.iter().map(|free| {
+            let to = match free.conversation.as_str() {
+                "other" => "other",
+                _ => "chat",
+            };
+            holds.tells(hold, free, to)
+        });
+        assert_eq!(told.collect::<Vec<_>>(), [true, false, false, true]);
+        assert!(holds.owed(hold).is_none());
+    }
 }
 
 #[test]

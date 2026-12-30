@@ -298,6 +298,9 @@ struct Owed {
     /// It was told, or need not be any more. It is kept for the next call of this
     /// agent that the same hold stopped, whose answer takes longer to write.
     settled: bool,
+    /// The conversation that was told: this one's, or that of the agent that began
+    /// it.
+    told: Who,
     at: Instant,
 }
 
@@ -894,6 +897,7 @@ impl Holds {
                 },
                 said_by: hold.said_by.clone(),
                 settled,
+                told: None,
                 at: now.at,
             }));
         }
@@ -926,6 +930,9 @@ impl Holds {
         if !self.owed(hold).is_some_and(|ready| ready.contains(free)) {
             return false;
         }
+        // By its own part, or for another sub-agent of its.
+        let heard = |owed: &Owed| owed.hold == hold && owed.told.as_deref() == Some(conversation);
+        let is_told = self.owed.iter().any(heard);
         let is_it = |owed: &&mut Owed| !owed.settled && owed.hold == hold && owed.free == *free;
         let Some(owed) = self.owed.iter_mut().find(is_it) else {
             return false;
@@ -936,7 +943,11 @@ impl Holds {
         let knows = seen
             .zip(page)
             .is_some_and(|(seen, page)| seen.had == page.deeds.had);
-        !knows && owed.said_by.as_deref() != Some(conversation)
+        let tells = !is_told && !knows && owed.said_by.as_deref() != Some(conversation);
+        if tells {
+            owed.told = Some(conversation.to_string());
+        }
+        tells
     }
 
     // -----------------------------------------------------------------------
