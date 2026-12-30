@@ -2,10 +2,11 @@
 //! watches its tab (`crate::field::ask`).
 //!
 //! The SDK keeps what a call is given in the engine's traces, but for what has
-//! `secret` in its name. The live view of the app says `secret_answer` and
-//! `secret_file`: a prompt may ask for a password, and files are the person's.
+//! `secret` in its name, as an answer and a file have here: a prompt may ask
+//! for a password, and files are the person's.
 
 use schemars::JsonSchema;
+use serde::de::{DeserializeOwned, Error};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -28,9 +29,9 @@ pub struct AskAnswerInput {
     pub session_id: String,
     /// The `id` of the question.
     pub ask_id: String,
-    #[serde(alias = "secret_answer", deserialize_with = "answer")]
+    #[serde(deserialize_with = "answer")]
     #[schemars(with = "Answer")]
-    pub answer: Answer,
+    pub secret_answer: Answer,
 }
 
 /// `{ "ok": false }` closes any question with nothing chosen.
@@ -56,16 +57,34 @@ pub struct Answer {
 }
 
 /// What a person answered stays out of the error, which goes in logs.
-fn answer<'de, D: Deserializer<'de>>(from: D) -> Result<Answer, D::Error> {
-    let form = "answer: an object with `ok` (or `holding`), and `value`, `picked` or `again`";
-    let answer = Value::deserialize(from)?;
-    if !answer.is_object() {
-        return Err(serde::de::Error::custom(form));
+fn own<'de, T: DeserializeOwned, D: Deserializer<'de>>(from: D, form: &str) -> Result<T, D::Error> {
+    let value = Value::deserialize(from)?;
+    if !value.is_object() {
+        return Err(Error::custom(form));
     }
-    serde_json::from_value(answer).map_err(|_| serde::de::Error::custom(form))
+    serde_json::from_value(value).map_err(|_| Error::custom(form))
+}
+
+fn answer<'de, D: Deserializer<'de>>(from: D) -> Result<Answer, D::Error> {
+    let form =
+        "secret_answer: an object with `ok` (or `holding`), and `value`, `picked` or `again`";
+    own(from, form)
+}
+
+fn piece<'de, D: Deserializer<'de>>(from: D) -> Result<Piece, D::Error> {
+    let form = "secret_file: an object with `n`, `name`, `size`, `at` and `data`";
+    own(from, form)
 }
 
 impl Answer {
+    /// The worker's own.
+    pub fn with(ok: bool) -> Self {
+        Self {
+            ok: Some(ok),
+            ..Self::default()
+        }
+    }
+
     /// Whether it says what a question of this kind takes.
     pub fn fits(&self, kind: AskKind, several: bool) -> Result<(), String> {
         let Some(ok) = self.ok else {
@@ -99,18 +118,19 @@ pub struct AskAnswerOutput {
     pub ok: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 pub struct AskFileInput {
     pub session_id: String,
     /// The `id` of the question, one of kind `file`.
     pub ask_id: String,
-    #[serde(alias = "secret_file")]
-    pub file: Piece,
+    #[serde(deserialize_with = "piece")]
+    #[schemars(with = "Piece")]
+    pub secret_file: Piece,
 }
 
 /// A piece of a file. The pieces of a file come in order, and one that may not
 /// have arrived is sent again as it was.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 pub struct Piece {
     /// Which file: 0, 1, 2…
     pub n: u32,
@@ -150,24 +170,41 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The names that the traces leave out are the same thing.
+    /// The traces leave out what has such a name, and the errors go in logs.
     #[test]
-    fn what_is_a_persons_own_has_a_name_the_traces_leave_out() {
+    fn what_a_person_gives_is_in_no_error() {
+        let with = |name: &str, value: Value| {
+            let mut input = json!({ "session_id": "b1", "ask_id": "a1" });
+            input[name] = value;
+            input
+        };
+        let answer = |name, value| serde_json::from_value::<AskAnswerInput>(with(name, value));
+        let file = |name, value| serde_json::from_value::<AskFileInput>(with(name, value));
+        let said = json!({ "ok": true, "value": "hunter2" });
+        let given = answer("secret_answer", said.clone()).ok().unwrap();
+        assert_eq!(given.secret_answer.value.as_deref(), Some("hunter2"));
         let piece = json!({ "n": 0, "name": "a.txt", "size": 1, "at": 0, "data": "YQ==" });
-        for (answer, file) in [("answer", "file"), ("secret_answer", "secret_file")] {
-            let mut input = json!({ "session_id": "b1", "ask_id": "a1" });
-            input[answer] = json!({ "ok": true, "value": "hunter2" });
-            let input: AskAnswerInput = serde_json::from_value(input).expect(answer);
-            assert_eq!(input.answer.value.as_deref(), Some("hunter2"));
-            let mut input = json!({ "session_id": "b1", "ask_id": "a1" });
-            input[file] = piece.clone();
-            let input: AskFileInput = serde_json::from_value(input).expect(file);
-            assert_eq!(input.file.data, "YQ==");
+        let given = file("secret_file", piece.clone()).ok().unwrap();
+        assert_eq!(given.secret_file.data, "YQ==");
+
+        for wrong in [json!("hunter2"), json!({ "ok": "hunter2" }), json!([1])] {
+            let error = answer("secret_answer", wrong).err().unwrap().to_string();
+            assert!(
+                error.contains("`ok`") && !error.contains("hunter2"),
+                "{error}"
+            );
         }
-        let wrong = json!({ "session_id": "b1", "ask_id": "a1", "secret_answer": "hunter2" });
-        let error = serde_json::from_value::<AskAnswerInput>(wrong)
-            .err()
-            .unwrap();
-        assert!(!error.to_string().contains("hunter2"), "{error}");
+        for wrong in [json!("hunter2"), json!({ "n": "hunter2" })] {
+            let error = file("secret_file", wrong).err().unwrap().to_string();
+            assert!(
+                error.contains("`data`") && !error.contains("hunter2"),
+                "{error}"
+            );
+        }
+        // No other name for them.
+        let error = answer("answer", said).err().unwrap().to_string();
+        assert!(error.contains("`secret_answer`"), "{error}");
+        let error = file("file", piece).err().unwrap().to_string();
+        assert!(error.contains("`secret_file`"), "{error}");
     }
 }

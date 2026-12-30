@@ -273,8 +273,8 @@ pub const ASK_GET_DESC: &str = "What the page of a tab asks and nobody answered 
      waits for an answer that long.";
 pub const ASK_ANSWER_ID: &str = "browser::ask::answer";
 pub const ASK_ANSWER_DESC: &str = "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in \
-     the answer of browser::act): { ok: true } or { ok: false }, with `value` for a prompt, a \
-     date or a colour and `picked` for a list. ok is false when nothing waits for it any more. \
+     the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` \
+     for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. \
      With nobody there an alert is accepted and the others refused after a second.";
 pub const ASK_FILE_ID: &str = "browser::ask::file";
 pub const ASK_FILE_DESC: &str = "Internal: a piece of a file that a person chose for a page's question, before \
@@ -4420,7 +4420,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::ask::answer")?;
                 session.touch();
-                let ok = session.answer_ask(&req.ask_id, req.answer).await;
+                let ok = session.answer_ask(&req.ask_id, req.secret_answer).await;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
@@ -4439,7 +4439,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     return Ok(ask::AskAnswerOutput { ok: false });
                 };
                 ensure_writable(&session, "browser::ask::file")?;
-                let ok = session.ask_file(&req.ask_id, req.file).await;
+                let ok = session.ask_file(&req.ask_id, req.secret_file).await;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
