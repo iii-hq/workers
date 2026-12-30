@@ -18,6 +18,9 @@ concurrency:
 jobs:
   qualify:
     if: github.repository == 'iii-hq/workers' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'feat/fx-')
-    # Reviewed provisioner through workers#2319 (one disposable VM per job; its guard accepts same-repository feat/fx-* heads; rev 3 host-folder lanes: tree-ro, tree-rw, big-file, many-files, many-folders and mixed on the x86_64 VM and the aarch64 jail, plus the exact-file lanes, the aarch64 jail-build lane, the rw-setid EPERM check, the drain diagnostics, a cgroup tree the verifier can list, and group-writable mixed grants). Never run privileged setup from this PR.
-    # The aarch64 exact-ro lane is the groups lane (#2327, in the base .github/platform-ci scripts, not in this pin): ptaccept keeps one extra group, and the jail must drop it through newgidmap.
-    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@2759e53c993ce9f1a631e04519a9a3ec0a03cd00
+    # The reviewed provisioner: one disposable VM per job, and its guard accepts only heads feat/fx-* of this repository.
+    # Its lanes: whole folders (read-only and read-write), a big file, many files, many folders and mixed grants on the x86_64 VM
+    # and the aarch64 jail; exact files; the aarch64 build in a jail; the refusal of setid files; and the diagnostics of a drain.
+    # The scripts come from .github/platform-ci of the base commit. Never run privileged setup from this PR.
+    # In the aarch64 exact-ro lane ptaccept keeps one extra group, and the jail must drop it through newgidmap.
+    uses: iii-hq/workers/.github/workflows/_platform-qualification.yml@2245b53b93823ec002329ff95861b3d2c52dd1e0
