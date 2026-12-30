@@ -1,0 +1,656 @@
+//! What people do in the chat, with the real server.
+
+mod support;
+
+use iii_chat_client::session::{Note, Stage, offline, text};
+use iii_chat_client::store::Item;
+use iii_chat_protocol::codes;
+use iii_chat_protocol::conversation::{Kind, Op};
+use iii_chat_protocol::entry::Content;
+use support::{Device, Hub, pair, people};
+
+#[tokio::test]
+async fn whoever_comes_first_finds_general_and_the_others_are_in_it() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    assert_eq!(general, bia.general());
+    ana.say(&general, "Bom dia!").await;
+    bia.hear().await;
+    assert_eq!(bia.said(&general), ["ana: Bom dia!"]);
+    assert_eq!(bia.unread(&general), (1, 0));
+    // Two people who arrive together end in one channel.
+    let general = bia.session.conversation(&general).unwrap();
+    assert_eq!(general.members.len(), 2);
+}
+
+#[tokio::test]
+async fn a_direct_message_opens_on_every_machine_of_both_and_nowhere_else() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "o segredo da empresa").await;
+
+    // A machine that arrives later reads what was said before it.
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    for device in [&ana, &desktop, &bia, &caio] {
+        device.hear().await;
+    }
+    assert_eq!(bia.said(&direct), ["ana: o segredo da empresa"]);
+    assert_eq!(desktop.said(&direct), ["ana: o segredo da empresa"]);
+    bia.say(&direct, "entendido").await;
+    desktop.say(&direct, "do desktop").await;
+    for device in [&ana, &desktop, &bia, &caio] {
+        device.hear().await;
+        if device.name != "caio" {
+            assert_eq!(
+                device.said(&direct),
+                [
+                    "ana: o segredo da empresa",
+                    "bia: entendido",
+                    "ana: do desktop"
+                ]
+            );
+        }
+    }
+    assert!(caio.session.conversation(&direct).is_err());
+    for words in ["o segredo da empresa", "entendido", "do desktop"] {
+        assert!(!hub.holds(words), "the server can read: {words}");
+    }
+    let general = ana.general();
+    ana.say(&general, "isto todos leem").await;
+    assert!(hub.holds("isto todos leem"), "the search of the disk works");
+    // Both opened it: it is one conversation.
+    assert_eq!(
+        bia.session.open_direct(&people(&["ana"])).await.unwrap(),
+        direct
+    );
+}
+
+#[tokio::test]
+async fn a_machine_is_not_let_in_with_another_code() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let other = hub.device("ana", "other");
+    assert_eq!(other.session.enter().await.unwrap(), Stage::NewMachine);
+    ana.hear().await;
+    let id = ana.session.core().asks[0].machine.id.clone();
+    let error = ana.session.approve(&id, "AAAA-AAAA").await.unwrap_err();
+    assert_eq!(error.code, "WRONG_CODE");
+    assert_eq!(other.session.enter().await.unwrap(), Stage::NewMachine);
+    ana.session.dismiss(&id).await.unwrap();
+    assert!(ana.session.core().asks.is_empty());
+    // It hears so, and can neither ask again nor start over as Ana.
+    assert_eq!(other.session.enter().await.unwrap(), Stage::Refused);
+    let error = other.session.create(true).await.unwrap_err();
+    assert_eq!(error.code, "MACHINE_REFUSED");
+}
+
+fn machines_told(device: &Device) -> Vec<(String, bool)> {
+    let mut notes = device.notes.lock().unwrap();
+    std::iter::from_fn(|| notes.try_recv().ok())
+        .filter_map(|note| match note {
+            Note::Machine { name, waiting } => Some((name, waiting)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_machine_that_asks_or_came_in_from_elsewhere_is_told_once() {
+    let hub = Hub::new();
+    let (ana, code) = hub.person("ana").await;
+    assert!(machines_told(&ana).is_empty());
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    ana.session.sync().await.unwrap();
+    let asked = ("ana's machine".to_string(), true);
+    assert_eq!(machines_told(&ana), [asked]);
+    assert!(machines_told(&desktop).is_empty());
+    assert!(ana.session.core().new_machines().unwrap().is_empty());
+
+    // With the recovery code nobody was asked: both machines say so until the person has seen the list.
+    let third = hub.device("ana", "third");
+    third.session.enter().await.unwrap();
+    third.session.recover(&code).await.unwrap();
+    for device in [&ana, &desktop] {
+        device.hear().await;
+        device.session.sync().await.unwrap();
+        let told = machines_told(device);
+        let came_in = ("ana's machine".to_string(), false);
+        assert_eq!(told, [came_in]);
+        assert_eq!(device.session.core().new_machines().unwrap().len(), 1);
+        device.session.machines_seen().unwrap();
+        assert!(device.session.core().new_machines().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_removed_machine_reads_nothing_new_and_forgets_what_it_had() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let lost = hub.device("ana", "lost");
+    pair(&lost, &ana).await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "antes").await;
+    for device in [&lost, &bia] {
+        device.hear().await;
+        assert_eq!(device.said(&direct), ["ana: antes"]);
+    }
+    let id = lost.session.core().keys.id();
+    ana.session.remove_machine(&id).await.unwrap();
+    bia.hear().await;
+    bia.say(&direct, "depois").await;
+    ana.hear().await;
+    assert_eq!(ana.said(&direct), ["ana: antes", "bia: depois"]);
+    // The new key was not given to it, whatever it still holds.
+    let newest = bia.session.core().keys_of(&direct).last().unwrap().epoch;
+    assert_eq!(newest, 2);
+    assert_eq!(
+        lost.session.core().keys_of(&direct).last().unwrap().epoch,
+        1
+    );
+    assert_eq!(
+        lost.session.sync().await.unwrap_err().code,
+        "MACHINE_NOT_IN_USE"
+    );
+    assert_eq!(lost.session.enter().await.unwrap(), Stage::Removed);
+    assert!(lost.said(&direct).is_empty());
+}
+
+#[tokio::test]
+async fn the_recovery_code_brings_everything_back_until_a_newer_one() {
+    let hub = Hub::new();
+    let (ana, code) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    assert_eq!(
+        ana.session.code_not_kept().unwrap(),
+        (true, Some(code.clone()))
+    );
+    // The code is not on the disk: after a restart only the doubt is left, until the person makes another.
+    let ana = ana.restart(true);
+    ana.session.enter().await.unwrap();
+    assert_eq!(ana.session.code_not_kept().unwrap(), (true, None));
+    ana.session.code_kept().unwrap();
+    assert_eq!(ana.session.code_not_kept().unwrap(), (false, None));
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "guardado").await;
+    ana.disconnect();
+
+    let new = hub.device("ana", "new");
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    let wrong = new.session.recover(&codes::recovery()).await.unwrap_err();
+    assert_eq!(wrong.code, "WRONG_CODE");
+    // As a person types it: lower case, without the dashes.
+    let typed = code.to_lowercase().replace('-', " ");
+    new.session.recover(&typed).await.unwrap();
+    assert_eq!(new.session.stage(), Stage::Ready);
+    assert_eq!(new.said(&direct), ["ana: guardado"]);
+
+    let newer = new.session.renew_recovery().await.unwrap();
+    bia.hear().await;
+    bia.say(&direct, "mais tarde").await;
+    let third = hub.device("ana", "third");
+    third.session.enter().await.unwrap();
+    let old = third.session.recover(&code).await.unwrap_err();
+    assert_eq!(old.code, "WRONG_CODE");
+    third.session.recover(&newer).await.unwrap();
+    assert_eq!(third.said(&direct), ["ana: guardado", "bia: mais tarde"]);
+}
+
+#[tokio::test]
+async fn who_starts_over_is_checked_before_anything_private_is_said() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "antigo").await;
+    bia.hear().await;
+    let before = ana.session.core().safety("bia").unwrap();
+    assert_eq!(before, bia.session.core().safety("ana").unwrap());
+
+    let new = hub.device("bia", "new");
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    new.session.create(true).await.unwrap();
+    assert_eq!(new.session.stage(), Stage::Ready);
+    new.hear().await;
+    assert!(
+        new.session.core().asks.is_empty(),
+        "it asked before and is in"
+    );
+    ana.hear().await;
+    assert!(ana.session.core().people["bia"].changed);
+    let id = ana.say(&direct, "é você mesma?").await;
+    assert!(ana.error_of(&id).unwrap().contains("security key changed"));
+    // Open channels go on.
+    let general = ana.general();
+    let open = ana.say(&general, "bia, confere os números comigo").await;
+    assert_eq!(ana.error_of(&open), None);
+
+    assert_ne!(before, ana.session.core().safety("bia").unwrap());
+    ana.session.core().trust("bia").unwrap();
+    ana.session.retry(&id).unwrap();
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!(ana.error_of(&id), None);
+    new.hear().await;
+    assert_eq!(new.said(&direct), ["ana: é você mesma?"]);
+    let locked = new.session.core().store.locked(&direct).unwrap();
+    assert_eq!(locked, 1, "the old one stays closed");
+
+    // The machine of before is told, and comes in when the person says it was them.
+    assert_eq!(bia.session.enter().await.unwrap(), Stage::StartedOver);
+    bia.session.accept_start_over().await.unwrap();
+    assert_eq!(bia.session.stage(), Stage::NewMachine);
+}
+
+#[tokio::test]
+async fn what_is_written_without_a_connection_leaves_in_order_once_there_is_one() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    let ana = ana.restart(false);
+    assert_eq!(
+        ana.session.stage(),
+        Stage::Ready,
+        "it opens without the server"
+    );
+    for words in ["um", "dois", "três"] {
+        let content = text(words, None, vec![], vec![], false);
+        ana.session
+            .queue(&direct, Item::Content { content })
+            .unwrap();
+    }
+    assert_eq!(ana.session.core().display_name("bia"), "Bia");
+    let error = ana.session.send_waiting().await.unwrap_err();
+    assert_eq!(error.code, offline().code);
+    let ana = ana.restart(true);
+    ana.session.enter().await.unwrap();
+    ana.session.sync().await.unwrap();
+    bia.hear().await;
+    let said = ["ana: um", "ana: dois", "ana: três"];
+    assert_eq!(bia.said(&direct), said);
+    assert_eq!(ana.said(&direct), said);
+    assert!(ana.session.core().store.outbox().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn threads_edits_reactions_and_what_counts_as_unread() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    let all = [&ana, &bia, &caio];
+    for device in all {
+        device.hear().await;
+    }
+    let general = ana.general();
+    let root = ana
+        .say_in(&general, "Quem revisa, @bia?", None, &["bia"])
+        .await;
+    for device in all {
+        device.hear().await;
+    }
+    assert_eq!(bia.unread(&general), (1, 1));
+    assert_eq!(caio.unread(&general), (1, 0));
+    assert_eq!(ana.unread(&general), (0, 0));
+    let seq = bia.messages(&general).last().unwrap().seq;
+    for device in [&bia, &caio] {
+        device.session.mark_read(&general, seq).unwrap();
+        device.session.sync().await.unwrap();
+        assert_eq!(device.unread(&general), (0, 0));
+    }
+    let reply = bia
+        .say_in(&general, "Eu reviso agora!", Some(&root), &[])
+        .await;
+    for device in all {
+        device.hear().await;
+    }
+    // A reply is news for who is in the thread, and reading the conversation does not read it.
+    let unread = |device: &Device| {
+        let core = device.session.core();
+        let replies = core.store.replies(&root, &device.name).unwrap().unwrap();
+        (replies.count, replies.unread)
+    };
+    let threads = |device: &Device| {
+        let core = device.session.core();
+        core.store.threads(&device.name, 10).unwrap().len()
+    };
+    for device in all {
+        assert_eq!(device.unread(&general), (0, 0));
+    }
+    let last = ana.messages(&general).last().unwrap().clone();
+    assert_eq!(last.id, root);
+    ana.session.mark_read(&general, last.seq + 1).unwrap();
+    assert_eq!((unread(&ana), threads(&ana)), ((1, 1), 1));
+    assert_eq!((unread(&bia), threads(&bia)), ((1, 0), 1));
+    assert_eq!((unread(&caio), threads(&caio)), ((1, 0), 0));
+    assert_eq!(
+        ana.session.core().store.thread(&root).unwrap()[0].text,
+        "Eu reviso agora!"
+    );
+    // Whoever answers in a thread did not read the channel by that.
+    let news = caio.say(&general, "Outra coisa").await;
+    ana.hear().await;
+    assert_eq!(ana.unread(&general), (1, 0));
+    ana.say_in(&general, "Valeu", Some(&root), &[]).await;
+    assert_eq!((ana.unread(&general), unread(&ana)), ((1, 0), (2, 0)));
+    ana.session.mark_read(&general, last.seq + 9).unwrap();
+    bia.hear().await;
+    assert_eq!(unread(&bia), (2, 1));
+    let phone = hub.device("bia", "phone");
+    pair(&phone, &bia).await;
+    assert_eq!(unread(&phone), (2, 1));
+    assert!(bia.session.mark_thread_read(&root).unwrap());
+    assert!(!bia.session.mark_thread_read(&root).unwrap());
+    bia.session.tell_read_marks().await.unwrap();
+    phone.hear().await;
+    assert_eq!((unread(&bia), unread(&phone)), ((2, 0), (2, 0)));
+    caio.session.delete(&news).unwrap();
+    caio.session.send_waiting().await.unwrap();
+    let thanks = ana.session.core().store.thread(&root).unwrap()[1]
+        .id
+        .clone();
+    ana.session.delete(&thanks).unwrap();
+    ana.session.send_waiting().await.unwrap();
+
+    let react = |on| Content::React {
+        target: root.clone(),
+        emoji: "🎉".into(),
+        on,
+    };
+    bia.send(&general, react(true)).await;
+    caio.send(&general, react(true)).await;
+    caio.send(&general, react(false)).await;
+    let edit = Content::Edit {
+        target: root.clone(),
+        text: "Quem revisa o PR, @bia?".into(),
+        mentions: people(&["bia"]),
+    };
+    ana.send(&general, edit).await;
+    let edit = Content::Edit {
+        target: reply.clone(),
+        text: "Eu reviso hoje à tarde".into(),
+        mentions: vec![],
+    };
+    bia.send(&general, edit).await;
+    assert!(hub.holds("Eu reviso agora") && hub.holds("Eu reviso hoje"));
+    bia.session.delete(&reply).unwrap();
+    bia.session.send_waiting().await.unwrap();
+    for device in all {
+        device.hear().await;
+        let core = device.session.core();
+        let message = core.store.message(&root).unwrap().unwrap();
+        assert_eq!(message.text, "Quem revisa o PR, @bia?");
+        assert!(message.edited.is_some());
+        let reactions = core.store.reactions(&root).unwrap();
+        assert_eq!(reactions, [("🎉".to_string(), people(&["bia"]))]);
+        assert!(core.store.thread(&root).unwrap().is_empty());
+    }
+    assert!(
+        !hub.holds("Eu reviso"),
+        "a deleted message leaves the server too"
+    );
+    // Another's message can not be edited.
+    let edit = Content::Edit {
+        target: root.clone(),
+        text: "mudei".into(),
+        mentions: vec![],
+    };
+    caio.send(&general, edit).await;
+    ana.hear().await;
+    assert_eq!(
+        ana.messages(&general).last().unwrap().text,
+        "Quem revisa o PR, @bia?"
+    );
+    // A machine that comes later sees the same.
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    assert_eq!(desktop.said(&general), ana.said(&general));
+    assert_eq!(desktop.unread(&general), ana.unread(&general));
+}
+
+#[tokio::test]
+async fn asking_twice_with_the_same_id_sends_once() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    let id = "7b0f3a52-6f0c-4a52-9f0e-1d2c3b4a5968";
+    let queue = |device: &Device, id: &str| {
+        let content = text("uma vez", None, vec![], vec![], false);
+        let item = Item::Content { content };
+        device.session.queue_as(id.into(), &general, item)
+    };
+    for _ in 0..2 {
+        assert_eq!(queue(&ana, id).unwrap(), id);
+    }
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!(queue(&ana, id).unwrap(), id);
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!(ana.said(&general), ["ana: uma vez"]);
+    assert_eq!(queue(&ana, "../x").unwrap_err().code, "INVALID");
+    // Another person's id is not taken for one's own: the server refuses the second.
+    bia.hear().await;
+    let _ = queue(&bia, id);
+    let _ = bia.session.send_waiting().await;
+    ana.hear().await;
+    assert_eq!(ana.said(&general), ["ana: uma vez"]);
+}
+
+#[tokio::test]
+async fn a_private_channel_opens_its_past_to_who_comes_and_its_future_not_to_who_goes() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    ana.hear().await;
+    let id = ana
+        .session
+        .create_channel("Finanças", "Só nós", true, &people(&["bia"]))
+        .await
+        .unwrap();
+    let channel = ana.session.conversation(&id).unwrap();
+    assert_eq!(
+        (channel.kind, channel.name.as_str()),
+        (Kind::Private, "finanças")
+    );
+    ana.say(&id, "o orçamento").await;
+    bia.hear().await;
+    ana.session
+        .add_people(&id, &people(&["caio"]))
+        .await
+        .unwrap();
+    caio.hear().await;
+    assert_eq!(caio.said(&id), ["ana: o orçamento"]);
+    let remove = Op::Remove {
+        person: "bia".into(),
+    };
+    ana.session.change_conversation(&id, remove).await.unwrap();
+    ana.say(&id, "sem a bia").await;
+    for device in [&bia, &caio] {
+        device.hear().await;
+    }
+    assert_eq!(caio.said(&id), ["ana: o orçamento", "ana: sem a bia"]);
+    assert!(bia.session.conversation(&id).is_err());
+    assert_eq!(bia.said(&id), ["ana: o orçamento"]);
+    assert!(!hub.holds("o orçamento") && !hub.holds("sem a bia"));
+    // Somebody who never opened the chat has no key to give it to.
+    let error = ana.session.add_people(&id, &people(&["dani"])).await;
+    assert_eq!(error.unwrap_err().code, "NOT_IN_CHAT");
+}
+
+#[tokio::test]
+async fn a_file_arrives_whole_and_is_closed_on_the_server() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    let data: Vec<u8> = b"contrato confidencial "
+        .iter()
+        .copied()
+        .cycle()
+        .take(1_000_000)
+        .collect();
+    let max = 2 * 1024 * 1024;
+    let put = ana.session.put_file(
+        &direct,
+        "../contrato.pdf",
+        "application/pdf",
+        None,
+        &data,
+        max,
+    );
+    let file = put.await.unwrap();
+    assert_eq!(file.name, "contrato.pdf");
+    let files = ana
+        .session
+        .uploaded(&direct, std::slice::from_ref(&file.id))
+        .unwrap();
+    let id = ana
+        .send(&direct, text("", None, files, vec![], false))
+        .await;
+    bia.hear().await;
+    let (got, bytes) = bia.session.get_file(&id, &file.id).await.unwrap();
+    assert_eq!((got.name.as_str(), bytes == data), ("contrato.pdf", true));
+    assert!(!hub.holds("contrato confidencial"));
+    // Again without the server.
+    bia.disconnect();
+    assert!(bia.session.get_file(&id, &file.id).await.is_ok());
+    let big = vec![1; max as usize + 1];
+    let put = ana.session.put_file(&direct, "a", "b", None, &big, max);
+    assert_eq!(put.await.unwrap_err().code, "FILE_TOO_LARGE");
+}
+
+#[tokio::test]
+async fn search_finds_words_without_accents_and_not_what_was_deleted() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "A reunião de orçamento é amanhã").await;
+    let gone = ana.say(&direct, "orçamento antigo").await;
+    ana.session.delete(&gone).unwrap();
+    ana.session.send_waiting().await.unwrap();
+    bia.hear().await;
+    bia.disconnect();
+    let found = |query: &str| {
+        let core = bia.session.core();
+        core.store.search(query, None, None, 10).unwrap().len()
+    };
+    assert_eq!(found("orcamento reuniao"), 1);
+    assert_eq!(found("orçam"), 1, "a word that is only begun");
+    assert_eq!(found("antigo"), 0);
+    assert_eq!(found("\"' * ("), 0);
+}
+
+#[tokio::test]
+async fn a_read_on_one_machine_is_read_on_the_other() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    let general = ana.general();
+    bia.say(&general, "novidade").await;
+    for device in [&ana, &desktop] {
+        device.hear().await;
+        assert_eq!(device.unread(&general), (1, 0));
+    }
+    let seq = ana.messages(&general).last().unwrap().seq;
+    ana.session.mark_read(&general, seq).unwrap();
+    ana.session.tell_read_marks().await.unwrap();
+    desktop.hear().await;
+    assert_eq!(desktop.unread(&general), (0, 0));
+    // Unread again, to come back to it later.
+    desktop.session.mark_read(&general, seq - 1).unwrap();
+    desktop.session.tell_read_marks().await.unwrap();
+    ana.hear().await;
+    assert_eq!(ana.unread(&general), (1, 0));
+    let notes = &mut *ana.notes.lock().unwrap();
+    let mut arrived = 0;
+    while let Ok(note) = notes.try_recv() {
+        arrived += usize::from(matches!(note, Note::Arrived { .. }));
+    }
+    assert!(arrived >= 1);
+}
+
+#[tokio::test]
+async fn a_machine_that_goes_is_taken_out_by_another_one() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "antes").await;
+    desktop.hear().await;
+
+    // It only says so. The laptop, which stays, makes the next key, and the desktop never has it.
+    desktop.session.say_it_goes().await.unwrap();
+    let names = |device: &Device| {
+        let core = device.session.core();
+        let (machines, _) = iii_chat_client::view::machines(&core).unwrap();
+        machines.iter().filter(|m| !m.recovery).count()
+    };
+    assert_eq!(names(&ana), 2);
+    ana.hear().await;
+    assert_eq!(names(&ana), 1);
+    bia.hear().await;
+    bia.say(&direct, "depois").await;
+    ana.hear().await;
+    assert_eq!(ana.said(&direct), ["ana: antes", "bia: depois"]);
+    assert_eq!(desktop.session.enter().await.unwrap(), Stage::Removed);
+    assert!(desktop.said(&direct).is_empty());
+}
+
+#[tokio::test]
+async fn without_the_server_a_restarted_machine_still_knows_everybody() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "oi").await;
+
+    let ana = ana.restart(false);
+    assert_eq!(ana.session.stage(), Stage::Ready);
+    let (machines, waiting) = {
+        let core = ana.session.core();
+        let people = iii_chat_client::view::people(&core);
+        let here = |name: &str| people.iter().any(|p| p.name == name && p.in_chat);
+        assert!(here("ana") && here("bia") && !here("caio"));
+        iii_chat_client::view::machines(&core).unwrap()
+    };
+    assert_eq!((machines.len(), waiting.len()), (2, 0));
+    assert_eq!(ana.said(&direct), ["ana: oi"]);
+
+    // What waits can be taken back, and the rest goes out.
+    let queue = |words: &str| {
+        let content = text(words, None, vec![], vec![], false);
+        ana.session
+            .queue(&direct, Item::Content { content })
+            .unwrap()
+    };
+    let wrong = queue("engano");
+    queue("certo");
+    ana.session.discard(&wrong).unwrap();
+    assert_eq!(ana.session.discard(&wrong).unwrap_err().code, "NOT_FOUND");
+    ana.connect();
+    ana.session.enter().await.unwrap();
+    assert_eq!(ana.said(&direct), ["ana: oi", "ana: certo"]);
+}

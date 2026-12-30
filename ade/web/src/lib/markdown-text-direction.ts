@@ -1,6 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 import type { Element, ElementContent, Root, RootContent } from 'hast'
+import { CHIP_MARK_CLASS } from '@/lib/attachments/chip-marks'
 import { type TextDirection, textDirection } from '@/lib/text-direction'
 
 /** So many words ahead, and a block's direction stands. */
@@ -11,6 +12,7 @@ const MENTION_CLASSES = new Set([
   'fn-mention',
   'skill-mention',
   'worker-mention',
+  CHIP_MARK_CLASS,
 ])
 
 function isMention(node: Element): boolean {

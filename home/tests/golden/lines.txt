@@ -84,6 +84,11 @@ browser::pick::hint  each time
 browser::pick::resolve  each time
 browser::pick::start  each time
 browser::pick::stop  each time
+browser::recording::delete  each time
+browser::recording::get  each time
+browser::recording::keep  each time
+browser::recording::list  each time
+browser::recording::read  each time
 browser::recording::start  each time
 browser::recording::stop  each time
 browser::regex  each time
@@ -245,6 +250,16 @@ github::api  each time
 github::branch::create  each time
 github::commit::create  each time
 github::exec  each time
+github::gist::comment  each time
+github::gist::comment::delete  each time
+github::gist::comment::edit  each time
+github::gist::comments  asks
+github::gist::create  each time
+github::gist::delete  each time
+github::gist::edit  each time
+github::gist::list  asks
+github::gist::revisions  asks
+github::gist::view  asks
 github::info  read
 github::issue::close  each time
 github::issue::comment  each time
@@ -337,9 +352,9 @@ harness::context-items  asks
 harness::context-policy  asks
 harness::delete-session-tree  each time
 harness::delete-session-tree-status  each time
-harness::folders::delete  each time
+harness::folders::delete  never
 harness::folders::list  asks
-harness::folders::upsert  asks
+harness::folders::upsert  never
 harness::function::call  asks
 harness::function::resolve  asks
 harness::handoff::render  asks
@@ -370,12 +385,12 @@ harness::on-ask-relay  asks
 harness::on-ask-settled  asks
 harness::on-needs-you  asks
 harness::on-session-tree-deletion  asks
-harness::projects::assign  asks
-harness::projects::create  asks
-harness::projects::delete  each time
+harness::projects::assign  never
+harness::projects::create  never
+harness::projects::delete  never
 harness::projects::list  read
-harness::projects::update  asks
-harness::projects::upsert  asks
+harness::projects::update  never
+harness::projects::upsert  never
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
@@ -403,6 +418,7 @@ harness::unobserve  act
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
+iii-cloud::agents::allow  each time
 iii-cloud::alerts  read
 iii-cloud::alerts::dismiss  asks
 iii-cloud::api  asks
@@ -465,6 +481,10 @@ iii-cloud::values::skip  asks
 iii-cloud::version::changes  read
 iii-cloud::version::file  asks
 iii-cloud::watch  asks
+iii::background::list  asks
+iii::background::on-changed  asks
+iii::background::read  asks
+iii::background::stop  asks
 memory-consolidate::alias-undo  asks
 memory-consolidate::run  each time
 memory-consolidate::status  asks

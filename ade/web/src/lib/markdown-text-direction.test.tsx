@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { PlacedChipsContext } from '@/components/chat/PlacedChips'
+import { markChips } from './attachments/chip-marks'
 import { Markdown } from './markdown'
 import { directedParts, openingDirection } from './markdown-text-direction'
 
@@ -70,6 +72,26 @@ describe('the direction of a message', () => {
     expect(dirOf(host, '[data-file-path]')).toBe('ltr')
     expect(dirOf(host, 'a[href$="/a/"]')).toBe('ltr')
     expect(dirOf(host, 'a[href$="/b/"]')).toBeNull()
+  })
+
+  it('keeps a chip from the left where it stands in the sentence', () => {
+    const words = 'שים את  ליד התמונה הזאת'
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <PlacedChipsContext.Provider
+        value={{
+          chips: [
+            { id: 'c1', name: 'plan (1).pdf', size: 5, type: 'application/pdf' },
+          ],
+        }}
+      >
+        <Markdown>{markChips(words, [{ index: 0, offset: 7 }])}</Markdown>
+      </PlacedChipsContext.Provider>,
+    )
+    expect(dirOf(host, 'p')).toBe('rtl')
+    const chip = host.querySelector('p > span[dir]')
+    expect(chip?.getAttribute('dir')).toBe('ltr')
+    expect(chip?.textContent).toContain('plan (1).pdf')
   })
 
   it('keeps a bare path and an option in order, in such a sentence only', () => {
