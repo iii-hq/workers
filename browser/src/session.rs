@@ -54,8 +54,10 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
+mod pose;
 mod windows;
 
+use pose::Pose;
 use windows::{Context, Windows};
 pub use windows::{Opened, Window};
 
@@ -1372,6 +1374,8 @@ pub struct Session {
     /// Chromium applies as a temporary emulation and then rolls back to what
     /// it found. Interleaved, that rollback undid a resize sent meanwhile.
     pub emulation: tokio::sync::Mutex<()>,
+    /// Keeps pictures and clicks out of each other's way.
+    pose: Pose,
     /// Number of live consumers of the Chromium screencast: each console
     /// viewer and each recording counts as one. The CDP screencast runs
     /// while this is > 0; it starts on the 0->1 transition and stops on
@@ -1543,20 +1547,6 @@ impl Session {
     pub fn set_viewport(&self, width: u32, height: u32) {
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
-    }
-
-    /// After a picture taken at another scale than the page's. Chromium answers
-    /// before the page is back at its own, and until it painted, a click over a
-    /// frame of another site lands in the page behind it, or nowhere. A page
-    /// that is stuck holds this up no longer than a resize.
-    pub async fn painted_again(&self) {
-        let painted = runtime::EvaluateParams::builder()
-            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            .await_promise(true)
-            .build()
-            .expect("an expression is all it needs");
-        let painted = self.page.execute(painted);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2085,10 +2075,12 @@ impl Session {
         };
         let limit =
             capture_timeout(visual.client_width * out_scale * visual.client_height * out_scale);
+        let posing = self.pose(Some(out_scale)).await;
         let shot = tokio::time::timeout(limit, self.page.execute(params))
             .await
             .map_err(|_| format!("capture timed out after {limit:?}"))?
             .map_err(|e| format!("capture: {e}"))?;
+        drop(posing);
         let frame = ScreencastFrameEvent {
             data: shot.result.data.clone(),
             metadata: cdp_page::ScreencastFrameMetadata {
@@ -3021,6 +3013,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),
@@ -3587,6 +3580,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),

@@ -1210,6 +1210,64 @@ function letGo(stream) {
   return all.length ? Promise.all(all) : undefined
 }
 
+/** The picture the worker takes of a tab, by tab: { picture, ended, end }. */
+const posing = new Map()
+/** The longest that a press and a picture wait for each other. */
+const POSE_MS = 500
+
+/**
+ * A picture can take a page to another scale for a moment, and what is pressed
+ * meanwhile lands elsewhere than the person put it (`session/pose.rs`, which
+ * keeps an agent's clicks out of it). So a press and a finger that lands wait
+ * until it is `posed`, and the picture waits for those on the page already:
+ * the worker takes it once this is back.
+ */
+async function pose({ target_id: targetId, picture }) {
+  const tabId = [...streams.values()].find((stream) => stream.targetId === targetId)?.tabId
+  if (tabId == null) return
+  // What waited for the one before goes first.
+  while (posing.has(tabId)) await posing.get(tabId).ended
+  const one = { picture }
+  one.ended = new Promise((resolve) => {
+    one.end = () => {
+      if (posing.get(tabId) !== one) return
+      posing.delete(tabId)
+      for (const stream of streams.values()) if (stream.tabId === tabId) stream.goOn?.()
+      resolve()
+    }
+  })
+  posing.set(tabId, one)
+  const pressed = () => {
+    const { hand, touches } = debuggees.get(tabId) ?? {}
+    // Without an answer to its last touch the page makes no click of a tap.
+    if (hand || touches?.size) return true
+    return [...streams.values()].some((one) => one.tabId === tabId && one.held.buttons.size)
+  }
+  const until = performance.now() + POSE_MS
+  while (pressed() && performance.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 8))
+  }
+  setTimeout(one.end, POSE_MS)
+}
+
+/** The picture is taken. Over frames of other sites it still counts until the
+ * page has painted again. */
+async function posed({ picture }) {
+  const [tabId, one] = [...posing].find(([, one]) => one.picture === picture) ?? []
+  if (!one) return
+  const { frames, target } = debuggees.get(tabId) ?? {}
+  if (frames?.size) {
+    // Two are not always enough for the browser to have the first of them.
+    const expression = `new Promise((painted) => {
+      const next = (left) => requestAnimationFrame(() => (left ? next(left - 1) : painted()))
+      next(2)
+    })`
+    const params = { expression, awaitPromise: true }
+    await chrome.debugger.sendCommand(target, 'Runtime.evaluate', params).catch(() => {})
+  }
+  one.end()
+}
+
 /** What a person wrote is in the page within this long after what was before
  * it, or what comes next no longer waits. */
 const WRITTEN_MS = 1000
@@ -1609,10 +1667,20 @@ function inputPump(stream) {
   let writing = 0
   let patience = 0
   let after = []
+  /** A press also waits for a picture (`pose`), and all that follows for it. */
+  const waits = ({ t, k }) => {
+    if (writing) return t !== 'e'
+    if (!posing.has(stream.tabId)) return false
+    if (t === 't') return k === 's' && !debuggees.get(stream.tabId)?.hand
+    return t === 'd' && !stream.held.buttons.size
+  }
+  stream.goOn = () => {
+    while (after.length && !waits(after[0])) give(after.shift())
+  }
   const written = () => {
     clearTimeout(patience)
     writing = 0
-    while (after.length && !writing) take(after.shift())
+    stream.goOn()
   }
   const wait = () => {
     clearTimeout(patience)
@@ -1637,10 +1705,11 @@ function inputPump(stream) {
 
   const take = (message) => {
     if (!stream.inputAllowed) return
-    if (writing && (message.t !== 'e' || after.length)) {
-      after.push(message)
-      return
-    }
+    if (after.length || waits(message)) after.push(message)
+    else give(message)
+  }
+
+  const give = (message) => {
     const modifiers = message.m | 0
     const { held } = stream
     if (Number.isFinite(message.x)) held.at = onPage(message)
@@ -2295,6 +2364,8 @@ globalThis.iiiLive = {
   open: openStream,
   answer: answerStream,
   resize: resizeTab,
+  pose,
+  posed,
   close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
   applied: ({ stream_id: id, batch }) => streams.get(id)?.applied?.(batch),
   stats: streamStats,
