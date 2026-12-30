@@ -78,12 +78,14 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   description,
   items,
   value,
+  disabled = false,
 }: {
   field: K
   label: string
   description: string
   items: { value: AppearancePrefs[K]; label: string }[]
   value: AppearancePrefs[K]
+  disabled?: boolean
 }) {
   return (
     <SettingsRow
@@ -92,14 +94,17 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
       description={description}
       control={
         <div className="flex items-center gap-2">
-          <ResetButton
-            label={label.toLowerCase()}
-            field={field}
-            value={value}
-          />
+          {disabled ? null : (
+            <ResetButton
+              label={label.toLowerCase()}
+              field={field}
+              value={value}
+            />
+          )}
           <Select<AppearancePrefs[K]>
             items={items}
             value={value}
+            disabled={disabled}
             onValueChange={(next) => {
               if (next) writeAppearance({ [field]: next })
             }}
@@ -183,7 +188,8 @@ function SliderRow({
 
 /** Contrast, chat width, panel speed and menus: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs, menuOpacity }] = useAppearance()
+  const [{ chatPicture, chatWidth, contrast, panelMs, menuOpacity }] =
+    useAppearance()
   const asks: Record<string, boolean> = {
     [MORE_CONTRAST_QUERY]: useMediaQuery(MORE_CONTRAST_QUERY),
     [LESS_TRANSPARENCY_QUERY]: useMediaQuery(LESS_TRANSPARENCY_QUERY),
@@ -192,7 +198,7 @@ export function AppearanceRows() {
   // The same whatever is chosen, so it says why the slider does nothing.
   const keptSolid =
     drawnMenuOpacity(
-      { contrast, menuOpacity: MIN_MENU_OPACITY },
+      { contrast, chatPicture, menuOpacity: MIN_MENU_OPACITY },
       (query) => asks[query],
     ) === MAX_MENU_OPACITY
   return (
@@ -200,9 +206,14 @@ export function AppearanceRows() {
       <ChoiceRow
         field="contrast"
         label="Contrast"
-        description="System follows your device."
+        description={
+          chatPicture
+            ? 'More, while a picture is behind the messages.'
+            : 'System follows your device.'
+        }
         items={CONTRASTS}
-        value={contrast}
+        value={chatPicture ? 'more' : contrast}
+        disabled={chatPicture !== null}
       />
       <ChoiceRow
         field="chatWidth"

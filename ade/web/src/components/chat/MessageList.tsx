@@ -1854,7 +1854,7 @@ export function MessageList({
   }
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1">
+    <div className="chat-picture-ground relative flex min-h-0 min-w-0 flex-1">
       <ImageViewer
         open={zoomedImage !== null}
         onOpenChange={(next) => {

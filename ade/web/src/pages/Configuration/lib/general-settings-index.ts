@@ -16,6 +16,7 @@ export const GENERAL_ANCHOR = {
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
   menuOpacity: 'settings-general-menu-opacity',
+  chatPicture: 'settings-general-chat-picture',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -131,6 +132,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'popover',
     ],
     anchor: A.menuOpacity,
+  },
+  {
+    key: 'chat-picture',
+    label: 'Background picture',
+    trail: ['Appearance'],
+    description: 'One of your own, behind the messages.',
+    keywords: ['background', 'image', 'wallpaper', 'photo', 'chat'],
+    anchor: A.chatPicture,
   },
   {
     key: 'date',

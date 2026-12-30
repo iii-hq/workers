@@ -28,10 +28,7 @@ export async function showAgentLook(
   if (readAppearance().agentChange === change || !hasChat(session_id)) return
   const theme = findTheme(theme_id)
   if (!theme && theme_id !== OWN_LOOK) return
-  const contrast = drawnContrast(
-    readAppearance().contrast,
-    deviceWantsMoreContrast(),
-  )
+  const contrast = drawnContrast(readAppearance(), deviceWantsMoreContrast())
   const adjusted = (['light', 'dark'] as const).flatMap((one) =>
     theme?.[one] ? guardPalette(one, theme[one].colors, contrast).adjusted : [],
   )

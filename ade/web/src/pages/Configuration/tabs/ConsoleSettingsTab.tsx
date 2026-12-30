@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
+import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -347,6 +348,7 @@ export function ConsoleSettingsTab({
           />
           <ThemeRows />
           <AppearanceRows />
+          <ChatPictureRow />
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>

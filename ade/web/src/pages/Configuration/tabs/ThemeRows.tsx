@@ -44,8 +44,8 @@ const OWN: Record<Mode, AddedTheme> = {
 
 /** A small console in the theme's colours: sidebar, a few words, a button. */
 function Preview({ theme, mode }: { theme: Theme; mode: Mode }) {
-  const [{ contrast }] = useAppearance()
-  const drawn = drawnContrast(contrast, useMediaQuery(MORE_CONTRAST_QUERY))
+  const [prefs] = useAppearance()
+  const drawn = drawnContrast(prefs, useMediaQuery(MORE_CONTRAST_QUERY))
   const colors = useMemo(
     () =>
       theme.id === OWN_LOOK

@@ -68,7 +68,7 @@ function whatToPaint() {
       light: onScreen('light', prefs).theme,
       dark: onScreen('dark', prefs).theme,
     },
-    contrast: drawnContrast(prefs.contrast, deviceWantsMoreContrast()),
+    contrast: drawnContrast(prefs, deviceWantsMoreContrast()),
   }
 }
 

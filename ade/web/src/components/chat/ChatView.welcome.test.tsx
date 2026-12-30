@@ -57,6 +57,12 @@ describe('the welcome screen', () => {
     expect(render(base)).toContain('data-welcome="true"')
   })
 
+  it('puts nothing between the greeting and the box it is laid out in', () => {
+    expect(render({ ...base, draft: true })).toMatch(
+      /data-welcome="true"><div class="[^"]*\bchat-welcome-heading\b/,
+    )
+  })
+
   it("never greets a sub-agent's session, even with no transcript loaded", () => {
     const spawned: Conversation = {
       ...base,

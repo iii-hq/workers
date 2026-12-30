@@ -131,6 +131,11 @@ describe('what the page draws', () => {
     expect(drawn()).toEqual([false, ''])
     writeAppearance({ contrast: 'standard' })
     expect(drawn()).toEqual([true, '60%'])
+    // A picture behind the chat asks for more contrast, too.
+    writeAppearance({ chatPicture: 'p1' })
+    expect(drawn()).toEqual([false, ''])
+    writeAppearance({ chatPicture: null })
+    expect(drawn()).toEqual([true, '60%'])
     for (const query of [LESS_TRANSPARENCY_QUERY, FORCED_COLORS_QUERY]) {
       deviceAsks(query)
       expect(drawn(), query).toEqual([false, ''])

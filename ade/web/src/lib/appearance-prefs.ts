@@ -39,6 +39,10 @@ export interface AppearancePrefs {
   /** The last change of an agent this browser took, so that it isn't shown
    *  again after Undo. */
   agentChange: string | null
+  /** The picture behind the chat, by the id it is kept under. */
+  chatPicture: string | null
+  /** How much of it shows, 0 to 100; never more than text can be read on. */
+  chatPictureStrength: number
 }
 
 export interface AgentLook {
@@ -59,6 +63,8 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   darkTheme: OWN_LOOK,
   agentLook: null,
   agentChange: null,
+  chatPicture: null,
+  chatPictureStrength: 100,
 }
 
 export const MAX_PANEL_MS = 400
@@ -84,11 +90,9 @@ const deviceWants = (query: string): boolean =>
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
 const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
 
-function parsePanelMs(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return DEFAULT_APPEARANCE.panelMs
-  }
-  return Math.min(MAX_PANEL_MS, Math.max(0, Math.round(value)))
+function parseNumber(value: unknown, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(0, Math.round(value)))
 }
 
 function parseAgentLook(value: unknown): AgentLook | null {
@@ -126,7 +130,11 @@ const store = createPrefStore<AppearancePrefs>({
     contrast: CONTRASTS.includes(value.contrast)
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
-    panelMs: parsePanelMs(value.panelMs),
+    panelMs: parseNumber(
+      value.panelMs,
+      MAX_PANEL_MS,
+      DEFAULT_APPEARANCE.panelMs,
+    ),
     menuOpacity: parseMenuOpacity(value.menuOpacity),
     // One this browser doesn't know stays chosen: it may come back.
     lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
@@ -134,12 +142,20 @@ const store = createPrefStore<AppearancePrefs>({
     agentLook: parseAgentLook(value.agentLook),
     agentChange:
       typeof value.agentChange === 'string' ? value.agentChange : null,
+    chatPicture:
+      typeof value.chatPicture === 'string' ? value.chatPicture : null,
+    chatPictureStrength: parseNumber(
+      value.chatPictureStrength,
+      100,
+      DEFAULT_APPEARANCE.chatPictureStrength,
+    ),
   }),
 })
 
 export const readAppearance = store.read
 export const writeAppearance = store.write
 export const useAppearance = store.use
+export const subscribeAppearance = store.subscribe
 
 /** Whether the browser keeps the choices for the next opening. */
 export function appearanceIsKept(): boolean {
@@ -156,11 +172,13 @@ export function appearanceIsKept(): boolean {
   }
 }
 
-/** The contrast to draw: what was chosen, or what the device asks for. */
+/** The contrast to draw: what was chosen, or what the device asks for. Over a
+ *  picture it is always more, so that more of the picture can show. */
 export function drawnContrast(
-  contrast: Contrast,
+  { contrast, chatPicture }: Pick<AppearancePrefs, 'contrast' | 'chatPicture'>,
   deviceWantsMore: boolean,
 ): Exclude<Contrast, 'system'> {
+  if (chatPicture) return 'more'
   if (contrast !== 'system') return contrast
   return deviceWantsMore ? 'more' : 'standard'
 }
@@ -177,12 +195,15 @@ const canBlur = (): boolean =>
  *  device or the person asks for the opposite of see-through. A component passes `wants` from
  *  `useMediaQuery`, so that it hears of a change. */
 export function drawnMenuOpacity(
-  { contrast, menuOpacity }: Pick<AppearancePrefs, 'contrast' | 'menuOpacity'>,
+  {
+    menuOpacity,
+    ...prefs
+  }: Pick<AppearancePrefs, 'contrast' | 'chatPicture' | 'menuOpacity'>,
   wants = deviceWants,
 ): number {
   const solid =
     !canBlur() ||
-    drawnContrast(contrast, wants(MORE_CONTRAST_QUERY)) === 'more' ||
+    drawnContrast(prefs, wants(MORE_CONTRAST_QUERY)) === 'more' ||
     wants(LESS_TRANSPARENCY_QUERY) ||
     wants(FORCED_COLORS_QUERY)
   return solid ? MAX_MENU_OPACITY : menuOpacity
@@ -199,7 +220,7 @@ export function applyAppearance(prefs: AppearancePrefs): void {
     'data-chat-width',
     prefs.chatWidth === DEFAULT_APPEARANCE.chatWidth ? null : prefs.chatWidth,
   )
-  const contrast = drawnContrast(prefs.contrast, deviceWantsMoreContrast())
+  const contrast = drawnContrast(prefs, deviceWantsMoreContrast())
   const attribute = contrast === 'standard' ? null : contrast
   if (attribute !== document.documentElement.getAttribute('data-contrast')) {
     changeColorsAtOnce(() => setOrRemove('data-contrast', attribute))
