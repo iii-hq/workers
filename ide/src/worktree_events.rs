@@ -189,6 +189,8 @@ pub(crate) struct Worktrees {
     /// The repository that isn't followed, and why: it has more than [`MOST`],
     /// or its list can't be read.
     not_followed: Option<(PathBuf, String)>,
+    /// The last look could not read the list of the repository it follows.
+    unread: bool,
 }
 
 impl Worktrees {
@@ -208,6 +210,7 @@ impl Worktrees {
             common_dir: None,
             known: BTreeMap::new(),
             not_followed: None,
+            unread: false,
         };
         let Some(common_dir) = common_dir else {
             return worktrees;
@@ -267,7 +270,20 @@ impl Worktrees {
             } else {
                 MOST
             };
+            let before = self.not_followed.take();
             *self = Self::start(std::mem::take(&mut self.path), now.cloned(), most);
+            // Observers that were accepted have no other way to hear of it. The
+            // next look tries again, so it is said once per reason.
+            if let Some((_, why)) = &self.not_followed
+                && self.not_followed != before
+            {
+                tracing::warn!(
+                    path = %written_out(&self.path),
+                    why,
+                    "the worktrees here are not followed any more: observers of \
+                     shell::on-worktree-changed hear of no change until this is settled"
+                );
+            }
         }
         events
     }
@@ -277,9 +293,21 @@ impl Worktrees {
             return Vec::new();
         };
         // What is known stays, so the next look tells what happened meanwhile.
-        let Ok(entries) = entries(common_dir) else {
-            return Vec::new();
+        let entries = match entries(common_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if !std::mem::replace(&mut self.unread, true) {
+                    tracing::warn!(
+                        path = %written_out(&self.path),
+                        %error,
+                        "git's list of worktrees can't be read: observers of \
+                         shell::on-worktree-changed hear of changes once it can"
+                    );
+                }
+                return Vec::new();
+            }
         };
+        self.unread = false;
         // `None` for one that can't be read right now.
         let seen: BTreeMap<String, Option<Entry>> = entries
             .into_iter()
@@ -446,5 +474,72 @@ mod tests {
         assert!(why.contains("worktrees"), "{why}");
         std::fs::remove_file(common.join("worktrees")).unwrap();
         assert_eq!(worktrees.follow(), Ok(()));
+    }
+
+    /// Prevents: a repository that takes the place of the one an accepted
+    /// observer follows, and is not followed, or a list that can't be read any
+    /// more, with nothing in the log that says so.
+    #[test]
+    fn what_stops_an_accepted_observer_is_logged_once() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let lines = || {
+            let text = String::from_utf8(std::mem::take(&mut *log.0.lock().unwrap())).unwrap();
+            text.lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = |name: &str| {
+            let top = tmp.path().join(name);
+            let git_dir = top.join(".git");
+            std::fs::create_dir_all(&git_dir).unwrap();
+            Layout {
+                top,
+                common_dir: git_dir.clone(),
+                git_dir,
+            }
+        };
+        let (first, next) = (layout("first"), layout("next"));
+        // No folder, so reading it fails for every user.
+        std::fs::write(next.common_dir.join("worktrees"), "").unwrap();
+        let mut worktrees = Worktrees::open("repo".into(), Some(&first));
+        assert_eq!(worktrees.follow(), Ok(()));
+        worktrees.update(Some(&first));
+        assert_eq!(lines(), Vec::<String>::new());
+
+        worktrees.update(Some(&next));
+        worktrees.update(Some(&next));
+        let said = lines();
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in ["WARN", "repo", "can't be read", "not followed any more"] {
+            assert!(said[0].contains(part), "{part}: {said:?}");
+        }
+
+        std::fs::remove_file(next.common_dir.join("worktrees")).unwrap();
+        worktrees.update(Some(&next));
+        assert_eq!(worktrees.follow(), Ok(()));
+        assert_eq!(lines(), Vec::<String>::new());
+        std::fs::write(next.common_dir.join("worktrees"), "").unwrap();
+        worktrees.update(Some(&next));
+        worktrees.update(Some(&next));
+        let said = lines();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("hear of changes once it can"), "{said:?}");
     }
 }

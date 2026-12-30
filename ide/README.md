@@ -496,8 +496,10 @@ start is rejected with `WATCH_FAILED`.
 - Names, branches and folders come from the repository. Characters that show
   nothing or turn the text around them are written out (`\u{202e}`).
 - An observer of a repository with more than 500 linked worktrees, or whose list
-  can't be read, is rejected with `WATCH_FAILED`, which says what helps. One that grows past that
-  while it is observed stays observed.
+  can't be read, is rejected with `WATCH_FAILED`, which says what helps. One that
+  grows past that while it is observed stays observed. When the list can't be read
+  later, or another repository takes its place that can't be followed, the worker's
+  log has a warning.
 - `removed` comes when git drops the entry: at once with `git worktree remove`,
   but for a folder deleted by hand only when `git worktree prune` runs (`git gc`
   runs it too, for entries older than three months). In the same way, a folder
