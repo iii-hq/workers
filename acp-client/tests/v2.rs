@@ -1887,7 +1887,7 @@ async fn the_chat_goes_on_when_a_command_it_left_running_ends() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["session_id"], "s1");
     assert_eq!(sent[0]["harness"], "acp-commands");
-    // The harness recognizes background completion notices by this prefix.
+    // The prefix stays: such a notice is known by it.
     assert!(
         sent[0]["idempotency_key"]
             .as_str()

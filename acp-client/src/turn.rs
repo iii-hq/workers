@@ -320,6 +320,7 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let mut outlives_stop = false;
     if let Some(live) = live.as_mut() {
         let end = match &result {
             Ok(StopReason::Aborted) => TurnEnd::Stopped,
@@ -333,15 +334,16 @@ pub(crate) async fn run(
             .await;
         turn.write(writes).await;
         live.subagents.settled();
-        let person = turn.req.message["role"] == "user";
+        // A stop that ended otherwise is one too.
         let stopped = turn.cancelling || end == TurnEnd::Stopped;
-        live.left_running.turn_over(stopped, person);
+        outlives_stop = stopped && live.left_running.running().next().is_some();
+        live.left_running.turn_over(stopped);
         let cards = turn.mapper.take_calls(live.left_running.running());
         live.left_running.hold_cards(cards);
     }
-    if (turn.cancelling || matches!(&result, Ok(StopReason::Aborted)))
-        && live.as_ref().is_some_and(|live| live.continues_commands)
-    {
+    // Stop means stop: a command that outlives it would run on unseen. The next
+    // message starts the agent again and goes on with its session.
+    if outlives_stop {
         Live::stop(&mut live, turn.timings().stop_grace).await;
     }
     let report = turn.end(result).await;

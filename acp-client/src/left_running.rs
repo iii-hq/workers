@@ -7,7 +7,7 @@
 //!
 //! The notice holds nothing of the output, which can be anybody's words: it
 //! names a file with it. Codex itself forgets a command once it ended. And it
-//! says which turn began the command, so that the harness knows whose it was.
+//! says which turn began the command.
 //!
 //! Enabled by the built-in agent table, with ACP version 2. Agents that
 //! continue by themselves do not need another turn from the worker.
@@ -27,10 +27,6 @@ const TOGETHER: Duration = Duration::from_secs(1);
 /// A process with a command running stays this long after its last turn with
 /// nothing said, so a server that never ends doesn't hold it for good.
 const LONGEST: Duration = Duration::from_secs(12 * 60 * 60);
-/// Turns in a row that only commands began. One that a message of the person's
-/// begins starts the count again: a chat that keeps leaving commands behind
-/// waits for them there.
-const MOST_IN_A_ROW: u32 = 30;
 const TITLE: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,18 +57,8 @@ pub(crate) struct LeftRunning {
     due: Option<Instant>,
     /// Until when the process stays for them.
     until: Option<Instant>,
-    in_a_row: u32,
     /// Their cards, between the turn that ends and what comes after it.
     cards: Vec<Call>,
-}
-
-/// What to do about commands that ended.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Told {
-    /// The message that goes on with the chat.
-    Message(Value),
-    /// It went on by itself too often: the line that says so.
-    Enough(String),
 }
 
 impl LeftRunning {
@@ -179,13 +165,9 @@ impl LeftRunning {
     }
 
     /// A turn ended. `stopped`: by the person, who wants none of it to go on.
-    /// `person`: their message began it.
-    pub(crate) fn turn_over(&mut self, stopped: bool, person: bool) {
+    pub(crate) fn turn_over(&mut self, stopped: bool) {
         let unseen = std::mem::take(&mut self.unseen);
         self.message = None;
-        if person {
-            self.in_a_row = 0;
-        }
         if stopped {
             self.running.clear();
             self.ended.clear();
@@ -231,7 +213,7 @@ impl LeftRunning {
     pub(crate) fn take(
         &mut self,
         mut save: impl FnMut(&str, &str) -> Option<PathBuf>,
-    ) -> Option<Told> {
+    ) -> Option<Value> {
         let turn = self.ended.first().and_then(|command| command.turn.clone());
         let ended = std::mem::take(&mut self.ended);
         let (ended, rest): (Vec<_>, Vec<_>) =
@@ -244,19 +226,13 @@ impl LeftRunning {
             [one] => format!("A command it left running has ended: {}", one.title),
             many => format!("{} commands it left running have ended", many.len()),
         };
-        if self.in_a_row >= MOST_IN_A_ROW {
-            return Some(Told::Enough(format!(
-                "{line}. The chat went on by itself {MOST_IN_A_ROW} times in a row, so it waits for you now."
-            )));
-        }
-        self.in_a_row += 1;
         let files: Vec<Option<PathBuf>> = (ended.iter())
             .map(|command| match command.output.trim() {
                 "" => None,
                 output => save(&format!("output-{}.txt", command.id), output),
             })
             .collect();
-        Some(Told::Message(message(&ended, &files, &line)))
+        Some(message(&ended, &files, &line))
     }
 }
 
@@ -293,7 +269,7 @@ fn message(ended: &[Command], files: &[Option<PathBuf>], line: &str) -> Value {
         "content": [{"type": "text", "text": text}],
         "details": {
             "reason": "info", "message": line,
-            // The harness goes by it: whose turn began the command.
+            // Which turn began the commands, and which they are.
             "background": {"turn_id": ended[0].turn, "command_id": ids[0], "command_ids": ids},
         },
         "timestamp": now_ms(),
@@ -318,9 +294,9 @@ mod tests {
         Some(PathBuf::from("/files").join(name))
     }
 
-    fn text(told: Option<Told>) -> String {
+    fn text(told: Option<Value>) -> String {
         match told {
-            Some(Told::Message(message)) => message["content"][0]["text"].as_str().unwrap().into(),
+            Some(message) => message["content"][0]["text"].as_str().unwrap().into(),
             other => panic!("{other:?}"),
         }
     }
@@ -334,7 +310,7 @@ mod tests {
     fn a_command_that_outlives_its_turn_is_told_once_and_its_output_named() {
         let mut background = LeftRunning::default();
         background.note(&started("c", "make all"), Some("t1"));
-        background.turn_over(false, true);
+        background.turn_over(false);
         assert!(background.holds_until().is_some());
         assert_eq!(background.due(), None);
         // The chat's next turn runs already: the command is the first one's.
@@ -346,7 +322,7 @@ mod tests {
             kept.push(output.to_string());
             keep(name, output)
         });
-        let Some(Told::Message(message)) = &told else {
+        let Some(message) = &told else {
             panic!("{told:?}")
         };
         let of = json!({"turn_id": "t1", "command_id": "c", "command_ids": ["c"]});
@@ -369,13 +345,13 @@ mod tests {
         let mut background = LeftRunning::default();
         for (id, turn) in [("a", Some("t1")), ("b", Some("t2")), ("c", None)] {
             background.note(&started(id, id), turn);
-            background.turn_over(false, true);
+            background.turn_over(false);
         }
         for id in ["a", "b", "c"] {
             background.note(&ended(id, "completed", ""), None);
         }
         let mut turns = Vec::new();
-        while let Some(Told::Message(message)) = background.take(keep) {
+        while let Some(message) = background.take(keep) {
             turns.push(message["details"]["background"]["turn_id"].clone());
         }
         assert_eq!(turns, [json!("t1"), json!("t2"), Value::Null]);
@@ -390,7 +366,7 @@ mod tests {
         background.note(&says("m1"), Some("t1"));
         background.note(&ended("c", "completed", "built"), Some("t1"));
         background.note(&says("m1"), Some("t1"));
-        background.turn_over(false, true);
+        background.turn_over(false);
         assert!(text(background.take(keep)).contains("`make` ended"));
     }
 
@@ -405,7 +381,7 @@ mod tests {
             background.note(&next, Some("t1"));
             background.note(&ended("c2", "completed", ""), Some("t1"));
             background.note(&says("m3"), Some("t1"));
-            background.turn_over(false, true);
+            background.turn_over(false);
             assert_eq!((background.due(), background.take(keep)), (None, None));
         }
         // What is no command never holds the process.
@@ -413,7 +389,7 @@ mod tests {
         let mut tool = started("t", "Search the web");
         tool["rawInput"] = json!({"query": "q"});
         background.note(&tool, Some("t1"));
-        background.turn_over(false, true);
+        background.turn_over(false);
         assert_eq!(background.holds_until(), None);
     }
 
@@ -426,7 +402,7 @@ mod tests {
         background.state(&json!({"state": "running", "background": []}));
         let listed = json!([{"type": "terminal", "terminalId": "c"}]);
         background.state(&json!({"state": "idle", "background": listed}));
-        background.turn_over(false, true);
+        background.turn_over(false);
         assert_eq!(background.due(), None);
         background.state(&json!({"state": "idle", "background": []}));
         assert!(text(background.take(keep)).contains("`make` ended"));
@@ -437,29 +413,25 @@ mod tests {
     fn a_stop_forgets_them() {
         let mut background = LeftRunning::default();
         background.note(&started("c", "make"), Some("t1"));
-        background.turn_over(true, true);
+        background.turn_over(true);
         background.note(&ended("c", "completed", ""), Some("t1"));
-        background.turn_over(true, true);
+        background.turn_over(true);
         assert_eq!(
             (background.take(keep), background.holds_until()),
             (None, None)
         );
     }
 
-    /// Prevents: a chat that leaves a command behind each time and never rests.
+    /// Prevents: a night's work that stops for a number. Each of these turns has a command
+    /// behind it that the chat began, so none came from nothing.
     #[test]
-    fn it_goes_on_by_itself_only_so_often_in_a_row() {
+    fn it_goes_on_however_often_a_command_ends() {
         let mut background = LeftRunning::default();
-        let mut once = |person: bool| {
+        for _ in 0..100 {
             background.note(&started("c", "make"), Some("t1"));
-            background.turn_over(false, person);
+            background.turn_over(false);
             background.note(&ended("c", "completed", ""), Some("t1"));
-            background.take(keep).unwrap()
-        };
-        for _ in 0..MOST_IN_A_ROW {
-            assert!(matches!(once(false), Told::Message(_)));
+            assert!(background.take(keep).is_some());
         }
-        assert!(matches!(once(false), Told::Enough(_)));
-        assert!(matches!(once(true), Told::Message(_)));
     }
 }

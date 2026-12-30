@@ -20,7 +20,6 @@ use crate::allow;
 use crate::config::AutoAllow;
 use crate::config::HARNESS_PREFIX;
 use crate::elicitation;
-use crate::left_running::Told;
 use crate::manager::Manager;
 use crate::names;
 use crate::permission;
@@ -369,16 +368,7 @@ async fn tell(manager: &Manager, live: &mut Live) {
         }
         saved.ok()
     });
-    let message = match told {
-        Some(Told::Message(message)) => message,
-        Some(Told::Enough(line)) => {
-            let data = json!({"reason": "info", "message": line});
-            let writes = live.between.mapper.notice("background", data);
-            live.between.writer.apply(writes).await;
-            return;
-        }
-        None => return,
-    };
+    let Some(message) = told else { return };
     let payload = json!({
         "harness": format!("{HARNESS_PREFIX}{}", live.key),
         "session_id": live.session_id,
