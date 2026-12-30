@@ -150,9 +150,9 @@ impl EngineClient {
     }
 
     /// This client, dispatching a call that the session's own agent made: its
-    /// send then names that chat ([`crate::calling_chat`]). Only for code that
-    /// got the call from the agent, as the turn loop and the release of a held
-    /// call do. Never for a call another worker hands in
+    /// send and its stop then name that chat ([`crate::calling_chat`]). Only
+    /// for code that got the call from the agent, as the turn loop and the
+    /// release of a held call do. Never for a call another worker hands in
     /// with a session id: it could name any chat.
     pub fn for_agent_call(&self) -> Self {
         Self {

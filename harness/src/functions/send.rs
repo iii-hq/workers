@@ -3443,6 +3443,7 @@ pub(crate) async fn seed_new(
     // came too early to find one: the turn starts stopped.
     let stopped_since = || deps.cancels.stopped_since(session_id, written_at);
     let stopped_at = stopped_since();
+    let stopper = || deps.cancels.stopper_since(session_id, written_at);
     let record = TurnRecord {
         turn_id: turn_id.clone(),
         session_id: session_id.to_string(),
@@ -3487,6 +3488,7 @@ pub(crate) async fn seed_new(
         compacting: None,
         compaction_stopped: false,
         stopped_at,
+        stopped_by: stopper(),
         written_at,
         opened_at: written_at,
         sends,
@@ -3512,7 +3514,7 @@ pub(crate) async fn seed_new(
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
     if let Some(asked_at) = stopped_since() {
-        deps.cancels.stop(&turn_id, asked_at);
+        deps.cancels.stop(&turn_id, asked_at, stopper().as_ref());
     }
     if let Err(error) = turn_loop::enqueue_step(
         &deps.iii,
@@ -4614,6 +4616,7 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),

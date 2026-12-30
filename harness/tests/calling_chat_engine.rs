@@ -8,6 +8,7 @@
 //! - an agent's `harness::send`, made in a whole turn (a person's message, the
 //!   queued step, a model that asks for the call), arrives with its `sender`;
 //! - so does the harness's own stamped call when it goes over the engine;
+//! - an agent's `harness::stop` leaves its `stopped_by` on the run it ends, by either way;
 //! - a second client that forges the stamps, the agent's mark, the worker name
 //!   `harness` and the harness's connection id is not named, nor is `iii call`;
 //! - back on a new connection the harness is known by the new id, and nobody
@@ -41,6 +42,7 @@ use tokio::sync::RwLock;
 use tokio_tungstenite::tungstenite::Message;
 
 const SEND: &str = "harness::send";
+const STOP: &str = "harness::stop";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// What the stubs answer from memory.
@@ -204,6 +206,30 @@ impl Store {
         json!({ "type": "done", "message": {
             "role": "assistant", "content": [content], "stop_reason": stop_reason,
             "model": "m", "provider": "p", "timestamp": 1 } })
+    }
+
+    /// A turn of `session` that runs, as a step left it.
+    fn run(&self, session: &str) {
+        let turn = json!({
+            "turn_id": format!("t-{session}"), "session_id": session, "status": "running",
+            "step": 1, "turn_count": 1, "depth": 0,
+            "options": { "model": "m", "provider": "p", "max_turns": 16 },
+            "created_at": 1, "updated_at": 1,
+        });
+        self.put("harness_turn", session, turn);
+    }
+
+    /// The turn of `session`, once it was cancelled.
+    async fn cancelled(&self, session: &str) -> Value {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let turn = self.get("harness_turn", session);
+            if turn["status"] == "cancelled" {
+                return turn;
+            }
+            assert!(Instant::now() < deadline, "{session} goes on: {turn}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The user message `text` of `session`, once it is there.
@@ -539,6 +565,44 @@ async fn an_agents_send_names_its_chat_and_a_forged_one_names_nobody() {
     assert!(message["sender"].is_null(), "{message}");
 
     namesake.shutdown_async().await;
+    person.shutdown_async().await;
+    harness.iii.shutdown_async().await;
+    stubs.shutdown_async().await;
+}
+
+// Prevents: a run whose end names nobody, or a chat that had no part in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_stop_names_its_chat_and_a_forged_one_names_nobody() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::default();
+    let stubs = stubs(&engine, &store).await;
+    let harness = harness_at(&engine.url, &dir).await;
+    let person = register_worker(&engine.url, worker_options("person"));
+    let id = harness_id(&person).await.expect("the harness's connection");
+    let stop = |session: &str| json!({ "session_id": session });
+
+    store.run("claimed");
+    claim(&engine.url, &id, "lead", STOP, stop("claimed")).await;
+    let turn = store.cancelled("claimed").await;
+    assert!(turn["stopped_by"].is_null(), "{turn}");
+
+    store.run("asked");
+    agent_calls(&person, &store, "lead", STOP, stop("asked")).await;
+    let turn = store.cancelled("asked").await;
+    assert_eq!(turn["stopped_by"], named("lead"));
+
+    store.run("routed");
+    let request = CallRequest::new(STOP, stop("routed"))
+        .metadata(stamps("lead"))
+        .dispatch(Dispatch::Remote);
+    harness.iii.call(request).await.expect("the routed stop");
+    let turn = store.cancelled("routed").await;
+    assert_eq!(turn["stopped_by"], named("lead"));
+
     person.shutdown_async().await;
     harness.iii.shutdown_async().await;
     stubs.shutdown_async().await;
