@@ -250,7 +250,7 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
         ),
     ]
     .into_iter()
-    .filter(|(function_id, _, _)| policy.allows(function_id))
+    .filter(|(function_id, _, _)| policy.offers(function_id))
     .map(|(function_id, description, parameters)| AgentFunction {
         name: function_id.to_string(),
         description: description.to_string(),
@@ -356,6 +356,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            function_call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +380,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call being dispatched, as the transcript has it.
+    pub function_call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +390,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            function_call_id: None,
+        }
+    }
+
+    pub fn calling(self, function_call_id: &'a str) -> Self {
+        Self {
+            function_call_id: Some(function_call_id),
+            ..self
         }
     }
 }
@@ -410,8 +421,15 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    if agents_never_call(function_id) {
         return call::denied_result(function_id);
+    }
+    if let Some(reason) = crate::limits::persons_only(function_id, arguments) {
+        return ResultData {
+            content: vec![ContentBlock::text(reason)],
+            is_error: true,
+            details: json!({ "error": "policy_denied", "function_id": function_id }),
+        };
     }
     // Every dispatch below is made for this session and says so.
     let engine = &engine.for_session(session_id);
@@ -484,9 +502,13 @@ pub async fn invoke(
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
+            // (`shell::kill-session-jobs`), and with its call, so the person
+            // finds it beside that call (`crate::background`); the stamps
+            // overwrite forged ones.
             "shell::exec_bg" => {
-                let args = with_caller_session_id(arguments, session_id);
+                crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
+                let call_id = caller.and_then(|caller| caller.function_call_id);
+                let args = with_job_owner(arguments, session_id, call_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
@@ -548,7 +570,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::todo::TODO_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
-    )
+    ) || crate::side_chat::consult::is_source(function_id)
 }
 
 /// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,
@@ -565,6 +587,11 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// What no agent calls, whatever its policy says.
+pub(crate) fn agents_never_call(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -576,6 +603,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
+        || function_id == crate::functions::ask_settle::SETTLE_ID
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
@@ -602,6 +630,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
+        // It writes in a conversation as the person.
+        || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // Only the worker an answer went to reports its relay; and the
@@ -615,12 +648,21 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // What a conversation asks the person about, and what the person
+            // always allows in it.
+            "harness::limits::",
+            // What the gate asks the person, and how. It refuses these to
+            // agents too, but a call typed in a shell doesn't pass there.
+            "approval::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: whoever calls it, or has an
+            // observer call it, puts a command in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
@@ -628,6 +670,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // A call that is charged by the minute, and the person's yes to it.
+            "voice::talk::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -759,6 +803,18 @@ fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
     let mut args = arguments.clone();
     if let Some(map) = args.as_object_mut() {
         map.insert("session_id".into(), Value::String(session_id.to_string()));
+    }
+    args
+}
+
+/// [`with_caller_session_id`], and the call that starts the job.
+pub(super) fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
+    let mut args = with_caller_session_id(arguments, session_id);
+    if let Some(map) = args.as_object_mut() {
+        match call_id {
+            Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
+            None => map.remove("function_call_id"),
+        };
     }
     args
 }
@@ -1285,7 +1341,7 @@ async fn handle(
         standing_binding_advisory(&req, once),
         state_catchall_advisory(&req, once),
         default_deadline.and(expires_at).map(|at| {
-            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.allows(UNOBSERVE_ID))
+            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.offers(UNOBSERVE_ID))
         }),
     ]
     .into_iter()
@@ -1295,7 +1351,7 @@ async fn handle(
     Ok(ObserveResponse {
         observer_id: binding.id,
         once,
-        note: compose_note(notes, policy.allows(UNOBSERVE_ID)),
+        note: compose_note(notes, policy.offers(UNOBSERVE_ID)),
     })
 }
 
@@ -1568,13 +1624,14 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
-            approval_allows_unattended(deps, &target.function_id, session_id, &arguments)
+            let limited = policy.asks();
+            approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
                 .map_err(HarnessError::InvalidRequest)?;
             // A delivered scaffold can start (its payload is projected only
             // then), running a compose::add no approval hook sees.
             if target.function_id == crate::clients::engine::SCAFFOLD_WORKER {
-                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}))
+                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}), limited)
                     .await
                     .map_err(HarnessError::InvalidRequest)?;
             }
@@ -1601,7 +1658,8 @@ async fn authorize_conditions(
             "binding": { "id": null, "fires": 0 },
             "context": { "owner_session_id": session_id },
         });
-        approval_allows_unattended(deps, &condition.function_id, session_id, &arguments)
+        let id = &condition.function_id;
+        approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
     }
@@ -1951,13 +2009,17 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
 /// a direct call needs no approval either, so the reaction grants nothing the
 /// session did not already have. Any other failure fails CLOSED — an
 /// undetermined verdict must not become a standing unattended call.
+///
+/// `limited`: the session has limits of its own, by which the caller judged
+/// the call. The gate then leaves the asking to them where the person said so.
 pub(crate) async fn approval_allows_unattended(
     deps: &Deps,
     target: &str,
     session_id: &str,
     arguments: &Value,
+    limited: bool,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments).await {
+    match approval_verdict(deps, target, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
@@ -1991,6 +2053,7 @@ async fn approval_verdict(
     target: &str,
     session_id: &str,
     arguments: &Value,
+    limited: bool,
 ) -> Result<Verdict, String> {
     // No approval gate on this stack: the same verdict as its absence below,
     // without an engine error per observe.
@@ -2001,7 +2064,7 @@ async fn approval_verdict(
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments),
+            payload: approval_probe_payload(session_id, target, arguments, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2047,7 +2110,8 @@ pub(crate) async fn scaffold_start_approval(
     if !call::scaffold_starts(function_id, arguments) || !policy.allows(COMPOSE_ADD_ID) {
         return call::StartGate::Pass;
     }
-    let verdict = approval_verdict(deps, COMPOSE_ADD_ID, session_id, &json!({})).await;
+    let (id, limited) = (COMPOSE_ADD_ID, policy.asks());
+    let verdict = approval_verdict(deps, id, session_id, &json!({}), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2076,7 +2140,12 @@ pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
 /// An observer-delivered call runs with no namespace, so both namespace fields
 /// are its implicit one: a grant stored with a namespace still matches.
-fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> Value {
+fn approval_probe_payload(
+    session_id: &str,
+    target: &str,
+    arguments: &Value,
+    limited: bool,
+) -> Value {
     let namespace = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
@@ -2084,6 +2153,7 @@ fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> 
         "arguments": arguments,
         "namespace": namespace,
         "implicit_namespace": namespace,
+        "limited": limited,
     })
 }
 
@@ -3075,6 +3145,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }));
         let names: Vec<String> = native_control_tools(&walled)
             .into_iter()
@@ -3091,6 +3162,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3222,11 +3294,13 @@ pub(crate) mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
         "harness::ask::answer",
+        "harness::ask::settle",
         "kanban::question::answer",
         "harness::state::get",
         "harness::state::list",
@@ -3268,6 +3342,17 @@ pub(crate) mod tests {
         // Another harness's background shells and monitors (H26).
         "claude-code::background::stop",
         "acp-x::background::read",
+        // And this one's own, with the shell's behind them (chat-activity D8).
+        crate::background::LIST_ID,
+        crate::background::READ_ID,
+        crate::background::STOP_ID,
+        crate::background::ON_CHANGED_ID,
+        "shell::background::list",
+        "shell::background::read",
+        "shell::background::stop",
+        "shell::background::on-changed",
+        crate::functions::stop::KILL_SESSION_JOBS,
+        "laptop::shell::kill-session-jobs",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
@@ -3515,6 +3600,10 @@ pub(crate) mod tests {
             "claude-code::background::on-changed",
             "acp-x::background::list",
             "acp-x::background::stop",
+            "iii::background::on-changed",
+            "shell::background::list",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
@@ -3526,6 +3615,11 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
+            "approval::let-through",
+            "approval::set-mode",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
@@ -3590,6 +3684,41 @@ pub(crate) mod tests {
         .expect("the send was dispatched");
         assert!(result.is_error);
         assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
+    }
+
+    /// The last place every call of an agent goes through: also one that was
+    /// let go after a card, or changed by a hook.
+    #[tokio::test]
+    async fn invoke_refuses_what_only_a_person_changes() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let scope = json!({ "scope": "harness_turn", "key": "s2", "value": {} });
+        for (id, args) in [
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("harness::chat-settings::set", json!({ "yolo": true })),
+            ("harness::filesystem::grant", json!({ "root": "/" })),
+            ("configuration::set", gate),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            ("configuration::set", json!(["default-approval-gate", {}])),
+        ] {
+            for namespace in [None, Some("other")] {
+                // No engine is connected: a refusal must not wait on a dispatch.
+                let call = invoke(
+                    &deps, &engine, &policy, id, namespace, &args, "owner", false, None,
+                );
+                let result = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+                let result = result.await.unwrap_or_else(|_| panic!("{id} was called"));
+                assert!(result.is_error, "{id}");
+                assert_eq!(result.details["error"], "policy_denied", "{id}");
+                assert_eq!(result.details["function_id"], id);
+            }
+        }
     }
 
     #[test]
@@ -3754,6 +3883,7 @@ pub(crate) mod tests {
                 allow: vec!["*".to_string()],
                 deny: vec![deny.to_string()],
                 expose: Default::default(),
+                ..Default::default()
             }));
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
@@ -4173,7 +4303,8 @@ pub(crate) mod tests {
     #[test]
     fn approval_probe_carries_the_arguments_it_authorizes() {
         let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments);
+        let payload = approval_probe_payload("s_1", "shell::exec", &arguments, true);
+        assert_eq!(payload["limited"], true);
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
         assert_eq!(payload["arguments"], arguments);

@@ -124,12 +124,7 @@ pub(crate) async fn state_set(
     value: Value,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope)
-        || matches!(
-            scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
-        )
-    {
+    if is_written_whole(scope) {
         for _ in 0..8 {
             let current = state_get(iii, scope, key, timeout_ms).await?;
             if cas_value(
@@ -170,12 +165,7 @@ pub(crate) async fn state_delete(
     key: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope)
-        || matches!(
-            scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
-        )
-    {
+    if is_written_whole(scope) {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
     }
     run_hidden(
@@ -1010,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 14] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1028,10 +1018,32 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // What the person always allows in a conversation: no agent adds to it.
+    crate::limits::SCOPE,
+    // It goes to an agent of another harness with the person's next message.
+    crate::said::SCOPE,
+    // Command lines, which `shell::list` keeps from agents.
+    crate::background::SCOPE,
 ];
 
-fn is_binding_scope(scope: &str) -> bool {
+pub(crate) fn is_binding_scope(scope: &str) -> bool {
     PRIVATE_SCOPES.contains(&scope)
+}
+
+/// The private scopes [`state_set`] and [`state_delete`] serve, by
+/// compare-and-set: the state worker refuses a claimed scope to its public
+/// functions. The others are only ever swapped by who owns them.
+fn is_written_whole(scope: &str) -> bool {
+    is_deletion_scope(scope)
+        || matches!(
+            scope,
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::limits::SCOPE
+                | crate::said::SCOPE
+                | crate::background::SCOPE
+        )
 }
 
 fn is_deletion_scope(scope: &str) -> bool {
@@ -1904,6 +1916,9 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::limits::SCOPE,
+            crate::said::SCOPE,
+            crate::background::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

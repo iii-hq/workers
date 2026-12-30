@@ -76,6 +76,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "opener": {
+            "description": "Of a window that a site opened: the tab whose page opened it, while that is there.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "read_only": {
             "type": "boolean"
           },
