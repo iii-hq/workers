@@ -887,6 +887,7 @@ struct Kept {
 pub struct BoardStore {
     config: ConfigCell,
     write_lock: tokio::sync::Mutex<()>,
+    written: Arc<tokio::sync::Notify>,
     kept: std::sync::Mutex<Option<Kept>>,
 }
 
@@ -902,12 +903,18 @@ impl BoardStore {
         Self {
             config,
             write_lock: tokio::sync::Mutex::new(()),
+            written: Default::default(),
             kept: std::sync::Mutex::new(None),
         }
     }
 
     pub fn config(&self) -> KanbanConfig {
         config_snapshot(&self.config)
+    }
+
+    /// Notified after every write of the board or of its plans; for one listener.
+    pub fn written(&self) -> Arc<tokio::sync::Notify> {
+        self.written.clone()
     }
 
     pub async fn read(&self) -> Result<Board, String> {
@@ -1014,15 +1021,16 @@ impl Exclusive<'_> {
         }
         kept.board.plans = kept.plans.plans();
         *self.store.kept() = Some(kept);
+        self.store.written.notify_one();
         Ok(result)
     }
 
     /// Put another board in place of the whole file, which nothing reads
     /// first: it may be a broken one. The plans of the tickets stay.
     pub async fn replace(&self, board: &Board) -> Result<(), String> {
-        write_board(&self.store.config().board_file(), board)
-            .await
-            .map(drop)
+        write_board(&self.store.config().board_file(), board).await?;
+        self.store.written.notify_one();
+        Ok(())
     }
 }
 

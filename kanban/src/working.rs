@@ -187,7 +187,9 @@ pub struct Worker {
 }
 
 /// Each session's last write of a plan: (session, profile it wrote as, when).
-fn plan_writes(plan: Option<&Plan>) -> impl DoubleEndedIterator<Item = (&str, &str, &str)> {
+pub(crate) fn plan_writes(
+    plan: Option<&Plan>,
+) -> impl DoubleEndedIterator<Item = (&str, &str, &str)> {
     // One written by hand, or by none that is remembered, still says whose it is.
     let own = plan
         .filter(|plan| plan.writers.is_empty())

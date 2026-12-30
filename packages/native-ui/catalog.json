@@ -803,7 +803,7 @@
         { "tag": 19, "name": "hue", "type": "enum", "enum": "hue", "default": null, "doc": "Catalogue 8: one hue for every block that has none of its own, drawn as parts.colors says: todo is filled with the empty track of a Meter instead of an outline, and the lines of doing stand still. none too is a choice, the muted tone, for a thing with no colour; only null, or no prop, is as in catalogue 7. In a line and a square, corners are then a quarter of the height, from 1 to 5 dp, and the blocks stand 3 dp apart, 4 from 16 dp of height on, 5 from 20 on." },
         { "tag": 20, "name": "selected", "type": "string", "default": null, "doc": "Catalogue 8: the id of the block picked, with the line of parts.ask in the ink around it. null or no such block = none. Nothing is optimistic. select sends the id of a block (parts.press, parts.keys); one without an id is no target." },
         { "tag": 21, "name": "side", "type": "dp", "default": 22, "doc": "Catalogue 8, square only: how wide and tall a block is, held within 6 and 64. With no hue it is as with hue none. The blocks and the rows are as far apart as hue says." },
-        { "tag": 22, "name": "columns", "type": "int", "default": 3, "doc": "Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 12." }
+        { "tag": 22, "name": "columns", "type": "int", "default": 3, "doc": "Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 24." }
       ],
       "events": ["select"],
       "slots": []

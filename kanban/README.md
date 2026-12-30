@@ -194,6 +194,22 @@ iii call kanban::sessions::links ticket_id=KAN-45
 iii call kanban::sessions::links --json '{"session_ids":["chat-7f3a","chat-7f3a-sub-1"]}'
 ```
 
+`kanban::sessions::project { session_id }` says which project a conversation
+works on: the one of the ticket it wrote on last, on this machine's board or
+the team's. It answers `null`, or `{ params, line, quiet?, pip? }`, as the iii
+app asks of a worker with a widget in the Context of a conversation
+(`packages/native-ui/README.md`): `params.project` has the milestones with
+their counts, when it is due and the ticket the conversation is on,
+`params.more` the projects it changed before, `line` the same in a few words.
+Only what the conversation wrote counts: not what a person or another agent
+did, nor its subagents, which have a session of their own.
+`kanban::sessions::on-project-changed { session_id }` is called when the answer
+for a conversation asked about may be another one.
+
+The functions that take a `session_id` for the caller's own conversation say so
+in their metadata (`caller_session_field`), so what runs an agent outside iii
+can fill it by itself (`crates/native-ui/README.md`, "Whose conversation").
+
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting
 a ticket (`kanban::ticket::delete`) is a soft delete — the row stays in the

@@ -652,16 +652,19 @@ async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Resu
         .wait_until_registered(REGISTER_WAIT)
         .await
         .map_err(|_| format!("cannot reach {host}, or it refused the token"))?;
-    let (local, from) = (ctx.iii.clone(), link.clone());
+    let (local, from, own) = (ctx.iii.clone(), link.clone(), Arc::downgrade(ctx));
     client.register_function(
         team::sink(&link.id).expect("the id is a uuid"),
         RegisterFunction::new_async(move |change: Value| {
-            let (local, from) = (local.clone(), from.clone());
+            let (local, from, own) = (local.clone(), from.clone(), own.clone());
             async move {
                 // People, columns or prefixes may be others: a hello tells,
                 // to a machine that was removed as well.
                 if events::is_config(&change) {
                     from.doubt.notify_one();
+                }
+                if let Some(ctx) = own.upgrade() {
+                    crate::session_project::team_changed(&ctx, &change).await;
                 }
                 events::relay(&local, change, &from.user().unwrap_or_default()).await;
                 Ok::<Value, Error>(json!({ "ok": true }))

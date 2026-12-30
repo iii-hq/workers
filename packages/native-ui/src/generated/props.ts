@@ -807,7 +807,7 @@ export interface BlocksProps extends CommonProps {
   selected?: Prop<string>
   /** Catalogue 8, square only: how wide and tall a block is, held within 6 and 64. With no hue it is as with hue none. The blocks and the rows are as far apart as hue says. */
   side?: Prop<number>
-  /** Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 12. */
+  /** Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 24. */
   columns?: Prop<number>
   onSelect?: (id: string) => void
 }

@@ -10,7 +10,8 @@
 //! (what waits, how far each is and when it lands), the board (one column per
 //! page on a phone, side by side on a wide screen) and the list, the questions
 //! agents ask answered in place, a ticket with its conversation, new tickets
-//! and projects, filters, and the releases to read; and six widgets for Home.
+//! and projects, filters, and the releases to read; six widgets for Home; and
+//! the project of a conversation, for its Context.
 //!
 //! The bundle and the widgets' declarations are compiled from `native-ui/` by
 //! `buildNativeUi` (TSX over the `@iii-dev/native-ui` SDK) and embedded at
@@ -120,9 +121,17 @@ mod tests {
         let ids: Vec<_> = widgets.iter().map(|w| w["id"].as_str().unwrap()).collect();
         assert_eq!(
             ids,
-            ["waits", "far", "lands", "milestone", "done", "working"]
+            [
+                "waits",
+                "far",
+                "lands",
+                "milestone",
+                "done",
+                "working",
+                "project"
+            ]
         );
-        for widget in widgets {
+        for widget in &widgets[..6] {
             assert!(!widget["blurb"].as_str().unwrap().is_empty());
             for param in widget["params"].as_array().unwrap() {
                 let asked = param["fn"].as_str().unwrap();
@@ -133,5 +142,13 @@ mod tests {
                 assert_eq!(param["default"], crate::choices::ANY);
             }
         }
+        // The one of the Context, which an app of an older catalogue leaves out.
+        let (project, context) = (&widgets[6], &widgets[6]["context"]);
+        assert_eq!(project["places"], serde_json::json!(["context"]));
+        assert_eq!(project["catalog"], 10);
+        assert!(project.get("sizes").is_none());
+        assert_eq!(context["of"], crate::session_project::PROJECT_FN);
+        assert_eq!(context["on"], crate::session_project::ON_PROJECT_CHANGED_FN);
+        assert_eq!(context["pip"], true);
     }
 }
