@@ -18,6 +18,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import {
   measureRowSlot,
@@ -73,6 +74,10 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import {
+  sessionListHasMore,
+  subscribeSessionListHasMore,
+} from '@/lib/sessions/api'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -607,8 +612,13 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
-  /* Every parent, whatever the filters hide: an export can still include
-     sub-agents the list does not show. */
+  /* Every parent in the list, whatever the filters hide. With older chats
+     left out of it, any chat may have sub-agents nobody here knows of. */
+  const olderChats = useSyncExternalStore(
+    subscribeSessionListHasMore,
+    sessionListHasMore,
+    sessionListHasMore,
+  )
   const parentIds = useMemo(
     () => new Set(conversations.map((c) => c.parentId)),
     [conversations],
@@ -926,7 +936,7 @@ export function ConversationSidebar({
         onRename={(title) => onRename(c.id, title)}
         onRemove={() => onRemove(c.id)}
         onExport={onExport ? (kind) => onExport(c.id, kind) : undefined}
-        hasSubagents={parentIds.has(c.id)}
+        hasSubagents={olderChats || parentIds.has(c.id)}
         onSaveDetails={
           onSaveDetails ? (draft) => onSaveDetails(c.id, draft) : undefined
         }
@@ -1237,7 +1247,7 @@ export function ConversationSidebar({
               label="Export all chats"
               tooltip={narrow ? false : undefined}
               size={narrow ? 'touch' : 'sm'}
-              disabled={exporting || started.length === 0}
+              disabled={exporting}
               onClick={onExportAll}
             >
               <Upload className="size-4" aria-hidden />

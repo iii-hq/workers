@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Message } from '@/types/chat'
+import type { FunctionCallMessage, Message } from '@/types/chat'
 import { loadExportRedactor } from './export-redaction'
 import {
   registerExtObserverActivityRenderer,
   registerExtRenderer,
   setUiAssetsStatus,
+  setUiLoadFailed,
 } from './ui-slots'
 
 const cleanups: Array<() => void> = []
@@ -106,6 +107,28 @@ describe('loadExportRedactor', () => {
     expect(notification).toMatchObject({
       content: '[notification] exit: {"runtime_id":"[hidden]"}',
     })
+  })
+
+  it('hides it in the call that observes the function', async () => {
+    register(hide)
+    const redact = await loadExportRedactor()
+    const observe = (functionId: string): Message => ({
+      ...(call('harness::observe') as FunctionCallMessage),
+      input: { function_id: functionId, args: { runtime_id: 'rt_secret' } },
+    })
+    const [own, other] = redact([
+      observe('runner::on-exit'),
+      observe('other::on-exit'),
+    ])
+    expect(JSON.stringify(own)).not.toContain('rt_secret')
+    expect(other).toEqual(observe('other::on-exit'))
+  })
+
+  it('stops when a worker’s page did not load: it may hide something', async () => {
+    setUiLoadFailed('runner/ui.js', true)
+    await expect(loadExportRedactor()).rejects.toThrow('runner/ui.js')
+    setUiLoadFailed('runner/ui.js', false)
+    await expect(loadExportRedactor()).resolves.toBeTypeOf('function')
   })
 
   it('waits for the workers’ UI, which knows what to hide', async () => {

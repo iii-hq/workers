@@ -118,7 +118,7 @@ interface ConversationRowProps {
   /** Archive or unarchive from the row's menu. */
   onToggleArchive?: () => void
   onExport?: (kind: ChatExportKind) => void
-  /** The chat has sub-agents, listed or filtered out: Export offers them. */
+  /** The chat has sub-agents, or may have some: Export offers them. */
   hasSubagents?: boolean
   /**
    * The chat's folder, for a chat with a folder but no project (under No

@@ -58,6 +58,7 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
+import { resetChatExport } from '@/hooks/use-chat-export'
 import { ChatPanel } from './ChatPanel'
 
 const conversation = (id: string): Conversation => ({
@@ -86,6 +87,15 @@ const click = async (text: string) =>
   })
 const alert = () => document.querySelector('[role="alert"]')
 
+const mountPanel = () =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatPanel />
+      </TooltipProvider>,
+    ),
+  )
+
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mocks.copy.mockReset().mockResolvedValue(undefined)
@@ -112,17 +122,12 @@ beforeEach(async () => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  await act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ChatPanel />
-      </TooltipProvider>,
-    ),
-  )
+  await mountPanel()
 })
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  resetChatExport()
   host.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -232,5 +237,21 @@ describe('ChatPanel export of all chats', () => {
     // The next one is not held back by the cancelled one.
     await click('all')
     expect(mocks.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on, and still says what is missing, when its pane closes', async () => {
+    let finish!: (value: unknown) => void
+    mocks.all.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await click('all')
+    await act(async () => root.unmount())
+    await act(async () => finish({ ...zip, missing: ['Planner'] }))
+    expect(mocks.save).toHaveBeenCalledTimes(1)
+    root = createRoot(host)
+    await mountPanel()
+    expect(alert()?.textContent).toContain('Planner')
   })
 })

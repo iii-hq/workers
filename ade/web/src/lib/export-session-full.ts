@@ -93,8 +93,6 @@ export async function assembleFullExport(
   windowed: Conversation,
 ): Promise<{ markdown: string; filename: string; missing: string[] }> {
   const redact = await loadExportRedactor()
-  // The root section renders the conversation record, which the chat keeps
-  // as a paged window; the export wants the whole transcript.
   const [whole, sessions] = await Promise.all([
     conversationForExport(windowed),
     listEverySession(),

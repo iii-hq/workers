@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import Ajv from 'ajv/dist/2020'
 import { strFromU8, unzipSync } from 'fflate'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
@@ -7,7 +9,13 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => Promise.resolve({ call: mockCall }),
 }))
 
-import { exportAllChats, safeFileName, uniqueName } from './export-all'
+import type { Message } from '@/types/chat'
+import {
+  chatToJson,
+  exportAllChats,
+  safeFileName,
+  uniqueName,
+} from './export-all'
 
 const DAY = Date.UTC(2026, 11, 30)
 
@@ -166,6 +174,44 @@ describe('exportAllChats', () => {
     })
   })
 
+  it('has the original of a picture, not the smaller one the model saw', async () => {
+    const original = Uint8Array.of(1, 2, 3, 4, 5)
+    engine({
+      pages: [[meta('a')]],
+      transcripts: {
+        a: [
+          {
+            entry_id: 'e1',
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'file',
+                  attachment_id: 'f1',
+                  name: 'shot.png',
+                  mime: 'image/png',
+                  size: 5,
+                },
+                { type: 'image', mime: 'image/jpeg', data: btoa('small') },
+              ],
+              timestamp: DAY,
+            },
+          },
+        ],
+      },
+      files: { f1: original },
+    })
+    const files = await unzip((await run()).blob)
+    expect(files['files/2026-12-30 Chat a/shot.png']).toEqual(original)
+  })
+
+  it('stops with a word when a zip cannot count its files', async () => {
+    engine({
+      pages: [Array.from({ length: 32_768 }, (_, i) => meta(`s${i}`))],
+    })
+    await expect(run()).rejects.toThrow('do not fit in one zip file')
+  }, 60_000)
+
   it('keeps the rest when a chat or a file cannot be read, and names it', async () => {
     engine({
       pages: [[meta('a'), meta('b')]],
@@ -225,6 +271,99 @@ describe('exportAllChats', () => {
     await expect(run(cancel.signal, progress)).rejects.toThrow()
     const reads = mockCall.mock.calls.filter(([fn]) => fn !== 'session::list')
     expect(reads.length).toBeLessThan(10)
+  })
+})
+
+describe('iii-chat JSON', () => {
+  const schema = JSON.parse(
+    readFileSync(
+      new URL('../../../docs/iii-chat.schema.json', import.meta.url),
+      'utf8',
+    ),
+  )
+  const validate = new Ajv({
+    allErrors: true,
+    formats: { 'date-time': /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/ },
+  }).compile(schema)
+  const check = (chat: unknown) => {
+    validate(chat)
+    return validate.errors ?? []
+  }
+  const shot = { id: 'p', name: 'shot.png', size: 0, type: 'image/png' }
+  const messages: Message[] = [
+    {
+      id: '1',
+      role: 'user',
+      content: 'Look at this',
+      attachments: [shot],
+      createdAt: DAY,
+    },
+    {
+      id: '2',
+      role: 'user',
+      content: '[notification] tick',
+      notification: true,
+      createdAt: DAY,
+    },
+    {
+      id: '3',
+      role: 'thought',
+      content: 'Hmm',
+      durationMs: 0,
+      createdAt: DAY,
+    },
+    {
+      id: '4',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      description: 'List files',
+      input: { command: 'ls' },
+      output: { stdout: 'a' },
+      createdAt: DAY,
+    },
+    {
+      id: '5',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: null,
+      createdAt: DAY,
+    },
+    {
+      id: '6',
+      role: 'assistant',
+      content: 'Done',
+      model: 'openai::gpt-5',
+      createdAt: DAY,
+    },
+    {
+      id: '7',
+      role: 'system',
+      kind: 'model-note',
+      content: 'Note to the model',
+      note: { label: 'memory', text: 'Likes tea' },
+      createdAt: DAY,
+    },
+  ]
+
+  it('keeps to its schema, with every role', () => {
+    const full = meta('a', {
+      description: 'About',
+      kind: 'user',
+      metadata: { model: 'openai::gpt-5', archived_at: 1, side_chat_of: 'b' },
+    })
+    const saved = new Map([[shot, { path: 'files/a/shot.png', size: 7 }]])
+    const chat = JSON.parse(chatToJson(full, messages, saved))
+    expect(check(chat)).toEqual([])
+    expect(new Set(chat.messages.map((m: Message) => m.role))).toEqual(
+      new Set(['user', 'thinking', 'function_call', 'assistant', 'system']),
+    )
+    expect(check(JSON.parse(chatToJson(meta('a'), [], new Map())))).toEqual([])
+  })
+
+  it('has an example that keeps to it too, and refuses what is not in it', () => {
+    expect(schema.examples).toHaveLength(1)
+    expect(check(schema.examples[0])).toEqual([])
+    expect(check({ ...schema.examples[0], extra: true })).not.toEqual([])
   })
 })
 

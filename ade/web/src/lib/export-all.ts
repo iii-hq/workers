@@ -23,6 +23,9 @@ const CONCURRENCY = 4
 const PAGE_TIMEOUT_MS = 30_000
 /** One piece of an attached file: a phone's socket takes 12 MiB a message. */
 const PIECE_BYTES = 4 * 1024 * 1024
+/** What a zip can count without its 64-bit form, which fflate does not write. */
+const MAX_ENTRIES = 65_535
+const MAX_BYTES = 0xffff_ffff
 /** Characters of a title in a file name; Windows stops a path at 260. */
 const TITLE_CHARS = 60
 
@@ -83,11 +86,14 @@ async function attachmentBytes(
   attachment: Attachment,
   signal: AbortSignal,
 ): Promise<Uint8Array[] | null> {
-  if (attachment.dataUrl) {
-    const data = attachment.dataUrl.slice(attachment.dataUrl.indexOf(',') + 1)
-    return [base64ToBytes(data)]
+  if (!attachment.attachmentId) {
+    // Sent before the store kept originals: the message has the only copy.
+    // With an id, an inline picture may be a smaller one made for the model.
+    const { dataUrl } = attachment
+    return dataUrl
+      ? [base64ToBytes(dataUrl.slice(dataUrl.indexOf(',') + 1))]
+      : null
   }
-  if (!attachment.attachmentId) return null
   const pieces: Uint8Array[] = []
   let read = 0
   for (;;) {
@@ -112,8 +118,12 @@ async function attachmentBytes(
 
 const iso = (ms: number) => new Date(ms).toISOString()
 
-/** The JSON a converter reads: iii's words, none of the ADE's own state. */
-function chatToJson(
+/**
+ * The JSON a converter reads: iii's words, none of the ADE's own state. Its
+ * contract is `ade/docs/iii-chat.schema.json`; a change to it that breaks a
+ * reader raises `version`.
+ */
+export function chatToJson(
   meta: SessionMeta,
   messages: Message[],
   saved: ReadonlyMap<Attachment, { path: string; size: number }>,
@@ -209,12 +219,26 @@ export async function exportAllChats({
   // The zip is written as the chats arrive, so only its compressed bytes
   // stay in memory, never every transcript.
   const zipped: Uint8Array<ArrayBuffer>[] = []
+  let zippedBytes = 0
+  let entries = 0
   const zip = new Zip((error, chunk) => {
     if (error) throw error
     zipped.push(chunk as Uint8Array<ArrayBuffer>)
+    zippedBytes += chunk.length
   })
   const root = `iii-chats-${timestampSlug()}`
   const add = (path: string, content: string | Uint8Array[], at: number) => {
+    entries += 1
+    const size =
+      typeof content === 'string'
+        ? content.length
+        : content.reduce((sum, piece) => sum + piece.length, 0)
+    if (entries > MAX_ENTRIES || zippedBytes + size > MAX_BYTES) {
+      full = true
+      throw new Error(
+        'Your chats do not fit in one zip file. Export them one by one.',
+      )
+    }
     // What is attached is mostly compressed already: pictures, PDFs.
     const file =
       typeof content === 'string'
@@ -231,6 +255,8 @@ export async function exportAllChats({
 
   const missing: string[] = []
   const names = new Set<string>()
+  /** No room for another file: going on would only skip the rest. */
+  let full = false
   let read = 0
   let lastError: unknown
 
@@ -258,7 +284,8 @@ export async function exportAllChats({
         add(path, bytes, meta.updated_at)
         const size = bytes.reduce((sum, piece) => sum + piece.length, 0)
         saved.set(attachment, { path, size })
-      } catch {
+      } catch (error) {
+        if (full) throw error
         signal.throwIfAborted()
         missing.push(`${attachment.name} (${meta.title || 'Untitled'})`)
       }
@@ -287,6 +314,7 @@ export async function exportAllChats({
         read += 1
       } catch (error) {
         signal.throwIfAborted()
+        if (full) throw error
         lastError = error
         missing.push(meta.title || 'Untitled')
       }

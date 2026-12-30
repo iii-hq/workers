@@ -50,7 +50,9 @@ import {
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
+  setUiLoadFailed,
   setWorkerPagesOff,
+  UI_MANIFEST,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
@@ -633,6 +635,8 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /** Scripts of which no version is registered, since the first one failed. */
+  const failedScripts = new Set<string>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
@@ -727,6 +731,8 @@ export function startUiLoader(
   function dispose(path: string) {
     releaseBlob(path)
     modules.delete(path)
+    failedScripts.delete(path)
+    setUiLoadFailed(path, false)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -762,11 +768,17 @@ export function startUiLoader(
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
+      failedScripts.delete(path)
+      setUiLoadFailed(path, false)
       if (previous) disposeEntry(previous)
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
+      if (!previous && active) {
+        failedScripts.add(path)
+        setUiLoadFailed(path, true)
+      }
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
     }
   }
@@ -898,7 +910,9 @@ export function startUiLoader(
             ),
           ).then(() => {
             receivedInitialSync = true
-            if (active) setUiAssetsStatus('ready')
+            if (!active) return
+            setUiLoadFailed(UI_MANIFEST, false)
+            setUiAssetsStatus('ready')
           })
         case 'set':
           if (!payload.asset || !mayLoad(payload.asset.path)) return
@@ -943,6 +957,7 @@ export function startUiLoader(
     })
     .catch((err) => {
       if (!active || receivedInitialSync) return
+      setUiLoadFailed(UI_MANIFEST, true)
       setUiAssetsStatus('unavailable')
       console.warn('[iii-ui] availability check failed', err)
     })
@@ -951,7 +966,8 @@ export function startUiLoader(
     active = false
     offObserver()
     offHandler()
-    for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...loaded.keys(), ...failedScripts]) dispose(path)
+    setUiLoadFailed(UI_MANIFEST, false)
     for (const path of [...blobs.keys()]) releaseBlob(path)
     setWorkerPagesOff(false)
     setUiAssetsStatus('unavailable')

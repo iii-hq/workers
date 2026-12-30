@@ -189,29 +189,16 @@ export function startMarkdownDownload(
 }
 
 /**
- * The conversation with every message, for a reader that needs all of them.
- *
- * The chat holds a WINDOW of the transcript: opening a session loads the
- * newest page, scrolling up loads more, and collapsed function-call runs arrive
- * as placeholders with no arguments or results (`unloaded`). An export from
- * that window would be a file with a hole at the top and empty calls in the
- * middle. When the window is partial — pages above it, a placeholder in it,
- * or a chat listed but not open (never hydrated, or stale since it left the
- * screen) — the whole active path is read again, without the pictures'
- * bytes: Markdown only names them. A window that already holds everything is
- * used as is. A failed read rejects: a file with a hole in it
- * looks complete to whoever opens it.
+ * The conversation with every message, read from the store. What the chat
+ * holds is never enough to go by: it is a WINDOW of the transcript (the
+ * newest page, collapsed runs without arguments or results), empty for a chat
+ * that is not open, and marked read when reading it failed. Without the
+ * pictures' bytes: Markdown only names them. A failed read rejects: a file
+ * with a hole in it looks complete to whoever opens it.
  */
 export async function conversationForExport(
   conversation: Conversation,
 ): Promise<Conversation> {
-  const partial =
-    conversation.hydrated === false ||
-    conversation.history?.hasMore === true ||
-    conversation.messages.some(
-      (m) => m.role === 'function-call' && m.unloaded === true,
-    )
-  if (!partial) return conversation
   const items = await fetchTranscript(conversation.id)
   return {
     ...conversation,

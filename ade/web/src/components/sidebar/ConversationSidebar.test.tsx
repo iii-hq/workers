@@ -78,12 +78,13 @@ describe('ConversationSidebar export', () => {
   }
   const isDisabled = (tag?: string) => /\sdisabled(=|\s|>)/.test(tag ?? '')
 
-  it('offers every chat beside Import, once there is one and none runs', () => {
+  it('offers every chat beside Import, unless an export runs', () => {
     const list = [conversation('a', 'A chat')]
     expect(button(list)).toBeDefined()
     expect(isDisabled(button(list))).toBe(false)
     expect(isDisabled(button(list, true))).toBe(true)
-    expect(isDisabled(button([]))).toBe(true)
+    // The list leaves archived chats out; the export has them.
+    expect(isDisabled(button([]))).toBe(false)
   })
 })
 

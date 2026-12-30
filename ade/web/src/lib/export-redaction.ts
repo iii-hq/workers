@@ -4,6 +4,7 @@
  * an exported file goes through the same functions.
  */
 
+import { OBSERVE_FUNCTION_ID } from '@/components/function-call/observe-title'
 import {
   functionCallRenderers,
   rawRedactor,
@@ -16,17 +17,37 @@ import {
 import {
   getExtObserverActivityRenderers,
   getExtRenderers,
-  whenUiAssetsSettled,
+  whenWorkerUiLoaded,
 } from '@/lib/ui-slots'
-import type { Message } from '@/types/chat'
+import type { FunctionCallMessage, Message } from '@/types/chat'
 
 export type RedactMessages = (messages: Message[]) => Message[]
 
-/** Waits for the workers' UI: until it is loaded, nobody knows what it hides. */
+/**
+ * Waits for the workers' UI, and rejects without all of it: until a worker's
+ * page is loaded, nobody knows what it hides.
+ */
 export async function loadExportRedactor(): Promise<RedactMessages> {
-  await whenUiAssetsSettled()
+  await whenWorkerUiLoaded()
   const calls = functionCallRenderers(getExtRenderers())
   const observers = observerActivityRenderers(getExtObserverActivityRenderers())
+
+  /** An observe call holds what the observed function's worker hides too. */
+  const callRedactor = (message: FunctionCallMessage) => {
+    const own = rawRedactor(calls, message.functionId)
+    if (message.functionId !== OBSERVE_FUNCTION_ID) return own
+    const { input } = message
+    const functionId =
+      input && typeof input === 'object' && 'function_id' in input
+        ? input.function_id
+        : undefined
+    const observed =
+      typeof functionId === 'string'
+        ? observerActivityRawRedactor(observers, functionId)
+        : undefined
+    if (!own || !observed) return own ?? observed
+    return (value: unknown) => observed(own(value))
+  }
 
   return (messages) => {
     // A notification names its observer; the fire record knows the function.
@@ -37,7 +58,7 @@ export async function loadExportRedactor(): Promise<RedactMessages> {
     }
     return messages.map((message) => {
       if (message.role === 'function-call') {
-        const redact = rawRedactor(calls, message.functionId)
+        const redact = callRedactor(message)
         if (!redact) return message
         return {
           ...message,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { errText } from '@/lib/errors'
 import { type ExportAllProgress, exportAllChats } from '@/lib/export-all'
 import { copyChat, downloadChat } from '@/lib/export-chat'
@@ -33,103 +33,130 @@ export interface ChatExport {
   dismiss: () => void
 }
 
+interface Snapshot {
+  status: ChatExportStatusValue
+  running: boolean
+}
+
+/*
+ * The one export of this tab. It lives outside React: a pane unmounts when
+ * another workspace tab opens, and neither a long export nor what it says at
+ * its end may be lost with it.
+ */
+const IDLE: Snapshot = { status: { state: 'idle' }, running: false }
+let snapshot = IDLE
+let active: AbortController | null = null
+let timer: ReturnType<typeof setTimeout> | undefined
+const listeners = new Set<() => void>()
+
+function set(next: Snapshot): void {
+  snapshot = next
+  for (const listener of [...listeners]) listener()
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+/** Stop a running export, and take away what the last one said. */
+export function resetChatExport(): void {
+  active?.abort()
+  active = null
+  clearTimeout(timer)
+  set(IDLE)
+}
+
+const dismiss = () => set({ ...snapshot, status: { state: 'idle' } })
+
+/** Runs the job; answers with the names of what its file is without. */
+async function runJob(
+  job: ChatExportJob,
+  conversation: Conversation | undefined,
+  signal: AbortSignal,
+  onProgress: (progress: ExportAllProgress) => void,
+): Promise<string[]> {
+  if (job.kind === 'all') {
+    const result = await exportAllChats({ signal, onProgress })
+    // Cancel in the last moment still means no file.
+    signal.throwIfAborted()
+    saveBlob(result.blob, result.filename)
+    return result.missing
+  }
+  if (!conversation) return []
+  if (job.kind === 'download-with-subagents') {
+    return downloadChatWithSubagents(conversation)
+  }
+  await (job.kind === 'copy'
+    ? copyChat(conversation)
+    : downloadChat(conversation))
+  return []
+}
+
+async function startExport(
+  job: ChatExportJob,
+  conversation: Conversation | undefined,
+): Promise<void> {
+  if (active) return
+  const run = new AbortController()
+  active = run
+  clearTimeout(timer)
+  set({ status: { state: 'idle' }, running: true })
+
+  let progress: ExportAllProgress | undefined
+  let shown = false
+  const show = () => {
+    if (active === run) {
+      set({ status: { state: 'running', job, progress }, running: true })
+    }
+  }
+  timer = setTimeout(() => {
+    shown = true
+    show()
+  }, PROGRESS_DELAY_MS)
+
+  let status: ChatExportStatusValue = { state: 'idle' }
+  try {
+    const missing = await runJob(job, conversation, run.signal, (next) => {
+      progress = next
+      if (shown) show()
+    })
+    if (missing.length > 0) status = { state: 'incomplete', job, missing }
+    else if (job.kind === 'copy') status = { state: 'copied' }
+  } catch (cause) {
+    status = { state: 'failed', job, message: errText(cause) }
+  }
+  // Cancelled: its place may already be another export's.
+  if (active !== run) return
+  active = null
+  clearTimeout(timer)
+  set({ status, running: false })
+  if (status.state === 'copied') timer = setTimeout(dismiss, COPIED_MS)
+}
+
 /**
  * Take chats out of the ADE, one export at a time. A chat need not be open:
- * the exporter reads the transcript it is missing.
+ * the exporter reads its transcript from the store.
  */
 export function useChatExport(
   conversations: readonly Conversation[],
 ): ChatExport {
-  const [status, setStatus] = useState<ChatExportStatusValue>({ state: 'idle' })
-  const [running, setRunning] = useState(false)
-  const active = useRef<AbortController | null>(null)
-  const timer = useRef<number | undefined>(undefined)
-
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-
+  const { status, running } = useSyncExternalStore(
+    subscribe,
+    () => snapshot,
+    () => IDLE,
+  )
   const start = useCallback(
-    async (job: ChatExportJob) => {
-      if (active.current) return
+    (job: ChatExportJob) => {
       const conversation =
         job.kind === 'all'
           ? undefined
           : conversations.find((item) => item.id === job.id)
-      if (job.kind !== 'all' && !conversation) {
-        // Deleted since the menu opened, or since its export failed.
-        setStatus({ state: 'idle' })
-        return
-      }
-      const run = new AbortController()
-      active.current = run
-      setRunning(true)
-      setStatus({ state: 'idle' })
-      window.clearTimeout(timer.current)
-      let progress: ExportAllProgress | undefined
-      let shown = false
-      const show = () => setStatus({ state: 'running', job, progress })
-      timer.current = window.setTimeout(() => {
-        shown = true
-        show()
-      }, PROGRESS_DELAY_MS)
-
-      let end: ChatExportStatusValue = { state: 'idle' }
-      try {
-        let missing: string[] = []
-        if (job.kind === 'all') {
-          const result = await exportAllChats({
-            signal: run.signal,
-            onProgress: (next) => {
-              progress = next
-              if (shown && !run.signal.aborted) show()
-            },
-          })
-          // Cancel in the last moment still means no file.
-          run.signal.throwIfAborted()
-          saveBlob(result.blob, result.filename)
-          missing = result.missing
-        } else if (conversation) {
-          if (job.kind === 'copy') await copyChat(conversation)
-          else if (job.kind === 'download') await downloadChat(conversation)
-          else missing = await downloadChatWithSubagents(conversation)
-        }
-        if (missing.length > 0) end = { state: 'incomplete', job, missing }
-        else if (job.kind === 'copy') end = { state: 'copied' }
-      } catch (cause) {
-        if (!run.signal.aborted) {
-          end = { state: 'failed', job, message: errText(cause) }
-        }
-      }
-      // Cancelled: its place may already be another export's.
-      if (active.current !== run) return
-      active.current = null
-      setRunning(false)
-      window.clearTimeout(timer.current)
-      setStatus(end)
-      if (end.state === 'copied') {
-        timer.current = window.setTimeout(
-          () => setStatus({ state: 'idle' }),
-          COPIED_MS,
-        )
-      }
+      // Deleted since the menu opened, or since its export failed.
+      if (job.kind !== 'all' && !conversation) dismiss()
+      else void startExport(job, conversation)
     },
     [conversations],
   )
-
-  const cancel = useCallback(() => {
-    active.current?.abort()
-    active.current = null
-    window.clearTimeout(timer.current)
-    setRunning(false)
-    setStatus({ state: 'idle' })
-  }, [])
-
-  const dismiss = useCallback(() => setStatus({ state: 'idle' }), [])
-
-  return {
-    status,
-    running,
-    start: useCallback((job: ChatExportJob) => void start(job), [start]),
-    cancel,
-    dismiss,
-  }
+  return { status, running, start, cancel: resetChatExport, dismiss }
 }

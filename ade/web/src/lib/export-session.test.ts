@@ -336,19 +336,19 @@ describe('conversationForExport', () => {
     expect(conversationToMarkdown(out)).toContain('the whole story')
   })
 
-  it('uses a window that already holds everything as is', async () => {
-    const whole = { ...baseConversation(), hydrated: true }
-    expect(await conversationForExport(whole)).toBe(whole)
-    expect(mockCall).not.toHaveBeenCalled()
+  it('reads it too when the chat calls itself read: reading may have failed', async () => {
+    mockCall.mockResolvedValue(stored)
+    const out = await conversationForExport({
+      ...baseConversation(),
+      hydrated: true,
+    })
+    expect(out.messages).toHaveLength(1)
   })
 
-  it.each([
-    ['never opened', { hydrated: false }],
-    ['paged', { hydrated: true, history: { hasMore: true } }],
-  ])('rejects rather than hand on a partial chat: %s', async (_, extra) => {
+  it('rejects rather than hand on what the chat happens to hold', async () => {
     mockCall.mockRejectedValue(new Error('engine offline'))
-    await expect(
-      conversationForExport({ ...baseConversation(), ...extra }),
-    ).rejects.toThrow('engine offline')
+    await expect(conversationForExport(baseConversation())).rejects.toThrow(
+      'engine offline',
+    )
   })
 })

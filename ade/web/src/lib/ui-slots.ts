@@ -473,11 +473,34 @@ export function setUiAssetsStatus(status: UiAssetsStatus): void {
 }
 
 /**
- * Resolves once the workers' UI is registered (or the engine serves none),
- * for a reader outside React that needs all of it. Rejects when it takes
- * longer than `timeoutMs`.
+ * What of the workers' UI should be here and is not: the path of a script
+ * whose first load failed, or `UI_MANIFEST` when nobody could say whether the
+ * engine serves any. The status alone reads `ready` or `unavailable` then, as
+ * it does when all is well.
  */
-export function whenUiAssetsSettled(timeoutMs = 15_000): Promise<void> {
+const uiLoadFailures = new Set<string>()
+export const UI_MANIFEST = 'ade::ui-manifest'
+
+export function setUiLoadFailed(what: string, failed: boolean): void {
+  if (failed) uiLoadFailures.add(what)
+  else uiLoadFailures.delete(what)
+}
+
+/**
+ * Resolves once every worker's UI is registered (or the engine serves none,
+ * or its pages are off), for a reader outside React that needs all of it.
+ * Rejects when a part failed to load, or it takes longer than `timeoutMs`.
+ */
+export async function whenWorkerUiLoaded(timeoutMs = 15_000): Promise<void> {
+  await whenUiAssetsSettled(timeoutMs)
+  if (uiLoadFailures.size > 0) {
+    throw new Error(
+      `Some worker pages did not load (${[...uiLoadFailures].join(', ')}). Reload the ADE and try again.`,
+    )
+  }
+}
+
+function whenUiAssetsSettled(timeoutMs: number): Promise<void> {
   if (uiAssetsStatusStore.get() !== 'loading') return Promise.resolve()
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

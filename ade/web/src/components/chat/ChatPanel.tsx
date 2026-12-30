@@ -865,7 +865,7 @@ export function ChatPanel({
           }
         />
       ) : null}
-      <ChatExportStatus chatExport={chatExport} />
+      {pinned ? null : <ChatExportStatus chatExport={chatExport} />}
       <ConfirmDialog
         open={pendingRemoval !== null}
         onOpenChange={(open) => {

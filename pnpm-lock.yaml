@@ -320,6 +320,9 @@ importers:
       agentation:
         specifier: 3.1.2
         version: 3.1.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       eslint:
         specifier: ^10.15.0
         version: 10.15.0(jiti@2.7.0)

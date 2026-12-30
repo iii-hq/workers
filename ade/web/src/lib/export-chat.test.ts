@@ -13,14 +13,24 @@ const chat: Conversation = {
   id: 's1',
   title: 'A chat',
   model: null,
-  messages: [{ id: 'u', role: 'user', content: 'hello', createdAt: 1 }],
-  hydrated: true,
+  messages: [],
   createdAt: 1,
   updatedAt: 1,
 }
 
 beforeEach(() => {
-  mocks.call.mockReset()
+  mocks.call.mockReset().mockResolvedValue({
+    messages: [
+      {
+        entry_id: 'e1',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'hello' }],
+          timestamp: 1,
+        },
+      },
+    ],
+  })
   mocks.copyText.mockReset().mockResolvedValue(true)
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -74,9 +84,7 @@ describe('copyChat', () => {
         'text/plain'
       ]
     })
-    await expect(copyChat({ ...chat, hydrated: false })).rejects.toThrow(
-      'engine offline',
-    )
+    await expect(copyChat(chat)).rejects.toThrow('engine offline')
     expect(mocks.copyText).not.toHaveBeenCalled()
   })
 })
