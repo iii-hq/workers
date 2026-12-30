@@ -1,0 +1,59 @@
+// The guide's examples, which agents start from: each draws what it promises
+// with what its functions answer, when they don't, and when a person touches it.
+import { fileURLToPath } from 'node:url'
+import { createTestHost, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, expect, test } from 'vitest'
+import { build } from './build.mjs'
+
+let host: TestHost
+let calls: number
+afterEach(() => host?.dispose())
+
+async function shown(name: string, answers: Record<string, unknown>) {
+  const bundle = await build(fileURLToPath(new URL(`../examples/${name}.tsx`, import.meta.url)))
+  calls = 0
+  const broker = (asked: unknown) => {
+    const { fn } = asked as { fn: string }
+    calls++
+    return fn in answers
+      ? { outcome: 'done', value: answers[fn] }
+      : { outcome: 'refused', code: 'not_allowed', message: 'Not in this conversation.' }
+  }
+  host = await createTestHost({ bundle, ns: 'widget', calls: { 'widget::call': broker } })
+  await host.mount('root', { place: 'message', width: 340 })
+}
+
+const drawn = () => JSON.stringify(host.tree())
+
+test('photos: reads, observes, pauses and goes on', async () => {
+  const answers: Record<string, unknown> = { 'photos::progress': { moved: 1240, total: 4900, paused: false } }
+  await shown('photos', answers)
+  expect(drawn()).toContain('1,240')
+  await host.emitObserved('widget::feed', { event: { moved: 1250, total: 4900, paused: false } } as never)
+  expect(drawn()).toContain('1,250')
+  answers['photos::pause'] = { moved: 1250, total: 4900, paused: true }
+  await host.press({ type: 'Button', text: 'Pause' })
+  expect(drawn()).toContain('Nothing moves until you go on')
+  // Its conversation doesn't let it go on: a notice, and the widget stays.
+  await host.press({ type: 'Button', text: 'Go on' })
+  expect(host.toasts).toMatchObject([{ text: 'Not in this conversation.' }])
+  expect(drawn()).toContain('1,250')
+  expect(host.errors).toEqual([])
+})
+
+test('photos and orders say so when nothing answers', async () => {
+  for (const name of ['photos', 'orders']) {
+    await shown(name, {})
+    expect(drawn(), name).toMatch(/The move doesn’t answer|Not in this conversation/)
+    expect(host.errors).toEqual([])
+    host.dispose()
+  }
+})
+
+test('seats: works by itself, and calls nothing', async () => {
+  await shown('seats', {})
+  const before = drawn()
+  await host.slide({ type: 'Slider' }, [60])
+  expect(drawn()).not.toBe(before)
+  expect(calls).toBe(0)
+})
