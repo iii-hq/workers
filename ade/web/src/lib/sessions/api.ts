@@ -38,24 +38,29 @@ const MESSAGES_PAGE_LIMIT = 500
 export const TRANSCRIPT_TAIL_PAGE_LIMIT = 15
 /** Blocks per page when scrolling up into earlier history. */
 export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
-/** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
+/** Sidebar page size (`updated_desc` keeps recent chats first). */
 const LIST_PAGE_LIMIT = 200
 
 /**
- * The last `session::list` page had a `next_cursor`: older sessions aren't
- * listed here, so counts made from the list are lower bounds ("12+").
+ * Where the sidebar's list ends, as the last page's `next_cursor`; null once
+ * every session is listed. While it is set, counts made from the list are
+ * lower bounds ("12+").
  */
-let listHasMore = false
+let listEnd: string | null = null
+/** Reads of the list's top asked for so far, and the newest of them that was
+ *  answered: its page is the list that `listEnd` ends. */
+let topReads = 0
+let listRead = 0
 const listHasMoreListeners = new Set<() => void>()
 
-function setListHasMore(next: boolean): void {
-  if (next === listHasMore) return
-  listHasMore = next
-  for (const listener of listHasMoreListeners) listener()
+function setListEnd(next: string | null): void {
+  const flipped = (next === null) !== (listEnd === null)
+  listEnd = next
+  if (flipped) for (const listener of listHasMoreListeners) listener()
 }
 
 export function sessionListHasMore(): boolean {
-  return listHasMore
+  return listEnd !== null
 }
 
 export function subscribeSessionListHasMore(listener: () => void): () => void {
@@ -67,11 +72,13 @@ export function subscribeSessionListHasMore(listener: () => void): () => void {
 
 /** Tests and stories: say whether the list stopped at its page. */
 export function setSessionListHasMoreForTests(next: boolean): void {
-  setListHasMore(next)
+  setListEnd(next ? 'more' : null)
 }
 
 /**
- * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
+ * The sidebar's first page; `listOlderSessions` reads on from its end.
+ *
+ * Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
  * which a session-manager that predates `session::archive` ignores (it has no
  * archived conversations to hide). A row the page leaves out may be archived,
@@ -80,17 +87,54 @@ export function setSessionListHasMoreForTests(next: boolean): void {
  * different 50 each time, rather than dropping or keeping it unread.
  */
 export async function listSessions(): Promise<SessionMeta[]> {
+  topReads += 1
+  const read = topReads
+  const page = await readListPage()
+  // One that a later read overtook says where an older list ended.
+  if (read > listRead) {
+    listRead = read
+    setListEnd(page.end)
+  }
+  return page.sessions
+}
+
+/** The list a page follows: a new one each time its top was read. */
+export function sessionListRead(): number {
+  return listRead
+}
+
+/**
+ * The sidebar's next page, older than every one before it. Empty when there
+ * is none, or when the list was read again from its top meanwhile: that page
+ * no longer follows its end.
+ */
+export async function listOlderSessions(): Promise<SessionMeta[]> {
+  if (listEnd === null) return []
+  const list = listRead
+  const page = await readListPage(listEnd)
+  if (list !== listRead) return []
+  setListEnd(page.end)
+  return page.sessions
+}
+
+async function readListPage(
+  cursor?: string,
+): Promise<{ sessions: SessionMeta[]; end: string | null }> {
   const client = await getIiiClient()
   const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
+    {
+      limit: LIST_PAGE_LIMIT,
+      order: 'updated_desc',
+      archived: 'exclude',
+      ...(cursor ? { cursor } : {}),
+    },
     { timeoutMs: 10_000 },
   )
-  setListHasMore(Boolean(resp?.next_cursor))
-  return resp?.sessions ?? []
+  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */

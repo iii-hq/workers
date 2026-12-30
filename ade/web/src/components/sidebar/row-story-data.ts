@@ -70,6 +70,13 @@ export const EVERY_STATUS: readonly {
     }),
   },
   {
+    conversation: storyChat('limited', 'Translate the release notes', {
+      status: 'error',
+      statusReason: "The provider's plan reached its usage limit.",
+      statusFailure: { code: 'llm.usage_limit' },
+    }),
+  },
+  {
     conversation: storyChat('failed', 'Benchmark the cache', {
       status: 'error',
       statusReason: 'model unavailable',

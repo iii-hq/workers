@@ -78,7 +78,7 @@ export function displayedSubagentActivity(
       : 'disconnected'
   }
   const visual = deriveSubagentVisualStatus(conversation, connectionState)
-  if (visual === 'failed') return 'error'
+  if (visual === 'failed' || visual === 'limited') return 'error'
   // `done` means the turn ended — not that the task is complete.
   if (visual === 'completed') return 'ended'
   if (visual === 'working') return signal?.kind ?? 'working'

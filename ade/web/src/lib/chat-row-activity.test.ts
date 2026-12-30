@@ -66,19 +66,28 @@ describe('rowActivity', () => {
     )
   })
 
+  it('tells a used-up limit from any other failure by its code', () => {
+    const limited = {
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit' },
+    } as const
+    expect(rowActivity(limited)).toBe('limited')
+    expect(
+      rowActivity({ ...limited, statusFailure: { code: 'llm.transient' } }),
+    ).toBe('error')
+    expect(rowActivity({ ...limited, status: 'working' })).toBe('thinking')
+    expect(rowActivity({ ...limited, needsYou: 'approval' })).toBe('approval')
+    expect(rowActivityLabel('limited', { statusReason: 'week used up' })).toBe(
+      'Limited: week used up',
+    )
+    expect(rowActivityLabel('limited', {})).toBe(
+      'Limited: the usage limit is reached',
+    )
+  })
+
   it('names an error by its reason', () => {
     expect(rowActivityLabel('error', { statusReason: 'rate limited' })).toBe(
       'Failed: rate limited',
     )
-  })
-})
-
-describe('isAttentionActivity', () => {
-  it('lifts live, waiting, failed and unread rows; not rest or a stop', async () => {
-    const { isAttentionActivity } = await import('./chat-row-activity')
-    expect(isAttentionActivity('thinking')).toBe(true)
-    expect(isAttentionActivity('finished')).toBe(true)
-    expect(isAttentionActivity('stopped')).toBe(false)
-    expect(isAttentionActivity('idle')).toBe(false)
   })
 })

@@ -7,6 +7,7 @@ import {
   fetchTranscriptTail,
   isInvalidCursorError,
   isMissingFunctionError,
+  listOlderSessions,
   listSessions,
   sessionListHasMore,
   setSessionDraft,
@@ -15,7 +16,7 @@ import {
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
 describe('listSessions', () => {
-  // The Projects tab counts from this one page: "N+" when more are left.
+  // The Projects tab counts from the pages read: "N+" when more are left.
   // Archived conversations never reach the sidebar (chat-archive §7).
   it('says whether the page stopped short of the whole list', async () => {
     const call = vi.fn()
@@ -31,6 +32,76 @@ describe('listSessions', () => {
     call.mockResolvedValueOnce({ sessions: [], next_cursor: null })
     await listSessions()
     expect(sessionListHasMore()).toBe(false)
+  })
+})
+
+describe('listOlderSessions', () => {
+  const call = vi.fn()
+  const page = (id: string, next_cursor: string | null) => ({
+    sessions: [{ session_id: id }],
+    next_cursor,
+  })
+  beforeEach(() => {
+    call.mockReset()
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  })
+
+  it('reads on from the end of the last page until there is none', async () => {
+    call.mockResolvedValueOnce(page('new', 'c1'))
+    await listSessions()
+    call.mockResolvedValueOnce(page('old', 'c2'))
+    expect(await listOlderSessions()).toEqual([{ session_id: 'old' }])
+    expect(call).toHaveBeenLastCalledWith(
+      'session::list',
+      { limit: 200, order: 'updated_desc', archived: 'exclude', cursor: 'c1' },
+      { timeoutMs: 10_000 },
+    )
+    call.mockResolvedValueOnce(page('oldest', null))
+    expect(await listOlderSessions()).toEqual([{ session_id: 'oldest' }])
+    expect(call.mock.lastCall?.[1]).toMatchObject({ cursor: 'c2' })
+    expect(sessionListHasMore()).toBe(false)
+    expect(await listOlderSessions()).toEqual([])
+    expect(call).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops a page the list was read again under', async () => {
+    call.mockResolvedValueOnce(page('new', 'c1'))
+    await listSessions()
+    let answer!: (value: unknown) => void
+    call.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const older = listOlderSessions()
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2))
+    call.mockResolvedValueOnce(page('newer', 'c9'))
+    await listSessions()
+    answer(page('old', null))
+    expect(await older).toEqual([])
+    call.mockResolvedValueOnce(page('next', null))
+    await listOlderSessions()
+    expect(call.mock.lastCall?.[1]).toMatchObject({ cursor: 'c9' })
+  })
+
+  it('stays where it is after a failure', async () => {
+    call.mockResolvedValueOnce(page('new', 'c1'))
+    await listSessions()
+    call.mockRejectedValueOnce(new Error('offline'))
+    await expect(listOlderSessions()).rejects.toThrow('offline')
+    call.mockResolvedValueOnce(page('old', null))
+    await listOlderSessions()
+    expect(call.mock.lastCall?.[1]).toMatchObject({ cursor: 'c1' })
+  })
+
+  it('keeps the end of the newest list when an older answer comes in late', async () => {
+    let late!: (value: unknown) => void
+    call.mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+    const first = listSessions()
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1))
+    call.mockResolvedValueOnce(page('newer', 'c9'))
+    await listSessions()
+    late(page('new', null))
+    await first
+    call.mockResolvedValueOnce(page('next', null))
+    await listOlderSessions()
+    expect(call.mock.lastCall?.[1]).toMatchObject({ cursor: 'c9' })
   })
 })
 

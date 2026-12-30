@@ -1,5 +1,6 @@
 import { isSideChat } from '@/lib/chat-aside'
 import type { IIIConnectionState } from '@/lib/iii-client'
+import { isLimited } from '@/lib/status-failure'
 import type {
   Conversation,
   SubagentAppearance,
@@ -35,6 +36,8 @@ export type SubagentVisualStatus =
   | 'waiting'
   | 'completed'
   | 'failed'
+  /** Failed on its usage limit: it can go on when the limit resets. */
+  | 'limited'
   | 'stopped'
   | 'disconnected'
 
@@ -65,6 +68,7 @@ export interface ActiveSubagentViewModel
 export interface TerminalSubagentSummary {
   completed: number
   failed: number
+  limited: number
   stopped: number
   total: number
 }
@@ -78,7 +82,6 @@ export interface ActiveSubagentChipModel {
 }
 
 export interface SubagentCollectionOptions {
-  maxConversations?: number
   maxDescendants?: number
   maxDepth?: number
 }
@@ -88,10 +91,8 @@ export interface ActiveSubagentChipModelOptions
   maxVisible?: number
 }
 
-export const DEFAULT_MAX_SUBAGENT_CONVERSATIONS = 512
-// session::list currently contributes at most 200 rows; 512 leaves headroom
-// for live-created descendants without letting old terminal children hide a
-// newer active one before status filtering.
+// Headroom, so that old terminal children don't hide a newer active one
+// before status filtering.
 export const DEFAULT_MAX_SUBAGENT_DESCENDANTS = 512
 export const DEFAULT_MAX_SUBAGENT_DEPTH = 16
 // Keep every normally collected active descendant actionable. Callers may
@@ -99,8 +100,7 @@ export const DEFAULT_MAX_SUBAGENT_DEPTH = 16
 // the composer from hostile or corrupt session graphs.
 export const DEFAULT_MAX_VISIBLE_SUBAGENTS = DEFAULT_MAX_SUBAGENT_DESCENDANTS
 
-const HARD_MAX_CONVERSATIONS = 2_048
-const HARD_MAX_DESCENDANTS = HARD_MAX_CONVERSATIONS
+const HARD_MAX_DESCENDANTS = 2_048
 const HARD_MAX_DEPTH = 32
 const HARD_MAX_VISIBLE = HARD_MAX_DESCENDANTS
 const MAX_APPEARANCE_NAME_LENGTH = 48
@@ -130,11 +130,6 @@ export function collectSubagentDescendants(
 ): CollectedSubagents {
   if (!rootSessionId) return { descendants: [], truncated: false }
 
-  const maxConversations = boundedLimit(
-    options.maxConversations,
-    DEFAULT_MAX_SUBAGENT_CONVERSATIONS,
-    HARD_MAX_CONVERSATIONS,
-  )
   const maxDescendants = boundedLimit(
     options.maxDescendants,
     DEFAULT_MAX_SUBAGENT_DESCENDANTS,
@@ -145,11 +140,9 @@ export function collectSubagentDescendants(
     DEFAULT_MAX_SUBAGENT_DEPTH,
     HARD_MAX_DEPTH,
   )
-  const scannedCount = Math.min(conversations.length, maxConversations)
   const childrenByParent = new Map<string, Conversation[]>()
 
-  for (let index = 0; index < scannedCount; index += 1) {
-    const conversation = conversations[index]
+  for (const conversation of conversations) {
     // A side chat of a sub-agent copies its parent link; it is not a sibling.
     if (!conversation?.parentId || isSideChat(conversation)) continue
     const siblings = childrenByParent.get(conversation.parentId)
@@ -157,8 +150,8 @@ export function collectSubagentDescendants(
     else childrenByParent.set(conversation.parentId, [conversation])
   }
 
-  for (const children of childrenByParent.values()) {
-    children.sort(compareConversations)
+  for (const siblings of childrenByParent.values()) {
+    siblings.sort(compareConversations)
   }
 
   const queue: Array<{ conversation: Conversation; relativeDepth: number }> = (
@@ -195,10 +188,7 @@ export function collectSubagentDescendants(
 
   return {
     descendants,
-    truncated:
-      scannedCount < conversations.length ||
-      cursor < queue.length ||
-      depthTruncated,
+    truncated: cursor < queue.length || depthTruncated,
   }
 }
 
@@ -210,7 +200,9 @@ export function deriveSubagentVisualStatus(
   // Harness cancellations are persisted as done + stopped. An error remains
   // a failure even when its diagnostic happens to contain words like
   // "aborted" or "stopped".
-  if (conversation.status === 'error') return 'failed'
+  if (conversation.status === 'error') {
+    return isLimited(conversation) ? 'limited' : 'failed'
+  }
   if (
     STOPPED_REASON.test(conversation.statusReason ?? '') ||
     (conversation.status === 'done' && hasStoppedMarker(conversation))
@@ -284,6 +276,7 @@ export function buildActiveSubagentChipModel(
   const terminal: TerminalSubagentSummary = {
     completed: 0,
     failed: 0,
+    limited: 0,
     stopped: 0,
     total: 0,
   }

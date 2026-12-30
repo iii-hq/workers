@@ -29,6 +29,20 @@ describe('withNeedsYou', () => {
     expect(out[2].needsYou).toBe('approval')
   })
 
+  it('gives a chat that waits the same copy while it and its need are', () => {
+    const [held, settled] = [chat('held'), chat('old', { needsYou: 'input' })]
+    const pass = (need: ChatNeed) =>
+      withNeedsYou([held, settled, chat('streams')], new Map([['held', need]]))
+    const [first, second, other] = [
+      pass('input'),
+      pass('input'),
+      pass('approval'),
+    ]
+    expect(second[0]).toBe(first[0])
+    expect(second[1]).toBe(first[1])
+    expect(other[0].needsYou).toBe('approval')
+  })
+
   it('returns the same list when nothing changed', () => {
     const list = [chat('a'), chat('b')]
     expect(withNeedsYou(list, new Map())).toBe(list)

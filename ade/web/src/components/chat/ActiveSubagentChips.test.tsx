@@ -68,6 +68,11 @@ describe('ActiveSubagentChips', () => {
             parentId: 'root',
             status: 'error',
           }),
+          conversation('limited', {
+            parentId: 'root',
+            status: 'error',
+            statusFailure: { code: 'llm.usage_limit' },
+          }),
           conversation('stopped', {
             parentId: 'root',
             status: 'done',
@@ -83,6 +88,8 @@ describe('ActiveSubagentChips', () => {
     expect(html).toContain('data-subagent-terminal-summary=""')
     expect(html).toContain('1 done')
     expect(html).toContain('1 failed')
+    expect(html).toContain('1 limited')
+    expect(html).toContain('1 completed, 1 failed, 1 limited, 1 stopped')
     expect(html).toContain('1 stopped')
   })
 
