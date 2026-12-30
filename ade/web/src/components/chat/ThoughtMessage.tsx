@@ -2,6 +2,7 @@ import { ChevronRight } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Caret } from '@/components/ui/Caret'
 import { Pressable } from '@/components/ui/Pressable'
+import { useKeptOpen } from '@/lib/kept-open'
 import { formatTurnDuration } from '@/lib/turn-summary'
 import type { ThoughtMessage as ThoughtMessageType } from '@/types/chat'
 import './thinking-motion.css'
@@ -28,7 +29,12 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
   const streaming = message.streaming === true
   // Open while live; a finished thought starts folded (one line), and the
   // reader unfolds it. The fold is the person's once they touch it.
-  const [open, setOpen] = useState(streaming)
+  const {
+    open,
+    set: setOpen,
+    choose,
+    chosen,
+  } = useKeptOpen(`thought:${message.id}`, streaming)
   const [expanded, setExpanded] = useState(false)
   const [hasOverflow, setHasOverflow] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -40,9 +46,9 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
   // Streaming ended: fold the thought so the answer below it has the room.
   // A run of thoughts shares one fold, so the next thought joining it opens
   // it again while that one streams.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires when the thinking starts or ends; the rest is read at that moment.
   useEffect(() => {
-    if (wasStreamingRef.current && !streaming) setOpen(false)
-    if (!wasStreamingRef.current && streaming) setOpen(true)
+    if (wasStreamingRef.current !== streaming && !chosen()) setOpen(streaming)
     wasStreamingRef.current = streaming
   }, [streaming])
 
@@ -105,7 +111,7 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
           aria-expanded={open}
           aria-controls={foldId}
           data-open={open || undefined}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => choose(!open)}
         >
           <ChevronRight
             aria-hidden

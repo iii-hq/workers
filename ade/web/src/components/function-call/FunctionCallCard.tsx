@@ -58,6 +58,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { callKey, useKeptOpen } from '@/lib/kept-open'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
@@ -770,7 +771,11 @@ export function FunctionCallCard({
       ? (rawInput as { _streaming: string })._streaming
       : undefined
   const filesystemAccess = pending ? message.filesystemAccess : undefined
-  const [open, setOpen] = useState(!!defaultOpen || pending)
+  const {
+    open,
+    set: setOpen,
+    choose: chooseOpen,
+  } = useKeptOpen(callKey(message), !!defaultOpen || pending)
   const [loadFailed, setLoadFailed] = useState(false)
   // Once per open, not per parent render (the parent hands over a fresh
   // callback each render) and not per id: a hydration that lands the call
@@ -903,7 +908,7 @@ export function FunctionCallCard({
 
   useEffect(() => {
     if (pending) setOpen(true)
-  }, [pending])
+  }, [pending, setOpen])
 
   const errored = !pending && !running && isErrorOutput(message.output)
   // A browser call that failed for want of Chromium offers the fix inline.
@@ -987,7 +992,7 @@ export function FunctionCallCard({
       >
         <CollapsibleCard
           open={detailsOpen}
-          onOpenChange={setOpen}
+          onOpenChange={chooseOpen}
           disabled={running}
           className="@container function-call-active-collapsible chat-tool-row__collapsible"
         >
@@ -1053,7 +1058,7 @@ export function FunctionCallCard({
       <div className="chat-tool-row__head group/fchdr">
         <Pressable
           data-message-action="toggle"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => chooseOpen(!open)}
           aria-expanded={open}
           className="chat-tool-row__main"
         >
@@ -1066,7 +1071,7 @@ export function FunctionCallCard({
           data-message-action="toggle-caret"
           aria-hidden="true"
           tabIndex={-1}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => chooseOpen(!open)}
           className="chat-tool-row__caret"
         >
           <ChevronDown className="chat-tool-row__chevron size-4" />
