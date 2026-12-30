@@ -233,7 +233,9 @@ describe('useLiveChecks', () => {
     settled.mockClear()
     // Neither a missing review nor a failed check goes away by itself.
     const next = { ...merge, head: 'c0ffee2' }
-    await render([pr({ ...ended, merge: { ...next, review: 'REVIEW_REQUIRED' } })])
+    await render([
+      pr({ ...ended, merge: { ...next, review: 'REVIEW_REQUIRED' } }),
+    ])
     await rounds(SLOW_ROUND)
     read.mockResolvedValue(answer(0, 1))
     await render([pr({ ...ended, merge: next })])
