@@ -217,12 +217,10 @@ impl Store {
             .map_err(broken)
     }
 
-    /// A machine of the chat came in by this place on the team. Not one that said that it goes: it is heard for a
-    /// moment more.
+    /// A machine of the chat came in by this place on the team.
     pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO doors SELECT ?1, ?2, ?3
-             WHERE NOT EXISTS (SELECT 1 FROM leaves WHERE person = ?1 AND machine = ?3)",
+            "INSERT OR IGNORE INTO doors VALUES (?1, ?2, ?3)",
             [person, door, machine],
         )
         .map(drop)
@@ -238,23 +236,26 @@ impl Store {
         .map(drop)
     }
 
-    pub fn came_by(&self, person: &str, door: &str) -> Res<Vec<String>> {
+    /// The machines that came in by this place, and whether each said that it goes.
+    pub fn came_by(&self, person: &str, door: &str) -> Res<Vec<(String, bool)>> {
         Ok(rows!(
             self.db,
-            "SELECT machine FROM doors WHERE person = ?1 AND door = ?2",
+            "SELECT machine, EXISTS (SELECT 1 FROM leaves l WHERE l.person = d.person AND l.machine = d.machine)
+             FROM doors d WHERE person = ?1 AND door = ?2",
             [person, door],
-            |r| r.get(0)
+            |r| Ok((r.get(0)?, r.get(1)?))
         ))
     }
 
-    /// A machine that goes by itself was not taken out: the next one at its place is as good as new.
-    pub fn forget_door(&self, person: &str, machine: &str) -> Res<()> {
-        self.run(
-            "DELETE FROM doors WHERE person = ?1 AND door IN
-               (SELECT door FROM doors WHERE person = ?1 AND machine = ?2)",
-            [person, machine],
-        )
-        .map(drop)
+    /// Whether it is known where this machine came in, or that it went by itself.
+    pub fn is_placed(&self, person: &str, machine: &str) -> Res<bool> {
+        self.db
+            .prepare_cached(
+                "SELECT 1 FROM doors WHERE person = ?1 AND machine = ?2
+                 UNION SELECT 1 FROM leaves WHERE person = ?1 AND machine = ?2",
+            )
+            .and_then(|mut s| s.exists([person, machine]))
+            .map_err(broken)
     }
 
     pub fn drop_ask(&self, person: &str, machine: &str) -> Res<bool> {

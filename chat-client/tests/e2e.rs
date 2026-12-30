@@ -124,6 +124,8 @@ impl Process {
             .env("III_CHAT_MACHINE_NAME", home.file_name().unwrap())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
+            // Whether the proxy listens is read in its log.
+            .env("RUST_LOG", "info")
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
@@ -282,7 +284,9 @@ impl Machine {
     /// `rules` are more lines for the proxy's `rbac`.
     async fn server_with(binaries: &Arc<Binaries>, rules: &str) -> Self {
         let mut machine = Self::boot(binaries, "clara").await;
+        let mut tries = 0;
         let port = loop {
+            tries += 1;
             let port = free_port();
             let proxy = format!(
                 "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
@@ -304,6 +308,7 @@ impl Machine {
                 machine.others.push(proxy);
                 break port;
             }
+            assert!(tries < 5, "the proxy does not start: see proxy.log");
         };
         let team = json!({ "name": "clara", "url": format!("ws://127.0.0.1:{port}") });
         machine.get("identity::team::setup", team).await;

@@ -54,6 +54,8 @@ pub const INVITE_REFUSED: &str = "INVITE_REFUSED";
 pub const NAME_REFUSED: &str = "NAME_REFUSED";
 /// The code for a join of a team that this machine is on.
 pub const ALREADY_JOINED: &str = "ALREADY_JOINED";
+/// The code of an unasked join of a team that the person left on this machine.
+pub const LEFT_HERE: &str = "LEFT_HERE";
 
 /// The code of what an agent asks for and only a person does.
 pub const PERSON_ONLY: &str = "PERSON_ONLY";
@@ -801,6 +803,10 @@ pub struct JoinInput {
     /// worker's configuration, or of the only one that is here.
     #[serde(default)]
     pub url: Option<String>,
+    /// Nobody asked for it: a worker brings back the team of a person who is on it from another machine. Refused with
+    /// `LEFT_HERE` when they left it on this one.
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
@@ -824,19 +830,29 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
         }
         _ => return Err(failed("pass an invite, or the server's url".into())),
     };
-    let Ok(over) = ctx
+    let over = ctx
         .servers
         .update(|servers| {
+            // They can have left while this was on its way.
+            if input.unasked && servers.left.contains(&server.server) {
+                return Err(coded(
+                    LEFT_HERE,
+                    format!(
+                        "the person left the team of {} on this machine",
+                        server.server
+                    ),
+                ));
+            }
             let (over, others) = std::mem::take(&mut servers.servers)
                 .into_iter()
                 .partition::<Vec<_>, _>(|other| other.server == server.server);
             servers.servers = others;
             servers.left.remove(&server.server);
             servers.servers.push(server.clone());
-            Ok::<_, Infallible>(over)
+            Ok(over)
         })
         .await
-        .map_err(failed)?;
+        .map_err(failed)??;
     for secret in over.iter().filter_map(|old| old.secret.as_ref()) {
         client::forget_token(&ctx.iii, secret).await;
     }

@@ -134,6 +134,8 @@ export class ChatModel {
   #watched = new Map<symbol, string>()
   /** What the worker does not have yet, in the order it was written. */
   #outbox = new Map<string, Outbound>()
+  /** Another number for each team: what was asked of the one before is not shown on the next. */
+  #turn = 0
   /** Another number for each connection: what was asked over an earlier one is not waited for. */
   #line = 0
   #sending = false
@@ -259,6 +261,7 @@ export class ChatModel {
   #stand(status: Status): boolean {
     const before = this.#state.status
     const settled = !before || !inside(before) || !['starting', 'connecting'].includes(status.stage)
+    if (settled && before?.team && status.team && before.team.id !== status.team.id) this.#clear()
     this.#set({ status: settled ? status : { ...before, online: false }, problem: null })
     return settled
   }
@@ -301,8 +304,14 @@ export class ChatModel {
   #forget(): void {
     for (const id of this.#outbox.keys()) drop(id)
     this.#outbox.clear()
-    this.#postponed = false
     this.onForget?.()
+    this.#clear()
+  }
+
+  /** Nothing of this team is on screen any more, nor comes from what was asked before. */
+  #clear(): void {
+    this.#turn += 1
+    this.#postponed = false
     this.#set({
       conversations: null,
       people: [],
@@ -328,6 +337,7 @@ export class ChatModel {
     const read = async () => {
       do {
         this.#listsAgain = false
+        const turn = this.#turn
         try {
           const [conversations, people, machines, { threads }] = await Promise.all([
             this.call<{ conversations: Conversation[] }>('conversation::list'),
@@ -335,9 +345,9 @@ export class ChatModel {
             this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
             this.call<{ threads: ThreadItem[] }>('thread::list'),
           ])
-          this.#set({ ...conversations, ...people, ...machines, mine: threads })
+          if (turn === this.#turn) this.#set({ ...conversations, ...people, ...machines, mine: threads })
         } catch (error) {
-          if (errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
+          if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
         }
       } while (this.#listsAgain)
     }
@@ -427,8 +437,10 @@ export class ChatModel {
   async #read(id: string, where: Record<string, unknown>, focus: Talk['focus'] = null): Promise<void> {
     const shown = () => this.#state.talks[id]?.messages ?? []
     const before = shown()
+    const turn = this.#turn
     try {
       const page = await this.call<MessagePage>('message::list', { conversation: id, limit: PAGE, ...where })
+      if (turn !== this.#turn) return
       const toEnd = () =>
         this.#withOutbox(withNewer(page.messages, before, shown()), (o) => o.conversation === id && !o.thread)
       this.#talk(id, {
@@ -440,7 +452,7 @@ export class ChatModel {
         focus,
       })
     } catch (error) {
-      this.#talk(id, { loading: false, error: say(error) })
+      if (turn === this.#turn) this.#talk(id, { loading: false, error: say(error) })
     }
   }
 
@@ -473,14 +485,17 @@ export class ChatModel {
         ...(side === 'before' ? { moreBefore: page.more_before } : { moreAfter: page.more_after }),
       })
     } catch (error) {
-      this.#talk(id, { loading: false })
+      if (this.#state.talks[id]) this.#talk(id, { loading: false })
       throw error
     }
   }
 
   openThread = async (id: string): Promise<void> => {
     const known = this.#state.threads[id]
-    const set = (thread: Thread) => this.#set({ threads: { ...this.#state.threads, [id]: thread } })
+    const turn = this.#turn
+    const set = (thread: Thread) => {
+      if (turn === this.#turn) this.#set({ threads: { ...this.#state.threads, [id]: thread } })
+    }
     if (!known) {
       const root = Object.values(this.#state.talks)
         .flatMap((talk) => talk.messages)

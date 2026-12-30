@@ -155,8 +155,8 @@ function FindTeam() {
       setFailed(false)
     } catch {
       setFailed(true)
-      // An invite leads there, too.
-      setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
+      // What was found stays, and an invite leads there, too. Whether they are signed in is not known now.
+      setFound((before) => ({ teams: before?.teams ?? [], opened: 0, sign_in: false }))
     }
     setLooking(false)
     if (found()?.opened) await refresh()
@@ -225,14 +225,14 @@ function FindTeam() {
           detail="Open iii cloud in this Home, sign in, and come back: your team shows up here. If you are on it already, your chat opens by itself."
         />
       </Show>
-      <Show when={nothing() && !looking()}>
+      <Show when={(nothing() || failed()) && !looking()}>
         <Text testTag="no-team-found" tone="muted">
           {failed()
             ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'
             : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}
         </Text>
       </Show>
-      <Show when={(nothing() || found()?.sign_in) && !looking()}>
+      <Show when={(nothing() || failed() || found()?.sign_in) && !looking()}>
         <Button testTag="look-again" icon="refresh-cw" onPress={() => void look()}>
           Look again
         </Button>

@@ -144,7 +144,10 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         if (w.failing.status) throw new HostError('function_not_found', w.failing.status)
         return w.status
       }),
-      reads('conversation::list', () => ({ conversations: w.conversations })),
+      reads('conversation::list', () => {
+        if (w.failing['conversation::list']) throw new HostError('SOME_CODE', w.failing['conversation::list'])
+        return { conversations: w.conversations }
+      }),
       reads('person::list', () => ({ people: w.people })),
       reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
       reads('thread::list', () => ({ threads: w.threads })),

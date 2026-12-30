@@ -209,6 +209,7 @@ and is kept nowhere else.
 | `NAME_REFUSED` | Somebody has that name, or it cannot be one; the message has one that is free. The invite is not used |
 | `NO_ACCOUNT` | No provider's worker is on this machine, so there is no account to come with |
 | `ALREADY_JOINED` | This machine is on that team already; the invite is not used |
+| `LEFT_HERE` | A worker joined with `unasked: true`, and the person had left that team on this machine |
 | `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
 | `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may; or the function that asked `identity::verify` can be observed |
 | `PERSON_ONLY` | An agent asked for what only a person does |

@@ -410,7 +410,7 @@ impl Chat {
                 found.teams.push(team);
                 continue;
             }
-            let join = json!({ "url": team.address });
+            let join = json!({ "url": team.address, "unasked": true });
             match ask(&self.iii, "identity::join", join, 60_000).await {
                 Ok(_) => found.opened += 1,
                 // Another page here was faster.

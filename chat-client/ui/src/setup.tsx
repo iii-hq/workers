@@ -412,8 +412,8 @@ function useFound(model: ChatModel, visible: boolean) {
       setFound(await model.call<Found>('team::find'))
       setFailed(false)
     } catch {
-      // An invite leads there, too.
-      setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
+      // What was found stays, and an invite leads there, too. Whether they are signed in is not known now.
+      setFound((before) => ({ teams: before?.teams ?? [], opened: 0, sign_in: false }))
       setFailed(true)
     } finally {
       busy.current = false
@@ -489,7 +489,7 @@ function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean
           </div>
         </>
       ) : null}
-      {nothing && !looking ? (
+      {(nothing || failed) && !looking ? (
         <p className="tc-panel__faint">
           {failed
             ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'

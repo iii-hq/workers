@@ -27,6 +27,26 @@ export const outside = () => onlyLooks(status())
 
 let reading = false
 let again = false
+/** Another number for each team: what was asked of the one before is not shown on the next. */
+let turn = 0
+
+/** Where the worker stands now. Of another team, or once this machine was turned away, nothing of before stays. */
+function stand(next: Status) {
+  const before = status()
+  batch(() => {
+    if (before?.team && (before.team.id !== next.team?.id || next.stage === 'refused')) {
+      turn += 1
+      setOpen(null)
+      setConversations([])
+      setPeople([])
+      setMachines([])
+      setWaiting([])
+      setThreads([])
+    }
+    setStatus(next)
+    setProblem(null)
+  })
+}
 
 /** Reads the lists, once more when something changed meanwhile. */
 export async function readLists(): Promise<void> {
@@ -34,15 +54,17 @@ export async function readLists(): Promise<void> {
   again = true
   if (reading) return
   reading = true
-  try {
-    while (again) {
-      again = false
+  while (again) {
+    again = false
+    const asked = turn
+    try {
       const [c, p, m, t] = await Promise.all([
         call<{ conversations: unknown }>('conversation::list'),
         call<{ people: unknown }>('person::list'),
         call<{ machines: unknown; waiting: unknown }>('machine::list'),
         call<{ threads: unknown }>('thread::list'),
       ])
+      if (asked !== turn) continue
       batch(() => {
         setConversations(list<Conversation>(c.conversations))
         setPeople(list<Person>(p.people))
@@ -51,12 +73,11 @@ export async function readLists(): Promise<void> {
         setThreads(list<ThreadItem>(t.threads))
         setProblem(null)
       })
+    } catch (error) {
+      if (asked === turn) setProblem(say(error))
     }
-  } catch (error) {
-    setProblem(say(error))
-  } finally {
-    reading = false
   }
+  reading = false
 }
 
 let postponed = false
@@ -86,11 +107,7 @@ export const keptRecovery = () =>
 
 export async function refresh(): Promise<void> {
   try {
-    const now = await call<Status>('status')
-    batch(() => {
-      setStatus(now)
-      setProblem(null)
-    })
+    stand(await call<Status>('status'))
     await Promise.all([readLists(), askCode()])
   } catch (error) {
     setProblem(say(error))
@@ -105,8 +122,9 @@ const onEvent = (event: ChatEvent) => {
       setStatus({ ...before, online: false })
       return
     }
-    setStatus(event.status)
-    if (before?.stage !== event.status.stage || before.locked !== event.status.locked) void readLists()
+    stand(event.status)
+    const other = before?.team?.id !== event.status.team?.id || before?.stage !== event.status.stage
+    if (other || before?.locked !== event.status.locked) void readLists()
   } else if (event.type === 'lists') void readLists()
 }
 

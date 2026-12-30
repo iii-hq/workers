@@ -913,10 +913,16 @@ struct Laptop {
 }
 
 impl Laptop {
+    /// On a server from before it noted by which place on the team a machine comes in.
+    fn of_before() -> Self {
+        Self {
+            world: World::new(),
+            phone: MachineKeys::generate(),
+        }
+    }
+
     fn new() -> Self {
-        let world = World::new();
-        let phone = MachineKeys::generate();
-        let it = Self { world, phone };
+        let it = Self::of_before();
         let machine = it.phone.machine("Phone", MachineKind::Machine);
         let ask = api::Ask {
             person: "ana".into(),
@@ -1013,6 +1019,15 @@ fn a_machine_that_was_taken_out_does_not_start_over_in_the_persons_name() {
         .world
         .from("ana", None, api::PERSON_CREATE, over)
         .unwrap();
+}
+
+#[test]
+fn a_machine_taken_out_before_places_were_noted_does_not_pass_for_a_new_one() {
+    let mut laptop = Laptop::of_before();
+    assert_eq!(laptop.looks(), Ok(()));
+    laptop.let_in();
+    laptop.take_out();
+    assert_eq!(laptop.looks().unwrap_err(), "MACHINE_NOT_IN_USE");
 }
 
 #[test]

@@ -266,15 +266,42 @@ impl Inner {
         let Some(door) = &caller.door else {
             return Ok(false);
         };
-        Ok(self.chain(&caller.name).is_some()
-            && !self.taken_out(&caller.name, door)?
-            && !self.store.is_refused(&caller.name, door)?)
+        let me = caller.name.as_str();
+        if self.chain(me).is_none()
+            || self.taken_out(me, door)?
+            || self.store.is_refused(me, door)?
+        {
+            return Ok(false);
+        }
+        // A machine taken out before this server noted places could be behind any that is new to it.
+        Ok(!self.store.came_by(me, door)?.is_empty() || self.all_placed(me)?)
     }
 
-    /// Whether the machines that came in by this place on the team are all out of the chat again.
+    /// Whether the machines that came in by this place on the team are out of the chat, and not all because they left.
     fn taken_out(&self, person: &str, door: &str) -> Res<bool> {
         let before = self.store.came_by(person, door)?;
-        Ok(!before.is_empty() && !before.iter().any(|m| self.in_use(person, m)))
+        Ok(before.iter().any(|(_, left)| !left)
+            && !before.iter().any(|(m, _)| self.in_use(person, m)))
+    }
+
+    /// Whether it is known where every machine of the person that is out of the chat had come in.
+    fn all_placed(&self, person: &str) -> Res<bool> {
+        for state in self
+            .chains
+            .get(person)
+            .into_iter()
+            .flatten()
+            .flat_map(|c| &c.machines)
+        {
+            let machine = &state.machine;
+            if machine.kind == MachineKind::Machine
+                && !self.in_use(person, &machine.id)
+                && !self.store.is_placed(person, &machine.id)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn open_talk(&self, id: &str) -> Res<()> {
@@ -539,7 +566,6 @@ impl Inner {
         let key = key.ok_or_else(|| ChatError::untrusted("a machine speaks for itself"))?;
         request.leave.check(LEAVE_DOMAIN, &key)?;
         self.store.add_leave(me, machine, &request.leave)?;
-        self.store.forget_door(me, machine)?;
         let push = self.changed(Self::only(me))?;
         Ok((answer(Done { ok: true })?, vec![push]))
     }

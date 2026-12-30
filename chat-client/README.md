@@ -28,8 +28,8 @@ may open it, the team is listed: press **Join**. Otherwise paste the invite that
 an admin gave you. Save the recovery code it shows: with your machines lost, it
 is the only way back to your private messages.
 
-A computer says itself whether you are on its team, and one that says so opens
-without a question. Accept a shared computer only from people you know.
+Only computers of the iii cloud teams you accepted to be in are asked. Each says
+itself whether you are on its chat, and one that says so opens without a question.
 
 To bring others, press **+** and **Invite people** in the iii app, which hands
 over how to come in, or copy the **team link** under **Team** in the ADE. It is

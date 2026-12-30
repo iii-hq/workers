@@ -902,6 +902,9 @@ async fn a_team_is_found_by_the_account_and_looking_puts_nobody_on_it() {
     let mut gone = team.clone();
     gone["left"] = json!(true);
     assert_eq!(found["teams"], json!([gone]), "only where they left it");
+    let unasked = json!({ "url": server.url, "unasked": true });
+    let refused = mac.ask("identity::join", unasked).await.unwrap_err();
+    assert_eq!(refused.code(), Some("LEFT_HERE"));
 
     server
         .get("identity::member::remove", json!({ "who": "bia" }))

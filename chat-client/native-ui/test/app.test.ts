@@ -102,6 +102,20 @@ describe('the list', () => {
     expect(did('conversation::read')).toEqual([])
   })
 
+  test('of another team nothing stays, also while the lists of the next one do not come', async () => {
+    const w = world()
+    const { host, say } = await open(w)
+    expect(host.keys('conversations')).toContain('dm')
+    w.failing['conversation::list'] = 'not now'
+    w.status = { ...w.status, team: { id: 'team:2', name: 'ana', host: 'other' } }
+    await say({ type: 'status', status: w.status })
+    expect(host.keys('conversations')).toEqual([])
+    w.failing = {}
+    w.conversations = [{ ...w.conversations[0], id: 'theirs' }]
+    await say({ type: 'lists' })
+    expect(host.keys('conversations')).toEqual(['section Channels', 'theirs'])
+  })
+
   test('when the worker does not answer, it says so and asks again', async () => {
     const w = world()
     w.failing.status = 'no such function'
@@ -533,6 +547,18 @@ describe('coming in without an invite', () => {
     expect(host.prop('no-team-found', 'text')).toContain('could not be looked up')
     expect(host.find('look-again')).toBeTruthy()
     expect(host.find('invite')).toBeTruthy()
+  })
+
+  test('a look that fails after signing in does not ask to sign in again', async () => {
+    const w = outside()
+    w.found = { teams: [], opened: 0, sign_in: true }
+    const { host } = await open(w)
+    expect(host.find('sign-in')).toBeTruthy()
+    w.failing['team::find'] = 'iii cloud took too long to answer.'
+    await host.press('look-again')
+    await host.tick(20)
+    expect(host.findAll('sign-in')).toHaveLength(0)
+    expect(host.prop('no-team-found', 'text')).toContain('could not be looked up')
   })
 
   test('an invite can be pasted all the same', async () => {
