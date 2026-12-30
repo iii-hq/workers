@@ -1741,7 +1741,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if by_agent {
                     came = sx.until_windows_came(&session).await;
                     session.asks().until_files_are_asked().await;
-                    (asked, opened) = (session.asks().asked(), session.take_opened());
+                    (asked, opened) = (session.asks().asked(), sx.take_opened(&session));
                 }
                 Ok::<_, Error>(act::ActOutput {
                     ok: true,

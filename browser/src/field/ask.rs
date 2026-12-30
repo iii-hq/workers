@@ -529,6 +529,20 @@ impl Asks {
         .await;
     }
 
+    /// The page asked this before it was a tab, and was answered for nobody.
+    pub fn asked_before(&self, event: &cdp_page::EventJavascriptDialogOpening, ok: bool) {
+        let (kind, message) = said_by(event);
+        self.lock().log(Logged {
+            id: new_id(),
+            kind,
+            message,
+            answered: Some(ok),
+            denied: None,
+            told: false,
+            at: Instant::now(),
+        });
+    }
+
     /// What was asked since an agent last heard of it.
     pub fn asked(&self) -> Vec<Asked> {
         let mut inner = self.lock();
@@ -549,6 +563,19 @@ impl Asks {
         })
         .collect()
     }
+}
+
+/// What one of the browser's windows is for, and the page's words in it.
+fn said_by(event: &cdp_page::EventJavascriptDialogOpening) -> (AskKind, Option<String>) {
+    let kind = match event.r#type {
+        cdp_page::DialogType::Alert => AskKind::Alert,
+        cdp_page::DialogType::Confirm => AskKind::Confirm,
+        cdp_page::DialogType::Prompt => AskKind::Prompt,
+        cdp_page::DialogType::Beforeunload => AskKind::Leave,
+    };
+    let message = words(&event.message, MAX_MESSAGE);
+    let is_said = kind != AskKind::Leave || !message.is_empty();
+    (kind, is_said.then_some(message))
 }
 
 /// A name no question had, also before the worker started again.
@@ -1175,14 +1202,8 @@ impl Session {
     }
 
     fn dialog_opened(&self, event: &cdp_page::EventJavascriptDialogOpening) {
-        let kind = match event.r#type {
-            cdp_page::DialogType::Alert => AskKind::Alert,
-            cdp_page::DialogType::Confirm => AskKind::Confirm,
-            cdp_page::DialogType::Prompt => AskKind::Prompt,
-            cdp_page::DialogType::Beforeunload => AskKind::Leave,
-        };
+        let (kind, message) = said_by(event);
         let (site, secure) = site_of(&event.url, &self.tab.url());
-        let message = words(&event.message, MAX_MESSAGE);
         let now = Instant::now();
         let mut inner = self.asks().lock();
         let page = self.generation();
@@ -1207,7 +1228,7 @@ impl Session {
             secure,
             by: self.fields.who(),
             rect: None,
-            message: (kind != AskKind::Leave || !message.is_empty()).then_some(message),
+            message,
             often,
             label: None,
             secret_value: (kind == AskKind::Prompt)

@@ -461,7 +461,7 @@ impl Fields {
     // Commands
 
     /// A command for the page, or for a frame of another site.
-    async fn command(
+    pub(crate) async fn command(
         &self,
         target: Option<&str>,
         method: &'static str,

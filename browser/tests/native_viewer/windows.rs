@@ -20,7 +20,9 @@ const OPENS: &str = "<!doctype html><title>First</title><meta name=viewport cont
     <button id=many onclick=\"for (let i = 0; i < 50; i++) window.open('NEXT?' + i)\">Many</button>\
     <a id=file href='NEXTfile' target=_blank>File</a>\
     <button id=report onclick=\"w = window.open(''); w.location = 'NEXTfile'\">Report</button>\
-    <button id=asks onclick=\"w = window.open('NEXTasks')\">Asks</button><b id=tick></b>\
+    <button id=asks onclick=\"w = window.open('NEXTasks')\">Asks</button>\
+    <button id=endless onclick=\"w = window.open('OTHERendless')\">Endless</button>\
+    <button id=stands onclick=\"w = window.open('BUSYstands')\">Stands</button><b id=tick></b>\
     <script>n = 0; (f = () => { tick.textContent = ++n; requestAnimationFrame(f) })();\
       told = []; onmessage = ({ data }) => told.push(data)</script>";
 
@@ -30,7 +32,8 @@ const NEXT: &str = "<!doctype html><title>Next</title><meta name=viewport conten
       opener?.postMessage('here', '*'); alone = !opener</script>";
 
 /// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms, and
-/// `/asks`, which asks before it is a page.
+/// `/asks` and `/endless`, which ask before they are pages, and `/stands`, which
+/// is busy.
 fn serve_next(wait: u64) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
@@ -47,9 +50,21 @@ fn serve_next(wait: u64) -> String {
                         "application/octet-stream\r\nContent-Disposition: attachment; filename=report.bin",
                         "0123456789",
                     ),
-                    false if asked.starts_with(b"GET /asks") => (
+                    false if asked.starts_with(b"GET /asks") => {
+                        // No site is as fast as one on this machine.
+                        std::thread::sleep(Duration::from_millis(50));
+                        (
+                            "text/html",
+                            "<title>Asks</title><script>said = confirm('Go on?')</script>asked",
+                        )
+                    }
+                    false if asked.starts_with(b"GET /endless") => (
                         "text/html",
-                        "<title>Asks</title><script>said = confirm('Go on?')</script>asked",
+                        "<title>Endless</title><script>for (;;) alert(1)</script>",
+                    ),
+                    false if asked.starts_with(b"GET /stands") => (
+                        "text/html",
+                        "<title>Stands</title><script>for (const at = Date.now(); Date.now() - at < 20000;);</script>",
                     ),
                     false => ("text/html", NEXT),
                 };
@@ -101,7 +116,12 @@ impl Opening {
             heard.push(events);
         }
         let next = serve_next(wait);
-        let url = serve_html(OPENS.replace("NEXT", &next).leak());
+        // Sites of their own, and so processes.
+        let page = OPENS
+            .replace("NEXT", &next)
+            .replace("OTHER", &next.replace("127.0.0.1", "localhost"))
+            .replace("BUSY", &next.replace("127.0.0.1", "busy.localhost"));
+        let url = serve_html(page.leak());
         let mut start = start;
         start["url"] = json!(url);
         let started = call(&client, "browser::sessions::start", start).await;
@@ -536,13 +556,36 @@ async fn a_window_that_asks_at_once_is_a_tab_all_the_same() {
         return;
     };
     let mut on = Opening::on(&h, json!({}), 0).await;
-    for _ in 0..5 {
+    for _ in 0..4 {
         on.tap("asks").await;
         let tab = on.starts().await;
         let id = tab["session_id"].as_str().unwrap().to_string();
         wait_for(&on.client, &id, "document.readyState === 'complete'").await;
         assert_eq!(evaluate(&on.client, &id, "said").await, false);
+        // Who acts there next hears of it.
+        let act = json!({ "session_id": id, "action": "scroll", "delta_y": 10 });
+        let act = call(&on.client, "browser::act", act).await;
+        let asked = json!({ "kind": "confirm", "message": "Go on?", "answered": { "ok": false } });
+        assert_eq!(act["asked"], json!([asked]));
         on.stop(&id).await;
     }
+    // One that says nothing is closed after a while, one that never ends to ask
+    // at once, and the page that opened them goes on.
+    let refused = |act: &Value, why: &str| {
+        let mut opened = act["opened"][0].clone();
+        opened["url"] = json!("");
+        assert_eq!(opened, json!({ "url": "", "refused": why }), "{act}");
+    };
+    let act = on.click("stands").await;
+    let detail = act["detail"].as_str().unwrap();
+    assert!(detail.contains("has not answered yet"), "{act}");
+    sleep(Duration::from_secs(8)).await;
+    let act = json!({ "session_id": on.id, "action": "scroll", "delta_y": 10 });
+    let act = call(&on.client, "browser::act", act).await;
+    refused(&act, "it stands still, maybe at a question");
+    let act = on.click("endless").await;
+    refused(&act, "it asks one thing after another");
+    assert_eq!(on.list().await.len(), 1);
+    assert!(on.draws(&on.id).await > 5);
     on.client.shutdown_async().await;
 }

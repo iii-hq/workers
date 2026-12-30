@@ -5,7 +5,8 @@
 
 use std::time::Duration;
 
-use tokio::sync::watch;
+use serde_json::json;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::events::SessionStartedEvent;
@@ -26,6 +27,12 @@ const LATE: Duration = Duration::from_millis(300);
 const GONE: Duration = Duration::from_secs(1);
 /// How long a window may take to be a tab, for the act that opened it.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// A window that asks more often than this before it is a tab is closed.
+const MAX_EARLY: usize = 20;
+/// A window whose site has answered is closed when it says nothing for this
+/// long. It may stand at a question it asked before the worker could hear of
+/// it, and the page that opened it stands with it where the two are one process.
+const STANDS: Duration = Duration::from_secs(10);
 /// What a tab tells an agent of its windows: so many, no older than this.
 const MAX_TOLD: usize = 20;
 const TOLD_FOR: Duration = Duration::from_secs(60);
@@ -118,6 +125,16 @@ impl Windows {
         let _ = tokio::time::timeout(most, coming.wait_for(done)).await;
     }
 
+    /// Back once a window should have said something.
+    async fn stands(&self, target: &str) {
+        let answered = |coming: &HashMap<String, Coming>| {
+            let window = coming.get(target);
+            window.is_some_and(|window| !window.url.is_empty())
+        };
+        let _ = self.0.subscribe().wait_for(answered).await;
+        tokio::time::sleep(STANDS).await;
+    }
+
     fn any(&self, is: impl Fn(&Coming) -> bool) -> bool {
         self.0
             .borrow()
@@ -144,13 +161,6 @@ impl Tab {
 }
 
 impl Session {
-    /// What its page opened since an agent last heard of it.
-    pub fn take_opened(&self) -> Vec<Opened> {
-        let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
-        let new = opened.drain(..).filter(|(at, _)| at.elapsed() < TOLD_FOR);
-        new.map(|(_, window)| window).collect()
-    }
-
     fn note_opened(&self, window: Opened) {
         let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
         let alike = |(_, other): &&mut (Instant, Opened)| other.refused == window.refused;
@@ -173,26 +183,87 @@ impl Session {
 }
 
 /// Nobody can be at a window before it is a tab, and a page that asks stands
-/// still, with all that the worker does to make it one: an `alert` is accepted
-/// and the rest refused, until this is dropped.
-async fn answer_for_nobody(page: &Page) -> Option<AbortOnDrop> {
-    let asks = page.event_listener::<cdp_page::EventJavascriptDialogOpening>();
-    let (mut asks, page) = (asks.await.ok()?, page.clone());
-    Some(AbortOnDrop(tokio::spawn(async move {
-        while let Some(ask) = asks.next().await {
-            let accept = ask.r#type == cdp_page::DialogType::Alert;
-            let answer = cdp_page::HandleJavaScriptDialogParams::new(accept);
-            let _ = page.execute(answer).await;
-        }
-    })))
+/// still, with all that the worker does to make it one, and with the page that
+/// opened it where the two are one process. As long as this is kept, an `alert`
+/// is accepted and the rest refused.
+struct Answers {
+    /// What it asked.
+    asked: Arc<watch::Sender<Vec<Asked>>>,
+    _kept: oneshot::Sender<()>,
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+type Asked = cdp_page::EventJavascriptDialogOpening;
 
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
+fn answer_to(asked: &Asked) -> bool {
+    asked.r#type == cdp_page::DialogType::Alert
+}
+
+impl Answers {
+    /// The window's own session says nothing before its site did, so this is
+    /// another one, of the page `at`: chromiumoxide takes one that is asked for
+    /// on the browser's connection for the window's own.
+    async fn begin(at: &Session, target: &str) -> Option<Self> {
+        let fields = at.fields.clone();
+        let heard = at
+            .page
+            .event_listener::<cdp_target::EventReceivedMessageFromTarget>();
+        let mut heard = heard.await.ok()?;
+        let attach = json!({ "targetId": target, "flatten": false });
+        let attached = fields.command(None, "Target.attachToTarget", attach).await;
+        let window = attached.ok()?["sessionId"].as_str()?.to_string();
+        let asked = Arc::new(watch::Sender::<Vec<Asked>>::default());
+        let (kept, over) = oneshot::channel();
+        let tell = asked.clone();
+        tokio::spawn(async move {
+            // What it returns is not waited for: `asks` alone is heard.
+            let send = async |method: &str, params| {
+                let message = json!({ "id": 0, "method": method, "params": params });
+                let send = json!({ "sessionId": window, "message": message.to_string() });
+                let _ = fields
+                    .command(None, "Target.sendMessageToTarget", send)
+                    .await;
+            };
+            let answers = async {
+                send("Page.enable", json!({})).await;
+                while let Some(event) = heard.next().await {
+                    let of_it = *event.session_id.inner() == window;
+                    let Some(new) = asks(&event.message).filter(|_| of_it) else {
+                        continue;
+                    };
+                    let answer = json!({ "accept": answer_to(&new) });
+                    tell.send_modify(|asked| asked.push(new));
+                    if tell.borrow().len() < MAX_EARLY {
+                        send("Page.handleJavaScriptDialog", answer).await;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = over => {}
+                () = answers => {}
+            }
+            let detach = json!({ "sessionId": window });
+            let _ = fields
+                .command(None, "Target.detachFromTarget", detach)
+                .await;
+        });
+        Some(Self { asked, _kept: kept })
     }
+
+    async fn are_too_many(answers: Option<&Self>) {
+        match answers.map(|answers| answers.asked.subscribe()) {
+            Some(mut asked) => {
+                let _ = asked.wait_for(|asked| asked.len() >= MAX_EARLY).await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// A question of the browser's, in what a session told.
+fn asks(message: &str) -> Option<Asked> {
+    let mut message: serde_json::Value = serde_json::from_str(message).ok()?;
+    let is = message["method"] == "Page.javascriptDialogOpening";
+    is.then(|| serde_json::from_value(message["params"].take()).ok())?
 }
 
 impl Sessions {
@@ -332,6 +403,13 @@ impl Sessions {
         live.find(|session| session.has_target(target))
     }
 
+    /// A tab in the same browser as a window that is none yet: the one that
+    /// opened it, or the first of them.
+    fn near(&self, window: &Coming) -> Option<Arc<Session>> {
+        let opener = self.session_of(&window.opener);
+        opener.or_else(|| self.get(&window.first))
+    }
+
     /// The windows, awake or asleep, that pages of these tabs opened on their
     /// own.
     fn own_windows(&self, first: &str) -> usize {
@@ -355,6 +433,12 @@ impl Sessions {
         target: &str,
         window: &Coming,
     ) -> Result<(), Refusal> {
+        // In a window on somebody's screen the browser asks them.
+        let is_asked = !shared.headless && window.by != By::Agent;
+        let answers = match self.near(window) {
+            Some(at) if !is_asked => Answers::begin(&at, target).await,
+            _ => None,
+        };
         // The one that opened it may still be on its way itself.
         let on_its_way = |coming: &HashMap<String, Coming>| coming.contains_key(&window.opener);
         self.windows
@@ -380,14 +464,21 @@ impl Sessions {
                 Err(error) => return Err(format!("its page did not open: {error}")),
             }
         };
-        let _answers = answer_for_nobody(&page).await;
         // The two are in one window of the browser's, which draws the tab in
         // front alone: a page that believes it has the focus is drawn as well.
         // The new one hears nothing until its site has answered. Then it has a
         // document, or it is gone, as that was a download.
         let focus = || cdp_emulation::SetFocusEmulationEnabledParams::new(true);
         let _ = opener.page.execute(focus()).await;
-        let answered = page.execute(focus()).await;
+        let answered = tokio::select! {
+            answered = page.execute(focus()) => answered,
+            () = Answers::are_too_many(answers.as_ref()) => {
+                return Err("it asks one thing after another".to_string());
+            }
+            () = self.windows.stands(target) => {
+                return Err("it stands still, maybe at a question".to_string());
+            }
+        };
         // That it is gone, or where it is, is heard a little later.
         self.windows
             .until(LATE, |coming| {
@@ -432,6 +523,9 @@ impl Sessions {
         let tab = Arc::new(tab);
         self.put_beside(&tab);
         self.arm_expiry(&tab);
+        let asked = answers
+            .as_ref()
+            .map(|answers| answers.asked.borrow().clone());
         let context = opener.context.clone();
         if let Some(context) = &context {
             context.tabs.fetch_add(1, Ordering::Relaxed);
@@ -446,7 +540,11 @@ impl Sessions {
                 return if is_gone() { Ok(()) } else { Err(error) };
             }
         };
+        for asked in asked.iter().flatten() {
+            session.asks().asked_before(asked, answer_to(asked));
+        }
         self.dress(&opener, &session).await;
+        drop(answers);
         // The document that came before the worker listened.
         let url = session.page.url().await.ok().flatten().unwrap_or_default();
         if !url.is_empty() {
@@ -542,8 +640,16 @@ impl Sessions {
         if let Some(opener) = self.session_of(&window.opener) {
             opener.note_opened(Opened::refused(url, why));
         }
+        // Chromium answers once the page is gone, and one that stands still
+        // takes its time: the browser's lock is not kept for it.
         let close = cdp_target::CloseTargetParams::new(target.to_string());
-        let _ = shared.browser.lock().await.execute(close).await;
+        match self.near(window) {
+            Some(at) => drop(at.page.execute(close).await),
+            None => {
+                let browser = shared.browser.lock().await;
+                let _ = tokio::time::timeout(PATIENCE, browser.execute(close)).await;
+            }
+        }
     }
 
     /// The first request of a window leaves before the worker holds the page
@@ -600,6 +706,17 @@ impl Sessions {
         if let Some(opener) = opener.and_then(|id| self.tab(id)) {
             opener.touch();
         }
+    }
+
+    /// What the page of this tab opened since an agent last heard of it, but
+    /// for the tabs that are closed by now.
+    pub fn take_opened(&self, session: &Session) -> Vec<Opened> {
+        let mut opened = session.opened.lock().unwrap_or_else(|p| p.into_inner());
+        let new = opened.drain(..).filter(|(at, window)| {
+            let is_there = |id: &String| self.tab(id).is_some();
+            at.elapsed() < TOLD_FOR && window.session_id.as_ref().is_none_or(is_there)
+        });
+        new.map(|(_, window)| window).collect()
     }
 
     /// Wait for the windows that the page just opened, for an agent to hear of
