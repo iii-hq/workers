@@ -5,7 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
-import { gitFiltered } from './git-actions'
+import { gitFiltered, literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -331,9 +331,9 @@ export async function gitDescribeChanges(
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
     // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
-    const paths = tracked
-      .flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
-      .map((path) => `:(literal)${path}`)
+    const paths = literal(
+      tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path])),
+    )
     const [stat, patch] = await Promise.all([
       run(
         host,

@@ -128,13 +128,13 @@ describe('gitDiscard', () => {
       { path: 'nope.ts', error: 'error: pathspec nope' },
     ])
     expect(calls.map((call) => (call as { args: string[] }).args.slice(5))).toEqual([
-      ['a.ts', 'nope.ts'],
-      ['a.ts'],
-      ['nope.ts'],
+      [':(literal)a.ts', ':(literal)nope.ts'],
+      [':(literal)a.ts'],
+      [':(literal)nope.ts'],
     ])
     expect(calls[1]).toMatchObject({
       command: 'git',
-      args: ['restore', '--source=HEAD', '--staged', '--worktree', '--', 'a.ts'],
+      args: ['restore', '--source=HEAD', '--staged', '--worktree', '--', ':(literal)a.ts'],
       cwd: '/r',
     })
   })
@@ -150,8 +150,14 @@ describe('gitDiscard', () => {
       { path: 'b.ts', status: 'renamed', staged: true, from: 'a.ts' },
     ])
     expect(calls).toHaveLength(3)
-    expect((calls[0] as { args: string[] }).args.slice(4)).toEqual(['--', 'm.ts', 'a.ts'])
-    expect((calls[1] as { args: string[] }).args).toEqual(['restore', '--staged', '--', 'add.ts', 'b.ts'])
+    expect((calls[0] as { args: string[] }).args.slice(4)).toEqual(['--', ':(literal)m.ts', ':(literal)a.ts'])
+    expect((calls[1] as { args: string[] }).args).toEqual([
+      'restore',
+      '--staged',
+      '--',
+      ':(literal)add.ts',
+      ':(literal)b.ts',
+    ])
     expect(calls[2]).toEqual({ paths: ['/r/new.ts', '/r/add.ts', '/r/b.ts'], recursive: false })
     expect(results).toEqual([
       { path: 'm.ts', error: null },
@@ -181,7 +187,7 @@ describe('gitUnstage', () => {
   it('falls back to rm --cached when restore --staged fails (unborn HEAD)', async () => {
     const { host, calls } = hostWith(reply({ exit_code: 128, stderr: 'fatal: could not resolve HEAD' }), reply())
     await gitUnstage(host, '/r', ['a.ts'])
-    expect((calls[1] as { args: string[] }).args).toEqual(['rm', '-q', '--cached', '-r', '--', 'a.ts'])
+    expect((calls[1] as { args: string[] }).args).toEqual(['rm', '-q', '--cached', '-r', '--', ':(literal)a.ts'])
   })
 })
 
@@ -264,7 +270,7 @@ describe('gitDiscard keepAdded', () => {
     const { host, calls } = hostWith(reply())
     const results = await gitDiscard(host, '/r', [{ path: 'n.ts', status: 'added', staged: true }], { keepAdded: true })
     expect(results).toEqual([{ path: 'n.ts', error: null }])
-    expect(calls).toEqual([expect.objectContaining({ args: ['restore', '--staged', '--', 'n.ts'] })])
+    expect(calls).toEqual([expect.objectContaining({ args: ['restore', '--staged', '--', ':(literal)n.ts'] })])
   })
 })
 
@@ -297,8 +303,8 @@ describe('stashPushArgs', () => {
       '-m',
       'wip',
       '--',
-      'a.ts',
-      'new.md',
+      ':(literal)a.ts',
+      ':(literal)new.md',
     ])
   })
 })
