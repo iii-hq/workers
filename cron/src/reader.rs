@@ -306,6 +306,7 @@ fn row_of_others(row: ScheduleRow) -> ScheduleRow {
         filtered,
         broken,
         redacted: _,
+        internal,
         saved,
     } = row;
     // Of a broken one these are whatever its record says they are.
@@ -333,6 +334,7 @@ fn row_of_others(row: ScheduleRow) -> ScheduleRow {
         filtered,
         broken: broken.map(|_| BROKEN.to_string()),
         redacted: true,
+        internal,
         saved: saved.map(saved_of_others),
     }
 }
@@ -609,6 +611,7 @@ mod tests {
             filtered: true,
             broken: Some(format!("unknown field `{SECRET}`")),
             redacted: true,
+            internal: true,
             saved: Some(SavedRow {
                 revision: 12,
                 missed: Missed::RunOnce,
@@ -675,7 +678,7 @@ mod tests {
             &row("s-1"),
             &told,
             "id origin name owner target expression timezone description per_day enabled next_at \
-             since ends_at fires failed dropped filtered broken redacted revision missed overlap \
+             since ends_at fires failed dropped filtered broken redacted internal revision missed overlap \
              timeout_ms fired last last_failed running running_ids skipped_at",
             "max_fires expires_at authority created_by created_at updated_at skipped_by",
         );
@@ -715,6 +718,7 @@ mod tests {
                 chat: Some(SECRET.into()),
                 profile: Some(SECRET.into()),
                 model: Some(SECRET.into()),
+                folder: Some(SECRET.into()),
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();

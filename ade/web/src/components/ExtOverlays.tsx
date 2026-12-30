@@ -13,7 +13,9 @@ import { type RegisteredOverlay, useExtOverlays } from '@/lib/ui-slots'
  * The layer publishes `--overlay-inset-top` (index.css): where the shell's
  * chrome ends — the top bar and a pane's header row. An overlay that docks
  * to a top corner starts below it, so it never covers a pane's split and
- * close controls or the context panel's tabs.
+ * close controls or the context panel's tabs. On a phone, one that marks its
+ * element `data-overlay-strip` has a 44px line above the pane instead, at
+ * `--overlay-strip-top`: the panes begin under it, so it covers nothing.
  */
 export function ExtOverlays() {
   const overlays = useExtOverlays()

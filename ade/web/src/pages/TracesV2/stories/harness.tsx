@@ -172,6 +172,7 @@ function makeFakeSdk(): ISdk {
     call: (args: CallArgs) => fakeCall(args),
     registerFunction: () => noopRef,
     observe: () => noopObserver,
+    currentInvocation: () => undefined,
     // Never emit a state so the reseed-on-connect effect stays quiet.
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},

@@ -4555,6 +4555,7 @@ async fn a_replay_keeps_the_turns_response_language_in_the_tool_schema() {
     let language = ResponseLanguage {
         code: "por".into(),
         name: "Portuguese".into(),
+        person: true,
     };
     let mut record = turn_record(TURN);
     record["options"]["response_language"] = serde_json::to_value(&language).unwrap();

@@ -111,6 +111,7 @@ async fn run() -> Result<()> {
     functions::register_functions(&ctx);
     iii_kanban::members::follow(&ctx);
     iii_kanban::dispatch::register(&ctx);
+    iii_kanban::activities::register(&ctx);
     iii_kanban::working::register(&ctx);
     iii_kanban::questions::register(&ctx);
     iii_kanban::questions::spawn_reconcile(ctx.clone());

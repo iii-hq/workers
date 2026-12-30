@@ -58,6 +58,8 @@ describe('a stale agent says so (UX-09)', () => {
       running: false,
       problems: 1,
       locks: 1,
+      left: 1,
+      others: [],
       byYou: false,
       nudge: null,
       canAsk: true,
@@ -144,6 +146,19 @@ describe('styles', () => {
   it("a phone's rows drop the heads, the stages, the duration and the source", () => {
     const phone = css('deploys.css').split('@container iii-cloud-mng (max-width: 639px)')[2]
     expect(phone).toMatch(/\.iii-cloud-dephead,[^{]*\.iii-cloud-dep-pips,[^{]*\{\s*display: none/)
+  })
+
+  it("the agent's button is read on the card, and a deployment's buttons go under its title (D-140)", () => {
+    const agents = css('overview.css').match(
+      /\.iii-cloud-next-actions\[data-auto\] > button:first-child \{([^}]*)\}/,
+    )?.[1]
+    expect(agents).toContain('background: transparent;')
+    expect(agents).toContain('color: var(--color-ink);')
+    expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-head \{[^}]*flex-wrap: wrap;/)
+    expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-title \{[^}]*flex: 1 1 240px;/)
+    // A notice's text keeps its width, and its button goes under it when both don't fit (D-218).
+    expect(css('legacy.css')).toMatch(/\.iii-cloud-notice \{[^}]*flex-wrap: wrap;/)
+    expect(css('legacy.css')).toMatch(/\.iii-cloud-notice > div:first-of-type \{[^}]*flex: 1 1 min\(220px,/)
   })
 
   it("Home's question is clamped to two lines", () => {

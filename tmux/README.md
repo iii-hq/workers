@@ -1109,7 +1109,8 @@ scripts that write files or call tmux refuse to run outside the container
 tmux_binary: tmux            # name on PATH or absolute path (never this worker's own binary)
 socket_name: null            # tmux -L <name>; null = your default tmux server
 socket_path: null            # tmux -S <path>; wins over socket_name
-poll_interval_ms: 1000       # live feed cadence for sessions and agent state
+poll_interval_ms: 1000       # live feed cadence for sessions and agent state (only while a tmux page is open)
+activity_poll_interval_ms: 5000  # how often agents in panes are looked at for the control plane (only while it observes)
 ports_interval_ms: 3000      # process and listening-port re-scan cadence
 busy_window_ms: 2000         # agents without working patterns: "working" while the pane changed this recently
 command_timeout_ms: 5000     # one tmux command
@@ -1126,6 +1127,100 @@ agents:                      # first match wins; patterns are case-insensitive r
 The built-in list also recognises `codex`, `opencode` and `gemini`; see
 [`src/config.rs`](src/config.rs). Edit the configuration from the page's
 settings action or with `configuration::set`.
+
+## Terminal agents in the control plane
+
+The worker is an activity provider (`tmux::activities::*`, the contract of
+[`crates/activity`](../crates/activity)). Every Claude Code, Codex or opencode
+open in a tmux pane is one `terminal.agent` activity, so "what is running on
+this machine" includes the agents you started by hand in a terminal.
+
+| Field | Value |
+|---|---|
+| `external_id` | `<pane id>-<pid>-<start time>` of the agent's process (tmux reuses a pane id, so a new process is a new activity) |
+| `management` | `managed`, so the control plane's gateway routes `stop` and `message` here |
+| `capabilities` | `inspect`, `open`, `message`, `stop` (answering goes through the attention item) |
+| `name` | the agent's label and its pane title, `Claude Code · fix the login test`; without a title (none set, or tmux's default) the position, `Claude Code · work:0.1` (local only) |
+| `context.project_id` | the harness project whose folders contain the pane's directory; exactly one, else none |
+| `context.started_from` | `terminal` |
+| state | working is `running`, waiting for you is `waiting` (reason `waiting_in_terminal`), idle at its prompt is `running` (reason `idle`: it takes the next message), the pane or process gone is `stopped`; each wait opens its own "needs you" item |
+| attributes | `agent` (the matcher id) and `pane` (the pane id) |
+
+While an agent waits for you, the worker publishes an `action_required` item
+(source `tmux`, severity `warning`) titled with the agent's label and position,
+never what the screen says. It has four actions:
+
+| Action | What the worker types into that pane |
+|---|---|
+| **Approve** (`approve`) | the number of the first "Yes" option of the prompt on screen (`❯ 1. Yes`), or `y` + Enter for a `(y/n)` question |
+| **Deny** (`deny`) | the number of a plain "No" option, `n` + Enter for a `(y/n)` question, else Escape (what Claude Code and Codex take as "no"; their "No, and tell the agent what to do" would open a feedback field) |
+| **Answer** (`answer`, text input) | the option's number when the text is a number of the prompt or an option's exact label; otherwise the text itself followed by Enter, which is also what happens when the options cannot be told |
+| **Open pane** (`open_pane`) | nothing: it carries `open: { page_id: "tmux", context: { pane } }` and the Console opens this page on that pane |
+
+The keys are chosen from the screen at the moment of the answer, so a prompt
+that changed is not answered blindly: when the agent no longer waits the answer
+is refused (`not_waiting`), and an approve or deny with no prompt to read is
+refused (`prompt_unreadable`; answer with text instead). The item closes when
+the agent leaves the waiting state or ends. Since when the agent waits is kept
+on its pane (the option `@iii_waits_since`, tmux 3.0 or later), so a worker that
+starts again raises the same item, with the time of the first.
+
+Besides the item, the control plane's gateway reaches the agent through:
+
+- **`tmux::activities::message`**: types the text at the agent's prompt and
+  presses Enter (several lines go in as one bracketed paste, so a newline does
+  not send early). The same `message_id` twice types once.
+- **`tmux::activities::command` with `stop`**: sends the agent's interrupt
+  (Escape for Claude Code, Codex, opencode and Gemini CLI; Ctrl-C for an agent
+  the worker does not know) and waits up to three seconds for the screen to
+  settle. If the agent is still not idle, or was idle with nothing to
+  interrupt, it closes the pane (`kill-pane`). The answer's `reason` says which
+  happened: `interrupted` or `pane_closed`, with a sentence.
+
+Every call goes to the pane of that agent only. Its identity is checked first
+(the process id and start time still match, the pane is alive), and the three
+functions answer only the control plane. Any other `command` action is refused
+(`unsupported_action`).
+
+While the control plane observes `tmux::activities::on-changed`, a slow loop
+looks at the panes every `activity_poll_interval_ms`: one tmux listing and a
+capture of only the panes that have an agent. Claude Code's session file is read
+with the screen, as for the page, and an agent that asks for you in either shows
+as waiting. The page's own one-second loop runs only while the page is open.
+
+### Agents outside tmux
+
+Claude Code and Codex running in another terminal application, or in the
+background, are `terminal.agent` activities too. The slow loop walks the user's
+processes with the same matchers as the panes and publishes each top-level
+`claude` or `codex` process (what runs under it is not a row). Left out:
+descendants of a pane (those are the pane's), and anything iii started, that is
+a process with an ancestor carrying `III_WORKER_NAME` or titled `iii:c:`, so the
+agents the harness and the `claude-code` and `codex` workers launch do not show.
+A process of another user is left out (Linux).
+
+| Field | Value |
+|---|---|
+| `external_id` | `outside-<pid>-<start time>` |
+| `management` | `observed`: no `message`, no keys, no Approve or Deny item |
+| `capabilities` | `inspect`, `stop`; also `open` for a Claude Code background session |
+| attributes | `where: "outside"`, `agent` (`claude` or `codex`), `cwd` when known |
+| state | Claude Code: its own `sessions/<pid>.json` (`busy` is working, `waiting` is waiting, `idle` is idle), as for panes. Codex, or a Claude Code without a session file: `running` |
+| `context.project_id` | by folder, exactly one project, else none. Claude Code: the `cwd` of its session file; Codex: the process's folder |
+
+`stop` is not done by this worker: the control plane stops an observed record
+that has a process and `stop` through `system::processes::stop`. A process that
+ends is `stopped`, as for a pane.
+
+`open` exists only for a Claude Code background session: the worker asks
+`claude::agents::list` (when the `claude-code` worker is installed) which
+sessions are `background` and alive, matched by Claude Code session id. The
+`open` command answers `completed` with `message` holding, as JSON, what
+`claude::terminal::describe` returned for that session (`program`, `args`
+`["attach", <id>]`, `cwd`, `env`); the Console passes it to `shell::pty::open`.
+An interactive Claude Code or a Codex in another terminal cannot be attached:
+its `inspect` detail says "Running in another terminal" and only `stop` is
+offered.
 
 ## Observable functions
 

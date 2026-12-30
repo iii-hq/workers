@@ -14,7 +14,7 @@
 //! shape.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -26,16 +26,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
+use crate::bus::{Bus, EngineBus, Outgoing};
 use crate::cadence::{Cadence, Fires, widest_gap};
 use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
 use crate::describe::{Description, Viewer, describe, describe_for};
-use crate::fire::chat_of;
+use crate::fire::{FUNCTION_INFO_FN, chat_of};
 use crate::keeper::{Broken, Keeper, Kept};
 use crate::log::{Asker, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::past::past;
 use crate::reader::serve;
 use crate::scheduler::{Scheduler, Sent};
+use crate::went::{self, Calls};
 use crate::zone::{self, Clock};
 
 pub const LIST_FN: &str = "cron::schedules::list";
@@ -46,7 +48,8 @@ pub const OPTIONS_FN: &str = "cron::schedules::options";
 pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
-     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     filtered, broken?, internal? }] }, the next to run first. internal marks a schedule in code \
+     whose function is its worker's own housekeeping. A saved one (cron::schedules::create) also has last?, \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
      last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
@@ -79,7 +82,7 @@ const ANY_SCHEDULE: &str = "any";
 const MAX_OPTIONS: usize = 64;
 
 /// The harness's delivery hop, the target of every observer an agent makes.
-const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
+pub(crate) const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
 
 const OBSERVERS_LIST_FN: &str = "engine::observers::list";
 const ENGINE_TIMEOUT_MS: u64 = 10_000;
@@ -233,6 +236,9 @@ pub struct AgentRow {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The folder it works in: a change of the target sends it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -372,6 +378,10 @@ pub struct ScheduleRow {
     /// called with, who made it and why a run failed are left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
+    /// A worker's own housekeeping: one in code whose function it marks
+    /// `internal`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     #[serde(flatten)]
     pub saved: Option<SavedRow>,
 }
@@ -623,16 +633,29 @@ struct ObserverInfo {
 
 /// The chat an observer belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Chat {
-    session_id: String,
+pub(crate) struct Chat {
+    pub(crate) session_id: String,
+    /// What the harness calls the observer.
+    pub(crate) observer_id: Option<String>,
     title: Option<String>,
     /// What the agent called this observer.
     label: Option<String>,
+    /// The function each fire calls. `None` when it wakes the chat.
+    calls: Option<String>,
+    /// It ends after a number of runs.
+    pub(crate) limited: bool,
+}
+
+impl Chat {
+    /// The name of its schedule, in the list and in the activity.
+    pub(crate) fn schedule_name(&self) -> Option<&str> {
+        self.label.as_deref().or(self.title.as_deref())
+    }
 }
 
 /// Each chat's observers of `cron::on-tick`, by the engine's id for them,
 /// from `harness::observers::list`.
-fn chats(listing: &Value) -> HashMap<String, Chat> {
+pub(crate) fn chats(listing: &Value) -> HashMap<String, Chat> {
     let text = |row: &Value, key: &str| {
         row[key]
             .as_str()
@@ -646,12 +669,33 @@ fn chats(listing: &Value) -> HashMap<String, Chat> {
         .filter_map(|row| {
             let chat = Chat {
                 session_id: text(row, "session_id")?,
+                observer_id: text(row, "observer_id"),
                 title: text(row, "title"),
                 label: text(row, "label"),
+                calls: text(row, "target"),
+                limited: row["once"] == true || row["max_fires"].is_u64(),
             };
             Some((text(row, "engine_observer_id")?, chat))
         })
         .collect()
+}
+
+/// Whose each chat's schedule is, by the engine's id of its observer. `None` with a harness that
+/// does not say, or takes too long.
+pub(crate) async fn whose(iii: &IIIClient) -> Option<HashMap<String, Chat>> {
+    let asked = iii
+        .call(CallRequest {
+            timeout_ms: Some(HARNESS_TIMEOUT_MS),
+            ..CallRequest::new(HARNESS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
+        })
+        .await;
+    match asked {
+        Ok(listing) => Some(chats(&listing)),
+        Err(error) => {
+            tracing::debug!(%error, "the harness did not say whose its schedules are");
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -756,15 +800,21 @@ impl Planned {
         let from_chat = observer.target.function_id == HARNESS_DELIVER_FN;
         let (origin, name, owner, target) = if from_chat {
             let chat = chats.get(&observer.id);
-            let title = chat.and_then(|chat| chat.title.clone());
-            let label = chat.and_then(|chat| chat.label.clone());
+            let name = chat.and_then(Chat::schedule_name).map(str::to_string);
             let owner = Owner {
                 kind: OwnerKind::Chat,
-                name: title.clone(),
+                name: chat.and_then(|chat| chat.title.clone()),
                 session_id: chat.map(|chat| chat.session_id.clone()),
                 since: None,
             };
-            (Origin::Chat, label.or(title), owner, None)
+            let target = chat.and_then(|chat| chat.calls.clone()).map(|calls| {
+                RowTarget::Function(Target {
+                    function_id: calls,
+                    namespace: None,
+                    input: None,
+                })
+            });
+            (Origin::Chat, name, owner, target)
         } else {
             let owner = Owner {
                 kind: OwnerKind::Worker,
@@ -1018,6 +1068,7 @@ impl Planned {
             filtered: self.filter.is_some(),
             broken: None,
             redacted: false,
+            internal: false,
             saved: self.kept.as_ref().map(|kept| SavedRow::of(kept, now)),
         }
     }
@@ -1050,6 +1101,7 @@ fn broken_row(broken: &Broken) -> ScheduleRow {
         filtered: false,
         broken: Some(broken.why.clone()),
         redacted: false,
+        internal: false,
         saved: None,
     }
 }
@@ -1069,6 +1121,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
                 chat: chat_of(definition),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
+                folder: whole.then(|| agent.folder.clone()).flatten(),
             },
         },
     }
@@ -1115,9 +1168,25 @@ fn plan(
     planned
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The ticks sent to one observer of `cron::on-tick`.
+pub struct TicksOf {
+    pub origin: Origin,
+    pub owner: Owner,
+    /// The function each fire calls. `None` when it wakes a chat.
+    calls: Option<String>,
+    /// Another observer of the same ticks calls the same function.
+    twin: bool,
+    pub sent: Vec<Sent>,
+}
+
 /// What the functions read: the saved schedules, the engine's observers and
 /// the jobs this worker runs for them.
 pub struct Schedules {
+    internal: Internal,
     iii: Arc<IIIClient>,
     scheduler: Arc<Scheduler>,
     keeper: Arc<Keeper>,
@@ -1126,6 +1195,7 @@ pub struct Schedules {
 impl Schedules {
     pub fn new(iii: Arc<IIIClient>, scheduler: Arc<Scheduler>, keeper: Arc<Keeper>) -> Self {
         Self {
+            internal: Internal::default(),
             iii,
             scheduler,
             keeper,
@@ -1147,31 +1217,12 @@ impl Schedules {
             .flatten()
             .any(|row| row["target"]["function_id"] == json!(HARNESS_DELIVER_FN));
         let chats = if from_chats {
-            self.chats().await
+            whose(&self.iii).await.unwrap_or_default()
         } else {
             HashMap::new()
         };
         let (saved, store) = (self.keeper.all(), self.keeper.store());
         Ok(plan((saved, store), &listing, &running, &chats, now))
-    }
-
-    /// Whose each chat's schedule is. Empty with a harness that does not say,
-    /// or takes too long.
-    async fn chats(&self) -> HashMap<String, Chat> {
-        let asked = self
-            .iii
-            .call(CallRequest {
-                timeout_ms: Some(HARNESS_TIMEOUT_MS),
-                ..CallRequest::new(HARNESS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
-            })
-            .await;
-        match asked {
-            Ok(listing) => chats(&listing),
-            Err(error) => {
-                tracing::debug!(%error, "the harness did not say whose its schedules are");
-                HashMap::new()
-            }
-        }
     }
 
     /// The answer about one saved schedule, with what it is called with.
@@ -1211,25 +1262,64 @@ impl Schedules {
             return Ok(broken_row(broken));
         }
         let now = Utc::now();
-        self.planned(now)
+        let mut row = self
+            .planned(now)
             .await?
             .iter()
             .find(|schedule| schedule.id == id)
             .map(|schedule| schedule.row(&Viewer::new(tz, now), now))
-            .ok_or_else(|| missing.into())
+            .ok_or_else(|| Error::from(missing))?;
+        self.mark_internal(std::slice::from_mut(&mut row)).await;
+        Ok(row)
     }
 
-    /// The ticks sent to the observer `id`, the newest first, where it comes
-    /// from and whose it is. `None` when it is none of this worker's.
-    pub async fn sent(&self, id: &str) -> Result<Option<(Origin, Owner, Vec<Sent>)>, Error> {
+    async fn mark_internal(&self, rows: &mut [ScheduleRow]) {
+        let bus = EngineBus::new(self.iii.clone());
+        self.internal.mark(&bus, rows).await;
+    }
+
+    /// The ticks sent to the observer `id`, the newest first, and where it
+    /// comes from, whose it is and what it calls. `None` when it is none of
+    /// this worker's.
+    pub async fn sent(&self, id: &str) -> Result<Option<TicksOf>, Error> {
         let Some(sent) = self.scheduler.sent(id).await else {
             return Ok(None);
         };
         let planned = self.planned(Utc::now()).await?;
+        let called = |schedule: &Planned| match (&schedule.origin, &schedule.target) {
+            (Origin::Code, Some(RowTarget::Function(target))) => Some(target.function_id.clone()),
+            (Origin::Chat, _) => Some(HARNESS_DELIVER_FN.to_string()),
+            _ => None,
+        };
         Ok(planned
             .iter()
             .find(|schedule| schedule.id == id)
-            .map(|schedule| (schedule.origin, schedule.owner.clone(), sent)))
+            .map(|schedule| TicksOf {
+                twin: planned.iter().any(|other| {
+                    other.id != id
+                        && other.expression == schedule.expression
+                        && called(other) == called(schedule)
+                }),
+                origin: schedule.origin,
+                owner: schedule.owner.clone(),
+                calls: match &schedule.target {
+                    Some(RowTarget::Function(target)) => Some(target.function_id.clone()),
+                    _ => None,
+                },
+                sent,
+            }))
+    }
+
+    /// Says of each of `runs`, some of the `ticks` sent to the observer `id`,
+    /// how it went.
+    pub async fn went(&self, id: &str, ticks: &TicksOf, runs: &mut [Run]) {
+        let calls = match (&ticks.origin, &ticks.calls) {
+            (Origin::Chat, Some(function_id)) => Calls::ForChat(function_id),
+            (_, Some(function_id)) => Calls::Function(function_id),
+            (_, None) => Calls::WakesChat(ticks.owner.session_id.as_deref()),
+        };
+        let bus = EngineBus::new(self.iii.clone());
+        went::tell(&bus, id, &calls, ticks.twin, runs).await;
     }
 
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Error> {
@@ -1241,6 +1331,7 @@ impl Schedules {
             durable: self.keeper.durable(),
             ..list_at(&planned, viewer, now)
         };
+        self.mark_internal(&mut answer.schedules).await;
         let mut broken: Vec<_> = self.keeper.broken().iter().map(broken_row).collect();
         broken.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         answer.schedules.extend(broken);
@@ -1294,6 +1385,39 @@ impl Schedules {
             self.planned(now).await?
         };
         Ok(previewed.against(&planned, request.except.as_deref(), now))
+    }
+}
+
+/// Whether each function a schedule in code calls is marked `internal`, as the
+/// engine said the first time it was asked.
+#[derive(Default)]
+struct Internal(Mutex<HashMap<(String, Option<String>), bool>>);
+
+impl Internal {
+    /// A function the engine does not answer for is not internal: in doubt the
+    /// schedule shows, and it is asked about again.
+    async fn mark(&self, bus: &dyn Bus, rows: &mut [ScheduleRow]) {
+        for row in rows.iter_mut().filter(|row| row.origin == Origin::Code) {
+            let Some(RowTarget::Function(target)) = &row.target else {
+                continue;
+            };
+            let key = (target.function_id.clone(), target.namespace.clone());
+            let known = lock(&self.0).get(&key).copied();
+            if let Some(internal) = known {
+                row.internal = internal;
+                continue;
+            }
+            let mut request = json!({ "function_id": key.0 });
+            if let Some(namespace) = &key.1 {
+                request["namespace"] = json!(namespace);
+            }
+            let patience = std::time::Duration::from_millis(ENGINE_TIMEOUT_MS);
+            let call = Outgoing::new(FUNCTION_INFO_FN, request, patience);
+            if let Ok(info) = bus.call(call).await {
+                row.internal = info["metadata"]["internal"] == json!(true);
+                lock(&self.0).insert(key, row.internal);
+            }
+        }
     }
 }
 
@@ -1548,6 +1672,58 @@ mod tests {
             .iter()
             .map(|schedule| fires_row(schedule, from, to, now(), 200))
             .collect()
+    }
+
+    /// Says of each function what it was told, and nothing of one it was not.
+    struct Functions(Vec<(&'static str, Value)>, Mutex<Vec<String>>);
+
+    impl Bus for Functions {
+        fn call(&self, call: Outgoing) -> crate::bus::Answer<'_, Result<Value, Error>> {
+            let asked = call.payload["function_id"].as_str().unwrap_or_default();
+            lock(&self.1).push(asked.to_string());
+            let answer = self.0.iter().find(|(id, _)| *id == asked);
+            let answer = answer.map(|(_, info)| info.clone()).ok_or(Error::Timeout);
+            Box::pin(std::future::ready(answer))
+        }
+
+        fn emit(&self, _: &'static str, _: Value) {}
+
+        fn connected(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workers_housekeeping_is_marked_internal() {
+        let bus = Functions(
+            vec![
+                (
+                    "harness::sweep-pending",
+                    json!({ "metadata": { "internal": true } }),
+                ),
+                ("reports::daily", json!({})),
+            ],
+            Mutex::default(),
+        );
+        let cache = Internal::default();
+        let observers = [
+            observer("harness::sweep-pending", "0 * * * * *", json!({})),
+            observer("reports::daily", "0 0 9 * * *", json!({})),
+            observer("gone::silent", "0 0 10 * * *", json!({})),
+        ];
+        for _ in 0..2 {
+            let mut rows = rows(&observers);
+            cache.mark(&bus, &mut rows).await;
+            let internal: Vec<_> = rows.iter().filter(|row| row.internal).collect();
+            assert_eq!(internal.len(), 1);
+            assert_eq!(internal[0].name.as_deref(), Some("harness::sweep-pending"));
+            let sent = serde_json::to_value(internal[0]).unwrap();
+            assert_eq!(sent["internal"], true);
+        }
+        // Asked once each, and again only about the one that did not answer.
+        let asked = lock(&bus.1);
+        assert_eq!(asked.len(), 4);
+        assert_eq!(asked.iter().filter(|id| *id == "gone::silent").count(), 2);
     }
 
     fn preview(request: Value, observers: &[Value]) -> Result<PreviewResponse, Error> {

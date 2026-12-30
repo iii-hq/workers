@@ -74,6 +74,12 @@ pub struct PreGenerateInput {
     #[serde(flatten)]
     pub turn: HookTurn,
     pub generate: GenerateInput,
+    /// Whether the person typed the last words this turn took in, in a client
+    /// of theirs or in iii cloud: what each call of its agent says too
+    /// (`__harness_turn`). A target that does what those words ask for goes by
+    /// it, as an entry of the conversation does not say who sent it.
+    #[serde(default)]
+    pub by_person: bool,
     /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<crate::types::turn::ParentLink>,
@@ -110,6 +116,10 @@ pub struct CallInput {
     /// `description` of this call, when the model gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// on-pre-call only: this hook held the call and the hold was released, so
+    /// a later observer of the same function need not hold it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 /// `harness::hook::on-pre-call` input.
@@ -118,6 +128,9 @@ pub struct PreCallInput {
     #[serde(flatten)]
     pub turn: HookTurn,
     pub call: CallInput,
+    /// The spawning call, on a sub-agent's turn: the harness's own link, which no caller writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::turn::ParentLink>,
     /// The session has limits of its own (a policy that asks the person):
     /// the harness judges the call by them after these hooks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

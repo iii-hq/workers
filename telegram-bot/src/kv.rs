@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::clients::state;
 use crate::deps::{Deps, STATE_SCOPE};
-use crate::types::ChatFsm;
+use crate::types::{ApprovalMessage, ChatFsm};
 
 pub async fn chat_session(deps: &Deps, chat_id: i64) -> Option<String> {
     let key = format!("chat:{chat_id}:session");
@@ -166,31 +166,40 @@ pub async fn set_entry_finalized(
     Ok(())
 }
 
-pub async fn approval_message_id(
+pub async fn approval_message(
     deps: &Deps,
     session_id: &str,
     function_call_id: &str,
-) -> Option<i64> {
-    state::get_i64(
+) -> Option<ApprovalMessage> {
+    let kept = state::get(
         &deps.iii,
         STATE_SCOPE,
         &format!("approval:{session_id}:{function_call_id}:msg"),
-        deps.cfg().await.timeout_ms,
+        Some(deps.cfg().await.timeout_ms),
     )
     .await
+    .ok()?;
+    // One sent before holds were told apart is on record by its id alone.
+    match kept.as_i64() {
+        Some(message_id) => Some(ApprovalMessage {
+            message_id,
+            pending_at: None,
+        }),
+        None => serde_json::from_value(kept).ok(),
+    }
 }
 
-pub async fn set_approval_message_id(
+pub async fn set_approval_message(
     deps: &Deps,
     session_id: &str,
     function_call_id: &str,
-    message_id: i64,
+    message: &ApprovalMessage,
 ) -> Result<(), Error> {
     state::set(
         &deps.iii,
         STATE_SCOPE,
         &format!("approval:{session_id}:{function_call_id}:msg"),
-        json!(message_id),
+        json!(message),
         Some(deps.cfg().await.timeout_ms),
     )
     .await?;
@@ -295,19 +304,19 @@ pub async fn store_approval_callback(
     Ok(())
 }
 
+/// `None` when the hold the button shows was answered.
 pub async fn load_approval_callback(
     deps: &Deps,
     token: &str,
-) -> Option<crate::types::ApprovalCallbackData> {
+) -> Result<Option<crate::types::ApprovalCallbackData>, Error> {
     let v = state::get(
         &deps.iii,
         STATE_SCOPE,
         &format!("cb:{token}"),
         Some(deps.cfg().await.timeout_ms),
     )
-    .await
-    .ok()?;
-    serde_json::from_value(v).ok()
+    .await?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 pub async fn delete_approval_callback(deps: &Deps, token: &str) {

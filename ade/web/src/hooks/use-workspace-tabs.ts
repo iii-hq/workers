@@ -42,12 +42,14 @@ import {
 } from '@/lib/pane-tabs'
 import { moveItem } from '@/lib/reorder'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
+import { useExtPages } from '@/lib/ui-slots'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,
   defaultTabs,
   isUnfollowedFunctionActivation,
   type LocalActivation,
+  layoutOpeningOn,
   liveChatDrafts,
   newPaneId,
   newTabId,
@@ -505,6 +507,27 @@ export function useWorkspaceTabs({
     pendingWriteRef.current = null
     if (pending !== null) persist(pending)
   }, [layoutSource, persist])
+
+  // Nothing to come back to: the page that says so opens first. Written once,
+  // so the ADE worker and every other browser see the same strip, and from
+  // then on these are the person's tabs.
+  const firstPage = useExtPages().find((page) => page.opensFirst)?.id
+  const nothingOpen = available && serverTabs.length === 0
+  const openedFirstRef = useRef(false)
+  useEffect(() => {
+    // Once per load: a store that refuses the write is not asked in a loop.
+    if (!firstPage || !nothingOpen || openedFirstRef.current) return
+    openedFirstRef.current = true
+    // The page arrives with its worker's script, after the chat is on screen.
+    const busy = navigator.userActivation?.hasBeenActive ?? false
+    qc.setQueryData(
+      WORKSPACE_LAYOUT_QUERY_KEY,
+      writer.enqueue(
+        (layout) => layoutOpeningOn(layout, firstPage, busy),
+        data ?? {},
+      ),
+    )
+  }, [firstPage, nothingOpen, data, qc, writer])
 
   // The pointer write trails key repeats: only the last activation in a burst
   // reaches the layout store.

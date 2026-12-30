@@ -253,6 +253,8 @@ describe('ChatAside side chat', () => {
         agent_profile: { id: 'p' },
         parent_session_id: 'boss',
         depth: 1,
+        activity_context: { activity_id: 'the-ticket' },
+        activity_admission: { decision: 'granted', lease_id: 'l_1' },
       }),
     )
     await settle()

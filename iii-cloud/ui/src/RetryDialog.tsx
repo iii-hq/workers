@@ -224,7 +224,7 @@ export function RetryDialog({
         <div className="iii-cloud-rb-pad iii-cloud-rb-note" role="note">
           <Info size={16} aria-hidden />
           <span className="iii-cloud-desc">
-            {`A retry runs the code again as it is. If #${deploy.number} failed because of the code, it fails the same way: ask your agent to fix it instead.`}
+            {`A retry runs the code again as it is. If #${deploy.number} failed because of the code, it fails the same way: fix it with your agent instead.`}
           </span>
         </div>
         {error ? (

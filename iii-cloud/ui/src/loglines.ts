@@ -1,6 +1,8 @@
 // The Logs page's logic, apart from its rendering: what a filter asks iii cloud for, which pushed lines it keeps,
 // how lines are written down in the person's time, and what one trace's lines say about its workers.
 
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { hhmm, shortDate } from './asked'
 import type { LogLine } from './follow'
 import { ANSI } from './model'
 import { LOG_LEVELS, LOG_SOURCES, type LogsFilter } from './route'
@@ -92,28 +94,21 @@ export function plain(raw: string): string {
 
 // ---- time, in the person's own ----
 
-const part = (p: Intl.DateTimeFormatPart[], t: string) => p.find((x) => x.type === t)?.value ?? ''
-const fmt = (iso: string, ms: boolean) =>
-  new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    ...(ms ? { fractionalSecondDigits: 3 as const } : {}),
-    hourCycle: 'h23',
-  }).formatToParts(new Date(iso))
-
 /** `27 Nov`. */
-export const dayOf = (iso: string) => {
-  const p = fmt(iso, false)
-  return `${part(p, 'day')} ${part(p, 'month')}`
-}
+export const dayOf = shortDate
 /** `07:59:30`, or `07:59:30.643` with `ms`. */
-export const timeOf = (iso: string, ms = false) => {
-  const p = fmt(iso, ms)
-  return `${part(p, 'hour')}:${part(p, 'minute')}:${part(p, 'second')}${ms ? `.${part(p, 'fractionalSecond')}` : ''}`
-}
+export const timeOf = (iso: string, ms = false) =>
+  formatDateTime(iso, {
+    date: false,
+    time: {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      ...(ms ? { fractionalSecondDigits: 3 as const } : {}),
+      hourCycle: 'h23',
+    },
+    locale: 'en-GB',
+  })
 /** `27 Nov 07:59:30`, or with milliseconds. */
 export const stamp = (iso: string, ms = false) => `${dayOf(iso)} ${timeOf(iso, ms)}`
 /** `10:56:51 UTC`. */
@@ -178,7 +173,7 @@ export const sum = (b: Bucket[], k: 'error' | 'warn' | 'info' | 'debug') => b.re
 export const stepWords = (s: number) =>
   s >= 5400 ? `${Math.round(s / 3600)} hours` : s >= 2700 ? 'hour' : s >= 90 ? `${Math.round(s / 60)} min` : `${s} s`
 /** `07:55` when the seconds are zero, else `07:55:51`. */
-export const brief = (iso: string) => timeOf(iso).replace(/:00$/, '')
+export const brief = (iso: string) => (new Date(iso).getSeconds() ? timeOf(iso) : hhmm(iso))
 
 /** The bar a pointer at `x` is over, of `count` bars spread across `width` from `left`. */
 export const barAt = (x: number, left: number, width: number, count: number) =>

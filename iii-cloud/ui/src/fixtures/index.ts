@@ -7,7 +7,7 @@ import { boards as check } from './check'
 import { boards as config } from './config'
 import { boards as deploy, running6 } from './deploy'
 import { boards as deploys } from './deploys'
-import { boards as diagnosis } from './diagnosis'
+import { boards as failed } from './failed'
 import { boards as logs } from './logs'
 import { boards as manage } from './manage'
 import { boards as overview } from './overview'
@@ -61,7 +61,7 @@ export const boards = {
   ...manage,
   ...overview,
   ...deploys,
-  ...diagnosis,
+  ...failed,
   ...logs,
   ...settings,
   ...start,

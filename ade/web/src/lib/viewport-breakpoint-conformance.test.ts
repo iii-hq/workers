@@ -115,8 +115,9 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/SettingsDeck.tsx': { max: 4, reason: TOUCH },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
   'components/workspace/WorkspaceHeader.tsx': {
-    max: 2,
-    reason: 'phone chrome: phone header vs desktop menu bar',
+    max: 3,
+    reason:
+      'phone chrome: phone header and its row of tabs vs desktop menu bar',
   },
   'components/workspace/pane-controls.tsx': {
     max: 5,
@@ -127,9 +128,9 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
 /** CSS files that may keep width media queries, with today's count. */
 const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
   'index.css': {
-    max: 4,
+    max: 5,
     reason:
-      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion, where the shell chrome ends for overlays',
+      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion, where the shell chrome ends for overlays, the line of an overlay above the pane',
   },
   'styles/ui-recipes.css': {
     max: 4,

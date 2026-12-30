@@ -19,7 +19,12 @@ import type {
 type OpenListener = (event: PanelContextEvent) => void
 type ScreenOpenListener = (request: ScreenOpenRequest) => void
 
-let nextEventId = 1
+// From the clock, so that no id comes again after a reload: a page may keep the last one it followed.
+let lastEventId = 0
+const nextEventId = () => {
+  lastEventId = Math.max(lastEventId + 1, Date.now())
+  return lastEventId
+}
 let contexts = new Map<string, PanelContextEvent>()
 const contextListeners = new Set<() => void>()
 const openListeners = new Set<OpenListener>()
@@ -37,7 +42,7 @@ function subscribeContexts(listener: () => void): () => void {
 /** Called by an injectable Host. Context is intentionally JSON-only. */
 export function requestPanelOpen(request: PanelOpenRequest): PanelContextEvent {
   const event: PanelContextEvent = {
-    id: nextEventId++,
+    id: nextEventId(),
     pageId: request.pageId,
     context: request.context ?? null,
   }
@@ -80,7 +85,7 @@ export function usePanelContext(
 
 /** Test-only reset; exported to keep the store deterministic in unit tests. */
 export function resetPanelContextForTests(): void {
-  nextEventId = 1
+  lastEventId = 0
   contexts = new Map()
   contextListeners.clear()
   openListeners.clear()

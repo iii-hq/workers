@@ -97,6 +97,17 @@ describe('chat file navigation', () => {
     expect(container.querySelector('a[href*="lifecycle.rs"]')).toBeNull()
   })
 
+  it('opens a plain file name the agent wrote as code', async () => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'I created `notes.txt` with `pnpm start`.'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelectorAll('button')).toHaveLength(1)
+    await click('button[title^="open notes.txt"]')
+    expectFile('/repo/notes.txt')
+  })
+
   it('opens line ranges and decoded absolute paths', async () => {
     await render(
       <ChatFileNavigation workingDir="/unrelated" enabled>

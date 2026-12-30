@@ -1,235 +1,169 @@
-import {
-  Input,
-  ModelPicker,
-  SettingsField,
-  SettingsList,
-  type ConfigFormProps,
-  type Host,
-  type JsonValue,
-  type ModelOption,
-  type ReasoningEffortOption,
-  ShadcnTextarea,
-} from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
+import { Eyebrow, Input, SegmentedControl, Selector } from '@iii-dev/console-ui'
+import { Plus } from '@iii-workers/icons'
+import { useEffect, useRef, useState } from 'react'
+import { kindWord } from './model'
+import { type Can, canOf, DAILY, effectOf, runs } from './rules'
+import type { Policy, ProjectRow } from './types'
 
-function asObject(value: JsonValue | undefined): Record<string, JsonValue> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+type Json = Record<string, unknown>
+const obj = (v: unknown): Json => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {})
+
+const GIB = 1024 ** 3
+const ACTIONS = [
+  { value: 'notify', label: 'Tell me', icon: false as const },
+  { value: 'ask', label: 'Ask me', icon: false as const },
+  { value: 'pause', label: 'Pause it', icon: false as const },
+  { value: 'stop', label: 'Stop it', icon: false as const },
+]
+const WHEN: Record<string, string> = {
+  budget_exceeded: 'Passes its budget',
+  idle_timeout: 'Sits idle too long',
+  max_duration: 'Runs too long',
+  failed: 'Fails',
+  pressure: 'Machine under pressure',
+  diverged: 'Drifts from what was asked',
 }
 
-interface CatalogRow {
-  id?: unknown
-  provider?: unknown
-  display_name?: unknown
-  context_window?: unknown
-  supports_thinking?: unknown
-  supports_vision?: unknown
-  reasoning_efforts?: unknown
-}
-
-function efforts(value: unknown): ReasoningEffortOption[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const rows = value.flatMap((raw: { effort?: unknown; description?: unknown }) =>
-    typeof raw?.effort === 'string' && raw.effort
-      ? [{ effort: raw.effort, ...(typeof raw.description === 'string' ? { description: raw.description } : {}) }]
-      : [],
+/** A number field: empty means no limit. */
+function Limit({ label, hint, field, value, unit, onChange }: { label: string; hint?: string; /** The path a link goes to. */ field?: string; value: number | null; unit: string; onChange: (next: number | null) => void }) {
+  return (
+    <label className="cp-ui-field" data-field={field}>
+      <span className="cp-ui-weight">{label}</span>
+      {hint && <span className="cp-ui-meta">{hint}</span>}
+      <span className="cp-ui-hrow is-tight">
+        <Input
+          inputMode="decimal"
+          value={value == null ? '' : String(value)}
+          placeholder="No limit"
+          onChange={(text: string) => {
+            const n = Number.parseFloat(text)
+            onChange(text.trim() === '' || Number.isNaN(n) || n < 0 ? null : n)
+          }}
+        />
+        <span className="cp-ui-meta">{unit}</span>
+      </span>
+    </label>
   )
-  return rows.length ? rows : undefined
 }
 
-/** The chat's catalog: `router::models::list`, keyed `provider::id` as the writer reads it. */
-export function modelOptions(rows: unknown): ModelOption[] {
-  if (!Array.isArray(rows)) return []
-  return rows.flatMap((raw: CatalogRow) => {
-    if (typeof raw?.id !== 'string' || typeof raw.provider !== 'string' || !raw.id || !raw.provider) return []
-    return [
-      {
-        id: `${raw.provider}::${raw.id}`,
-        label: typeof raw.display_name === 'string' && raw.display_name ? raw.display_name : raw.id,
-        contextWindow: typeof raw.context_window === 'number' ? raw.context_window : undefined,
-        supportsThinking: typeof raw.supports_thinking === 'boolean' ? raw.supports_thinking : undefined,
-        supportsVision: typeof raw.supports_vision === 'boolean' ? raw.supports_vision : undefined,
-        reasoningEfforts: efforts(raw.reasoning_efforts),
-      },
-    ]
-  })
+/** The most each project spends in a day: a field for each that has a limit, and a way to add one. */
+function ProjectLimits({ projects, budgets, onChange }: { projects: ProjectRow[]; budgets: Json; onChange: (key: string, usd: number | null) => void }) {
+  // One that was emptied stays until the form closes: it may be on its way to another number.
+  const [added, setAdded] = useState<string[]>([])
+  const keys = [...new Set([...Object.keys(budgets).filter((key) => obj(budgets[key]).daily_cost_usd != null), ...added])]
+  // A limit is written by the project's id, or by its name in lower case.
+  const of = (key: string) => projects.find((p) => p.id === key || p.name.toLowerCase() === key)
+  const others = projects.filter((p) => !keys.some((key) => of(key) === p))
+  const nameOf = (key: string) => of(key)?.name || key
+  return (
+    <>
+      <Eyebrow>Projects</Eyebrow>
+      {keys
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
+        .map((key) => {
+          const usd = obj(budgets[key]).daily_cost_usd
+          return (
+            <Limit
+              key={key}
+              label={`${nameOf(key)} · cost per day`}
+              value={typeof usd === 'number' ? usd : null}
+              unit="USD"
+              onChange={(n) => {
+                setAdded((all) => (all.includes(key) ? all : [...all, key]))
+                onChange(key, n)
+              }}
+            />
+          )
+        })}
+      {others.length > 0 && (
+        <div className="cp-ui-field">
+          <Selector
+            aria-label="Limit the cost per day of a project"
+            value={undefined}
+            options={others.map((p) => ({ value: p.id, label: p.name || p.id }))}
+            onChange={(id: string) => setAdded((all) => [...all, id])}
+            triggerIcon={<Plus size={16} />}
+            placeholder="Limit a project"
+            searchPlaceholder="Search projects"
+          />
+        </div>
+      )}
+    </>
+  )
 }
 
-function useModelCatalog(host: Host) {
-  const [options, setOptions] = useState<ModelOption[]>([])
-  const [loading, setLoading] = useState(true)
+/** The budget and rules of this machine (A7, "Edit budget"). Everything left empty is no limit. */
+export function PoliciesForm({ host, value, onChange, focusField }: ConfigFormProps & { host: Host }) {
+  const [can, setCan] = useState<Can>(null)
+  const [projects, setProjects] = useState<ProjectRow[]>([])
   useEffect(() => {
-    let live = true
+    let gone = false
     host.iii
-      .call<{ models?: unknown }>('router::models::list', {})
-      .then((result) => live && setOptions(modelOptions(result?.models)))
-      .catch(() => live && setOptions([]))
-      .finally(() => live && setLoading(false))
+      .call<{ providers: Parameters<typeof canOf>[0] }>('control-plane::providers::list', {})
+      .then((r) => !gone && setCan(canOf(r.providers)))
+      // Not known: what may not run stays out, and nothing is said of what is saved.
+      .catch(() => undefined)
+    host.iii
+      .call<{ projects: ProjectRow[] }>('control-plane::projects::list', {})
+      .then((r) => !gone && setProjects(r.projects))
+      .catch(() => undefined)
     return () => {
-      live = false
+      gone = true
     }
   }, [host])
-  return { options, loading }
-}
-
-export function ControlPlaneConfigForm({ host, value, onChange, errors }: ConfigFormProps & { host: Host }) {
-  const config = asObject(value)
-  const summary = asObject(config.summary)
-  const catalog = useModelCatalog(host)
-  const savedLabels = asObject(config.needs_you).card_labels
-  const [labelsText, setLabelsText] = useState(() =>
-    Array.isArray(savedLabels) ? savedLabels.join(', ') : '',
-  )
-  const setModel = (model: string | null) => {
-    const next = { ...summary }
-    if (model) next.model = model
-    else delete next.model
-    // An effort belongs to its model; a new model starts at its default.
-    if (model !== summary.model) delete next.reasoning
-    onChange({ ...config, summary: next })
-  }
-  const controller = asObject(config.controller)
-  const setController = (patch: Record<string, JsonValue | null>) => {
-    const next: Record<string, JsonValue> = { ...controller }
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === null) delete next[key]
-      else next[key] = value
-    }
-    onChange({ ...config, controller: next })
-  }
-  const setSummaryText = (key: 'guidance' | 'language', text: string) => {
-    const next = { ...summary }
-    if (text.trim()) next[key] = text
-    else delete next[key]
-    onChange({ ...config, summary: next })
-  }
-  const setReasoning = (level: string) => {
-    const next = { ...summary }
-    if (level && level !== 'default') next.reasoning = level
-    else delete next.reasoning
-    onChange({ ...config, summary: next })
-  }
+  // A link to a field ("Set a limit") lands on it, once: the host says the field again at each key typed.
+  const box = useRef<HTMLDivElement>(null)
+  const linked = focusField?.join('.')
+  useEffect(() => {
+    const fields = [...(box.current?.querySelectorAll<HTMLElement>('[data-field]') ?? [])]
+    const input = fields.find((f) => f.dataset.field === linked)?.querySelector('input')
+    if (!input) return
+    input.scrollIntoView({ block: 'center' })
+    input.focus({ preventScroll: true })
+  }, [linked])
+  const config = obj(value)
+  const budgets = obj(config.budgets)
+  const machine = obj(budgets.machine)
+  const kinds = obj(budgets.kinds)
+  const perProject = obj(budgets.projects)
+  const session = obj(kinds['agent.session'])
+  const concurrent = obj(machine.max_concurrent)
+  const policies = (Array.isArray(config.policies) ? config.policies : []) as Policy[]
+  const set = (patch: Json) => onChange({ ...config, ...patch } as never)
+  const setMachine = (patch: Json) => set({ budgets: { ...budgets, machine: { ...machine, ...patch } } })
+  const setProject = (key: string, usd: number | null) => set({ budgets: { ...budgets, projects: { ...perProject, [key]: { ...obj(perProject[key]), daily_cost_usd: usd } } } })
+  const setSession = (patch: Json) => set({ budgets: { ...budgets, kinds: { ...kinds, 'agent.session': { ...session, ...patch } } } })
+  const reserve = typeof machine.reserve_memory_bytes === 'number' ? machine.reserve_memory_bytes / GIB : null
+  const builds = typeof concurrent.build === 'number' ? concurrent.build : null
   return (
-    <SettingsList>
-      <SettingsField
-        label="Summary model"
-        field="summary.model"
-        description="The model that writes the summary and the diary, and its reasoning effort. The same catalog as the chat."
-        error={errors?.get('/summary/model')}
-        renderControl={() => (
-          <ModelPicker
-            value={typeof summary.model === 'string' ? summary.model : null}
-            options={catalog.options}
-            loading={catalog.loading}
-            thinkingLevel={typeof summary.reasoning === 'string' ? summary.reasoning : 'default'}
-            showReasoningEffort
-            onChange={setModel}
-            onThinkingLevelChange={setReasoning}
-            automatic={{ label: 'No summary', onSelect: () => setModel(null) }}
+    <div className="cp-ui-col" ref={box}>
+      <Eyebrow>Machine</Eyebrow>
+      <Limit label="Cost per day" hint="New agents ask you first. The ones that run go on." field={DAILY.join('.')} value={typeof machine.daily_cost_usd === 'number' ? machine.daily_cost_usd : null} unit="USD" onChange={(n) => setMachine({ daily_cost_usd: n })} />
+      <Limit label="Memory kept free" hint="New work waits when less than this is free." value={reserve} unit="GiB" onChange={(n) => setMachine({ reserve_memory_bytes: n == null ? null : Math.round(n * GIB) })} />
+      <Limit label="Builds at once" hint="The next one waits its turn." value={builds} unit="builds" onChange={(n) => setMachine({ max_concurrent: { ...concurrent, build: n == null ? null : Math.round(n) } })} />
+      <ProjectLimits projects={projects} budgets={perProject} onChange={setProject} />
+      <Eyebrow>Agent sessions</Eyebrow>
+      <Limit label="Cost per session" value={typeof session.max_cost_usd === 'number' ? session.max_cost_usd : null} unit="USD" onChange={(n) => setSession({ max_cost_usd: n })} />
+      <Limit label="Longest run" value={typeof session.max_duration_s === 'number' ? session.max_duration_s / 60 : null} unit="minutes" onChange={(n) => setSession({ max_duration_s: n == null ? null : Math.round(n * 60) })} />
+      <Eyebrow>Rules</Eyebrow>
+      {policies.map((rule, index) => (
+        <div key={`${String(rule.when)}-${index}`} className="cp-ui-col">
+          <span className="cp-ui-weight">
+            {WHEN[String(rule.when)] ?? String(rule.when)}
+            {rule.kinds?.length > 0 ? ` · ${rule.kinds.map(kindWord).join(', ')}` : ''}
+          </span>
+          <SegmentedControl<string>
+            aria-label={`What to do when ${WHEN[String(rule.when)] ?? String(rule.when)}`}
+            variant="tabs"
+            value={String(rule.do)}
+            onChange={(next) => set({ policies: policies.map((p, i) => (i === index ? { ...p, do: next } : p)) })}
+            // What is saved stays in sight, also when it cannot run.
+            options={ACTIONS.filter((a) => a.value === rule.do || runs(rule, a.value, can)).map((a) => (can && !runs(rule, a.value, can) ? { ...a, label: `${a.label} · can't run` } : a))}
           />
-        )}
-      />
-      <SettingsField
-        label="Controller model"
-        field="controller.model"
-        description="The model of the controller you chat with from the control plane, and the effort a new chat starts on (minimal to xhigh; another effort applies to its first reply only). Unset, it uses the summary's."
-        error={errors?.get('/controller/model')}
-        renderControl={() => (
-          <ModelPicker
-            value={typeof controller.model === 'string' ? controller.model : null}
-            options={catalog.options}
-            loading={catalog.loading}
-            // The effort the controller really runs on: its own, else the summary's while its model follows the summary.
-            thinkingLevel={
-              typeof controller.reasoning === 'string'
-                ? controller.reasoning
-                : !controller.model && typeof summary.reasoning === 'string'
-                  ? summary.reasoning
-                  : 'default'
-            }
-            showReasoningEffort
-            // An effort belongs to its model; a new model starts at its default.
-            onChange={(model) => {
-              if (model !== (controller.model ?? null)) setController({ model: model ?? null, reasoning: null })
-            }}
-            onThinkingLevelChange={(level) => setController({ reasoning: level && level !== 'default' ? level : null })}
-            automatic={{ label: 'Same as the summary', onSelect: () => setController({ model: null, reasoning: null }) }}
-          />
-        )}
-      />
-      <SettingsField
-        label="Writer guidance"
-        field="summary.guidance"
-        description="What the summary and diary should focus on, highlight or skip, and their tone and length. Sent with every refresh; the writer's rules (references, no invented facts) still apply."
-        error={errors?.get('/summary/guidance')}
-        renderControl={(props) => (
-          <ShadcnTextarea
-            data-field={props['data-field' as keyof typeof props] as string | undefined}
-            rows={4}
-            maxLength={4000}
-            placeholder="Highlight blocked cards and failing PRs. Keep the brief to two sentences."
-            value={typeof summary.guidance === 'string' ? summary.guidance : ''}
-            onChange={(event) => setSummaryText('guidance', event.target.value)}
-          />
-        )}
-      />
-      <SettingsField
-        label="Summary language"
-        field="summary.language"
-        description="The language of the summary and diary. Card keys and timestamps stay as they are."
-        error={errors?.get('/summary/language')}
-        renderControl={(props) => (
-          <Input
-            {...props}
-            placeholder="English"
-            value={typeof summary.language === 'string' ? summary.language : ''}
-            onChange={(language) => setSummaryText('language', language)}
-          />
-        )}
-      />
-      <SettingsField
-        label="Card labels that need you"
-        field="needs_you.card_labels"
-        description="Open cards with one of these labels show up in Needs you, comma separated. The “needs you” pill always counts."
-        error={errors?.get('/needs_you/card_labels')}
-        renderControl={(props) => (
-          <Input
-            {...props}
-            placeholder="human-only, só humano, decisão"
-            value={labelsText}
-            onChange={(text) => {
-              // Keep what is typed (a trailing comma included); save the parsed labels.
-              setLabelsText(text)
-              const labels = text.split(',').map((label) => label.trim()).filter(Boolean)
-              const next = { ...config }
-              if (labels.length) next.needs_you = { ...asObject(config.needs_you), card_labels: labels }
-              else delete next.needs_you
-              onChange(next)
-            }}
-          />
-        )}
-      />
-      <SettingsField
-        label="Stall timeout"
-        field="stall_after_min"
-        description="Minutes without progress before a waiting run is flagged as stalled."
-        error={errors?.get('/stall_after_min')}
-        renderControl={(props) => (
-          <Input
-            {...props}
-            type="number"
-            min={0}
-            step="any"
-            placeholder="30"
-            value={String(config.stall_after_min ?? '')}
-            onChange={(minutes) => {
-              const next = { ...config }
-              if (minutes) next.stall_after_min = Number(minutes)
-              else delete next.stall_after_min
-              onChange(next)
-            }}
-          />
-        )}
-      />
-    </SettingsList>
+          <span className="cp-ui-meta">{effectOf(rule, can)}</span>
+        </div>
+      ))}
+    </div>
   )
 }

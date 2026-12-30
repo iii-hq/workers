@@ -1,5 +1,5 @@
 {
-  "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, agent, alerts, handoff), and when an agent may act on production or no longer may (production); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
+  "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, agent, alerts, handoff, queue), and when an agent may act on production or no longer may (production); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
   "function_id": "iii-cloud::on-change",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -38,6 +38,34 @@
               "production"
             ],
             "type": "string"
+          },
+          {
+            "description": "This machine's link to iii cloud changed (removed there, or signed out): the record is `iii-cloud::machine::status`.",
+            "enum": [
+              "machine"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The fixes that wait in an environment changed, whoever changed them: the id is the environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.",
+            "enum": [
+              "queue"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The pull request of the environment in use was opened or changed, as far as this worker read: the record is `Status.pr`.",
+            "enum": [
+              "pull"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A deploy began to be sent, or its sending ended: the id is the environment's, the record is `SendingDeploy`.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -52,7 +80,7 @@
         "$ref": "#/definitions/EventKind"
       },
       "record": {
-        "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production."
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, FixQueue, HandoffRow or Production."
       },
       "rev": {
         "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it). Events can arrive out of order: a page keeps a record's newest.",
@@ -117,6 +145,34 @@
               "production"
             ],
             "type": "string"
+          },
+          {
+            "description": "This machine's link to iii cloud changed (removed there, or signed out): the record is `iii-cloud::machine::status`.",
+            "enum": [
+              "machine"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The fixes that wait in an environment changed, whoever changed them: the id is the environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.",
+            "enum": [
+              "queue"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The pull request of the environment in use was opened or changed, as far as this worker read: the record is `Status.pr`.",
+            "enum": [
+              "pull"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A deploy began to be sent, or its sending ended: the id is the environment's, the record is `SendingDeploy`.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -131,7 +187,7 @@
         "$ref": "#/definitions/EventKind"
       },
       "record": {
-        "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production."
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, FixQueue, HandoffRow or Production."
       },
       "rev": {
         "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it). Events can arrive out of order: a page keeps a record's newest.",

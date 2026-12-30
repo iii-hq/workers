@@ -13,6 +13,9 @@ use crate::background::Background;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum JobStatus {
+    /// Held for admission: the control plane has not let the job start yet
+    /// (`shell::exec_bg` answered `state: "queued"`). No process exists.
+    Pending,
     Running,
     Finished,
     Killed,
@@ -68,7 +71,7 @@ impl JobRecord {
         match self.status {
             JobStatus::Killed => Some(STOPPED_BY_USER_NOTE),
             JobStatus::Finished | JobStatus::Failed => Some(LEFT_STOPPED_BY_USER_NOTE),
-            JobStatus::Running => None,
+            JobStatus::Pending | JobStatus::Running => None,
         }
     }
 }
@@ -96,6 +99,10 @@ pub struct JobHandle {
     /// workers) never matches. Internal only: not on `JobRecord`, so
     /// `shell::list` stays caller-neutral.
     pub background: Option<Arc<Background>>,
+    /// What the activity record of the job (`shell.job`) is made of beyond
+    /// the job record: the Execution Context, the process identity, the
+    /// admission decision. Memory only, like the job.
+    pub activity: JobActivity,
 }
 
 impl JobHandle {
@@ -105,7 +112,7 @@ impl JobHandle {
         self.record.status == JobStatus::Running || self.left_running()
     }
 
-    fn left_running(&self) -> bool {
+    pub fn left_running(&self) -> bool {
         self.background.as_ref().is_some_and(|b| b.left_running())
     }
 
@@ -131,6 +138,43 @@ impl JobHandle {
             background.stopping();
         }
     }
+}
+
+/// What a job queued for admission needs to start later.
+pub enum PendingLaunch {
+    Host {
+        cfg: Arc<crate::config::ShellConfig>,
+        overrides: crate::exec::policy::ExecOverrides,
+    },
+    Sandbox {
+        cfg: Arc<crate::config::ShellConfig>,
+        fwd: Arc<dyn crate::calls::CallFwd>,
+        sandbox_id: uuid::Uuid,
+        timeout_ms: u64,
+    },
+}
+
+/// The activity-provider side of a job (`activities.rs` builds the
+/// `shell.job` record from it). Only opaque ids and short codes: never argv,
+/// env, cwd or stdin (those stay in the `PendingLaunch` until the job starts).
+#[derive(Default)]
+pub struct JobActivity {
+    /// The Execution Context the job was started under.
+    pub context: iii_activity::ExecutionContext,
+    /// `(pid, start_time, pgid)` read right after the spawn (host jobs).
+    pub process: Option<iii_activity::ProcessIdentity>,
+    /// `granted` or `unavailable`; `None` for a job nobody asked about.
+    pub admission: Option<String>,
+    /// Why the job is queued (`class_limit`, ...), while it is `pending`.
+    pub admission_reason: Option<String>,
+    pub admission_position: Option<u32>,
+    pub lease_id: Option<String>,
+    /// Set once the lease was given back (the release is idempotent anyway).
+    pub lease_released: bool,
+    /// `timeout` or `stayed_stopped` when the job ended by being killed for it.
+    pub end_reason: Option<&'static str>,
+    /// How to start the job once admitted; `Some` only while `pending`.
+    pub launch: Option<PendingLaunch>,
 }
 
 pub struct Jobs {
@@ -294,6 +338,23 @@ pub(crate) async fn try_create(
     Ok(insert_reserved(&mut guard, handle))
 }
 
+/// Insert a job that waits for admission. It holds no process and no running
+/// slot (the gauge and the cap count it when it starts), so only the id is checked.
+pub(crate) async fn insert_pending(handle: JobHandle) -> Result<(), String> {
+    let mut guard = JOBS.map.lock().await;
+    if guard.contains_key(&handle.record.id) {
+        return Err(format!("job_id '{}' already exists", handle.record.id));
+    }
+    guard.insert(handle.record.id.clone(), Arc::new(Mutex::new(handle)));
+    Ok(())
+}
+
+/// The running slot of a job that was admitted after it was queued.
+pub(crate) fn running_guard() -> RunningJobGuard {
+    RUNNING_JOBS.fetch_add(1, Ordering::Relaxed);
+    RunningJobGuard { _private: () }
+}
+
 fn check_available(
     registry: &HashMap<String, Arc<Mutex<JobHandle>>>,
     id: &str,
@@ -390,13 +451,13 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the jobs owned by any of `session_ids` that run, or left something
-/// running.
+/// Ids of the jobs owned by any of `session_ids` that run, wait for admission or
+/// left something running.
 pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
-        if h.runs()
+        if (h.runs() || h.record.status == JobStatus::Pending)
             && h.background
                 .as_ref()
                 .is_some_and(|b| session_ids.iter().any(|id| id == b.session_id()))
@@ -562,6 +623,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            activity: Default::default(),
         }
     }
 
@@ -605,6 +667,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            activity: Default::default(),
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

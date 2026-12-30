@@ -265,6 +265,7 @@ function App() {
               : undefined
           }
           onResolveApproval={async () => undefined}
+          onAlwaysAllow={async () => undefined}
         />
       </div>
     </TooltipProvider>

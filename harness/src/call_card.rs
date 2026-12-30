@@ -183,6 +183,13 @@ pub struct Answer {
     pub always: Option<String>,
 }
 
+impl Answer {
+    /// They said yes, to this call or to more.
+    pub fn allows(&self) -> bool {
+        matches!(self.kind.as_str(), "allow_once" | "allow_always")
+    }
+}
+
 /// The answer of a card whose call still waits for it; None: nothing waits
 /// for it any more.
 pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
@@ -236,6 +243,7 @@ pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
 /// The held call runs, or ends with the person's no. The call itself is not
 /// waited for (a command may take minutes).
 pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
+    let allowed = answer.allows();
     let mut resolve = FunctionResolveRequest {
         session_id: entry.session_id.clone(),
         turn_id: entry.turn_id.clone(),
@@ -244,7 +252,7 @@ pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
         by_card: true,
         ..FunctionResolveRequest::default()
     };
-    if !matches!(answer.kind.as_str(), "allow_once" | "allow_always") {
+    if !allowed {
         let message = "The person said no to this. Do not try it another way; go on without it, or \
                        say what you would need.";
         resolve.action = Some("deliver".into());

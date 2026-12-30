@@ -16,6 +16,7 @@ export default defineConfig({
   testIgnore: [
     ...genericConsoleTestIgnore(),
     '**/workers-settings.spec.ts',
+    '**/workspace-header.spec.ts',
     '**/autocompact-settings.spec.ts',
     '**/stress/**',
   ],

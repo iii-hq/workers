@@ -93,6 +93,11 @@
           "null"
         ]
       },
+      "open_files_only": {
+        "default": false,
+        "description": "Search only what an agent may read without an approval: skip hidden files and folders (but `.github`, `.gitignore`, `.gitattributes`, `.editorconfig` and `.dockerignore`), `config` and `data` folders, and names that say they hold a key (`prod.env`, `*.pem`, `credentials.json`), in both result lists; the `notice` says when some were skipped. The approval gate sets it on a search it lets through. Default false.",
+        "type": "boolean"
+      },
       "path": {
         "default": ".",
         "description": "Folder or file to search (default `.`); a file searches just that file. It only narrows the walk: globs are NOT relative to it, they match paths relative to the session root (or to the configured root that contains them; see coder::info). Result paths are absolute.",

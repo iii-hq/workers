@@ -872,7 +872,7 @@ pub fn unrecorded(ctx: &Ctx, ws: &Path) -> bool {
 /// The workspace is the person's own folder (checkout mode), not a worktree of the worker's.
 pub(crate) fn is_persons_folder(ctx: &Ctx, ws: &Path) -> bool {
     ctx.store
-        .read(|s| s.project.as_ref().is_some_and(|p| Path::new(&p.path) == ws))
+        .read(|s| s.projects_in_use().any(|p| Path::new(&p.path) == ws))
 }
 
 /// `(the agent's changed paths, the paths set aside as the last run's)`; None when git can't say.

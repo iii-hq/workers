@@ -1737,6 +1737,7 @@ async fn closes(pane: &Pane, dialog: &str) -> bool {
 mod tests {
     use super::*;
     use crate::cli::owner::tests::{calls, fake_worker_with};
+    use crate::cli::permission::{ALLOW_ONCE, DENY};
     use std::path::Path;
 
     /// The relay states `w` reported: (state, choice, attach, detail).
@@ -3033,6 +3034,110 @@ esac
             }
             w.stop();
         }
+    }
+
+    // Prevents: an answer from the Chat that says what it decided and
+    // presses another call's dialog, and one that says it was delivered once
+    // the person had answered in the terminal.
+    #[tokio::test]
+    async fn an_answer_says_what_it_decided_and_presses_its_own_dialog() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        let cwd = root.to_string_lossy().into_owned();
+        w.with("c1", |s| {
+            s.cwd = cwd.clone();
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()));
+        });
+        w.mark_resumed();
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        let ask = |request_id: &str, slug: &str| {
+            let (w, mut event) = (w.clone(), tool_event(&cwd, request_id));
+            event["tool_name"] = json!(SHARED);
+            event["tool_input"] = json!({ "slug": slug });
+            tokio::spawn(async move { w.on_hook(event, crate::cli::hooks::Abort::default()).await })
+        };
+        let answer = |request_id: &str, choice: &str| {
+            w.on_answer(json!({
+                "session_id": "c1", "question_id": format!("cc_p_{request_id}"),
+                "answers": [{ "header": "Permission", "choice": choice }], "dismissed": false,
+            }))
+        };
+        let waiting = |n: usize| w.with("c1", |s| s.asks.len()) == Some(n);
+
+        // Two calls asked for at once; the terminal shows the second's dialog.
+        let other = ask("r1", "1111-other");
+        until("the first card waits", || waiting(1)).await;
+        // Its card ended the turn that asked: Claude Code goes on in the next.
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t2", now_ms()));
+        });
+        let own = ask("r2", "0000-demo");
+        until("both cards wait", || waiting(2)).await;
+        assert_eq!(
+            answer("r1", DENY).await,
+            json!({ "delivered": true, "decision": "deny" })
+        );
+        other.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(2 * TAKEN_MS)).await;
+        assert_eq!(chose(root), Vec::<String>::new());
+        assert_eq!(
+            answer("r2", ALLOW_ONCE).await,
+            json!({ "delivered": true, "decision": "allow" })
+        );
+        own.await.unwrap().unwrap();
+        until("given in the terminal", || chose(root) == ["chose Yes"]).await;
+        // The fake takes its dialog away after it says what was chosen: the
+        // next one, written before that, would go with it.
+        until("its dialog went", || !root.join("held").exists()).await;
+        w.stop();
+
+        // Answered in the terminal: an answer from the Chat after it is not
+        // delivered, and decides nothing.
+        std::fs::write(root.join("held"), titled("2222-notes")).unwrap();
+        let w = worker(root);
+        w.with("c1", |s| {
+            s.cwd = cwd.clone();
+            s.turn = Some(crate::cli::sess::Turn::new("t3", now_ms()));
+        });
+        w.mark_resumed();
+        attached(&w).await;
+        let mut event = tool_event(&cwd, "r3");
+        event["tool_name"] = json!(SHARED);
+        event["tool_input"] = json!({ "slug": "2222-notes" });
+        let hook = {
+            let w = w.clone();
+            tokio::spawn(async move { w.on_hook(event, crate::cli::hooks::Abort::default()).await })
+        };
+        until("the card waits", || {
+            w.with("c1", |s| s.asks.len()) == Some(1)
+        })
+        .await;
+        // The watch takes a dialog for answered only after it saw it open: it
+        // is drawn, and the watch began, once the turn that asked has ended.
+        drawn(&w, "esc to cancel").await;
+        until("the asking turn ended", || ended(&w, "t3")).await;
+        tokio::time::sleep(Duration::from_millis(4 * WATCH_MS)).await;
+        w.pane("c1").unwrap().write(b"\r").unwrap();
+        let answered = tokio::time::timeout(Duration::from_secs(5), hook)
+            .await
+            .expect("the hook goes on");
+        assert_eq!(answered.unwrap(), None);
+        until("the card withdrawn", || {
+            withdrawn(&w) == [("cc_p_r3".to_string(), WITHDRAW_IN_TERMINAL.to_string())]
+        })
+        .await;
+        let late = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_p_r3",
+                "answers": [{ "header": "Permission", "choice": DENY }], "dismissed": false,
+            }))
+            .await;
+        assert_eq!(late, json!({ "delivered": false }));
+        assert_eq!(chose(root), ["chose Yes", "chose Yes"]);
+        w.stop();
     }
 
     // Prevents: a Write over an existing file (Claude Code's "Overwrite

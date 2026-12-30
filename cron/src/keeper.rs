@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use crate::activities::{Saved, SavedIs};
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
@@ -71,6 +72,52 @@ pub struct ChangeEvent {
     /// The fire to come that will not, if somebody asked to skip one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_at: Option<i64>,
+}
+
+/// Hears of each saved schedule as it changes, and names the work its runs
+/// start: the activity provider ([`crate::activities`], A19).
+pub trait Watch: Send + Sync + 'static {
+    /// These schedules are as they say; with `all`, they are every one there
+    /// is (State was read).
+    fn saw(&self, schedules: Vec<Saved>, all: bool);
+    /// The Execution Context a run of the schedule `id` is made in.
+    fn context_of(&self, id: &str) -> iii_activity::ExecutionContext;
+}
+
+/// A schedule kept here, as the activity provider sees it.
+fn seen(entry: &Entry) -> Saved {
+    let definition = entry.definition();
+    let target = match &definition.target {
+        definition::Work::Function(target) => target.function_id.clone(),
+        definition::Work::Agent { .. } => "harness::send".to_string(),
+    };
+    let (next_at, _) = entry.ahead(Utc::now());
+    let is = match (entry.is_deleted(), definition.enabled, next_at) {
+        (true, _, _) => SavedIs::Deleted,
+        (false, false, _) => SavedIs::Paused,
+        (false, true, None) => SavedIs::Ended,
+        (false, true, Some(_)) => SavedIs::Waiting,
+    };
+    // A schedule that fires more often than the provider's floor carries no
+    // next run: it would be past before anyone read it.
+    let next_run_at = next_at.filter(|at| {
+        definition
+            .cadence()
+            .ok()
+            .and_then(|c| c.next(instant(*at)))
+            .is_none_or(|after| {
+                (after.timestamp_millis() - at) / 1000 >= crate::activities::MIN_INTERVAL_SECS
+            })
+    });
+    Saved {
+        id: entry.id.clone(),
+        name: definition.name.clone(),
+        target,
+        is,
+        next_run_at,
+        made_in: definition.activity_context.clone(),
+        by_person: definition.authority.is_none(),
+    }
 }
 
 /// The longest sleep between two looks at the wall clock: a computer that
@@ -583,6 +630,7 @@ pub struct Keeper {
     lost: Notify,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     patience: Patience,
+    watch: std::sync::OnceLock<Arc<dyn Watch>>,
 }
 
 type Outcomes<T> = Result<T, Refusal>;
@@ -622,6 +670,11 @@ pub struct Written {
 }
 
 impl Keeper {
+    /// What it calls the engine with, for a question of the manager's.
+    pub fn bus(&self) -> &Arc<dyn Bus> {
+        &self.bus
+    }
+
     /// Starts to look for State, and to keep what it has. Returns at once.
     pub fn start(bus: Arc<dyn Bus>) -> Arc<Self> {
         Self::start_with(bus, Patience::default())
@@ -642,10 +695,27 @@ impl Keeper {
             lost: Notify::new(),
             tasks: Mutex::default(),
             patience,
+            watch: std::sync::OnceLock::new(),
         });
         let watch = tokio::spawn(keeper.clone().watch());
         lock(&keeper.tasks).push(watch);
         keeper
+    }
+
+    /// Tells `watch` of every schedule from now on, starting with the ones
+    /// kept already. Once.
+    pub fn tell_to(&self, watch: Arc<dyn Watch>) {
+        if self.watch.set(watch).is_ok() {
+            self.show(|| self.entries().iter().map(|e| seen(e)).collect(), false);
+        }
+    }
+
+    /// Tells the provider, when there is one, of what `schedules` gives:
+    /// nothing is worked out for nobody.
+    fn show(&self, schedules: impl FnOnce() -> Vec<Saved>, all: bool) {
+        if let Some(watch) = self.watch.get() {
+            watch.saw(schedules(), all);
+        }
     }
 
     /// Stops every timer. Runs in progress are left to their targets: the
@@ -801,6 +871,7 @@ impl Keeper {
                 retry.wait().await;
             }
             lock(&self.standing).store = Store::Ready;
+            self.show(|| self.entries().iter().map(|e| seen(e)).collect(), true);
             self.tell(ChangeEvent {
                 change: "ready".to_string(),
                 ..ChangeEvent::default()
@@ -1395,14 +1466,21 @@ impl Keeper {
                 Cause::ByHand(Some(own)) => Some(own),
                 _ => definition.authority.as_ref(),
             };
-            Firing {
+            let firing = Firing {
                 definition: &definition,
                 authority,
                 run_id: &run.id,
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
+            };
+            let running = firing.run(self.bus.as_ref());
+            // What the run starts came from this schedule (A19), an agent
+            // included.
+            match self.watch.get() {
+                Some(watch) => {
+                    iii_activity::with_context(&watch.context_of(&entry.id), running).await
+                }
+                None => running.await,
             }
-            .run(self.bus.as_ref())
-            .await
         };
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         (run.status, run.error) = match outcome {
@@ -1691,6 +1769,7 @@ impl Keeper {
         };
         let refusal = broken.refusal();
         lock(&self.broken).insert(entry.id.clone(), broken);
+        self.show(|| vec![Saved::gone(&entry.id, SavedIs::CannotRun)], false);
         self.tell(ChangeEvent {
             change: "updated".to_string(),
             id: Some(entry.id.clone()),
@@ -1871,6 +1950,7 @@ impl Keeper {
             if let Some(authority) = broken.authority() {
                 self.release(&authority);
             }
+            self.show(|| vec![Saved::gone(&broken.id, SavedIs::Deleted)], false);
             self.tell(ChangeEvent {
                 change: "deleted".to_string(),
                 id: Some(broken.id.clone()),
@@ -1991,6 +2071,9 @@ impl Keeper {
             run: RunNews::from(run),
         };
         self.bus.emit(ON_RUN_FN, json!(event));
+        // A run moves the next one on, and the last one ends it. Told after
+        // the event, which leaves as soon as the log is written.
+        self.show(|| vec![seen(entry)], false);
     }
 
     /// An observer of `cron::on-tick`, which is a schedule too, came or went.
@@ -2017,6 +2100,7 @@ impl Keeper {
             next_at,
             skipped_at,
         });
+        self.show(|| vec![seen(entry)], false);
     }
 
     fn tell(&self, event: ChangeEvent) {

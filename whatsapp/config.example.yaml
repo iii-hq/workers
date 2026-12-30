@@ -15,6 +15,7 @@ shutdown_timeout_secs: 15
 cloud:
   enabled: false
   api_version: v26.0
+  # api_base_url: http://127.0.0.1:18992  # a local Graph API double; needs WHATSAPP_ALLOW_LOOPBACK_API=1 in the process environment
   business_account_id: ''
   phone_number_id: ''
   access_token: ''

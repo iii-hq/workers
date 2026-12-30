@@ -40,7 +40,7 @@ const OPTIONS: ScreenOption[] = [
   page('ext:computer', 'computer', Monitor, 'Desktop sessions and controls.', 'computer'),
   page('ext:functions', 'functions', SquareFunction, 'Registered runtime functions.', 'console'),
   page('ext:observers', 'observers', Eye, 'Observers and the functions they observe.', 'console'),
-  page('ext:cron', 'cron', Clock, 'Scheduled jobs.', 'cron'),
+  page('ext:cron', 'Schedules', Clock, 'Work that starts at a time.', 'cron'),
   page('ext:database', 'database', Database, 'Database connections and queries.', 'database'),
   page('ext:ide', 'IDE', Code, 'Files, editor, git and terminal.', 'ide'),
   page('ext:directory', 'Agents & Skills', Library, 'Agents, skills and kits.', 'iii-directory'),

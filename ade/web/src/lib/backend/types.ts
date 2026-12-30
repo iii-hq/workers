@@ -27,6 +27,12 @@ export type StreamEvent =
       functionId: string
       /** Engine namespace of a held call; echoed back when resolving it. */
       namespace?: string
+      /** Since when a held call waits; echoed back when resolving it. */
+      pendingAt?: number
+      /** The person is asked about this function every time: no "approve always". */
+      asksEveryTime?: boolean
+      /** What a held call does, in the approval gate's words; `cut`: they do not say all of it. */
+      asks?: { words: string; cut: boolean }
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
@@ -67,6 +73,10 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** The `pendingAt` of the hold that ended. Absent from an older gate. */
+      pendingAt?: number
+      /** When it ended (ms epoch). */
+      resolvedAt?: number
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
@@ -166,6 +176,8 @@ export interface ChatStreamOptions {
    * (chat harnesses M2). Absent on an engine without the catalogue.
    */
   harness?: string
+  /** Lines for the agent alone, on top of the prompt: the entry keeps the prompt as what the person typed. */
+  context?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**
@@ -360,11 +372,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. `pendingAt`: the hold the
+     * person read; rejects when the call is held for something else by now.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**

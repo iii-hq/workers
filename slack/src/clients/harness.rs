@@ -30,6 +30,14 @@ pub struct SendOptions {
     pub functions: Option<FunctionsPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// What the person typed, of a message with more in it; empty when nothing in
+    /// it is theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_text: Option<String>,
+    /// The message is this worker's own word to the agent: what it tells it, in a
+    /// sentence for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

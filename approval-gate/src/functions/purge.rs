@@ -1,9 +1,11 @@
 //! Shared purge loop for the two terminal-cleanup handlers
 //! (`on_session_deleted`, `on_turn_completed`): delete every matching
 //! pending record through the emit gate and fire `pending_resolved`
-//! with `outcome: "aborted"` per record actually deleted.
+//! per record actually deleted, with `outcome: "aborted"` unless the harness
+//! had taken a decision on it.
 
 use super::Deps;
+use crate::harness;
 use crate::pending;
 use crate::types::{PendingApprovalRecord, PendingResolvedEvent, ResolvedOutcome, now_ms};
 
@@ -25,13 +27,22 @@ where
         match pending::delete_with_gate(iii, &record.session_id, &record.function_call_id).await {
             Ok(Some(deleted)) => {
                 purged += 1;
+                // Answered after all, when the reply to that answer was lost.
+                let standing = harness::read_standing(
+                    iii,
+                    &deleted.session_id,
+                    &deleted.function_call_id,
+                    deleted.pending_at,
+                )
+                .await;
                 deps.sink
                     .pending_resolved(&PendingResolvedEvent {
                         session_id: deleted.session_id,
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: ResolvedOutcome::Aborted,
+                        pending_at: deleted.pending_at,
+                        outcome: ResolvedOutcome::of(standing),
                         reason: None,
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),

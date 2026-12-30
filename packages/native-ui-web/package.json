@@ -20,6 +20,12 @@
     "./highlight": "./src/render/highlight.ts",
     "./icons": "./src/render/icons.generated.ts",
     "./markdown": "./src/render/markdown.ts",
+    "./parts": {
+      "types": "./src/parts.ts",
+      "default": "./src/parts.ts"
+    },
+    "./parts.css": "./src/parts.css",
+    "./console.css": "./src/console.css",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {

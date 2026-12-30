@@ -13,6 +13,11 @@ rules:
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'
+  # The activity provider's functions are the local control plane's alone.
+  - '!kanban::activities::snapshot'
+  - '!kanban::activities::on-changed'
+  - '!kanban::activities::command'
+  - '!kanban::activities::inspect'
   - '!kanban::on-team-change'
   # Who shares a board, what goes to the team and what is restored is the
   # person's to say, and an invite opens the board to whoever reads it. The

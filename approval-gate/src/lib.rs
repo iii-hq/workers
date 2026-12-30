@@ -9,8 +9,8 @@
 //!    settings RPCs (human/console-only).
 //! 3. The pending inbox — an ephemeral index of held calls
 //!    (`approval::list-pending` / `approval::get-pending`) plus the
-//!    `approval::on-pending-created` / `approval::on-pending-resolved` event
-//!    functions notification workers observe.
+//!    `approval::on-pending-created` / `approval::on-pending-resolved` /
+//!    `approval::on-answered` event functions notification workers observe.
 //!
 //! The worker codes against the greenfield harness contracts
 //! (`harness::hook::on-pre-call`, `harness::function::resolve`,
@@ -35,6 +35,7 @@ pub mod observed;
 pub mod pending;
 pub mod permissions;
 pub mod policy;
+pub mod project_read;
 pub mod redact;
 pub mod session;
 pub mod settings;
@@ -43,3 +44,4 @@ pub mod state;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod types;
+pub mod words;

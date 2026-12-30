@@ -1,0 +1,59 @@
+[workspace]
+
+[package]
+name = "iii-control-plane"
+version = "0.3.0"
+edition = "2024"
+description = "Local control plane for iii: one inventory of everything running on the machine (agent sessions, workflow runs, jobs, browsers, workers), its owners and resources, and one gateway to act on it"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "iii_control_plane"
+path = "src/lib.rs"
+
+[[bin]]
+name = "control-plane"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-activity = { path = "../crates/activity" }
+iii-console-ui = { path = "../crates/console-ui" }
+iii-config-client = { path = "../crates/config-client" }
+iii-secret-shapes = { path = "../crates/secret-shapes" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+schemars = "0.8"
+# The day of the costs starts at midnight on this machine's clock.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes", "getrandom"] }
+
+[dev-dependencies]
+tempfile = "3"
+# The e2e suite drives the fake provider process (tests/e2e/support/fake.rs).
+tokio = { version = "1", features = ["process", "io-util"] }
+iii-activity = { path = "../crates/activity", features = ["testing"] }
+# An engine that does not answer (tests/channels.rs); the iii-sdk major.
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

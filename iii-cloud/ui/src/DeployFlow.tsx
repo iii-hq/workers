@@ -32,15 +32,17 @@ import {
   TypedConfirm,
 } from './CheckStage'
 import * as cl from './cloud'
+import { ElsewhereEnv } from './Elsewhere'
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
+import { FixLineCard, GoesWithButton, useGoesWith } from './fixLine'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { HeldReview } from './HeldReview'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { OpenInIde } from './ide'
-import { logsQuery, plain } from './loglines'
+import { logsQuery, plain, timeOf } from './loglines'
 import { Deleted } from './Manage'
 import { NextButton, OnItButton, useNext } from './miniState'
 import {
@@ -78,6 +80,7 @@ import {
   sha7,
   stageKeyOf,
   stageRows,
+  unsent,
   usualOf,
   type WentLive,
 } from './model'
@@ -91,6 +94,7 @@ import {
   Notice,
   PageAction,
   PathBar,
+  PressNote,
   SectionCard,
   Spinner,
   StaleNotice,
@@ -200,13 +204,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
   if (gone) {
     body = <Deleted host={host} status={status} problem={gone} />
   } else if (state === 'unknown') {
-    body = (
-      <EmptyState
-        title="Not an environment of this project"
-        description="It may have been deleted. Pick one from the project's environments."
-        action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
-      />
-    )
+    body = <ElsewhereEnv host={host} status={status} envId={env} go={go} />
   } else if (state === 'switching') {
     checkPlace = true
     body = <CheckSkeleton />
@@ -356,7 +354,9 @@ function sourcesOf(p: NonNullable<Status['project']>, env: string): Source[] | n
   const here = p.checkout.branch
   const mine = refs.find((r) => !r.remote && r.name === here)
   const envRef = refs.find((r) => r.is_env_branch && r !== mine)
-  const folderAhead = mine ? mine.ahead : (p.checkout.not_served?.length ?? null)
+  // The folder's own are known one by one: a branch counts what is live in another commit too (D-237).
+  const read = !p.workspace?.source || p.workspace.source === here
+  const folderAhead = (read ? p.checkout.not_served?.length : null) ?? mine?.ahead ?? null
   const out: Source[] = [
     { value: '', label: here ?? sha7(p.checkout.head), ref: null, folder: true, ahead: lacks(folderAhead) },
     ...[envRef, ...refs.filter((r) => r !== mine && r !== envRef)]
@@ -587,7 +587,6 @@ function ChangePanel({
 
 /* ── Deploying: the deploy watched as it happens (canvas Next1) ───────── */
 
-const seconds = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour12: false })
 const Tick = () => (
   <span className="iii-cloud-nx-tick" aria-hidden>
     <Check />
@@ -687,7 +686,9 @@ function Watching({
         w && !w.ready && workersStage?.state === 'run' && (w.crashloop || (w.restarts ?? 0) > 0)
           ? (w.restarts ?? 0)
           : null
-      return { name, state: w ? (w.ready ? 'up' : 'starting') : 'waiting', restarts }
+      // It is live, so each one registered: the health read last may be from before. One that restarts since is not up.
+      const stands = live && !w?.crashloop && !w?.restarts
+      return { name, state: w?.ready || stands ? 'up' : w ? 'starting' : 'waiting', restarts }
     })
     return {
       name: g.name,
@@ -738,7 +739,8 @@ function Watching({
   let detail: ReactNode
   if (live) {
     icon = <CircleCheck className="iii-cloud-nx-ok" aria-hidden />
-    headline = total ? `#${d.number} is live: all ${total} workers are up` : `#${d.number} is live`
+    const all = total === 1 ? 'its worker is up' : `all ${total} workers are up`
+    headline = total && up === total ? `#${d.number} is live: ${all}` : `#${d.number} is live`
     const at = clockAt(d.finished_at ? Date.parse(d.finished_at) : now)
     const back = prev ? envPageUrl(status, `deployments/${prev.number}`, env.name) : null
     detail = (
@@ -764,7 +766,8 @@ function Watching({
     headline = one
       ? `${names[0]} exits as it starts: restarted ${plural(most, 'time')} so far`
       : `${names.join(', ')} exit as they start: restarted up to ${plural(most, 'time')} so far`
-    detail = `The other ${up} workers are up. The deploy waits for ${one ? names[0] : 'them'} and fails if ${one ? 'it' : 'they'} never register${one ? 's' : ''}; ${env.name} keeps serving ${prev ? `#${prev.number}` : 'what it served'} either way. ${one ? 'Its lines' : 'Their lines'} below say why ${one ? 'it stops' : 'they stop'}.`
+    const others = up ? `The other ${up === 1 ? 'worker is' : `${up} workers are`} up. ` : ''
+    detail = `${others}The deploy waits for ${one ? names[0] : 'them'} and fails if ${one ? 'it' : 'they'} never register${one ? 's' : ''}; ${env.name} keeps serving ${prev ? `#${prev.number}` : 'what it served'} either way. ${one ? 'Its lines' : 'Their lines'} below say why ${one ? 'it stops' : 'they stop'}.`
   } else if (workersStage?.state === 'run') {
     headline = total ? `Starting the workers: ${up} of ${total} up` : 'Starting the workers'
     const not =
@@ -835,11 +838,6 @@ function Watching({
               <p className="iii-cloud-nx-headline">{headline}</p>
               {detail ? <p className="iii-cloud-nx-faint">{detail}</p> : null}
             </div>
-            {live ? (
-              <Button variant="primary" onClick={() => go({ at: 'env', env: d.environment_id })}>
-                {`Go to ${env.name}`}
-              </Button>
-            ) : null}
           </div>
           <ol className="iii-cloud-nx-steps" style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` }}>
             {rows.map((r) => {
@@ -1056,7 +1054,7 @@ function Watching({
               shown.length ? (
                 shown.map((l, i) => (
                   <div key={i}>
-                    <span>{l.time ? seconds(l.time) : ''}</span>
+                    <span>{l.time ? timeOf(l.time) : ''}</span>
                     <span>{l.worker ?? l.source ?? ''}</span>
                     <span>{plain(l.message)}</span>
                   </div>
@@ -1072,7 +1070,7 @@ function Watching({
           ) : (
             lines.map((l, i) => (
               <div key={i}>
-                <span>{l.time ? seconds(l.time) : ''}</span>
+                <span>{l.time ? timeOf(l.time) : ''}</span>
                 <span>{l.worker ?? l.source ?? ''}</span>
                 <span>{plain(l.message)}</span>
               </div>
@@ -1118,7 +1116,8 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext()
+  const next = useNext(d)
+  const goes = useGoesWith(d.id)
   const [confirming, setConfirming] = useState(false)
   const [confirmFailed, setConfirmFailed] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
@@ -1317,6 +1316,7 @@ function Follow({
       {blocked ? (
         <>
           {bar ? <AgentBar {...bar} /> : null}
+          <FixLineCard host={host} status={status} here={d.id} />
           <Notice
             className="iii-cloud-cs-stop"
             variant="warn"
@@ -1328,21 +1328,26 @@ function Follow({
             } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
             action={
               <span className="iii-cloud-cs-acts">
-                {bar ? null : agentOn(status) ? (
+                {goes ? (
+                  <GoesWithButton deploy={d} />
+                ) : bar ? null : agentOn(status) && !unsent(status.agent) ? (
                   <OnItButton status={status} />
                 ) : next ? (
                   <NextButton next={next} />
                 ) : (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={launching || !host.chat?.compose}
-                    onClick={async () => {
-                      if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-                    }}
-                  >
-                    {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={launching || !host.chat?.compose}
+                      onClick={() =>
+                        void handOff(host, status, 'deploy_fix', d, undefined, undefined, { pressed: true })
+                      }
+                    >
+                      {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+                    </Button>
+                    <PressNote host={host} status={status} kind="deploy_fix" envId={d.environment_id} />
+                  </>
                 )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}

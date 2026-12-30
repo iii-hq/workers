@@ -1,3 +1,4 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useSyncExternalStore } from 'react'
 import type { WorkerError } from './types'
 
@@ -24,15 +25,20 @@ export function markAsked(checkId: string, at = new Date().toISOString()) {
   for (const l of [...listeners]) l()
 }
 
-/** 14:34 in the person's time zone; English (en-GB reads 24 h) whatever the browser's language. */
+/** 14:34 in the person's time zone, or as the console's settings write a time; else English (en-GB reads 24 h)
+ * whatever the browser's language. */
 export const hhmm = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+  formatDateTime(iso, { date: false, time: { hour: '2-digit', minute: '2-digit', hour12: false }, locale: 'en-GB' })
+
+/** 3 Dec, or in the order of the console's settings: a short date in English whatever the browser's language. */
+export const shortDate = (iso: string) =>
+  formatDateTime(iso, { date: { day: 'numeric', month: 'short' }, time: false, locale: 'en-GB' })
 
 /** `hhmm`, and the short date ("7 Dec 14:34") when the instant is not today: a time alone reads as today's. */
 export const clock = (iso: string) => {
   const at = new Date(iso)
   const today = at.toDateString() === new Date().toDateString()
-  return today ? hhmm(iso) : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hhmm(iso)}`
+  return today ? hhmm(iso) : `${shortDate(iso)} ${hhmm(iso)}`
 }
 
 /** Forget every remembered hand-off (this tab's memory and the stored keys). */
@@ -69,7 +75,7 @@ export function useFolderNote(checkId: string | undefined): boolean {
 
 let chatsBeside = 0
 
-/** A hand-off placed its chat beside the page: the mini chat steps aside, as it does for "Open full chat". */
+/** A chat was opened beside the page: the mini chat folds to its pill, so one conversation is not read twice. */
 export function markChatBeside() {
   chatsBeside++
   for (const l of [...listeners]) l()
@@ -94,9 +100,11 @@ export type Launch =
   | { kind: 'sent'; check?: string }
   /** The agent's chat is open, but the worker could not put anything into it: the person tells it. */
   | { kind: 'told'; check?: string }
-  /** The agent has a question open: the person answers it in the chat first. */
-  | { kind: 'asks'; check?: string }
+  /** The agent has a question open: the person answers it in the chat first. `after`: what comes of a fix then. */
+  | { kind: 'asks'; check?: string; after?: string }
   | { kind: 'waiting'; check?: string }
+  /** The agent has not begun: the person is in the chat where its message waits to be sent. */
+  | { kind: 'unsent' }
   | { kind: 'started' }
   | { kind: 'error'; retry: () => void }
   /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
@@ -106,10 +114,14 @@ export type Launch =
   | null
 let launch: Launch = null
 
+/** What the person does before anything else reaches an agent whose first message waits in its chat. */
+export const SEND_IT = 'The message is in the chat. Send it to start your agent.'
+
 /** What a launch says to a screen reader (the visible note is `LaunchNote`'s). */
 const LAUNCH_SAYS: Partial<Record<NonNullable<Launch>['kind'], string>> = {
   sent: "Sent to your agent's chat.",
   waiting: 'Sent to your agent. Waiting for it to pick this up.',
+  unsent: SEND_IT,
 }
 
 export function setLaunch(next: Launch) {
@@ -122,6 +134,11 @@ export function setLaunch(next: Launch) {
 /** Drops a refusal that is still on screen (the person moved on, or dismissed it). */
 export const clearRefusal = () => {
   if (launch?.kind === 'refused') setLaunch(null)
+}
+
+/** Drops what was said of a fix that waits for an answer, once the agent asks nothing more. */
+export const clearAnswered = () => {
+  if (launch?.kind === 'asks' && launch.after) setLaunch(null)
 }
 
 export const isLaunching = () => launch?.kind === 'launching'

@@ -83,6 +83,49 @@ describe('the prompt across runs', () => {
     expect(isOpen()).toBe(true)
   })
 
+  it('does not open over work in progress, and opens once the page is at rest', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({
+          status: 'pending',
+          activeMs: PROMPT_AFTER_MS - 15_000,
+          snoozeUntil: 0,
+        }),
+      )
+      await run()
+      expect(isOpen()).toBe(false)
+      // Someone types in a field as the thirty minutes come due.
+      const field = document.createElement('input')
+      document.body.append(field)
+      field.focus()
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+        vi.advanceTimersByTime(15_000)
+      })
+      expect(stored().activeMs).toBeGreaterThanOrEqual(PROMPT_AFTER_MS)
+      expect(isOpen()).toBe(false)
+      field.remove()
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(isOpen()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps Don't ask again from another tab", async () => {
+    earn()
+    await run()
+    // The other tab of this browser said no while this one stays open.
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ ...stored(), status: 'dismissed' }),
+    )
+    await act(async () => button('Not now')?.click())
+    expect(stored().status).toBe('dismissed')
+  })
+
   it('stays closed before they are earned', async () => {
     localStorage.removeItem(KEY)
     await run()

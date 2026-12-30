@@ -189,6 +189,11 @@
   transform: translateY(0);
 }
 
+/* A summary with `data-chat-wide` takes the row: it has words and a button, not a pill. */
+.chat-turn-summary-presence:has([data-chat-wide]) {
+  flex: 1 1 100%;
+}
+
 .chat-turn-summary-presence-inner {
   min-height: 0;
   overflow: hidden;

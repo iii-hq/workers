@@ -844,7 +844,29 @@ pub(crate) async fn cas_value(
     value: Value,
     timeout_ms: u64,
 ) -> Result<Option<Value>, HarnessError> {
-    let mut payload = json!({ "scope": scope, "key": key, "value": value });
+    let payload = json!({ "scope": scope, "key": key, "value": value });
+    cas(iii, payload, expected, timeout_ms).await
+}
+
+/// [`cas_value`], which the state worker saves to disk before it replies.
+pub(crate) async fn cas_value_saved(
+    iii: &IIIClient,
+    scope: &str,
+    key: &str,
+    expected: Option<Value>,
+    value: Value,
+    timeout_ms: u64,
+) -> Result<Option<Value>, HarnessError> {
+    let payload = json!({ "scope": scope, "key": key, "value": value, "durable": true });
+    cas(iii, payload, expected, timeout_ms).await
+}
+
+async fn cas(
+    iii: &IIIClient,
+    mut payload: Value,
+    expected: Option<Value>,
+    timeout_ms: u64,
+) -> Result<Option<Value>, HarnessError> {
     if let Some(expected) = expected {
         payload["expected"] = expected;
     }
@@ -859,7 +881,10 @@ pub(crate) async fn cas_value(
             }),
         )
         .await
-        .map_err(|e| HarnessError::State(format!("{STATE_CAS_ID} {scope}/{key}: {e}")))
+        .map_err(|e| {
+            let (scope, key) = (&payload["scope"], &payload["key"]);
+            HarnessError::State(format!("{STATE_CAS_ID} {scope}/{key}: {e}"))
+        })
     })
     .await?;
     if resp.get("swapped").and_then(Value::as_bool) == Some(true) {
@@ -1000,7 +1025,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 14] = [
+const PRIVATE_SCOPES: [&str; 15] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1018,6 +1043,8 @@ const PRIVATE_SCOPES: [&str; 14] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // An answer on record releases the call it names.
+    crate::decisions::SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
@@ -1142,6 +1169,9 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// Whose words these are, as `Delivery::by_person` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_person: Option<bool>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1870,6 +1900,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: at,
@@ -1916,6 +1947,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::decisions::SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,

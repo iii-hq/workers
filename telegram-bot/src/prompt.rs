@@ -54,6 +54,14 @@ mod tests {
         assert!(out.contains("telegram-bot::notify"));
     }
 
+    /// The harness's own prompt has a refusal begin with `FAILED: <function> is denied by policy`, for the
+    /// pipelines that read it. Here a person does.
+    #[test]
+    fn a_refusal_is_told_to_a_person_and_not_to_a_pipeline() {
+        let out = channel_context(1, "s_1", &model());
+        assert!(out.contains("never begin with\n`FAILED:`"));
+    }
+
     #[test]
     fn new_session_id_is_prefixed_and_unique() {
         let a = new_session_id();

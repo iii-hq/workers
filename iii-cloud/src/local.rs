@@ -240,6 +240,33 @@ impl Manifest {
         })
     }
 
+    /// What of `cloud.healthcheck` iii cloud can't read, by its own rule (`check_healthcheck`).
+    pub fn healthcheck_wrong(&self) -> Option<String> {
+        let check = self.cloud()?.get("healthcheck")?;
+        if check.is_null() {
+            return None;
+        }
+        let text = |key: &str| check.get(key).and_then(Value::as_str);
+        let path =
+            text("path").is_some_and(|p| p.starts_with('/') && !p.contains(char::is_whitespace));
+        if !path {
+            return Some("Its `path` is the path that iii cloud asks for, such as /health.".into());
+        }
+        let is_duration = |text: &str| {
+            let amount = text.strip_suffix(['s', 'm']);
+            amount
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        };
+        match check.get("timeout") {
+            None | Some(Value::Null) => None,
+            Some(_) if text("timeout").is_some_and(is_duration) => None,
+            Some(other) => Some(format!(
+                "Its `timeout` is {other}, and it takes text with its unit, such as 5s."
+            )),
+        }
+    }
+
     /// `cloud.web.api.prefix` and `strip` (default true, as iii cloud's plan has it).
     pub fn web_prefix(&self) -> (Option<String>, bool) {
         let api = self
@@ -636,9 +663,8 @@ fn committed(root: &Path, rel: &str) -> bool {
     if std::fs::symlink_metadata(root.join(rel)).is_err() {
         return false;
     }
-    let untracked = std::process::Command::new("git")
+    let untracked = crate::tool::git_command(root)
         .args(["--literal-pathspecs", "ls-files", "--error-unmatch", rel])
-        .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1025,7 +1051,7 @@ impl Lock {
         }
     }
 
-    const ALL: [Lock; 8] = [
+    pub(crate) const ALL: [Lock; 8] = [
         Self::Npm,
         Self::Pnpm,
         Self::Yarn,
@@ -1219,6 +1245,13 @@ pub fn declared_runtime(
 fn own_file(dir: &Path) -> Option<Value> {
     let bytes = bounded::plain(&dir.join("iii.worker.yaml"), bounded::WRITTEN).ok()?;
     crate::yaml::read(&bytes).ok()
+}
+
+/// The worker's files say its runtime by name: `cloud.runtimes`, or `runtime` in its own `iii.worker.yaml`. Its
+/// `language` says none, as `declared_runtime` tells.
+pub(crate) fn names_its_runtime(manifest: &Manifest, name: &str, dir: &Path) -> bool {
+    declared_runtime(manifest, name, None).is_some()
+        || own_file(dir).is_some_and(|own| own["runtime"].is_string())
 }
 
 pub fn worker_runtime(
@@ -1462,26 +1495,43 @@ pub fn migration_in_ci(workspace: &Path) -> Option<(String, String)> {
     None
 }
 
+/// The `iii` here is not the one iii cloud runs. A newer one runs the project as well, and iii cloud
+/// checks it again with its own before it goes live: a warning. An older one may not know the
+/// compose file, and there is no run here with it.
+pub fn engine_version(local: Option<&str>, cloud: &str) -> Option<Problem> {
+    if local == Some(cloud) {
+        return None;
+    }
+    let newer = local.is_some_and(|local| version_tuple(local) >= version_tuple(cloud));
+    let local = local.unwrap_or("none");
+    let detail = match newer {
+        true => format!(
+            "The run here uses iii {local}. iii cloud checks the project again with {cloud} before it goes live."
+        ),
+        false => format!("The run here needs iii {cloud} or newer."),
+    };
+    let mut problem = here(
+        "LOCAL_ENGINE_VERSION",
+        format!("iii {local} here, the cloud runs {cloud}"),
+        Some(detail),
+        Owner::Person,
+        None,
+    );
+    if newer {
+        problem.severity = Severity::Warn;
+        problem.owner = Owner::None;
+        problem.fix = None;
+    }
+    Some(problem)
+}
+
 pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
     let mut out = vec![];
     let engine = i
         .matrix
         .and_then(|m| m.get("engine"))
         .and_then(Value::as_str);
-    if let Some(engine) = engine
-        && i.local_iii != Some(engine)
-    {
-        let local = i.local_iii.unwrap_or("none");
-        out.push(here(
-            "LOCAL_ENGINE_VERSION",
-            format!("iii {local} here, the cloud runs {engine}"),
-            Some(
-                "The run here uses the cloud's engine. 0.26 also refuses the cloud: block.".into(),
-            ),
-            Owner::Person,
-            None,
-        ));
-    }
+    out.extend(engine.and_then(|cloud| engine_version(i.local_iii, cloud)));
     let root_dir = i
         .settings
         .get("root_directory")

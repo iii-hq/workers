@@ -6,7 +6,7 @@ import { Button } from '@iii-dev/console-ui'
 import { GitPullRequest } from '@iii-workers/icons'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
-import { between } from './commits'
+import { between, sameCommit } from './commits'
 import { type Promote, servingOf } from './EnvOverview'
 import { hubOf, useActions, useLocked } from './hub'
 import { ErrorPanel, Mono, type ReadState, readOf } from './parts'
@@ -63,7 +63,8 @@ export function usePromote(
     for (const c of [feed, commits, head]) if (c.error && !c.data) c.refetch()
   }
   if (!from || !to || !target || !dev || !commits.data) return { promote: null, read, retry }
-  const ahead = between(commits.data.commits, dev.sha, target.sha)
+  const branch = commits.data.commits
+  const ahead = between(branch, dev.sha, target.sha)
   if (!ahead?.length) return { promote: null, read, retry }
   const since = Date.parse(dev.since)
   const step = (histogram.data?.step_seconds ?? 0) * 1000
@@ -73,6 +74,9 @@ export function usePromote(
     serving: { number: dev.number, sha: dev.sha, since: dev.since },
     target,
     commits: ahead,
+    // `unsent` is what `main` lacks: a commit already on this branch goes with it (D-213).
+    // ponytail: iii cloud lists the branch's newest 30; one older than those reads as left out.
+    leaves: (status.project?.checkout.unsent ?? []).filter((x) => !branch.some((c) => sameCommit(c.sha, x.sha))),
     restarts: health.data ? (health.data.workers ?? []).reduce((n, w) => n + (w.restarts ?? 0), 0) : null,
     errors: histogram.data
       ? histogram.data.buckets.filter((b) => Date.parse(b.start) + step > since).reduce((n, b) => n + b.error, 0)

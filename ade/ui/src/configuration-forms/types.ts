@@ -111,6 +111,10 @@ export interface StringListFieldSpec extends FieldBase {
   emptyLabel?: string
   placeholder?: string
   options?: readonly Choice[]
+  /** Entries most people want, each a switch in plain words above the list; the list then holds only the others. */
+  common?: readonly Choice[]
+  /** What an entry must match: its worker refuses the whole value otherwise, and names no field. `error` says it here. */
+  entry?: { pattern: RegExp; error: string }
 }
 
 export interface DynamicMapFieldSpec extends FieldBase {

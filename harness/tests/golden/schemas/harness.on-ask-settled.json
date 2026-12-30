@@ -391,6 +391,10 @@
           }
         ]
       },
+      "by_person": {
+        "description": "The person answered it in a client of theirs, or in iii cloud, by who calls and not by what `by` says.",
+        "type": "boolean"
+      },
       "deliver_to": {
         "description": "The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.",
         "type": [
@@ -916,6 +920,10 @@
             "type": "null"
           }
         ]
+      },
+      "by_person": {
+        "description": "The person answered it in a client of theirs, or in iii cloud, by who calls and not by what `by` says.",
+        "type": "boolean"
       },
       "deliver_to": {
         "description": "The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.",

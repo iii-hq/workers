@@ -83,11 +83,24 @@ const GIVE_UP_AFTER: u32 = 8;
 impl Ctx {
     /// Read `path` (with `query`) until `on_event` says stop, the cloud refuses
     /// it, or it cannot be reached. Returns why it ended:
-    /// `stream_ended`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.
+    /// `stream_ended`, `not_connected`, `not_allowed`, `not_found`, `error` (another refusal, which
+    /// asking again does not change) or `unreachable`.
     pub async fn follow_sse(
         &self,
         path: &str,
         query: &[(String, String)],
+        on_event: impl FnMut(SseEvent) -> bool,
+    ) -> &'static str {
+        self.follow_sse_from(path, query, None, on_event).await
+    }
+
+    /// Like `follow_sse`, resuming after the event `since` (sent as `Last-Event-ID` on the
+    /// first connection too): for a stream that is opened again after it ended.
+    pub async fn follow_sse_from(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        since: Option<String>,
         mut on_event: impl FnMut(SseEvent) -> bool,
     ) -> &'static str {
         // The shared client has a whole-request timeout; a stream has none.
@@ -98,7 +111,7 @@ impl Ctx {
         else {
             return "unreachable";
         };
-        let mut last_id: Option<String> = None;
+        let mut last_id = since;
         let mut failures = 0u32;
         loop {
             let Ok(cred) = self.credential().await else {
@@ -134,8 +147,12 @@ impl Ctx {
                 Ok(response) => match response.status().as_u16() {
                     401 | 403 => return "not_allowed",
                     404 => return "not_found",
-                    status => {
+                    status @ (408 | 425 | 429 | 500..) => {
                         tracing::debug!(status, path = %cut(path, 120), "stream refused, trying again")
+                    }
+                    status => {
+                        tracing::warn!(status, path = %cut(path, 120), "stream refused");
+                        return "error";
                     }
                 },
                 Err(e) => {

@@ -21,6 +21,7 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
+iii-secret-shapes = { path = "../crates/secret-shapes" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct path link, never published.
 iii-console-ui = { path = "../crates/console-ui" }

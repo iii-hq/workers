@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
+use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::provider::credential::login_with_refresh;
 use crate::provider::smtp::{Attachment, AttachmentSource};
@@ -29,11 +30,87 @@ pub struct SendReq {
     pub references: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// The `Message-ID` to give the message, with its angle brackets. Not part
+    /// of `email::send`'s request: only the worker's own mail sets it.
+    #[serde(skip)]
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct SendResp {
     message_id: String,
+}
+
+/// The whole of `email::send`: the checks, then the account's SMTP login and
+/// send. Returns the server's queue answer.
+pub async fn send_mail(
+    iii: &IIIClient,
+    cfg: &WorkerConfig,
+    req: &SendReq,
+) -> Result<String, Error> {
+    if req.to.is_empty() {
+        return Err(Error::Handler(
+            json!({"code":"E601","message":"at least one recipient required in `to`"}).to_string(),
+        ));
+    }
+    if req.html.is_none() && req.text.is_none() {
+        return Err(Error::Handler(
+            json!({"code":"E604","message":"provide at least one of `html` or `text`"}).to_string(),
+        ));
+    }
+    let total = req.to.len() + req.cc.len() + req.bcc.len();
+    if total > cfg.limits.max_recipients {
+        return Err(Error::Handler(
+            json!({
+                "code":"E602",
+                "message":format!("recipient count {} exceeds max {}", total, cfg.limits.max_recipients)
+            })
+            .to_string(),
+        ));
+    }
+
+    let acct = cfg.accounts.get(&req.account).ok_or_else(|| {
+        Error::Handler(
+            json!({"code":"E600","message":format!("unknown account `{}`", req.account)})
+                .to_string(),
+        )
+    })?;
+    let smtp_cfg = acct.smtp.as_ref().ok_or_else(|| {
+        Error::Handler(
+            json!({"code":"E603","message":format!("account `{}` has no smtp transport configured", req.account)})
+                .to_string(),
+        )
+    })?;
+
+    // Validate attachment sizes up-front before any network call.
+    let max_bytes = cfg.limits.max_attachment_bytes;
+    for a in &req.attachments {
+        let AttachmentSource::Base64(ref b) = a.source;
+        // Base64 inflates by ~4/3 → conservative check on decoded size.
+        let approx = b.len() * 3 / 4;
+        if approx > max_bytes {
+            return Err(Error::Handler(
+                json!({
+                    "code":"E605",
+                    "message":format!("attachment `{}` exceeds max {} bytes", a.filename, max_bytes)
+                })
+                .to_string(),
+            ));
+        }
+    }
+
+    let timeout_ms = cfg.limits.send_timeout_ms;
+    login_with_refresh(
+        &req.account,
+        "E620",
+        smtp_cfg.credential(),
+        smtp_cfg.username.as_deref(),
+        || crate::provider::fetch_vault_credential(iii, &req.account, "smtp"),
+        |cred| async move {
+            crate::provider::smtp::send(&acct.from, smtp_cfg, &cred, req, timeout_ms).await
+        },
+    )
+    .await
 }
 
 pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
@@ -46,74 +123,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             let iii = iii_inner.clone();
             async move {
                 let cfg = cell.read().await.clone();
-                if req.to.is_empty() {
-                    return Err(Error::Handler(
-                        json!({"code":"E601","message":"at least one recipient required in `to`"})
-                            .to_string(),
-                    ));
-                }
-                if req.html.is_none() && req.text.is_none() {
-                    return Err(Error::Handler(
-                        json!({"code":"E604","message":"provide at least one of `html` or `text`"})
-                            .to_string(),
-                    ));
-                }
-                let total = req.to.len() + req.cc.len() + req.bcc.len();
-                if total > cfg.limits.max_recipients {
-                    return Err(Error::Handler(
-                        json!({
-                            "code":"E602",
-                            "message":format!("recipient count {} exceeds max {}", total, cfg.limits.max_recipients)
-                        }).to_string(),
-                    ));
-                }
-
-                let acct = cfg.accounts.get(&req.account).ok_or_else(|| {
-                    Error::Handler(
-                        json!({"code":"E600","message":format!("unknown account `{}`", req.account)})
-                            .to_string(),
-                    )
-                })?;
-                let smtp_cfg = acct.smtp.as_ref().ok_or_else(|| {
-                    Error::Handler(
-                        json!({"code":"E603","message":format!("account `{}` has no smtp transport configured", req.account)})
-                            .to_string(),
-                    )
-                })?;
-
-                // Validate attachment sizes up-front before any network call.
-                let max_bytes = cfg.limits.max_attachment_bytes;
-                for a in &req.attachments {
-                    let AttachmentSource::Base64(ref b) = a.source;
-                    // Base64 inflates by ~4/3 → conservative check on decoded size.
-                    let approx = b.len() * 3 / 4;
-                    if approx > max_bytes {
-                        return Err(Error::Handler(
-                            json!({
-                                "code":"E605",
-                                "message":format!("attachment `{}` exceeds max {} bytes", a.filename, max_bytes)
-                            }).to_string(),
-                        ));
-                    }
-                }
-
-                let timeout_ms = cfg.limits.send_timeout_ms;
-                let message_id = login_with_refresh(
-                    &req.account,
-                    "E620",
-                    smtp_cfg.credential(),
-                    smtp_cfg.username.as_deref(),
-                    || crate::provider::fetch_vault_credential(&iii, &req.account, "smtp"),
-                    |cred| {
-                        let req = &req;
-                        async move {
-                            crate::provider::smtp::send(&acct.from, smtp_cfg, &cred, req, timeout_ms)
-                                .await
-                        }
-                    },
-                )
-                .await?;
-
+                let message_id = send_mail(&iii, &cfg, &req).await?;
                 Ok::<_, Error>(SendResp { message_id })
             }
         })

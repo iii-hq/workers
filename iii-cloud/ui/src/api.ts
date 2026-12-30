@@ -65,6 +65,9 @@ async function send<T>(host: Host, fn: string, input: Record<string, unknown>): 
   })
 }
 
+/** One whole route of iii cloud, once. Rejects with `code`, `status` and a plain `message`. */
+export const cloudRead = <T>(host: Host, full: string) => send<T>(host, 'iii-cloud::api', payload('GET', full))
+
 const asError = (err: unknown): WorkerError => {
   const e = err as Partial<Failure>
   return {

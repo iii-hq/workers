@@ -46,6 +46,8 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::handoff::reach",
     "iii-cloud::handoff::bind",
     "iii-cloud::handoff::stop",
+    "iii-cloud::handoff::allows",
+    "iii-cloud::handoff::check_again",
     "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
@@ -66,6 +68,7 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::project::forget",
     "iii-cloud::disconnect",
     "iii-cloud::check::cancel",
+    "iii-cloud::project::checkout",
     "iii-cloud::logs::follow",
     "iii-cloud::logs::unfollow",
     "iii-cloud::stream::follow",
@@ -371,6 +374,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         .any(|prefix| function_id.starts_with(prefix))
     {
         return Err(operator_only(function_id));
+    }
+    // It begins a work in the person's name, by the marks of the turn that asks,
+    // which a guest's call does not carry: iii-cloud would refuse it too.
+    if function_id == "iii-cloud::publish" {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: call it by itself, in the turn \
+             where the person asked to publish. Never use git push instead"
+        ));
     }
     Ok(())
 }

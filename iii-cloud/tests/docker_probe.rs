@@ -70,7 +70,7 @@ async fn workspace(server: &MockServer) -> (support::Harness, PathBuf) {
     h.ctx.store.update(|s| {
         s.project = Some(Project {
             path: ws.to_string_lossy().into(), repository: "ada/app".into(),
-            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, branches: vec![] },
+            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, live_as_another: vec![], unsent: None, branches: vec![] },
             team: None, teams: vec![], cloud_project: None, environment: Some(env), environments: vec![], importable: None, github_access: None, cloud_projects: vec![], other_cloud_projects: vec![], default_branch: None,
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
@@ -79,7 +79,7 @@ async fn workspace(server: &MockServer) -> (support::Harness, PathBuf) {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![], unsent: vec![], went_up: false,
         }, true);
     });
     (h, ws)
@@ -156,6 +156,17 @@ fn docker_is_probed_before_the_install_and_a_slow_postgres_is_not_the_apps_failu
         let e = run.error.unwrap();
         assert_eq!((e.stage, e.code.as_str()), (StageName::Release, "POSTGRES_NOT_READY"));
         assert_eq!(e.owner, Some(iii_cloud::handoff::RunOwner::Interrupted), "{e:?}");
+        // The test Postgres carries the label that says it is iii's, not a stranger's.
+        let started: Vec<String> = calls()
+            .lines()
+            .filter(|l| l.starts_with("run -d"))
+            .map(str::to_owned)
+            .collect();
+        assert!(!started.is_empty(), "{}", calls());
+        assert!(
+            started.iter().all(|l| l.contains("--label dev.iii.worker=iii-cloud ")),
+            "{started:?}"
+        );
 
         // A cold install that eats the whole budget is the machine's, not the app's.
         std::fs::remove_file(fake_dir.path().join("unready")).unwrap();

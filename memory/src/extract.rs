@@ -3674,7 +3674,8 @@ pub(crate) async fn messages_tail(iii: &IIIClient, session_id: &str) -> Option<V
 /// zero timestamp falls back to the pass's own clock. A user-role entry
 /// with an origin is a `notice`: the harness or a bot wrote it (an observer's
 /// notification, a resume or validation nudge, a deletion notice, a delegated
-/// task), and what a person sends carries none. So is a workflow's reply, which
+/// task), and what a person sends carries none, or their words alone when a
+/// screen wrote more around them (`person_text`). So is a workflow's reply, which
 /// `harness::send` delivers without one but under its own entry id.
 fn parse_entry(item: &Value) -> Option<(String, String, String, u64)> {
     if item["entry_id"]
@@ -3689,15 +3690,17 @@ fn parse_entry(item: &Value) -> Option<(String, String, String, u64)> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let written =
-        item.get("origin").is_some_and(|o| !o.is_null()) || entry_id.starts_with("e_idem_wfreply_");
+    let typed = item.pointer("/origin/person_text").and_then(Value::as_str);
+    let written = typed.is_none()
+        && (item.get("origin").is_some_and(|o| !o.is_null())
+            || entry_id.starts_with("e_idem_wfreply_"));
     let role = match message.get("role").and_then(Value::as_str).unwrap_or("") {
         "user" if written => "notice",
         role => role,
     }
     .to_string();
     // Unbounded: a run captures only what the model reads ([`model_text`]).
-    let text = content_text(message.get("content"));
+    let text = typed.map_or_else(|| content_text(message.get("content")), str::to_owned);
     let ts = message
         .get("timestamp")
         .and_then(Value::as_u64)
@@ -7182,6 +7185,14 @@ mod tests {
             "origin": { "turn_id": "t1", "validation": true },
         });
         assert_eq!(parse_entry(&nudge).unwrap().1, "notice");
+        // A screen wrote more around the person's words: the words are theirs, and all that is.
+        let around = json!({
+            "entry_id": "e_idem_1",
+            "message": { "role": "user", "content": "Details: x\nShip it" },
+            "origin": { "person_text": "Ship it" },
+        });
+        let (_, role, text, _) = parse_entry(&around).unwrap();
+        assert_eq!((&*role, &*text), ("user", "Ship it"));
         let reply = json!({
             "entry_id": "e_idem_wfreply_r1",
             "message": { "role": "user", "content": "Workflow r1 completed." },

@@ -19,6 +19,8 @@ interface FilesystemAccessPromptProps {
   onManage?: () => void
   /** Disables every button — set when no resolve handler is wired. */
   disabled?: boolean
+  /** Why the last answer did not go through, from the card. */
+  error?: string | null
 }
 
 /**
@@ -37,25 +39,23 @@ export function FilesystemAccessPrompt({
   onResolve,
   onManage,
   disabled,
+  error,
 }: FilesystemAccessPromptProps) {
   const [submitting, setSubmitting] = useState<FilesystemAccessAction | null>(
     null,
   )
-  const [submitError, setSubmitError] = useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const run = async (action: FilesystemAccessAction) => {
     if (submitting) return
-    setSubmitError(null)
     setSubmitting(action)
     try {
       await onResolve(action)
       // Leave `submitting` set; the card clears itself once
       // fcall-approval-cleared (or the resurrected result) lands, exactly
       // like the standard approve/deny/always row.
-    } catch (err) {
+    } catch {
       setSubmitting(null)
-      setSubmitError(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -134,8 +134,8 @@ export function FilesystemAccessPrompt({
         ) : null}
       </div>
 
-      {submitError ? (
-        <div className="font-mono text-xs text-warn">{submitError}</div>
+      {error ? (
+        <div className="font-mono text-xs text-warn">{error}</div>
       ) : null}
 
       {onManage ? (

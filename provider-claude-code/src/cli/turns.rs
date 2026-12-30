@@ -4475,7 +4475,8 @@ esac
             "session_id": "c1", "question_id": opened["question_id"], "by": { "channel": "chat" },
             "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
         });
-        assert_eq!(w.on_answer(answer).await, json!({ "delivered": true }));
+        let told = json!({ "delivered": true, "decision": "allow" });
+        assert_eq!(w.on_answer(answer).await, told);
         let woke = called(&w, "harness::send", |_| true).await;
         let entry = marker_entry_id(woke["idempotency_key"].as_str().unwrap());
         assert_eq!(

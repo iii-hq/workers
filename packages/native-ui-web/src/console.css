@@ -1,0 +1,27 @@
+/*
+ * @iii-dev/native-ui-web/console.css: the --nui-* variables of the plain parts in the Console's tokens, for the
+ * Console itself and for a worker's page inside it.
+ */
+.nui-root {
+  --nui-text: var(--color-ink);
+  --nui-text-secondary: var(--color-ink);
+  --nui-muted: var(--color-ink-faint);
+  --nui-faint: var(--color-ink-faint);
+  --nui-dim: var(--color-ink-disabled);
+  --nui-canvas: var(--color-panel-raised);
+  --nui-elevated: var(--color-surface-active);
+  --nui-hairline: var(--color-edge);
+  --nui-input-edge: var(--color-rule-focus);
+  --nui-success: var(--color-ok);
+  --nui-success-text: var(--color-ok);
+  --nui-warning: var(--color-warn);
+  --nui-attention: var(--color-warn);
+  --nui-destructive: var(--color-alert);
+  --nui-destructive-text: var(--color-alert);
+  --nui-font-sans: var(--font-sans);
+  --nui-font-mono: var(--font-mono);
+  --nui-font-ui-mono: var(--font-mono);
+  --nui-radius-sm: var(--radius-sm);
+  --nui-radius-lg: var(--radius-xl);
+  --nui-shadow-floating: var(--shadow-floating);
+}

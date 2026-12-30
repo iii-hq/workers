@@ -53,6 +53,9 @@ const DELETED = ['PROJECT_DELETED', 'ENVIRONMENT_DELETED']
 const SIGN_IN = ['NOT_CONNECTED', 'SIGN_IN_REQUIRED', 'NEEDS_BROWSER_SIGN_IN']
 type Row = 'project' | 'env' | 'file'
 
+/** The folder under review, as the worker read it, and its compose files. */
+type Reviewed = { project: Project; files: Status['compose_files'] }
+
 export function AddFlow({
   host,
   status,
@@ -74,15 +77,23 @@ export function AddFlow({
   const [fresh, setFresh] = useState(false)
   const [path, setPath] = useState(route.path ?? (adding ? '' : (selected?.path ?? workingDir)) ?? '')
   // The folder read by this visit: beside a project in use it is the candidate, else the selection itself.
-  const candidate =
-    fresh && status.candidate?.path === path
-      ? status.candidate
-      : fresh && !selected?.workspace && selected?.path === path
-        ? selected
+  const now: Reviewed | null = !fresh
+    ? null
+    : status.candidate?.path === path
+      ? { project: status.candidate, files: status.candidate_compose_files ?? [] }
+      : !selected?.workspace && selected?.path === path
+        ? { project: selected, files: status.compose_files ?? [] }
         : null
-  const view: Status = adding
-    ? { ...status, project: candidate, check: null, compose_files: status.candidate_compose_files ?? [] }
-    : status
+  // The worker keeps one selection for every tab, device and agent of this machine: another project taken up there
+  // meanwhile drops the folder under review from the status. The review keeps what it read: it never goes back to
+  // step 1, nor shows the other project, by itself.
+  const reviewed = useRef<Reviewed | null>(null)
+  if (now) reviewed.current = now
+  const mine = now ?? (fresh && reviewed.current?.project.path === path ? reviewed.current : null)
+  const view: Status =
+    adding || (mine && selected?.path !== path)
+      ? { ...status, project: mine?.project ?? null, check: null, compose_files: mine?.files ?? [] }
+      : status
   const project = view.project
 
   const [tab, setTab] = useState<AddTab>('folder')
@@ -92,7 +103,7 @@ export function AddFlow({
   const [reading, setReading] = useState<string | null>(null)
   // The folder the page arrived with when it could not be read: it stays in step 1's Folder field.
   const [kept, setKept] = useState('')
-  const [arriving, setArriving] = useState(!!(route.path && route.cp) || (!!path && !selected))
+  const [arriving, setArriving] = useState(!!route.path || (!!path && !selected))
   const [open, setOpen] = useState<Row | null>(route.open ?? null)
   const [mode, setMode] = useState<'worktree' | 'checkout'>((adding ? null : selected?.workspace?.mode) ?? 'worktree')
   const [askCheckout, setAskCheckout] = useState(false)
@@ -135,10 +146,9 @@ export function AddFlow({
         // The folder the page arrived with is the chat's, not the person's pick: one that is gone or not a repository
         // leaves step 1 with that folder in its field, instead of an error about a folder nobody chose. Any other reason (no commits, no GitHub
         // remote, the agent's copy) is the person's to fix, and stays.
-        if (out === null && arrival) {
-          setKept(dir)
-          actions.setError((e) => (e?.code === 'NOT_A_GIT_REPO' ? null : e))
-        }
+        // The one "Put it online" was pressed on is the person's: it stays in the field with its error.
+        if (out === null && (arrival || dir === route.path)) setKept(dir)
+        if (out === null && arrival) actions.setError((e) => (e?.code === 'NOT_A_GIT_REPO' ? null : e))
         if (out === null) return
         setKept('')
         // The worker reads the repository's top folder; the candidate arrives with the status (no event).
@@ -165,6 +175,7 @@ export function AddFlow({
         team: { id: '', name: '' },
         environments: null,
       })
+    else if (route.path) read(route.path)
     else if (path && !selected) read(path, undefined, true)
     else setArriving(false)
   }, [])
@@ -368,6 +379,13 @@ export function AddFlow({
       setCpPick(made.id)
       setEnvPick(envId ?? null)
     } else if (creatingEnv && cp) {
+      // The worker makes it in a project it has read: one it dropped for another selection is read again first.
+      if (
+        !now &&
+        adding &&
+        !(await actions.call('resolve', 'iii-cloud::project::resolve', { path, cloud_project_id: cp.id }))
+      )
+        return
       const out: Created | null = await createEnvironment(
         actions.call,
         cp,

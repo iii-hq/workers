@@ -176,16 +176,20 @@ async fn settle_calls(
         };
         called = true;
         let started_at = deps.now_ms();
-        let response = deps
-            .iii
-            .call(iii_sdk::CallRequest {
+        // The call is the node's: it runs under the context the run stored,
+        // acting as the node, whichever tick (queue, sweep, wake) got here.
+        let context = crate::activities::node_context(record, uid);
+        let response = iii_activity::with_context(
+            &context,
+            deps.iii.call(iii_sdk::CallRequest {
                 function_id: function_id.clone(),
                 payload,
                 action: None,
                 timeout_ms: Some(timeout_ms),
-            })
-            .await
-            .map_err(|e| format!("{function_id} failed: {e}"));
+            }),
+        )
+        .await
+        .map_err(|e| format!("{function_id} failed: {e}"));
         let outcome = call_outcome(def, uid, response);
         if let Ok(value) = &outcome {
             state::put_node_result(&deps.iii, &record.run_id, uid, value).await?;
@@ -692,15 +696,18 @@ pub(crate) async fn fire_node(
         cp.sent_at = Some(deps.now_ms());
     }
 
-    let resp = match deps
-        .iii
-        .call(iii_sdk::CallRequest {
+    // The node's session starts under the run's context, acting as the node.
+    let context = crate::activities::node_context(record, node_uid);
+    let resp = match iii_activity::with_context(
+        &context,
+        deps.iii.call(iii_sdk::CallRequest {
             function_id: "harness::send".into(),
             payload: send_payload,
             action: None,
             timeout_ms: Some(dispatch_timeout_ms),
-        })
-        .await
+        }),
+    )
+    .await
     {
         Ok(resp) => resp,
         Err(e) => return Ok(Fired::SendError(e.to_string())),
@@ -1219,6 +1226,7 @@ mod tests {
             loop_ends: Vec::new(),
             acceptance: None,
             profile_digests: BTreeMap::new(),
+            activity_context: None,
             created_at: 0,
             updated_at: 0,
         }

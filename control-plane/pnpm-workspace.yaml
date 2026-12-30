@@ -1,7 +1,0 @@
-# Config only. The root workspace owns the UI.
-minimumReleaseAgeExclude:
-  - iii-sdk@0.27.0
-  - '@iii-dev/helpers@0.27.0'
-
-allowBuilds:
-  esbuild: true

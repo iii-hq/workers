@@ -5,8 +5,8 @@
  * element + ErrorBoundary (lib/ui-loader.tsx).
  *
  * If the page a user is looking at disappears during a worker reload or
- * disconnect, its pane stays put and renders a lightweight waiting notice.
- * Assets typically return within a second of the tab's
+ * disconnect, its pane stays put and says how far the machine is
+ * (`StartingPage`). Assets typically return within a second of the tab's
  * `ade::ui::on-assets-changed` sync;
  * keeping the route stable prevents that transient gap from opening Traces.
  * On an engine the person has not marked as trusted no such page comes: the
@@ -23,6 +23,7 @@ import {
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { StartingPage } from './StartingPage'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -80,25 +81,16 @@ export function ExtPage({
   const page = [...pages].reverse().find((p) => p.id === pageId)
 
   if (!page) {
+    if (!pagesOff)
+      return <StartingPage pageId={pageId} onRequestClose={onRequestClose} />
     return (
       <PageShell aria-label={pageId}>
-        <PageHeader
-          title={pageId}
-          description={pagesOff ? undefined : 'Waiting for worker'}
-          onClose={onRequestClose}
-        />
+        <PageHeader title={pageId} onClose={onRequestClose} />
         <div className="flex flex-1 items-center justify-center">
-          {pagesOff ? (
-            <EmptyState
-              {...WORKER_PAGES_OFF}
-              action={{ label: 'Open Engines', onClick: engineUi.openList }}
-            />
-          ) : (
-            <EmptyState
-              title="Waiting for worker page"
-              description={`This page will open when the worker registers '${pageId}'.`}
-            />
-          )}
+          <EmptyState
+            {...WORKER_PAGES_OFF}
+            action={{ label: 'Open Engines', onClick: engineUi.openList }}
+          />
         </div>
       </PageShell>
     )

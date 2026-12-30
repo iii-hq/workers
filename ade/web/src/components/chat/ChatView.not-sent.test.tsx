@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { saveDraftContext } from '@/lib/storage'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -199,6 +200,25 @@ it('a message the queue refuses is back in the composer, and says why', async ()
   expect(editor().textContent).toContain('plan.txt')
   expect(files()).toEqual(['plan.txt'])
   expect(notices().join()).toContain('the queue is full')
+})
+
+it('the lines for the agent go with the message once, and wait again when it is refused', async () => {
+  saveDraftContext(chat.id, 'hand-off 1')
+  const queueMessage = vi.fn().mockRejectedValueOnce(new Error('full'))
+  await open(working, { queueMessage })
+  await write('Ship it')
+  for (const sends of [1, 2]) {
+    await send()
+    expect(queueMessage).toHaveBeenCalledTimes(sends)
+    expect(queueMessage.mock.lastCall?.[2]).toMatchObject({
+      context: 'hand-off 1',
+    })
+  }
+  expect(asks().join()).not.toContain('hand-off')
+  await write('And the plums')
+  await send()
+  expect(queueMessage).toHaveBeenCalledTimes(3)
+  expect(queueMessage.mock.lastCall?.[2]).not.toHaveProperty('context')
 })
 
 it('what was typed meanwhile and the refused message are both kept', async () => {

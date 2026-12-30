@@ -77,15 +77,18 @@ assistant-thread "thinking" status is set best-effort via
 ### Approvals
 
 When the optional `approval-gate` worker is present, `approval::on-pending-created`
-posts a card (`approvals.rs`) with the function, its arguments in a block of plain
-text and Approve / Reject / Always buttons; for a sub-agent's session it goes to the
-thread of the session it works for. The `block_actions` interaction resolves the
-held call via `approval::*` and writes who decided in place of the buttons;
-`approval::on-pending-resolved` does it for a call decided elsewhere or whose turn
-ended. `approval::resolve` answers when the call it let run is over, so the card is
-settled as soon as the gate marks the call as approved (`approval::get-pending`).
-When the decision fails, before or after that, a call that is still held has its
-buttons and the person is told.
+posts a card (`approvals.rs`) with the line approval-gate writes of what the call
+does (`words`), the function and Approve / Reject / Always buttons, and with the
+arguments in a block of plain text when the line does not tell all of the call
+(`words_cut`) or an older gate gives none; for a sub-agent's session it goes to the
+thread of the session it works for. Where nobody may decide it is one sentence
+without buttons. The `block_actions` interaction resolves the held call via
+`approval::resolve`, which answers at once and says whether the decision counted,
+and writes who decided in place of the buttons; `approval::on-pending-resolved` does
+it for a call decided elsewhere or whose turn ended. A decision the gate did not take
+leaves the card as it is, and the person is told. A click, the end of a hold and a
+newer card of the same call wait for each other (`kv::alone_with_card`), and each
+card answers only the hold it shows (`pending_at`).
 
 ### Steps and stop
 

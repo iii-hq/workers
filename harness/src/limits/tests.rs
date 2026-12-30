@@ -108,7 +108,7 @@ async fn choose(
 ) -> Result<ask_store::Entry, HarnessError> {
     let request = json!({ "session_id": card.session_id, "question_id": card.question_id,
         "answers": [{ "header": "Permission", "choice": choice }], "by": { "channel": "chat" } });
-    ask_store::answer(deps, serde_json::from_value(request).unwrap()).await
+    ask_store::answer(deps, serde_json::from_value(request).unwrap(), true).await
 }
 
 /// Until `done` holds, for what an answer sets going in the background.
@@ -498,6 +498,8 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 inherits_prompt: true,
                 budget_ledger: None,
                 written_at: None,
+                by_person: None,
+                opener: None,
                 voice: None,
                 keyed: false,
             },

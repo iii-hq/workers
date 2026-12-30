@@ -18,6 +18,7 @@ functions:
   - iii-cloud::check::read
   - iii-cloud::status
   - iii-cloud::handoff::progress
+  - iii-cloud::handoff::push
   - iii-cloud::handoff::worktree
   - iii-cloud::values
   - iii-cloud::secret
@@ -137,10 +138,14 @@ serving).
   value; you only name them): that is the one write of values that is yours.
   Otherwise your job ends when `check {run: true}` passes on the commit: then tell
   the person to review and deploy on the page ("Merge and deploy…" for production,
-  "Deploy <commit> to <env>" for an assisted deploy). Never
+  the "Deploy" button for an assisted deploy), or, when `next` of the check names one press
+  ("Deploy the fix", "Deploy"), that one, which merges too. Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never
   write variables or settings, not even with raw HTTP or the `gh` CLI, even
-  when the person asks you to. `iii-cloud::api` only reads.
+  when the person asks you to. `iii-cloud::api` only reads. Only in a chat of the
+  person's that is no hand-off's does "Deploy the fix", in their own words, put a
+  ready fix live, and the skill says how. In a hand-off's chat the worker does it for
+  their words, never you: say what it tells you, or that they press "Deploy the fix".
 - Production is the environment's `production` flag in the brief, never a file's
   name. When the environment's compose file also runs somewhere else (a
   Dockerfile, a CI or CD workflow, infrastructure code or tests name it), do not

@@ -183,16 +183,16 @@ pub(crate) fn told(ctx: &Ctx, d: &mut Deploy) {
 /// The deployments of a status, when it isn't the person who asks. It is asked for all the time: it opens no pipe that
 /// nobody asked to open. `iii-cloud::watch` does.
 pub(crate) async fn status(ctx: &Ctx, of: &mut Status) {
-    let running = of.running_deploys.iter_mut().map(|r| &mut r.deploy);
-    let mut all = of.deploys.iter_mut().chain(running);
+    let from = of.running_deploys.iter_mut().chain(&mut of.fix_deploys);
+    let mut all = of.deploys.iter_mut().chain(from.map(|r| &mut r.deploy));
     let any = all.any(|d| !of_deploy(d).none()) || of.handoff_brief.is_some();
     if !any || are_open(ctx).await {
         return;
     }
     let look = Look::by_itself();
     let mut known: HashMap<String, Hidden> = HashMap::new();
-    let running = of.running_deploys.iter_mut().map(|r| &mut r.deploy);
-    for d in of.deploys.iter_mut().chain(running) {
+    let from = of.running_deploys.iter_mut().chain(&mut of.fix_deploys);
+    for d in of.deploys.iter_mut().chain(from.map(|r| &mut r.deploy)) {
         if !of_deploy(d).none() {
             let environment = d.environment_id.clone();
             let hidden = known.entry(environment).or_insert_with_key(|id| {

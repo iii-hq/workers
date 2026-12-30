@@ -475,41 +475,7 @@ export function useHold(
 
 // ── Colours (catalog enums → CSS variables of styles.css) ───────────────────
 
-const TONE: Record<string, string> = {
-  default: 'var(--nui-text)',
-  secondary: 'var(--nui-text-secondary)',
-  muted: 'var(--nui-muted)',
-  faint: 'var(--nui-faint)',
-  dim: 'var(--nui-dim)',
-  success: 'var(--nui-success-text)',
-  warning: 'var(--nui-warning)',
-  danger: 'var(--nui-destructive-text)',
-  // The app's accent is neutral: the secondary ink (never a brand colour).
-  accent: 'var(--nui-text-secondary)',
-  attention: 'var(--nui-attention)',
-}
-
-export function toneColor(tone: string | null | undefined): string {
-  return TONE[tone ?? 'default'] ?? TONE.default
-}
-
-export const HUES = ['blue', 'purple', 'teal', 'green', 'amber', 'rose'] as const
-
-/** A hue's colour; null for `none` and anything unknown. */
-export function hueColor(hue: string | null | undefined): string | null {
-  return hue && (HUES as readonly string[]).includes(hue) ? `var(--nui-hue-${hue})` : null
-}
-
-/** A hue set as text (a chip's, a badge's label): its darker step in light. */
-export function hueText(hue: string | null | undefined): string | null {
-  return hue && (HUES as readonly string[]).includes(hue) ? `var(--nui-hue-${hue}-text)` : null
-}
-
-/** The series colours where none are given: blue, purple, teal, green, amber, rose in turn. */
-export function seriesHue(hues: (string | null)[] | null, i: number): string {
-  const given = hues?.[i]
-  return hueColor(given) ?? `var(--nui-hue-${HUES[i % HUES.length]})`
-}
+export { HUES, hueColor, hueText, mix, seriesHue, toneColor } from './colors'
 
 export function badgeColor(variant: string | null): string {
   switch (variant) {
@@ -554,11 +520,6 @@ export function chipColor(tone: string | null): string | null {
     default:
       return null
   }
-}
-
-/** `color` at `percent` % over transparent (a tint, an edge). */
-export function mix(color: string, percent: number): string {
-  return `color-mix(in srgb, ${color} ${percent}%, transparent)`
 }
 
 // ── Icons ────────────────────────────────────────────────────────────────────

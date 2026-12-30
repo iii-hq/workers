@@ -456,6 +456,8 @@ fn seed_check(h: &Harness, console_port: u16) {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
+                went_up: false,
             },
             true,
         )

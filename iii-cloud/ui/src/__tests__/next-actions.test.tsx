@@ -8,7 +8,7 @@ import { found } from '../fixtures/check'
 import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
-import type { CloudCommit } from '../types'
+import type { CloudCommit, CloudDeployment, Deploy, DeploymentList } from '../types'
 import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage, where } from './util'
 
 usePage()
@@ -172,7 +172,7 @@ describe('Env8: retry #20', () => {
     for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder'])
       expect(d).toContain(t)
     expect(d).toContain(
-      'A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: ask your agent to fix it instead.',
+      'A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: fix it with your agent instead.',
     )
     expect(d).toContain("Only you can confirm this. Your agent can't.")
     expect(writes(h)).toEqual([])
@@ -355,6 +355,26 @@ describe('Env9: production takes what dev has run', () => {
     )
   })
 
+  it("leaves out the person's commits that dev's branch lacks, not all that main lacks (D-213)", async () => {
+    const b = boards['env-promote']
+    const [first, second, third] = commitsOf('env-promote').map((c) => ({ sha: c.sha, message: 'It goes' }))
+    const mine = { sha: 'e'.repeat(40), message: 'Explain the swaps' }
+    const at = async (unsent: (typeof mine)[]) => {
+      const checkout = { ...b.status.project!.checkout, unsent }
+      const status = { ...b.status, project: { ...b.status.project!, checkout } }
+      await mount(status, ctx(b.context), cloudAnswers({ ...b.cloud }))
+      await settle()
+    }
+    await at([mine, first, second, third])
+    expect(card()).toContain('Leaves out your commit Explain the swaps, not on GitHub yet.')
+    expect(card()).not.toContain('It goes')
+    // What stays behind is never cut: its names are at the end of the sentence.
+    expect(el.querySelector('.iii-cloud-next-text p')?.className).not.toContain('clamp')
+    await at([first, second, third])
+    expect(card()).toContain("dev has 7 commits production doesn't")
+    expect(card()).not.toContain('Leaves out')
+  })
+
   it('opens the pull request through the worker’s promote, and offers the link to it', async () => {
     const url = 'https://github.com/iii-hq/registry/pull/42'
     const h = await board(
@@ -412,12 +432,14 @@ describe('Env9: production takes what dev has run', () => {
       serving: { number: 21, sha: 'a'.repeat(40), since: new Date().toISOString() },
       target: { number: 22, sha: 'b'.repeat(40) },
       commits: commitsOf('env-promote').slice(0, 2),
+      leaves: [],
       restarts: null,
       errors: null,
     }
     const live = { id: 'dep-p22', sha: 'b'.repeat(40) }
     expect(nextAction(b.status, ENV.id, { live, promote }).state).toBe('promote')
     expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('no restarts')
+    expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('Leaves out')
     expect(nextAction(b.status, ENV.id, { live, promote: null }).state).not.toBe('promote')
     expect(nextAction(boards['env-failed'].status, DEV.id, { promote }).state).not.toBe('promote')
   })
@@ -434,6 +456,71 @@ describe('Env9: production takes what dev has run', () => {
     expect(card()).toContain("dev has 7 commits production doesn't")
     expect(card()).toContain('Nothing is live on production; main is at e3d145b.')
     expect(btn("Open a pull request with dev's #21")).toBeTruthy()
+  })
+
+  it('while its merge deploys, the card says which pull request it is and what it takes, not an unchecked push (D-225)', async () => {
+    const b = boards['env-promote']
+    const during = async (message: string) => {
+      const running: Deploy = {
+        ...(b.status.deploys.find((d) => d.id === 'dep-p22') as Deploy),
+        ...{ id: 'dep-p23', number: 23, type: 'push', status: 'in_progress', outcome: 'running', finished_at: null },
+        ...{ pr: null, check_id: null, approved_by_worker: false, checked_ready: false },
+        commit: { sha: 'f'.repeat(40), message },
+      }
+      const list = b.cloud?.[apiPath('/deployments', ENV.id)] as DeploymentList
+      const going = {
+        ...list.deployments[0],
+        id: 'dep-p23',
+        number: 23,
+        type: 'push',
+        current: false,
+        finished_at: null,
+      }
+      const feed = { ...list, deployments: [going, ...list.deployments] }
+      const status = { ...b.status, deploys: [running, ...b.status.deploys] }
+      await mount(status, ctx(b.context), cloudAnswers({ ...b.cloud, [apiPath('/deployments', ENV.id)]: feed }))
+      await settle()
+      return card()
+    }
+    const says = 'You merged pull request #42, which takes dev to production'
+    expect(await during('Promote dev to production: 7 commits (#42)')).toContain(says)
+    expect(card()).toContain("as deployment #23. production serves #22 until it's live.")
+    expect(card()).not.toContain('without a check')
+    expect(await during('Merge pull request #42 from ada/fix\n\nPromote dev to production up to 2be71d0')).toContain(
+      says,
+    )
+    // Opened by hand, with a title of its own: its branch says it.
+    expect(await during('Merge pull request #42 from ada/iii-cloud/ready-production\n\nEverything')).toContain(says)
+    const push = "You pushed to production's branch, and it's deploying without a check"
+    expect(await during('Merge pull request #42 from ada/fix\n\nFix the total')).toContain(push)
+    expect(await during('Promote dev to production')).toContain(push)
+    expect(await during('Promote dev to production-eu: 7 commits (#42)')).toContain(push)
+  })
+
+  it('once it is live nothing offers it again, also before iii cloud’s list is read again (D-225)', async () => {
+    const b = boards['env-promote']
+    const live: Deploy = {
+      ...(b.status.deploys.find((d) => d.id === 'dep-p22') as Deploy),
+      ...{ id: 'dep-p23', number: 23, type: 'push', status: 'ready', outcome: 'ready' },
+      commit: { sha: 'f'.repeat(40), message: 'Promote dev to production: 7 commits (#42)' },
+    }
+    const status = { ...b.status, deploys: [live, ...b.status.deploys] }
+    const list = b.cloud?.[apiPath('/deployments', ENV.id)] as DeploymentList
+    const shown = async (row: Partial<CloudDeployment> | null) => {
+      const rows = row ? [{ ...list.deployments[0], id: 'dep-p23', number: 23, current: false, ...row }] : []
+      const feed = { ...list, deployments: [...rows, ...list.deployments] }
+      await mount(status, ctx(b.context), cloudAnswers({ ...b.cloud, [apiPath('/deployments', ENV.id)]: feed }))
+      await settle()
+      return card()
+    }
+    // The list as it was before the merge, and as it was while it deployed.
+    for (const row of [null, { status: 'in_progress', finished_at: null } as const]) {
+      expect(await shown(row)).toContain('Nothing new to deploy to production')
+      expect(card()).toContain('production serves fffffff')
+      expect(btn("Open a pull request with dev's #21")).toBeNull()
+    }
+    // The list has its end, and says that another one serves: a rollback. It wins.
+    expect(await shown({ status: 'ready' })).toContain("dev has 7 commits production doesn't")
   })
 
   it('without the commits between them, there is no promote card', async () => {

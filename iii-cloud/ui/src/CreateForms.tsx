@@ -160,7 +160,14 @@ export const nameOf = (typed: string) => typed.toLowerCase().replace(/[\s_]/g, '
 const START_EMPTY = 'start-empty'
 
 /** A new environment's own choices: its name, the branch it deploys from, where its settings come from and, when picked, its compose file. */
-export type NewEnv = { name: string; branch: string; copy: string; manifest?: string }
+export type NewEnv = {
+  name: string
+  branch: string
+  copy: string
+  manifest?: string
+  /** It is the project's production: of "Set up production" only (D-346). */
+  production?: boolean
+}
 
 /** The environments a new one can copy from, non-production first: a trial copies one of those. */
 function copySources(project: CloudProjectChoice, copyFrom: { id: string; name: string }[]) {
@@ -176,13 +183,16 @@ function copySources(project: CloudProjectChoice, copyFrom: { id: string; name: 
 export function newEnvProblem(v: NewEnv, taken: string[]): string | null {
   const n = v.name.trim()
   if (!n) return 'Name the new environment first.'
-  return nameProblem(n, taken) ?? (v.branch.trim() ? null : 'Pick the branch the new environment deploys from.')
+  return (
+    nameProblem(n, taken, v.production) ??
+    (v.branch.trim() ? null : 'Pick the branch the new environment deploys from.')
+  )
 }
-function nameProblem(n: string, taken: string[]): string | null {
+function nameProblem(n: string, taken: string[], production?: boolean): string | null {
   if (!validName(n)) return `${n} can't be an environment name: use lowercase letters, digits and hyphens, at most 30.`
   if (taken.includes(n)) return `The project already has an environment named ${n}. Pick another name.`
-  // New environment never makes production: one named so would read as production everywhere.
-  return PRODUCTION_NAMES.includes(n)
+  // Any other new environment is not production: one named so would read as production everywhere.
+  return !production && PRODUCTION_NAMES.includes(n)
     ? `A new environment here is never production, so it can't be named ${n}. Pick another name.`
     : null
 }
@@ -204,7 +214,7 @@ export function NewEnvironmentFields({
   /** The repository's default branch: with it, the branch field says whether the environment gets its own branch. */
   baseBranch?: string | null
   /** The address a name would get (`null`: not known); with it the name's hint says so. */
-  address?: (name: string) => string | null
+  address?: (name: string, production: boolean) => string | null
   value: NewEnv
   onChange: (v: NewEnv) => void
   /** The repository's branches to pick from (any other name can be typed); none: a text field. */
@@ -220,28 +230,34 @@ export function NewEnvironmentFields({
       ? nameProblem(
           n,
           copyFrom.map((e) => e.name),
+          value.production,
         )
       : null
   const badName = !!problem
-  const where = n !== '' && !badName ? address?.(n) : null
-  // A new environment is never production here: it is deployed after a check, on its own branch when this one is shared.
+  const where = n !== '' && !badName ? address?.(n, !!value.production) : null
+  // One that is not production is deployed after a check, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
-    { name: n || '…', production: false, branch: b },
+    { name: n || '…', production: !!value.production, branch: b },
     project.environments ?? [],
   )
   const how = !b
     ? null
-    : way.way === 'assisted' && way.own
-      ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
-      : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
+    : way.way === 'pull_request'
+      ? pullRequestWay(b)
+      : way.way === 'assisted' && way.own
+        ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
+        : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
+  // What was tried is on another branch: production would begin without it (D-358).
+  const from = project.environments?.find((e) => e.id === (value.copy || sources[0]?.id))
+  const tried = value.production && b && from?.branch && from.branch !== b ? from : undefined
   const choices: ChoiceItem[] = [
     ...sources.map((e) => ({
       id: e.id,
       label: e.name,
       description: prod.has(e.id)
         ? 'copies production secrets'
-        : e.id === trial?.id
+        : e.id === trial?.id && !value.production
           ? 'recommended for a trial'
           : 'copies its settings and secrets',
     })),
@@ -319,6 +335,12 @@ export function NewEnvironmentFields({
               {how}
             </span>
           ) : null}
+          {tried ? (
+            <span className="iii-cloud-psmall">
+              {tried.name} runs <Mono>{tried.branch}</Mono>. What is only there doesn't go to production until it is on{' '}
+              <Mono>{b}</Mono>.
+            </span>
+          ) : null}
         </>,
       )}
       {sources.length > 0 ? (
@@ -351,6 +373,7 @@ export function createEnvironment(
     name: v.name.trim(),
     branch: v.branch.trim(),
     manifest: composeFile(v.manifest || manifest),
+    ...(v.production ? { production: true } : {}),
     ...(copy === START_EMPTY ? { start_empty: true } : copy ? { copy_from: copy } : {}),
   })
 }

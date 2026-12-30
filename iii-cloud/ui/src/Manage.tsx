@@ -1,17 +1,19 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
+import { Button, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { useContext, useState } from 'react'
 import { useCloud } from './api'
+import { shortDate } from './asked'
+import { ElsewhereEnv } from './Elsewhere'
 import { DeploymentRecord, Deployments } from './EnvDeploys'
 import { liveOf, StateChip, useDeployments } from './EnvOverview'
 import { ActivityPlace, SettingsPlace } from './EnvPlaces'
 import { EnvSettings } from './EnvSettings'
-import { useActions, useLocked, useStale } from './hub'
+import { useActions, useStale } from './hub'
 import { LogsPage } from './Logs'
 import { MachinesPlace } from './Machines'
-import { deletionsUrl, deployState, isFailedDeploy, servingId, shortDate, signInRequired } from './model'
+import { deletionsUrl, deployState, isFailedDeploy, servingId, signInRequired } from './model'
 import { EnvHome } from './Overview'
-import { ErrorPanel, Fresh, InShell, NewTabHint, Notice, PathBar, Spinner, StaleNotice, useSwitch } from './parts'
+import { ErrorPanel, Fresh, InShell, NewTabHint, Notice, PathBar, Spinner, StaleNotice } from './parts'
 import { ResourcesPlace } from './Resources'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
@@ -130,68 +132,6 @@ export function Deleted({ host, status, problem }: { host: Host; status: Status;
   )
 }
 
-/** A project on this machine that holds an environment: a recent one, or another cloud project of this folder. */
-function holderOf(s: Status, envId: string) {
-  const p = s.project
-  const r = s.recent_projects?.find((x) => x.environment_id === envId)
-  if (r) {
-    return {
-      key: `${r.path}:${r.cloud_project_id}`,
-      name: r.cloud_project_name || r.repository,
-      env: r.environment_name ?? 'That environment',
-      payload: {
-        path: r.path,
-        cloud_project_id: r.cloud_project_id,
-        environment_id: envId,
-        mode: r.mode ?? 'worktree',
-      },
-    }
-  }
-  for (const c of p?.cloud_projects ?? []) {
-    const e = c.environments?.find((x) => x.id === envId && !x.deleted)
-    if (p && e && !c.deleted) {
-      return {
-        key: `${p.path}:${c.id}`,
-        name: c.name,
-        env: e.name,
-        payload: { path: p.path, cloud_project_id: c.id, environment_id: envId, mode: p.workspace?.mode ?? 'worktree' },
-      }
-    }
-  }
-  return null
-}
-
-/** An environment the project in use doesn't have (a chat card of another project): where it is, and the way there. */
-function ElsewhereEnv({ host, status, route, go }: ManageProps) {
-  const { error, switchTo, dialog } = useSwitch(host, status, go)
-  // Out of date, or iii cloud wants a fresh sign-in: no opening it (the notes above say why).
-  const locked = useLocked(host, status)
-  const at = holderOf(status, route.env)
-  return (
-    <div className="iii-cloud-body">
-      {error ? <ErrorPanel error={error} /> : null}
-      {at ? (
-        <EmptyState
-          title={`${at.env} is in ${at.name}`}
-          description="Open that project to see it. A running check, a deployment and your agent in this one keep going."
-          action={
-            locked
-              ? undefined
-              : { label: `Open ${at.name}`, onClick: () => switchTo(at.key, at.name, at.payload, at.env) }
-          }
-        />
-      ) : (
-        <EmptyState
-          title="Not in a project on this machine"
-          description="It may have been deleted, or it belongs to a project this machine hasn't used."
-          action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
-        />
-      )}
-      {dialog}
-    </div>
-  )
-}
-
 /** The Deployments place: every deployment of the environment, newest first, and the rollback from its row. */
 function DeploymentsPlace({
   host,
@@ -248,7 +188,8 @@ function EnvPage(props: ManageProps) {
   const env = project?.environments.find((e) => e.id === route.env)
   const feed = useDeployments(host, status, route.env)
   const inShell = useContext(InShell)
-  if (state === 'unknown' || !project || !env) return <ElsewhereEnv {...props} />
+  if (state === 'unknown' || !project || !env)
+    return <ElsewhereEnv host={host} status={status} envId={route.env} go={go} />
   const selected = state === 'selected'
   const home = route.at === 'env' && !route.deploy
   const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)

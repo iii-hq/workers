@@ -59,6 +59,7 @@ import {
 import { coerceView, HubTabs, type HubView, ProjectSwitcher } from './hub'
 import { TicketList } from './list'
 import { CreateTicketDialog } from './overlays'
+import { contextTicket } from './panel-context'
 import { resolveEntity } from './plan-rules'
 import { ConvertDialog, NewProjectDialog, ProjectsOverview } from './projects'
 import {
@@ -128,6 +129,9 @@ function useLatest<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) 
   })
   return useCallback((...args: A) => latest.current(...args), [])
 }
+
+/** Panel contexts that asked to open a ticket and were handled, so a remount does not open it again. */
+const handledTicketContexts = new Set<number>()
 
 /** Panel contexts (`panelContext.id`) a board already applied: the host keeps the last one per page for good. */
 const handledContexts = new Set<number>()
@@ -638,6 +642,15 @@ export const BoardPage = withBoards(function BoardPage({
     },
     [canOpenPane, host, openDialog],
   )
+
+  // The local control plane opens a ticket with `{ ticket: <id> }` (a row of the company view): once per context.
+  useEffect(() => {
+    if (!panelContext || handledTicketContexts.has(panelContext.id)) return
+    const ticket = contextTicket(panelContext.context)
+    if (!ticket) return
+    handledTicketContexts.add(panelContext.id)
+    openTicket(ticket)
+  }, [panelContext, openTicket])
 
   /**
    * Put a card in a status at a position; `facet` also moves it to another release, project or parent (`value`

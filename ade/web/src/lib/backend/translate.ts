@@ -62,6 +62,11 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           functionCallId: record.function_call_id,
           sessionId: record.session_id,
           ...(record.namespace ? { namespace: record.namespace } : {}),
+          pendingAt: record.pending_at,
+          ...(record.every_time ? { asksEveryTime: true } : {}),
+          ...(record.words
+            ? { asks: { words: record.words, cut: record.words_cut === true } }
+            : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {
@@ -88,6 +93,8 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         {
           kind: 'fcall-approval-cleared',
           functionCallId: event.event.function_call_id,
+          pendingAt: event.event.pending_at,
+          resolvedAt: event.event.resolved_at,
           running: event.event.outcome === 'allow',
         },
       ]

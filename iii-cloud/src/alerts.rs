@@ -18,8 +18,9 @@ use crate::types::*;
 
 /// Streams the vigil keeps open. iii cloud allows 16 per credential, and each deployment being followed and each
 /// open page follow (logs, a deployment, the machines) takes one too: this leaves them 6.
-/// ponytail: the selected project's environments first, then the recent projects' last one, newest first; the
-/// rest are not watched (a stream each, and the credential's 16 are shared).
+/// ponytail: the selected project's environments first, then the recent projects' last one, newest first, then the
+/// ones of the projects linked to a folder of this machine; the rest are not watched (a stream each, and the
+/// credential's 16 are shared).
 pub const MAX_WATCHED: usize = 10;
 const MAX_DISMISSED: usize = 200;
 /// A failure the worker meets already ended counts as news for this long (the poll found it, nothing followed it).
@@ -137,7 +138,7 @@ pub struct AlertBook {
     crash_since: HashMap<String, String>,
 }
 
-fn stage_name(stage: &str) -> String {
+pub(crate) fn stage_name(stage: &str) -> String {
     match stage {
         "routes_tls" => "Routes and TLS".into(),
         s => {
@@ -582,8 +583,9 @@ fn on_engine(ctx: &Ctx, at: &Place, r: &EngineReading) {
 }
 
 /// The environments to watch, in order of worth, with their team: the selected project's, then each recent
-/// project's last one. At most `MAX_WATCHED`.
+/// project's last one, then the ones of the projects linked to a folder here. At most `MAX_WATCHED`.
 pub fn targets(ctx: &Ctx) -> Vec<(String, Place)> {
+    let linked = ctx.linked.environments();
     ctx.store.read(|s| {
         let mut out: Vec<(String, Place)> = Vec::new();
         let mut seen = HashSet::new();
@@ -642,6 +644,11 @@ pub fn targets(ctx: &Ctx) -> Vec<(String, Place)> {
                     &r.cloud_project_name,
                     r.environment_name.as_deref().unwrap_or("environment"),
                 );
+            }
+        }
+        for (team, place) in linked {
+            if seen.insert(place.environment_id.clone()) {
+                out.push((team, place));
             }
         }
         out.truncate(MAX_WATCHED);

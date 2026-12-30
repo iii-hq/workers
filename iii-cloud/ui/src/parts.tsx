@@ -43,6 +43,7 @@ import {
   needsAction,
   plainDetail,
   plainMessage,
+  pressAllows,
   type RowTone,
   setSwitchedFrom,
   type Tone,
@@ -50,7 +51,38 @@ import {
   whoName,
 } from './model'
 import type { PathItem, Route } from './route'
-import type { Deploy, Project, Status, WorkerError } from './types'
+import type { Deploy, HandoffKind, Project, Status, WorkerError } from './types'
+
+/** The line of a `<details>`: the design system's chevron instead of the browser's marker. */
+export function Summary({ children }: { children: ReactNode }) {
+  return (
+    <summary className="iii-cloud-cs-sum">
+      <ChevronRight className="iii-cloud-cs-sumchev" aria-hidden />
+      {children}
+    </summary>
+  )
+}
+
+/**
+ * Beside every button that starts a fix with `pressed`: what the press lets it do without asking. The worker holds the
+ * fix to these words (`iii-cloud::handoff::allows`), so they change together. `kind` and `envId`: what the button hands
+ * off, and the environment it is about.
+ */
+export function PressNote({
+  host,
+  status,
+  kind,
+  envId,
+}: {
+  host: Host
+  status: Status
+  kind: HandoffKind
+  envId: string | undefined
+}) {
+  return host.chat?.compose ? (
+    <span className="iii-cloud-desc iii-cloud-pressnote">{pressAllows(status, kind, envId)}</span>
+  ) : null
+}
 
 /** The clock, ticking every `everyMs`; `null` does not tick (the value is the one at mount). */
 export function useNow(everyMs: number | null = 1000): number {
@@ -316,14 +348,22 @@ export function SectionCard({
 export function PageAction({
   onClick,
   disabled,
+  quiet,
   children,
 }: {
   onClick: () => void
   disabled?: boolean
+  /** Possible, but not what the page asks for. */
+  quiet?: boolean
   children: ReactNode
 }) {
   return (
-    <Button variant="primary" className="iii-cloud-pageaction" disabled={disabled} onClick={onClick}>
+    <Button
+      variant={quiet ? 'secondary' : 'primary'}
+      className="iii-cloud-pageaction"
+      disabled={disabled}
+      onClick={onClick}
+    >
       {children}
     </Button>
   )
@@ -349,13 +389,16 @@ export function LinkButton({ href, children }: { href: string; children: ReactNo
 export function ErrorPanel({
   error,
   variant = 'alert',
+  detail = plainDetail(error),
   action,
 }: {
   error: WorkerError
   variant?: 'alert' | 'warn'
+  /** What to do, where the place knows better than the code's own line. */
+  detail?: string
   action?: ReactNode
 }) {
-  return <Notice variant={variant} headline={plainMessage(error)} detail={plainDetail(error)} action={action} />
+  return <Notice variant={variant} headline={plainMessage(error)} detail={detail} action={action} />
 }
 
 const NOTICE_ICON = { info: <Info />, success: <CircleCheck />, warn: <TriangleAlert />, alert: <CircleAlert /> }
@@ -391,7 +434,7 @@ export function Notice({ variant = 'info', className, headline, ...rest }: Statu
     <StatusPanel
       variant={variant}
       icon={NOTICE_ICON[variant]}
-      className={className}
+      className={`iii-cloud-notice${className ? ` ${className}` : ''}`}
       role={variant === 'alert' ? 'alert' : 'status'}
       {...rest}
       headline={<span className="iii-cloud-ink">{headline}</span>}

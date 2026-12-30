@@ -2,6 +2,7 @@
 //! events) and a context builder that points at a mock cloud.
 #![allow(dead_code)]
 
+pub mod fixes;
 pub mod keys;
 pub mod live;
 #[cfg(unix)]
@@ -207,6 +208,12 @@ impl Platform for Fake {
         })
     }
 
+    /// By name: that the engine's word is behind it is `iii_activity::CallerCheck`'s to test.
+    fn control_plane_calls(&self) -> Fut<'_, bool> {
+        let by = iii_sdk::current_invocation().and_then(|call| call.caller?.worker_name);
+        Box::pin(async move { by.as_deref() == Some("control-plane") })
+    }
+
     fn emit(&self, event: ChangeEvent) {
         if let Some(iii) = self.engine.lock().unwrap().clone() {
             iii_cloud::ctx::IiiPlatform { iii }.emit(event.clone());
@@ -252,6 +259,10 @@ impl Platform for Fake {
             let f = self.fns.lock().unwrap().get(function).cloned();
             match f {
                 Some(f) => f(payload),
+                // Nothing waits for the person, unless a test says so.
+                None if function == "harness::needs-you::list" => {
+                    Ok(serde_json::json!({ "items": [] }))
+                }
                 None => Err(iii_cloud::error::CloudError::new(
                     "ENGINE_CALL_FAILED",
                     format!("{function} is not registered"),
@@ -265,6 +276,23 @@ pub struct Harness {
     pub ctx: Arc<Ctx>,
     pub fake: Arc<Fake>,
     pub dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// The worker started again, on the records this one wrote.
+    pub async fn again(&self) -> Arc<Ctx> {
+        let cfg = self.ctx.config().await;
+        let store = Arc::new(Store::open(&cfg.data_path()));
+        let cell = Arc::new(RwLock::new(cfg));
+        let ctx = Ctx::with_tick(
+            cell,
+            store,
+            self.fake.clone(),
+            Some(Duration::from_millis(10)),
+        );
+        *ctx.cred.lock().unwrap() = self.ctx.cred.lock().unwrap().clone();
+        ctx
+    }
 }
 
 impl Harness {
@@ -305,6 +333,8 @@ pub fn harness(cloud_url: &str, fake: Arc<Fake>) -> Harness {
         ..Config::default()
     };
     let store = Arc::new(Store::open(&cfg.data_path()));
+    // Drawn on a real machine: `ready-<env>-0a1b2` here.
+    store.update(|s| s.branch_part = "0a1b2".into());
     let cell = Arc::new(RwLock::new(Arc::new(cfg)));
     let ctx = Ctx::with_tick(cell, store, fake.clone(), Some(Duration::from_millis(10)));
     Harness { ctx, fake, dir }

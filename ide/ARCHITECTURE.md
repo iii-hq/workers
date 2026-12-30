@@ -258,6 +258,14 @@ scanning runs the regex over each file's bytes and fans files out across
 a small thread pool while results are consumed in walk order, so caps and
 budgets cut at the same place every time.
 
+`open_files_only` keeps the search to the files an agent may read without an
+approval. The gate that lets a search through sets it, and both sides judge a
+name by the one rule in `crates/open-files`: hidden files, `config` and `data`
+folders and names that say they hold a key stay out of both result lists. The
+walk checks each entry's resolved path below the session's folder, so a link
+named in `path` opens nothing, and a `notice` says when something was skipped.
+A person's own search (the IDE page, an approved call) does not set it.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

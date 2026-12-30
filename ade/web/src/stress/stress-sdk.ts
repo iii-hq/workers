@@ -121,6 +121,7 @@ export function createStressSdk(options: StressSdkOptions): StressSdk {
       return { unregister: () => handlers.delete(id) }
     },
     observe: () => ({ dispose: async () => {} }),
+    currentInvocation: () => undefined,
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk

@@ -13,6 +13,8 @@ name = "harness-tui"
 path = "src/main.rs"
 
 [dependencies]
+# What an agent wrote for a program, in words (`spoken`).
+iii-activity = { path = "../crates/activity" }
 # The token that lets the terminal client store a provider key.
 iii-secrets-manager = { path = "../crates/secrets-manager" }
 anyhow = "1"

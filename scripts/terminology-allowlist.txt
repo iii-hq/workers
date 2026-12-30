@@ -95,9 +95,7 @@ harness/tests/support/function_contracts_corpus.json:
 # Consumers read `observing` and fall back to the deprecated key of an older harness.
 ade/web/src/lib/backend/harness-send.ts:expects_wake|armed_wakes
 ade/web/src/lib/backend/real-harness.test.ts:armed_wake
-control-plane/src/model.ts:expects_wake|armed_wakes
-control-plane/src/model.test.ts:expects_wake|armed_wakes
-control-plane/tests/read-model.test.ts:expects_wake|armed_wakes
+control-plane/src/messages/brief.rs:expects_wake
 eval/IMPLEMENTATION.md:expects_wake
 eval/src/runtime.rs:expects_wake
 eval/tests/flow.rs:expects_wake

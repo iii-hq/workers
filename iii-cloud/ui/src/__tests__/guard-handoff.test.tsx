@@ -3,6 +3,7 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { agent, base } from '../fixtures/base'
 import { chatOf, handOff } from '../handoff'
+import { HANDOFF_POINTER, workName } from '../model'
 import { WorkersTable } from '../OverviewPanels'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
@@ -101,6 +102,53 @@ describe('the hand-off chat', () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ draft: true })
     // Until a chat carries the marker the hand-off has no session: "Open chat" is the draft.
     expect(chatOf({ handoff_id: 'h', session_id: null })).toBe('d1')
+  })
+
+  it('the draft has only the words of the person; where the brief is goes where no screen shows it (R10)', async () => {
+    const { h, chat } = draftHost(() => 'composed')
+    const setDraftContext = vi.fn()
+    Object.assign(chat, { setDraftContext })
+    await handOff(h.host, base, 'auto', undefined, undefined, undefined, { mode: 'production' })
+    const [[draft]] = (chat.openDraft as ReturnType<typeof vi.fn>).mock.calls
+    expect(draft.text).toContain('iii cloud the whole way')
+    expect(draft.text).not.toMatch(/\n|\[m\]|Details/)
+    expect(setDraftContext).toHaveBeenCalledWith('d1', `[m]\n${HANDOFF_POINTER}`)
+    // What the chat sends is what the worker was told that the draft says, so it knows one nobody changed.
+    const told = h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload as { text: string }
+    expect(`[m]\n${told.text}`).toBe(`[m]\n${HANDOFF_POINTER}\n${draft.text}`)
+  })
+
+  it('"Do it for me" and a check go by a short name, never by the whole message (D-188)', async () => {
+    const env = base.project!.environment!.name
+    for (const [kind, more] of [
+      ['auto', { mode: 'test' }],
+      ['auto', { mode: 'production' }],
+      ['ready', {}],
+    ] as const) {
+      const { h, chat } = draftHost(() => 'composed')
+      await handOff(h.host, base, kind, undefined, undefined, undefined, more)
+      expect(chat.openDraft).toHaveBeenCalledWith(
+        { text: expect.stringContaining('iii cloud'), title: `Publish commits · ${env}` },
+        { show: true },
+      )
+    }
+  })
+
+  it('its name says what goes: none of the person’s commits, no "Publish commits" (R12)', () => {
+    const at = (production: boolean, not_served: string[] | null, unsent: string[]) => {
+      const line = (sha: string) => ({ sha, message: sha })
+      const p = base.project!
+      const checkout = { ...p.checkout, not_served: not_served?.map(line) ?? null, unsent: unsent.map(line) }
+      const environment = { ...p.environment!, name: 'live', production }
+      return workName({ ...base, project: { ...p, checkout, environment } } as Status)
+    }
+    // Production takes what GitHub has: the commit that only the folder has stays there.
+    expect(at(true, ['a'], ['a'])).toBe('Prepare the deploy · live')
+    expect(at(true, ['b', 'a'], ['b'])).toBe('Publish commits · live')
+    expect(at(true, [], [])).toBe('Prepare the deploy · live')
+    expect(at(false, ['a'], ['a'])).toBe('Publish commits · live')
+    // Nothing is live there: all of it goes.
+    expect(at(true, null, [])).toBe('Publish commits · live')
   })
 
   it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {

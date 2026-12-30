@@ -190,6 +190,11 @@
         "default": null,
         "description": "For a `failed` end: its code and details, which `harness::status` answers as the turn's `failure` (a Claude Code usage limit is `llm.usage_limit` with `details {usage_limit, window?, resets_at_ms?, account?}`). The worker still writes the failure's message itself."
       },
+      "file_changed_by_the_fix": {
+        "default": false,
+        "description": "For `progress`: the agent changes one file with no approval, because the person's press of \"Fix with your agent\" covers it. The history of the session's activity says so, as the fix's.",
+        "type": "boolean"
+      },
       "kind": {
         "$ref": "#/definitions/ReportKind"
       },

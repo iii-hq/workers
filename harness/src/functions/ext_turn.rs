@@ -23,6 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::activity::opener::{self, Opener};
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -646,12 +647,14 @@ pub(crate) async fn swap_record(
 /// Of the send's options only `thinking_level`, `require_existing_session`,
 /// `metadata.fs_scope.root`, `system_prompt` where the harness declares
 /// `instructions`, and a `functions` that asks the person apply; the rest
-/// belong to iii's loop. `person`: a person wrote it.
+/// belong to iii's loop. `by_person`: as in `send::Delivery::by_person`, whose
+/// words it is. `person`: a person wrote it, whatever client they did it in.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    by_person: Option<bool>,
     person: bool,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
@@ -757,6 +760,11 @@ pub async fn send(
         let scope = cwd.as_deref().map(crate::types::turn::fs_scope_metadata);
         init.metadata = crate::subagent::session_metadata_with_scope(init.metadata, scope.as_ref());
     }
+    // What the session is created under, for the local control plane.
+    init.metadata = crate::activity::context::with_creation_context(
+        init.metadata.take(),
+        &iii_activity::ExecutionContext::current(),
+    );
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.
@@ -835,6 +843,20 @@ pub async fn send(
     )
     .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+    let origin = super::send::origin_of(
+        req.idempotency_key.as_deref(),
+        &message,
+        req.options.as_ref(),
+    );
+    // As for an iii send. The session is locked, so no other send's message
+    // gets in before this one.
+    let opener = known_metadata.as_ref().and_then(|known| {
+        let origin = init.metadata.as_ref();
+        let origin = origin.and_then(|m| m.get(crate::activity::context::METADATA_KEY));
+        Opener::of(known, origin.cloned(), super::send::typed_in(by_person))
+    });
+    let own_entry = keyed_entry.as_deref().unwrap_or_default();
+    opener::note(deps, &session_id, opener.as_ref(), own_entry).await;
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
     let was_running = last
@@ -863,7 +885,8 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            steer_locked(deps, &target, record, &message, &entry_id, person)
+            let origin = origin.as_ref();
+            steer_locked(deps, &target, record, &message, &entry_id, origin, person)
                 .await?
                 .then_some(entry_id)
         }
@@ -883,9 +906,10 @@ pub async fn send(
                 session_id: session_id.clone(),
                 message,
                 entry_id,
-                origin: None,
+                origin,
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
+                by_person: None,
                 turn_opts: Some(opts),
                 voice,
                 queued_at: AgentMessage::now_ms(),
@@ -914,7 +938,7 @@ pub async fn send(
                 message,
                 entry_id.clone(),
                 opts,
-                None,
+                origin.as_ref(),
             )
             .await?;
             (accepted(session_id.clone(), turn_id), entry_id)
@@ -1139,6 +1163,7 @@ pub(crate) async fn delegate(
             origin: Some(origin),
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
+            by_person: None,
             turn_opts: Some(opts),
             voice: None,
             queued_at: AgentMessage::now_ms(),
@@ -1185,6 +1210,7 @@ async fn queue_notification(
         origin: origin.cloned(),
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
+        by_person: None,
         turn_opts: None,
         voice: None,
         queued_at: AgentMessage::now_ms(),
@@ -1263,6 +1289,7 @@ async fn steer_locked(
     record: &ExtTurnRecord,
     message: &AgentMessage,
     entry_id: &str,
+    origin: Option<&Value>,
     person: bool,
 ) -> Result<bool, HarnessError> {
     if !record.steer || record.stopping || from_own_worker(target) {
@@ -1306,7 +1333,7 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, None).await?;
+    append_user(deps, &record.session_id, message, entry_id, origin).await?;
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
@@ -1605,6 +1632,11 @@ pub struct TurnReportRequest {
     /// `harness::status` then name it, as `source: "fallback"`.
     #[serde(default)]
     pub account: Option<RanOn>,
+    /// For `progress`: the agent changes one file with no approval, because
+    /// the person's press of "Fix with your agent" covers it. The history of
+    /// the session's activity says so, as the fix's.
+    #[serde(default)]
+    pub file_changed_by_the_fix: bool,
 }
 
 /// The account a worker ran a turn on instead of the turn's.
@@ -1682,6 +1714,21 @@ pub async fn report(
     };
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
     if live.as_deref() != Some(req.turn_id.as_str()) {
+        // Its last turn ended on a card that still waits, and another of the
+        // agent's sub-agents went on with the fix (as in [`ask_open`]).
+        if live.is_none()
+            && req.file_changed_by_the_fix
+            && record.turn_id == req.turn_id
+            && crate::ask_store::waits_on_worker(deps, session_id, &record.namespace).await?
+        {
+            let op = iii_activity::EventOp::FileChangedByTheFix;
+            deps.activity.tell_of_a_fix(deps, session_id, op, 1).await;
+            return Ok(TurnReportResponse {
+                ok: true,
+                stale: false,
+                live_turn_id: None,
+            });
+        }
         return Ok(TurnReportResponse::stale(live));
     }
     match req.kind {
@@ -1698,6 +1745,10 @@ pub async fn report(
             }
             if req.context.is_some() {
                 store_context(deps, &next).await;
+            }
+            if req.file_changed_by_the_fix {
+                let op = iii_activity::EventOp::FileChangedByTheFix;
+                deps.activity.tell_of_a_fix(deps, session_id, op, 1).await;
             }
         }
         ReportKind::Completed => {

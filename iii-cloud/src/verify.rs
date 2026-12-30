@@ -1227,7 +1227,7 @@ async fn keep_served(ctx: &Ctx, h: &Handoff, v: &Verify, since: DateTime<Utc>) {
 fn change(ctx: &Ctx, id: &str, of: &Verify, f: impl FnOnce(&mut Live)) -> bool {
     ctx.store.update(|s| {
         let l = s.handoffs.iter_mut().find(|x| x.id == id);
-        let l = l.map(|x| &mut x.live);
+        let l = l.map(|x| x.live.as_mut());
         l.filter(|l| l.verify.as_ref() == Some(of)).map(f).is_some()
     })
 }
@@ -1369,6 +1369,9 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: Option<String>) {
     let Some(session) = h.live.chat.as_deref().or(h.agent.session_id.as_deref()) else {
         return;
     };
+    if crate::live::halted(ctx, &h, session).await {
+        return;
+    }
     let id8 = &h.id[..8.min(h.id.len())];
     crate::handoff::deliver(
         ctx,

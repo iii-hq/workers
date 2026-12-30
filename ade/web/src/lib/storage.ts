@@ -197,12 +197,13 @@ export function saveNewChatDraft(text: string): void {
 }
 
 const DRAFT_TEXTS_KEY = 'iii-draft-texts'
+const DRAFT_CONTEXTS_KEY = 'iii-draft-contexts'
 /** Unsent drafts remembered at most: the newest edits win. */
 const MAX_DRAFT_TEXTS = 20
 
-function loadDraftTexts(): Record<string, string> {
+function loadTexts(key: string): Record<string, string> {
   try {
-    const raw = localStorage.getItem(DRAFT_TEXTS_KEY)
+    const raw = localStorage.getItem(key)
     const parsed: unknown = raw ? JSON.parse(raw) : {}
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? Object.fromEntries(
@@ -216,26 +217,37 @@ function loadDraftTexts(): Record<string, string> {
   }
 }
 
+function saveText(key: string, id: string, text: string): void {
+  try {
+    const { [id]: _previous, ...rest } = loadTexts(key)
+    const next = text ? { ...rest, [id]: text } : rest
+    const kept = Object.entries(next).slice(-MAX_DRAFT_TEXTS)
+    if (kept.length)
+      localStorage.setItem(key, JSON.stringify(Object.fromEntries(kept)))
+    else localStorage.removeItem(key)
+  } catch {
+    /* best-effort */
+  }
+}
+
 /** What was typed in an unsent draft, by its id: a draft a column brings back after a reload keeps its edits. */
 export function loadDraftText(id: string): string | undefined {
-  return loadDraftTexts()[id]
+  return loadTexts(DRAFT_TEXTS_KEY)[id]
 }
 
 /** Remember (or, with no text, forget) an unsent draft's text under its id. */
 export function saveDraftText(id: string, text: string): void {
-  try {
-    const { [id]: _previous, ...rest } = loadDraftTexts()
-    const next = text ? { ...rest, [id]: text } : rest
-    const kept = Object.entries(next).slice(-MAX_DRAFT_TEXTS)
-    if (kept.length)
-      localStorage.setItem(
-        DRAFT_TEXTS_KEY,
-        JSON.stringify(Object.fromEntries(kept)),
-      )
-    else localStorage.removeItem(DRAFT_TEXTS_KEY)
-  } catch {
-    /* best-effort */
-  }
+  saveText(DRAFT_TEXTS_KEY, id, text)
+}
+
+/** The lines a page put on a chat's next message for the agent alone (`host.chat.setDraftContext`), by the
+    chat's id. The composer never shows them, so they are kept apart from the text. */
+export function loadDraftContext(id: string): string | undefined {
+  return loadTexts(DRAFT_CONTEXTS_KEY)[id]
+}
+
+export function saveDraftContext(id: string, context: string): void {
+  saveText(DRAFT_CONTEXTS_KEY, id, context)
 }
 
 const EDGE_ADD_DISCOVERED_KEY = 'iii-edge-add-discovered'

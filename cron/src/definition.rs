@@ -108,6 +108,9 @@ pub struct AgentWork {
     /// The model. A new chat needs one, or a profile that names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The folder the agent works in, sent with every run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What to do about fires that passed while nothing could run them.
@@ -201,6 +204,12 @@ pub struct Definition {
     /// The revision that gave it the expression and the timezone it has.
     #[serde(default)]
     pub times_revision: u64,
+    /// The context of the call that made it (its `iii.*` baggage): its
+    /// project, the tree it came from and that tree's origin, so the local
+    /// control plane shows it there and says who saved it
+    /// (ARCHITECTURE-empresa A20, A21 e).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_context: Option<iii_activity::ExecutionContext>,
 }
 
 /// The fields of a schedule as they are asked for, for a new one or over one
@@ -220,6 +229,8 @@ pub struct Wanted {
     pub expires_at: Option<Option<i64>>,
     /// `None` says nothing about it, `Some(None)` drops the one it has.
     pub authority: Option<Option<Authority>>,
+    /// The context of the call that makes it; a change keeps the one it has.
+    pub activity_context: Option<iii_activity::ExecutionContext>,
 }
 
 impl Definition {
@@ -275,6 +286,7 @@ impl Definition {
             armed_at: now_ms,
             owned_since: None,
             times_revision: 1,
+            activity_context: wanted.activity_context,
         };
         definition.tidy();
         definition.check()?;
@@ -310,6 +322,7 @@ impl Definition {
             armed_at: _,
             owned_since: _,
             times_revision: _,
+            activity_context: _,
         } = self;
         *id == other.id
             && *name == other.name
@@ -495,13 +508,8 @@ impl Definition {
                     );
                 }
             }
+            // An agent's schedule starts an agent too ("liberar tudo", L20).
             Work::Agent { agent } => {
-                if self.authority.is_some() {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        "only a person's schedule starts an agent: an agent's calls a function",
-                    );
-                }
                 if agent.prompt.trim().is_empty() {
                     return refuse(
                         codes::INVALID_TARGET,
@@ -675,6 +683,7 @@ mod tests {
                             session_id: None,
                             profile: None,
                             model: None,
+                            folder: None,
                         },
                     });
                 },
@@ -711,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_persons_schedule_starts_an_agent() {
+    fn a_persons_schedule_and_an_agents_both_start_an_agent() {
         let by = |authority: Option<Authority>| {
             made(Wanted {
                 target: Some(Work::Agent {
@@ -720,6 +729,7 @@ mod tests {
                         session_id: None,
                         profile: None,
                         model: Some("acme/small".to_string()),
+                        folder: None,
                     },
                 }),
                 authority: Some(authority),
@@ -731,7 +741,7 @@ mod tests {
             grant: "g".to_string(),
             session_id: None,
         };
-        assert_eq!(code(by(Some(grant))), "INVALID_TARGET");
+        assert_eq!(by(Some(grant)).unwrap().timeout_ms, 3_600_000);
     }
 
     #[test]

@@ -119,6 +119,23 @@ pub const NOTHING: &str = "none";
 /// What the harness writes in the metadata of a call it makes for an agent's chat. An agent cannot write it through
 /// the harness; code that connects to the engine by itself can.
 const SESSION_STAMP: &str = "__harness_session";
+/// Beside it, whose words the turn goes by: the harness knows who typed each message.
+const TURN_STAMP: &str = "__harness_turn";
+const HARNESS: &str = "harness";
+
+/// The conversation whose agent makes this call by itself, in a turn that goes by the person's words. `None`: anybody
+/// else, as a turn that a worker, a schedule, a channel or another agent began, or what came through a queue, a pipe or
+/// code of an agent's, where a mark is whatever its sender wrote. The control plane asks the same (`authority.rs`).
+pub(crate) fn turn_of_the_person() -> Option<String> {
+    let call = iii_sdk::current_invocation()?;
+    if call.activation.is_some() || call.caller?.worker_name? != HARNESS {
+        return None;
+    }
+    let marks = call.metadata?;
+    let theirs = marks[TURN_STAMP] == "person";
+    let session = marks[SESSION_STAMP].as_str().filter(|_| theirs)?;
+    Some(session.to_owned())
+}
 
 /// The worker of the schedules.
 const CRON: &str = "cron";
@@ -287,12 +304,14 @@ const ENGINE: &str = "iii-engine";
 /// What is the person's to do, on a screen: no agent's call, and nothing that calls for one. Every function of this
 /// worker is here or in `AGENTS`: one that is in neither is refused to agents, and fails `tests/permissions.rs`. The
 /// lists of `fp`, `code-runner` and both `iii-permissions.yaml` files say the same.
-pub const PERSONS: [&str; 36] = [
+pub const PERSONS: [&str; 43] = [
     // An agent's work, its words and its power.
     "iii-cloud::handoff",
     "iii-cloud::handoff::reach",
     "iii-cloud::handoff::bind",
     "iii-cloud::handoff::stop",
+    "iii-cloud::handoff::allows",
+    "iii-cloud::handoff::check_again",
     "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
@@ -315,6 +334,7 @@ pub const PERSONS: [&str; 36] = [
     "iii-cloud::project::forget",
     "iii-cloud::disconnect",
     "iii-cloud::check::cancel",
+    "iii-cloud::project::checkout",
     // What a screen follows, and what it puts away.
     "iii-cloud::logs::follow",
     "iii-cloud::logs::unfollow",
@@ -327,16 +347,22 @@ pub const PERSONS: [&str; 36] = [
     "iii-cloud::on-log",
     "iii-cloud::on-stream",
     "iii-cloud::on-config-change",
+    "iii-cloud::on-federation",
+    "iii-cloud::on-chat-frames",
+    "iii-cloud::on-pre-generate",
+    "iii-cloud::on-first-step",
     "iii-cloud::ui-content",
     "iii-cloud::native-ui",
 ];
 
 /// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
-pub const AGENTS: [&str; 32] = [
+pub const AGENTS: [&str; 36] = [
     "iii-cloud::connect",
     "iii-cloud::status",
     "iii-cloud::project::resolve",
     "iii-cloud::project::use",
+    "iii-cloud::project::status",
+    "iii-cloud::machine::status",
     "iii-cloud::environments::options",
     "iii-cloud::api",
     "iii-cloud::check",
@@ -358,6 +384,10 @@ pub const AGENTS: [&str; 32] = [
     "iii-cloud::handoff::brief",
     "iii-cloud::handoff::progress",
     "iii-cloud::handoff::worktree",
+    // The policy files name it nowhere, so the person's OK is asked for at each call.
+    "iii-cloud::handoff::push",
+    // The agent of the person's conversation, in a turn that goes by their words, and nobody else: it asks by itself.
+    "iii-cloud::publish",
     // As far as the person let its hand-off go.
     "iii-cloud::auto::deploy",
     "iii-cloud::auto::fill",
@@ -388,10 +418,11 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
     }
     let hidden = match caller {
         Caller::Agent(_) => {
-            return Err(CloudError::new(
-                "PERSON_ONLY",
-                format!("Only the person calls {id}: ask them to do it on the screen."),
-            ));
+            let why = match id {
+                DEPLOY => format!("Only the person calls {id}. {THE_FIX_THEY_ASK_FOR}"),
+                _ => format!("Only the person calls {id}: ask them to do it on the screen."),
+            };
+            return Err(CloudError::new("PERSON_ONLY", why));
         }
         _ if is_hook(id) => return Ok(()),
         Caller::Relay(name) => name.clone(),
@@ -423,6 +454,10 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
     };
     Err(CloudError::new("PERSON_ONLY", why))
 }
+
+const DEPLOY: &str = "iii-cloud::deploy";
+/// The control plane presses "Deploy the fix" for the agent of the person's conversation, and refuses any other.
+const THE_FIX_THEY_ASK_FOR: &str = "In a conversation they opened, when they ask in their own words to put a ready fix live, press its button for them: control-plane::attention::respond with the item_id that control-plane::attention::list has for it and action_id \"deploy\". Anything else they deploy on the screen.";
 
 /// The person reads it in the runs of a schedule of theirs.
 const SCHEDULED: &str = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";
@@ -591,7 +626,10 @@ fn set(
             }
         }
         let looked = h.live.reach == Some(Reach::Look);
-        h.live.reach = Some(reach);
+        h.live.reach = match reach {
+            Reach::Prepare => prepares(h),
+            _ => Some(reach),
+        };
         h.live.reach_note = None;
         let since = screen.as_ref().ok().and_then(|s| s.since);
         let new_connection = since.map(|opened| opened > h.asked_at_ms);
@@ -619,8 +657,9 @@ fn set(
         }
         if reach == Reach::Look && h.agent.intent == Intent::Fix {
             h.agent.intent = Intent::Investigate;
-        } else if looked && reach > Reach::Look {
-            // It only read because of its reach. One paused by a question stays paused.
+        } else if looked && reach > Reach::Look && !crate::fix::studying(h) {
+            // It only read because of its reach. One paused by a question stays paused, and one that has not said yet
+            // what it found says it first.
             h.agent.intent = Intent::Fix;
         }
         let changed = before != state(h);
@@ -669,13 +708,24 @@ pub(crate) fn chat_of(h: &Handoff) -> Option<&String> {
     h.agent.session_id.as_ref().or(h.live.chat.as_ref())
 }
 
-/// Its chat is the one the worker started or the page named, or it has none yet.
+/// Its chat is the one the worker started or the page named, or it has none yet. A fix with a target gets its chat from
+/// the worker, always.
 pub(crate) fn its_own_chat(h: &Handoff) -> bool {
-    h.agent
-        .session_id
-        .as_ref()
-        .is_none_or(|s| [&h.live.chat, &h.bound_session].contains(&&Some(s.clone())))
+    crate::fix::with_a_target(h)
+        || h.agent
+            .session_id
+            .as_ref()
+            .is_none_or(|s| [&h.live.chat, &h.bound_session].contains(&&Some(s.clone())))
 }
+
+/// What `prepare` gives. A fix with a target has no power in an environment at all, not even in one that is not
+/// production: it gets a pull request ready, and the person's press takes it from there.
+pub(crate) fn prepares(h: &Handoff) -> Option<Reach> {
+    (!crate::fix::with_a_target(h)).then_some(Reach::Prepare)
+}
+
+/// Said to the person who would give production to a fix with a target.
+const GOES_LIVE_BY_ITS_PRESS: &str = "This fix gets everything ready and then waits for you: it goes live when you press \"Deploy the fix\". Its agent never acts on production.";
 
 /// The chat can't use the power it is given. Said before the person walks away.
 pub(crate) fn cannot_act(why: &str) -> CloudError {
@@ -740,6 +790,9 @@ async fn may_have_production(ctx: &Ctx, id: &str) -> Res<(Handoff, Option<String
     if is_over(ctx, &h) {
         return Err(ended());
     }
+    if crate::fix::with_a_target(&h) {
+        return Err(CloudError::new("CHAT_CANT_ACT", GOES_LIVE_BY_ITS_PRESS));
+    }
     found_by_words(&h)?;
     let note = match chat_of(&h) {
         None => Some(CHAT_TO_COME.to_string()),
@@ -800,15 +853,22 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
         looked_at.as_ref(),
     )?;
     crate::history::tell(ctx, &h.id);
+    // One that has not said yet what it found only reads as it is, and a turn of news would take the place of the one
+    // that says it.
+    let hears = h.agent.state != AgentPhase::Stopped && !crate::fix::studying(&h);
+    let may = match (request.reach, h.live.reach) {
+        (Reach::Prepare, None) => GETS_IT_READY,
+        (reach, _) => words(reach),
+    };
     let told = match h.agent.session_id.as_deref() {
-        Some(session) if changed && h.agent.state != AgentPhase::Stopped => {
+        Some(session) if changed && hears => {
             crate::handoff::deliver(
                 ctx,
                 session,
                 &format!(
                     "{} · news\niii-cloud news: {} Read `iii-cloud::handoff::brief {}` again.",
                     h.marker,
-                    words(request.reach),
+                    may,
                     &h.id[..8.min(h.id.len())]
                 ),
                 &format!("{}-reach-{}", h.id, new_id()),
@@ -832,6 +892,9 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
 pub(crate) const CHAT_TO_COME: &str = "Its chat has not started yet. It acts on production only in iii's own agent: a chat in Claude Code, or in another agent, goes as far as preparing it, and production stays yours.";
 /// And when it is there and can't be read.
 pub(crate) const CHAT_UNREAD: &str = "Its chat can't be read now, so nobody can say yet that it can act on production. If it can't, the worker takes that back and says so on this hand-off.";
+
+/// What `prepare` lets the agent of a fix with a target do, said to it.
+const GETS_IT_READY: &str = "The person lets you go on with the fix: work in your copy of the code, try it here, and get the pull request ready. You deploy nothing: it goes live when they press \"Deploy the fix\".";
 
 /// What a reach lets the agent do, said to it.
 pub fn words(reach: Reach) -> &'static str {
@@ -925,6 +988,15 @@ fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller, what: For) -> Res<()> {
         return Err(CloudError::new(
             "NOT_AUTOMATIC",
             "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
+        ));
+    }
+    // A chat opened on the hand-off's own (a side chat) read the id there too. A call that names no chat is of a terminal,
+    // which asks the person for its commands.
+    let its_chat = |chat: &String| h.agent.session_id.as_ref() == Some(chat);
+    if h.live.reach.is_none() && !crate::push::callers().iter().all(its_chat) {
+        return Err(CloudError::new(
+            "WRONG_CHAT",
+            "Nothing was deployed or written: only the chat an automatic hand-off was handed to does that.",
         ));
     }
     if Reach::of(h) == Reach::Look {
@@ -1255,7 +1327,8 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
         ));
     }
     as_checked(ctx, &h, &action, production)?;
-    let taken = crate::deploy::take(ctx, &sel.env)?;
+    let commit = action.commit.clone().filter(|_| action.act == Act::Deploy);
+    let taken = crate::deploy::take(ctx, &sel.env, commit)?;
     let mut undo = None;
     if said {
         let now = serving(ctx, &sel).await?;

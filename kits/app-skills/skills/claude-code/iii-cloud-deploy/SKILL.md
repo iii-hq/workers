@@ -46,8 +46,9 @@ not bring iii cloud up again.
   `worker-compose.yaml` starts. The iii-cloud worker lives on the user's own iii engine (the one the iii app
   connects to), never in the project's compose file.
 - **Work where the page says.** After Create, the page prepares a copy of the repository for you
-  (`project.workspace.path` in `iii-cloud::status`) on a branch `iii-cloud/ready-<environment>`. Make every change
-  there, never in the user's own folder, and stage files by name (`git add <file>`), never `git add -A` or `.`.
+  (`project.workspace.path` in `iii-cloud::status`) on a branch `iii-cloud/ready-<environment>-<part>`, where the
+  part is this machine's. Make every change there, never in the user's own folder, and stage files by name
+  (`git add <file>`), never `git add -A` or `.`.
 - **Say what is true.** A deploy that is Ready only says that iii cloud started it: call its address and its health
   path before you tell the user it works.
 

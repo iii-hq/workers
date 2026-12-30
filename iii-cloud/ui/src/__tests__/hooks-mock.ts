@@ -5,6 +5,7 @@ import { vi } from 'vitest'
 
 export const ui = { narrow: false, panes: {} as Record<string, unknown> }
 export const useContainerNarrow = () => ({ ref: () => undefined, narrow: ui.narrow })
+export const useDateTimeFormat = () => undefined
 /** A test sets `copyFlash.state = 'failed'` to see the failure. */
 export const copyFlash = { state: 'idle' as 'idle' | 'copied' | 'failed', copied: [] as string[] }
 export const useCopyFlash = (text = '') => ({

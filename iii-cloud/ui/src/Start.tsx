@@ -20,7 +20,7 @@ import {
 import { ChevronDown, Cloud, Ellipsis, ExternalLink, FolderOpen, Plus } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
-import { clock } from './asked'
+import { clock, shortDate } from './asked'
 import { ConnectView } from './ConnectView'
 import * as cl from './cloud'
 import { useReportCounts } from './cloud'
@@ -38,6 +38,8 @@ import {
   deployState,
   doingOfGroup,
   handoffPr,
+  healthNow,
+  heldCall,
   liveOf,
   minutesLabel,
   needsAction,
@@ -49,10 +51,10 @@ import {
   plural,
   roleLabel,
   sha7,
-  shortDate,
   type Tone,
   tilde,
   unsent,
+  wantsTo,
   when,
   whoName,
 } from './model'
@@ -81,6 +83,7 @@ import type {
   CloudDeployment,
   Deploy,
   DeploymentList,
+  EnvironmentSummary,
   Project,
   ProjectForgotten,
   ProjectSummary,
@@ -110,7 +113,13 @@ export type Place = {
   recent?: boolean
   /** The folder is gone (moved or deleted): nothing is read, the row says so and Remove stays. */
   missing?: boolean
+  /** Linked to a folder of another repository: it can be read, and not worked on from here. */
+  lookOnly?: boolean
 }
+
+/** Where a project that can only be read opens; null for one that `project::use` takes up. */
+export const lookAt = (p: Place, envId: string | null): Route | null =>
+  p.lookOnly && p.cp ? { at: 'env', env: envId ?? '', of: { project: p.cp } } : null
 
 /** An older recent entry has only the team's name: it counts when exactly one of the person's teams has it. */
 function teamByName(s: Status, name: string | null | undefined): string | null {
@@ -120,7 +129,8 @@ function teamByName(s: Status, name: string | null | undefined): string | null {
 
 /**
  * The rows, in order: the project in use, the recent ones (newest first), then the other cloud projects of
- * this folder's repository; one per folder and cloud project, however many. An API key reaches one row.
+ * this folder's repository; one per folder and cloud project, however many. Last, the ones a folder is only linked
+ * to (in the Console, or by its repository). An API key reaches one row.
  */
 export function placesOf(s: Status): Place[] {
   const p = s.project
@@ -177,6 +187,21 @@ export function placesOf(s: Status): Place[] {
       mode,
       // Its folder is the one in use: gone for the project in use, gone for its siblings.
       missing: s.project_missing || undefined,
+    })
+  }
+  for (const l of s.linked_projects ?? []) {
+    if (!l.path || out.some((o) => o.cp === l.cloud_project_id)) continue
+    add({
+      current: false,
+      path: l.path,
+      repository: l.repository ?? '',
+      cp: l.cloud_project_id,
+      name: l.cloud_project_name,
+      teamId: l.team_id,
+      teamName: l.team_name,
+      env: null,
+      mode: 'worktree',
+      lookOnly: l.other_repository || undefined,
     })
   }
   return out
@@ -279,9 +304,58 @@ function EnvFeed({
   return null
 }
 
-type NeedKind = 'failed' | 'held' | 'agent' | 'check' | 'first'
-/** What a row says when it has several: the worst first (failed, held, the agent, the check, the first deploy). */
-const ORDER: Record<NeedKind, number> = { failed: 0, held: 1, agent: 2, check: 3, first: 4 }
+/** Reads the board of another of the person's teams and says what it read; draws nothing. */
+function BoardFeed({
+  host,
+  status,
+  team,
+  path,
+  onRead,
+}: {
+  host: Host
+  status: Status
+  team: string
+  path: string
+  onRead: (team: string, board: ProjectsSummary | null) => void
+}) {
+  const { data } = useCloud<ProjectsSummary>(host, status, null, `/teams/${team}${path}`)
+  useEffect(() => onRead(team, data), [team, data, onRead])
+  return null
+}
+
+/**
+ * How what is live does, in iii cloud's words: a deployment that went out well can keep restarting since. Null when it
+ * does well, or when nobody knows. `need`: iii cloud says it needs a person.
+ */
+export function troubleOf(
+  e: EnvironmentSummary | undefined,
+): { word: string; detail: string; tone: Tone; need: boolean } | null {
+  if (!e) return null
+  const needs = (kind: EnvironmentSummary['needs'][number]['kind']) => e.needs.some((n) => n.kind === kind)
+  const loop = e.health?.crashlooping ?? []
+  if (loop.length || needs('crash_loop')) {
+    const one = loop.length < 2
+    const who = loop.length > 2 ? `${loop.length} workers` : loop.join(' and ') || 'A worker'
+    const word = one ? 'keeps restarting' : 'keep restarting'
+    return { word, detail: `${who} ${word}`, tone: 'alert', need: true }
+  }
+  if (needs('start_failed'))
+    return { word: "didn't start", detail: e.start_failure?.message ?? "It didn't start", tone: 'alert', need: true }
+  if (e.status === 'stopped') {
+    const need = needs('included_use_spent')
+    return { word: 'stopped', detail: e.stopped_for?.message ?? 'Stopped', tone: need ? 'warn' : 'ghost', need }
+  }
+  if (!e.current) return null
+  if (healthNow(e.health, e.current.finished_at)?.status === 'down')
+    return { word: 'down', detail: "It isn't answering", tone: 'alert', need: false }
+  if (e.health?.status === 'degraded')
+    return { word: 'degraded', detail: 'Part of it is not well', tone: 'warn', need: false }
+  return null
+}
+
+type NeedKind = 'down' | 'failed' | 'held' | 'agent' | 'check' | 'first'
+/** What a row says when it has several: the worst first (what is live, failed, held, the agent, the check, the first deploy). */
+const ORDER: Record<NeedKind, number> = { down: 0, failed: 1, held: 2, agent: 3, check: 4, first: 5 }
 
 /** Something only the person can do in one environment: what its row says, and the one action. */
 type Need = {
@@ -291,6 +365,8 @@ type Need = {
   kind: NeedKind
   tone: 'warn' | 'alert'
   word: string
+  /** What its environment's chip says of it, when `kind` alone doesn't. */
+  chip?: string
   detail: string
   /** How old it is: "since 14:20", "asked 12 min ago". */
   age: string | null
@@ -313,6 +389,8 @@ export type EnvLine = {
   /** '' while its deployments are read. */
   word: string
   detail: string | null
+  /** What is live is not well: "down", "degraded". */
+  trouble: string | null
   /** The worst thing that waits on the person here; the state above stays. */
   need: Need | null
   /** What is said when nothing waits: the agent at work, or a chat this machine can't show. */
@@ -332,6 +410,7 @@ function envLine(
   needs: Need[],
   local: Deploy | null,
   note: string | null,
+  trouble: ReturnType<typeof troubleOf>,
 ): EnvLine {
   const list = e.list
   const need =
@@ -341,7 +420,8 @@ function envLine(
   const cloudGoing = newest && (newest.status === 'queued' || newest.status === 'in_progress') ? newest : null
   const going = local ? { cloud: null, local } : cloudGoing ? { cloud: cloudGoing, local: null } : null
   const serving = list?.find((d) => d.current) ?? null
-  const base = { id: e.id, name: e.name, need, note, serving, last: newest, going, rank: need ? 0 : going ? 1 : 2 }
+  const rank = need ? 0 : going ? 1 : 2
+  const base = { id: e.id, name: e.name, trouble: null, need, note, serving, last: newest, going, rank }
   // The state leads, whatever waits: Live #n, Deploying #n, Failed #n, Held #n, Not deployed yet.
   // The worker knows a deployment is held before iii cloud's list says so: the hold is the state.
   if (need?.kind === 'held' && !local)
@@ -365,7 +445,9 @@ function envLine(
   if (chip.word === 'live') {
     const n = here ? (p?.checkout.not_served?.length ?? 0) : 0
     const detail = n ? `${plural(n, 'commit')} in your folder ${n === 1 ? "isn't" : "aren't"} on it` : null
-    return { ...base, tone: 'ok', word: serving ? `Live #${serving.number}` : 'Live', detail }
+    const word = serving ? `Live #${serving.number}` : 'Live'
+    if (trouble) return { ...base, tone: trouble.tone, word, detail: `${trouble.detail}.`, trouble: trouble.word }
+    return { ...base, tone: 'ok', word, detail }
   }
   const pr = here && s.pr?.state === 'OPEN' ? s.pr : null
   const branch = place.current ? p?.environments.find((x) => x.id === e.id)?.branch : e.branch
@@ -383,6 +465,7 @@ const toneOf = (t: Tone): cl.CloudTone =>
 /** A need in a few words: what the environment's chip and the agent column say. */
 function shortNeed(n: Need): { chip: string; agent: string } {
   const d = n.detail
+  if (n.chip) return { chip: n.chip, agent: '' }
   if (n.kind === 'failed') return { chip: `#${n.n} failed`, agent: '' }
   if (n.kind === 'held') return { chip: `#${n.n} waits for you`, agent: '' }
   if (n.kind === 'check') return { chip: 'The check needs you', agent: '' }
@@ -661,6 +744,10 @@ function PlaceRow({
         asked ? (
           <>
             {forgetText(asked, place.path, !!place.missing)}
+            {/* The person would see it stay, and think Remove did nothing. */}
+            {status.linked_projects?.some((l) => l.path && l.cloud_project_id === place.cp)
+              ? " It stays in this list while it's linked to a folder of this machine: unlink it in the Console."
+              : ''}
             {consoleHome ? (
               <>
                 {' '}
@@ -688,10 +775,12 @@ function PlaceRow({
   const cannotAdd = !!role && !/^(owner|admin)$/i.test(role)
   const listedEnv = listed?.some((e) => e.id === place.env) ? place.env : null
   // The project in use opens where it is; another is taken up with project::use, on the environment asked for.
-  const openAt = (envId: string | null, envName?: string | null, then?: Route) =>
-    place.current
-      ? go(p?.workspace ? (then ?? { at: 'env', env: envId ?? '' }) : { at: 'setup' })
-      : open(place.key, name, openPayload(place, envId), envName ?? place.envName, then)
+  const openAt = (envId: string | null, envName?: string | null, then?: Route) => {
+    const look = lookAt(place, envId)
+    if (look) return go(look)
+    if (place.current) return go(p?.workspace ? (then ?? { at: 'env', env: envId ?? '' }) : { at: 'setup' })
+    open(place.key, name, openPayload(place, envId), envName ?? place.envName, then)
+  }
   const cloud = deletionsUrl(status, status.connection.teams.find((t) => t.id === team)?.slug)
   // Until iii cloud lists the project's environments, Open can't tell which one to ask for.
   const reading = !place.current && envs.loading && !envs.data && !envs.error
@@ -784,6 +873,7 @@ function PlaceRow({
         let line: ReactNode = ''
         if (need) line = shortNeed(need).chip
         else if (l.going) line = 'deploying'
+        else if (l.trouble) line = l.trouble
         else if (l.note) line = 'agent working'
         else if (l.serving && l.word.startsWith('Live')) line = `ready · ${when(l.serving.created_at)}`
         else if (l.word.startsWith('Failed')) line = 'failed'
@@ -799,7 +889,8 @@ function PlaceRow({
           const parts = l.going.cloud ? barPartsOfCloud(l.going.cloud, {}, now) : barParts(l.going.local!, {}, now)
           const doing = doingOfGroup(parts.find((x) => x.state === 'run')?.key ?? '')
           more = [doing?.toLowerCase(), `${minutesLabel(ticking - since)} so far`].filter(Boolean).join(' · ')
-        } else if (l.note) more = l.note
+        } else if (l.trouble) more = l.detail ?? ''
+        else if (l.note) more = l.note
         else if (l.serving && l.word.startsWith('Live'))
           more = `${sha7(l.serving.commit?.sha)} · ${when(l.serving.created_at)}`
         else more = l.detail ?? ''
@@ -1283,6 +1374,8 @@ type Ctx = {
   values: Values | null
   places: Place[]
   snaps: Record<string, Snapshot>
+  /** How what is live in an environment does, as iii cloud's board of its team says. */
+  troubleIn: (pl: Place, envId: string) => ReturnType<typeof troubleOf>
   go: (r: Route) => void
   /** Goes to `route` of an environment of a place, taking the project up first when it is not the one in use. */
   to: (pl: Place, envId: string, route: Route, opened?: () => void) => void
@@ -1303,7 +1396,7 @@ type Ctx = {
  * its first check. `notes` are said on a row when nothing waits: the agent at work, a chat this machine can't show.
  */
 function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
-  const { s, values, places, snaps, go, to, offline, now, mini, opening } = c
+  const { s, values, places, snaps, troubleIn, go, to, offline, now, mini, opening } = c
   const out: Need[] = []
   const notes: Record<string, string> = {}
   const p = s.project
@@ -1383,6 +1476,7 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
       const heard = a.last_activity_at ?? a.started_at
       const base = { kind: 'agent' as const, tone: 'warn' as const, at: a.last_activity_at ?? a.started_at ?? null }
       const stopped = chatDidntStart({ agent: a } as Status)
+      const held = heldCall(a)
       let note: string | null = null
       if (a.unreachable && !a.chat_unsupported)
         add(envId, {
@@ -1403,18 +1497,20 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
         add(envId, {
           ...base,
           word: 'Needs you',
-          detail: `Your agent asks: ${a.question ?? 'it has a question in its chat'}`,
+          detail: held
+            ? `Your agent waits for your OK: it ${wantsTo(held)}`
+            : `Your agent asks: ${a.question ?? 'it has a question in its chat'}`,
           age: heard ? `asked ${agoWords(heard, now)}` : null,
           goes: "your agent's chat",
-          label: a.chat_unsupported ? 'Open' : 'Answer',
+          label: a.chat_unsupported ? 'Open' : held ? 'Review' : 'Answer',
           onClick: press(chat),
         })
-      else if (a.state === 'done' && (listed.has(a.handoff_id) || handoffPr(s)?.state === 'OPEN')) {
+      else if (a.state === 'done' && (listed.has(a.handoff_id) || (a.pr_open ?? handoffPr(s)?.state === 'OPEN'))) {
         const mineDone = a.handoff_id === s.agent?.handoff_id
         const pr = mineDone ? handoffPr(s) : null
         // The worker says the pull request is open (`pr_open`) only where it can read it: the selected environment's.
         // Another project's done hand-off is only known to have finished.
-        if (a.pr_open || (mineDone && pr?.state === 'OPEN'))
+        if (a.pr_open ?? (mineDone && pr?.state === 'OPEN'))
           add(envId, {
             ...base,
             word: 'Needs you',
@@ -1507,6 +1603,23 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
       const chip = chipOf(e.list, null)?.word
       const page = gone ? pageOf(pl) : null
       if (gone && !page) continue
+      const trouble = troubleIn(pl, e.id)
+      if (trouble?.need) {
+        const live = e.list?.find((d) => d.current)
+        add(e.id, {
+          kind: 'down',
+          tone: trouble.tone === 'alert' ? 'alert' : 'warn',
+          word: 'Needs you',
+          chip: trouble.word,
+          n: live?.number,
+          detail: `${trouble.detail}.`,
+          age: null,
+          at: null,
+          goes: gone ? 'iii cloud' : 'what is live',
+          label: page ? 'Open in iii cloud' : 'Open',
+          onClick: page ? inCloud(page) : () => to(pl, e.id, { at: 'env', env: e.id }),
+        })
+      }
       if (chip === 'failed') {
         const serves = e.list?.find((d) => d.current)
         add(e.id, {
@@ -1762,13 +1875,25 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
   const offline = status.connection.status !== 'connected'
   // iii cloud's own numbers for the team's projects (one read); a failed read leaves the columns out.
   // Signed out, or through an API key (one environment), nothing is asked.
-  const summaryRead = useCloud<ProjectsSummary>(
-    host,
-    status,
-    null,
-    offline || key ? null : `/projects/summary${query({ period, deployments_since: startOfLocalDay() })}`,
-  )
+  const board = `/projects/summary${query({ period, deployments_since: startOfLocalDay() })}`
+  const summaryRead = useCloud<ProjectsSummary>(host, status, null, offline || key ? null : board)
   const summary = summaryRead.data
+  // The board read above is the team of the project in use; the other teams with a project here have theirs.
+  const teamId = status.project?.team?.id ?? key?.team_id ?? null
+  const [boards, setBoards] = useState<Record<string, ProjectsSummary | null>>({})
+  const onBoard = useCallback(
+    (team: string, read: ProjectsSummary | null) => setBoards((m) => (m[team] === read ? m : { ...m, [team]: read })),
+    [],
+  )
+  const otherTeams =
+    offline || key
+      ? []
+      : status.connection.teams.map((t) => t.id).filter((t) => t !== teamId && places.some((pl) => pl.teamId === t))
+  const summaryOf = (pl: Place) => {
+    const read = !pl.teamId || pl.teamId === teamId ? summary : boards[pl.teamId]
+    return (pl.cp && read?.projects.find((x) => x.id === pl.cp)) || null
+  }
+  const troubleIn = (pl: Place, envId: string) => troubleOf(summaryOf(pl)?.environments.find((e) => e.id === envId))
   // Until the read answers the strip and the table are drawn in their final shape, with the numbers still to come.
   const summaryLoading = summaryRead.loading && !summary
   // Adding starts clean and keeps the project in use until the confirmation's button. The first project too: its
@@ -1781,6 +1906,8 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     switchTo(k, name, payload, envName, then, opened)
   }
   const to = (pl: Place, envId: string, route: Route, opened?: () => void) => {
+    const look = lookAt(pl, envId)
+    if (look) return go(look)
     if (!pl.current) return open(pl.key, nameOf(status, pl), openPayload(pl, envId), null, route, opened)
     opened?.()
     go(route)
@@ -1801,6 +1928,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     values: values.data,
     places,
     snaps,
+    troubleIn,
     go,
     to,
     offline,
@@ -1825,6 +1953,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
           needs,
           going.find((m) => m.deploy.environment_id === e.id)?.deploy ?? null,
           built.notes[`${k}/${e.id}`] ?? null,
+          troubleIn(sn.place, e.id),
         ),
       )
       .sort((a, b) => a.rank - b.rank)
@@ -1858,12 +1987,6 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     )
     .sort((x, y) => Date.parse(y.d.created_at) - Date.parse(x.d.created_at))
     .slice(0, 30)
-  // The summary is the team of the project in use: another team's project has no numbers here.
-  const teamId = status.project?.team?.id ?? key?.team_id ?? null
-  const summaryOf = (pl: Place) =>
-    summary && pl.cp && (!pl.teamId || pl.teamId === teamId)
-      ? (summary.projects.find((x) => x.id === pl.cp) ?? null)
-      : null
   const asked = (pl: Place) => (summaryOf(pl)?.traffic.requests ?? []).reduce((a, b) => a + b, 0)
   // Red needs first, then amber, then what deploys, then the busiest.
   const rank = (pl: Place) =>
@@ -1907,6 +2030,9 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         ? needsOf(pl).length > 0
         : (lines[pl.key] ?? []).some((l) => l.word.startsWith(v === 'failed' ? 'Failed' : 'Not deployed')),
     ).length
+  const boardFeeds = otherTeams.map((t) => (
+    <BoardFeed key={t} host={host} status={status} team={t} path={board} onRead={onBoard} />
+  ))
   const rows = ordered.map((pl) => (
     <PlaceRow
       key={pl.key}
@@ -2089,7 +2215,10 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
       <PageMain className="iii-cloud-main">
         <div className="iii-cloud-body iii-cloud-place iii-cloud-scroll iii-cloud-start">
           {/* The rows read each project; their answers are what Needs you and Deployments are made of, so they stay mounted. */}
-          <div hidden>{rows}</div>
+          <div hidden>
+            {boardFeeds}
+            {rows}
+          </div>
           <StaleNotice host={host} status={status} home />
           <cl.PageHead
             eyebrow={team ? `Team · ${team}` : undefined}
@@ -2265,6 +2394,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         ))}
         <span />
       </div>
+      {boardFeeds}
       {rows}
       {shown.length === 0 ? (
         <p className="iii-cloud-none">{filter.trim() ? `No project matches "${filter.trim()}"` : 'No project here'}</p>

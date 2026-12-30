@@ -47,6 +47,18 @@
 
 ### Added
 
+- **A worker's page can be the first tab, with a number.** A page registered with `opensFirst` is the
+  first tab for a person with no tabs to come back to, with the chat in a tab beside it. Tabs a
+  person already has stay as they are. `host.pages.needs(pageId, count)` puts how many things need the
+  person on every tab that shows the page, the tab in front too; on a phone a row of tabs shows it
+  under the header.
+- **The machine's name in the header.** A worker that knows which computer this is
+  (`host.machine.describe`) puts its name where the engine's address was. It opens to "You are here",
+  the person's other machines and the address. Without such a worker the header is as before.
+- **A worker's page says how the machine is starting.** While a page's worker is away, its pane shows
+  three steps (Engine, Workers "8 of 13", What runs) instead of "Waiting for worker page". A worker
+  that did not start appears by name with a way to Workers. A page can leave its last rows with the
+  console (`host.pages.remember`), which draws them greyed under the steps, with their time.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
@@ -100,6 +112,12 @@
 
 ### Fixed
 
+- **What the page asks for is asked by the person.** An event that an agent caused lent the agent's
+  session to the page's next calls, so a worker answered with what that agent may see: with an agent
+  at work, Activity lost the other projects' work, and what waits for the person, for a moment.
+- **`notes.txt` in an agent's answer opens.** A text or a table file (`.txt`, `.csv`, `.tsv`,
+  `.xlsx`) written as code gets its file mark and opens in the IDE, from the conversation's folder,
+  as code files already did. It was drawn as a chip that did nothing.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.

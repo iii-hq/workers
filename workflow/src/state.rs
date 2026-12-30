@@ -151,7 +151,10 @@ pub async fn get_run(
 /// keeps a single writer per run instead.
 pub async fn put_run(iii: &IIIClient, record: &WorkflowRunRecord) -> Result<(), WorkflowError> {
     let v = serde_json::to_value(record)?;
-    state_set(iii, SCOPE_RUN, &record.run_id, v).await
+    state_set(iii, SCOPE_RUN, &record.run_id, v).await?;
+    // After the commit: the control plane sees the run as it is stored.
+    crate::activities::publish(record).await;
+    Ok(())
 }
 
 pub async fn list_runs(iii: &IIIClient) -> Result<Vec<WorkflowRunRecord>, WorkflowError> {

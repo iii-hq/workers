@@ -8,10 +8,10 @@ use email::events::new_mail::{NewMailEvent, ON_NEW_MAIL_FN};
 use email::manifest::build_manifest;
 
 #[test]
-fn manifest_lists_nine_functions_with_private_on_new_mail() {
+fn manifest_lists_thirteen_functions_with_private_on_new_mail() {
     let m = build_manifest();
     let fns = m["functions"].as_array().expect("functions array");
-    assert_eq!(fns.len(), 9, "expected 9 functions in manifest");
+    assert_eq!(fns.len(), 13, "expected 13 functions in manifest");
     let ids: Vec<_> = fns.iter().map(|f| f["id"].as_str().unwrap_or("")).collect();
     for expected in [
         "email::send",
@@ -22,6 +22,10 @@ fn manifest_lists_nine_functions_with_private_on_new_mail() {
         "email::flag",
         "email::move",
         "email::attachment::get",
+        "email::attention::deliver",
+        "email::attention::withdraw",
+        "email::attention::status",
+        "email::inbound::reply",
         "email::on-new-mail",
     ] {
         assert!(ids.contains(&expected), "missing {expected}");
@@ -53,6 +57,7 @@ fn new_mail_event_round_trips_the_wire_shape() {
         "subject": "Ticket #42",
         "snippet": "first ~200 chars of body",
         "ts": "2026-05-28T10:14:00+00:00",
+        "authentication": { "dkim": "none", "aligned": false },
     });
     let event: NewMailEvent = serde_json::from_value(wire.clone()).expect("event parses");
     assert_eq!(event.account, "support");

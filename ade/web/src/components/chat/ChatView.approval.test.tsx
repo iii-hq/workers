@@ -343,12 +343,12 @@ describe('approve always', () => {
     ['the open chat', 's-1', ['state::list']],
     ['a sub-agent', 's-child', []],
   ])(
-    'on a call of %s is stored in the chat that made it',
+    'on a call of %s is stored in the chat that made it, once the answer counted',
     async (_, sessionId, ownGrants) => {
       await open([])
-      let grantedFirst = false
+      let decidedFirst = false
       resolveApproval.mockImplementationOnce(async () => {
-        grantedFirst = grants().length === 1
+        decidedFirst = grants().length === 0
       })
       await act(async () =>
         mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list', 'laptop'),
@@ -366,7 +366,7 @@ describe('approve always', () => {
         'allow',
         { namespace: 'laptop' },
       )
-      expect(grantedFirst).toBe(true)
+      expect(decidedFirst).toBe(true)
       expect(mocks.ownGrants).toEqual(ownGrants)
     },
   )
@@ -375,7 +375,7 @@ describe('approve always', () => {
     ['the open chat', 's-1'],
     ['a sub-agent', 's-child'],
   ])(
-    'leaves a call of %s waiting when its grant is not stored',
+    'allows a call of %s once, and says why, when its grant is not stored',
     async (_, sessionId) => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       await open([])
@@ -385,8 +385,20 @@ describe('approve always', () => {
           mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list'),
         ).rejects.toThrow('the gate is away')
       })
-      expect(resolveApproval).not.toHaveBeenCalled()
+      expect(resolveApproval).toHaveBeenCalledOnce()
       expect(mocks.ownGrants).toEqual([])
     },
   )
+
+  it('stores no grant for an answer that decided nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await open([])
+    resolveApproval.mockRejectedValueOnce(new Error('already denied'))
+    await act(async () => {
+      await expect(
+        mocks.list.onAlwaysAllow?.('s-child', 'fc-1', 'state::list'),
+      ).rejects.toThrow('already denied')
+    })
+    expect(grants()).toEqual([])
+  })
 })

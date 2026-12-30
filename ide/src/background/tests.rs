@@ -660,7 +660,10 @@ async fn what_the_command_left_running_is_stopped_too() {
             }
             "conversation" => {
                 let session_ids = vec![job.session.clone()];
-                let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+                let request = crate::functions::types::KillSessionJobsRequest {
+                    session_ids,
+                    except_job_ids: Vec::new(),
+                };
                 let answer = crate::functions::kill::handle_session(request).await;
                 assert_eq!(answer.killed, std::slice::from_ref(&job.job_id));
             }
@@ -726,7 +729,10 @@ async fn what_a_job_left_running_when_it_ended_is_still_the_person_s() {
                 }
                 _ => {
                     let session_ids = vec![job.session.clone()];
-                    let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+                    let request = crate::functions::types::KillSessionJobsRequest {
+                        session_ids,
+                        except_job_ids: Vec::new(),
+                    };
                     let answer = crate::functions::kill::handle_session(request).await;
                     assert_eq!(answer.killed, std::slice::from_ref(&job.job_id));
                 }
@@ -880,6 +886,7 @@ async fn stopping_the_conversation_is_the_person_s_stop() {
     let job = start(cfg(0), "sleep 30").await;
     crate::functions::kill::handle_session(crate::functions::types::KillSessionJobsRequest {
         session_ids: vec![job.session.clone()],
+        except_job_ids: Vec::new(),
     })
     .await;
     assert_eq!(job.ended().await["stopped_by"], "user");
@@ -984,10 +991,14 @@ async fn a_job_nobody_vouches_for_only_ends_with_its_session() {
         // Another session's stop leaves it alone.
         let request = crate::functions::types::KillSessionJobsRequest {
             session_ids: vec!["someone-else".into()],
+            except_job_ids: Vec::new(),
         };
         let answer = crate::functions::kill::handle_session(request).await;
         assert!(answer.killed.is_empty());
-        let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+        let request = crate::functions::types::KillSessionJobsRequest {
+            session_ids,
+            except_job_ids: Vec::new(),
+        };
         let answer = crate::functions::kill::handle_session(request).await;
         assert_eq!(answer.killed, std::slice::from_ref(&job_id));
         let handle = jobs::get(&job_id).await.unwrap();

@@ -4,6 +4,7 @@
 //! (harness/src/approval-gate/redact.ts). This is what makes pending
 //! records safe to forward to notification channels.
 
+pub use iii_open_files::is_credential_key;
 use serde_json::Value;
 
 pub const ARGS_EXCERPT_LEN_CAP: usize = 256;
@@ -38,82 +39,6 @@ fn is_secret_key(key: &str) -> bool {
     REDACT_KEYS
         .iter()
         .any(|suffix| lower.ends_with(&format!("_{suffix}")))
-}
-
-/// Endings that name a credential, matched against a key trimmed, lowercased
-/// and with `-` and `_` removed (`accessToken`, `x-api-key`, `client_secret`,
-/// `"Authorization "`). Plural `tokens` is left out on purpose: `max_tokens`,
-/// `tokens_used` and `token_count` are usage figures, not credentials; the
-/// plurals that are credentials are listed whole.
-const CREDENTIAL_ENDINGS: [&str; 39] = [
-    "password",
-    "passwords",
-    "passwordconfirm",
-    "passwordconfirmation",
-    "passwd",
-    "passcode",
-    "passphrase",
-    "secret",
-    "secrets",
-    "token",
-    "accesstokens",
-    "apitokens",
-    "authtokens",
-    "refreshtokens",
-    "jwt",
-    "bearer",
-    "apikey",
-    "apikeys",
-    "accesskey",
-    "accesskeys",
-    "secretkey",
-    "secretkeys",
-    "privatekey",
-    "privatekeys",
-    "privatekeypem",
-    "sshkey",
-    "sshkeys",
-    "signingkey",
-    "signingkeys",
-    "clientkey",
-    "clientkeys",
-    "auth",
-    "authorization",
-    "authheader",
-    "authheaders",
-    "credential",
-    "credentials",
-    "cookie",
-    "cookies",
-];
-
-/// Endings that look like a credential but name a pagination cursor
-/// (`pageToken`, `next_page_token`): an opaque position in a listing, which
-/// a policy may read and which grants nothing on its own.
-const CURSOR_ENDINGS: [&str; 1] = ["pagetoken"];
-
-/// The key rule for arguments sent to the policy function: wider than
-/// [`is_secret_key`], which the pending record and denial envelopes keep
-/// unchanged. It catches camelCase, kebab-case and compound names
-/// (`githubToken`, `clientSecret`, `privateKey`, `x-api-key`, `Set-Cookie`,
-/// `aws_credentials`), and every key [`is_secret_key`] catches but a page
-/// token (`next_page_token`).
-pub fn is_credential_key(key: &str) -> bool {
-    let normalised: String = key
-        .trim()
-        .chars()
-        .filter(|c| *c != '-' && *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect();
-    if CURSOR_ENDINGS
-        .iter()
-        .any(|ending| normalised.ends_with(ending))
-    {
-        return false;
-    }
-    CREDENTIAL_ENDINGS
-        .iter()
-        .any(|ending| normalised.ends_with(ending))
 }
 
 /// Truncate by Unicode code point (`char`) so the cap is measured the

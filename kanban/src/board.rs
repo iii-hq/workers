@@ -1279,6 +1279,8 @@ pub struct CreateTicketInput {
     /// Tickets (uuid or key) it comes after.
     pub after: Option<Vec<String>>,
     pub actor: Option<String>,
+    /// The origin of the call that creates the ticket (`iii.started_from`).
+    pub started_from: Option<String>,
 }
 
 pub fn create_ticket(
@@ -1357,6 +1359,7 @@ pub fn create_ticket(
         created_at: at.to_string(),
         updated_at: at.to_string(),
         created_by: actor.clone(),
+        started_from: input.started_from.clone(),
         ..Ticket::default()
     };
     stamp(&mut ticket, &context.stages(), at);

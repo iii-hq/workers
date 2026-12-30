@@ -1,7 +1,7 @@
 // Round H, fix pass 4 (page): what the final review and the first-time users found.
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { base, signedOut, TEAM } from '../fixtures/base'
+import { base, pr, signedOut, TEAM } from '../fixtures/base'
 import { agentRun, home, quiet } from '../fixtures/home-h2'
 import { ACME, AS_OF, startStatus } from '../fixtures/start'
 import { applyChange } from '../hub'
@@ -150,6 +150,16 @@ describe('rr-final-03: applyChange lists hand-offs as the status does', () => {
       }) as never
     expect(applyChange(s, ev({ pr_open: false })).agents).toEqual([])
     expect(applyChange(s, ev({ pr_open: true })).agents?.map((a) => a.handoff_id)).toEqual(['ho-x'])
+    // The worker's word goes before the pull request read last: it went up, and its pull request is still open (D-180).
+    const branch = 'iii-cloud/fix-production'
+    const open = {
+      ...s,
+      pr: { ...pr, head: branch },
+      check: { ...base.check!, commit: pr.head_sha },
+      handoff_brief: { commit: 'f00', worktree: { path: '/tmp/fix', branch } } as never,
+    }
+    expect(applyChange(open, ev({})).agents?.map((a) => a.handoff_id)).toEqual(['ho-x'])
+    expect(applyChange(open, ev({ pr_open: false })).agents).toEqual([])
   })
 })
 

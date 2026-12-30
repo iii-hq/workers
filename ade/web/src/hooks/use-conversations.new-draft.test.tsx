@@ -14,6 +14,7 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { loadDraftContext, saveDraftContext } from '@/lib/storage'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -85,6 +86,24 @@ describe('the new chat across a browser restart', () => {
     await boot()
     const draft = newChat()
     expect(api.getDraftText(draft.id)).toBe('half a thought')
+  })
+
+  it('comes back with the lines a page put on it for the agent, until it is emptied', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: '', title: 'Publish' })
+    })
+    saveDraftContext(id, 'hand-off 1')
+    // The composer of a draft with no text yet says so when it opens.
+    await act(async () => api.setDraftText(id, ''))
+    await act(async () => api.setDraftText(id, 'Ship it'))
+    await boot()
+    expect(loadDraftContext(newChat().id)).toBe('hand-off 1')
+    await act(async () => api.setDraftText(newChat().id, ''))
+    expect(loadDraftContext(newChat().id)).toBeUndefined()
+    await boot()
+    expect(loadDraftContext(newChat().id)).toBeUndefined()
   })
 
   it('forgets the text of a new chat that was removed', async () => {

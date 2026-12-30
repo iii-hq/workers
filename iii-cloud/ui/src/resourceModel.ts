@@ -3,6 +3,7 @@
 // serves, the names its workers read, and the facts of a reading. Mirrors the console's `resources/*` (postgres.ts,
 // row.tsx, usage.tsx) without its UI.
 
+import { shortDate } from './asked'
 import type { CloudResource, PostgresTier, ResourceKind } from './types'
 
 type Preset = NonNullable<CloudResource['credential_options']>[number]['preset']
@@ -254,9 +255,7 @@ const host = (origin: string) => origin.replace(/^https?:\/\//, '')
 /** What happens to its data, in one line: who shares a database, a bucket's CORS rule, what a queue or a cache keeps, when a leaving one is purged. `others`: the other environments bound to it. */
 export function dataOf(r: CloudResource, others: string[]): string {
   if (r.status === 'deleting' || r.status === 'deleted')
-    return r.delete_after
-      ? `Kept until ${new Date(r.delete_after).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, then purged`
-      : 'Access disabled'
+    return r.delete_after ? `Kept until ${shortDate(r.delete_after)}, then purged` : 'Access disabled'
   if (r.mode === 'external') return "iii cloud doesn't back it up"
   if (r.status === 'unused') return 'Keeps its data until you delete it'
   switch (r.kind) {

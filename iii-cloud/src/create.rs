@@ -143,10 +143,10 @@ pub async fn create_project(ctx: &Arc<Ctx>, request: ProjectCreateRequest) -> Re
     .await?;
     let want = project.repository.to_lowercase();
     let listed = ctx
-        .call(&Req::get(format!(
-            "/teams/{}/github/repositories?full_name={want}",
-            request.team_id
-        )))
+        .call(
+            &Req::get(format!("/teams/{}/github/repositories", request.team_id))
+                .query("full_name", &want),
+        )
         .await?;
     let repo = listed
         .get("repositories")

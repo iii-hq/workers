@@ -1,0 +1,195 @@
+{
+  "browser": {
+    "fingerprint": "3062 fb9a 8bb3 59cb",
+    "private_key": "Epg-0hTLpeaI-Qb4odFJSUaB8CtHZyr61QaeUXOfiGw",
+    "public_key": "lhR9LlZJ-ZF86BaaeTgsI1wab547VIKFsAO56Rtd0jA"
+  },
+  "contract": "iii-fleet-names-v1",
+  "direction": "machine to browser: sealed by the machine key, for the browser key",
+  "encoding": "base64url without padding; info, aad and plaintext are UTF-8",
+  "info": "iii-fleet-names-v1",
+  "joined": {
+    "fixes": {
+      "default:harness:agent.session:s_1": [
+        {
+          "checked_at": null,
+          "deployment_id": "93e50264-df71-4082-8395-a1b2c3d4e5f6",
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 0,
+          "incident_id": null,
+          "pull_url": null,
+          "risk": null,
+          "state": "working",
+          "why": null
+        },
+        {
+          "about": "unpublished",
+          "checked_at": "2026-12-22T08:30:00Z",
+          "deploy": {
+            "deployment_id": "a5071486-f193-42a5-b5c7-d3e4f5061728",
+            "number": 18,
+            "state": "sent",
+            "why": null
+          },
+          "deployment_id": null,
+          "environment_id": "82d4f153-ce60-4f71-b284-901a2b3c4d5e",
+          "files": 4,
+          "incident_id": null,
+          "pull_url": null,
+          "risk": null,
+          "state": "ready",
+          "why": null
+        }
+      ],
+      "default:harness:agent.session:s_2": [
+        {
+          "checked_at": "2026-12-22T09:41:07Z",
+          "deploy": {
+            "deployment_id": null,
+            "number": null,
+            "state": "refused",
+            "why": "values_changed"
+          },
+          "deployment_id": null,
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 2,
+          "incident_id": "a4f61375-e082-4193-94a6-b2c3d4e5f607",
+          "pull_url": "https://github.com/ada/loja-api/pull/42",
+          "risk": null,
+          "state": "ready",
+          "why": null
+        },
+        {
+          "about": "errors",
+          "checked_at": null,
+          "deployment_id": null,
+          "environment_id": "82d4f153-ce60-4f71-b284-901a2b3c4d5e",
+          "files": 0,
+          "incident_id": null,
+          "pull_url": null,
+          "risk": null,
+          "state": "failed",
+          "why": "no_default_model"
+        }
+      ],
+      "default:harness:agent.session:s_3": [
+        {
+          "checked_at": null,
+          "deployment_id": "b6182597-02a4-43b6-86d8-e4f506172839",
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 0,
+          "incident_id": null,
+          "pull_url": null,
+          "risk": "prompt_injection",
+          "state": "asking",
+          "why": null
+        }
+      ]
+    },
+    "items": {},
+    "made": {
+      "0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8": "default:harness:agent.session:s_1",
+      "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e": "default:harness:agent.session:s_2",
+      "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54": "default:harness:agent.session:s_1"
+    },
+    "names": {
+      "default:harness:agent.session:s_1": "Fix #41 · production",
+      "default:harness:agent.session:s_2": "Loja fora do ar",
+      "default:harness:agent.session:s_3": "Write the docs"
+    },
+    "places": {
+      "prj_1": [
+        {
+          "branch": "main",
+          "changed": 3,
+          "cloud": [
+            "5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b",
+            "6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c"
+          ],
+          "head": "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54",
+          "not_live": {
+            "71c3e042-bd5f-4e60-a173-8f901a2b3c4d": {
+              "count": 3,
+              "first": [
+                "Cupom: aceita “PROMO10” 🚀",
+                "Fix the total when the cart is empty",
+                "Bump the lock"
+              ],
+              "first_shas": [
+                "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54",
+                "0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8",
+                "51d06b9f8e2a7c34f1b0d95ea8c64723fb19e0d2"
+              ],
+              "on_github": 2,
+              "served": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e"
+            },
+            "82d4f153-ce60-4f71-b284-901a2b3c4d5e": {
+              "count": 0,
+              "first": [],
+              "first_shas": [],
+              "on_github": 0,
+              "served": "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54"
+            }
+          },
+          "repository": "ada/loja-api",
+          "unpushed": 1,
+          "why": null
+        }
+      ],
+      "prj_2": [
+        {
+          "branch": null,
+          "changed": 0,
+          "cloud": [],
+          "head": "e2460d8b7f13c59a08e6b7d4120f5c39ab8e7164",
+          "not_live": {},
+          "repository": "ada/docs",
+          "unpushed": 0,
+          "why": "not_in_iii_cloud"
+        },
+        {
+          "branch": null,
+          "changed": 0,
+          "cloud": [],
+          "head": null,
+          "not_live": {},
+          "repository": null,
+          "unpushed": 0,
+          "why": "no_git"
+        }
+      ]
+    }
+  },
+  "key_id": "2d3e4f50-6172-4839-9a4b-5c6d7e8f9012",
+  "local_id": "6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
+  "machine": {
+    "fingerprint": "8d17 95c6 ebdd 88f2",
+    "private_key": "OQvW6RHu9bT5eJCCP86w8dKLhe2e9UkTrZ6pgRo8JB0",
+    "public_key": "0-xevW1ucVwXqKpyYwdhRSRZoV2GwTrsknOOLePX8X4"
+  },
+  "parts": [
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766393600000:0:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766393600000,\"part\":0,\"of\":2,\"at\":1766393600000,\"names\":{\"default:harness:agent.session:s_1\":\"Fix #41 · production\",\"default:harness:agent.session:s_2\":\"Loja fora do ar\"},\"items\":{},\"places\":{\"prj_1\":[{\"repository\":\"ada/loja-api\",\"why\":null,\"cloud\":[\"5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b\",\"6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c\"],\"branch\":\"main\",\"head\":\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"changed\":3,\"unpushed\":1,\"not_live\":{\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\":{\"served\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"count\":3,\"on_github\":2,\"first\":[\"Cupom: aceita “PROMO10” 🚀\",\"Fix the total when the cart is empty\",\"Bump the lock\"],\"first_shas\":[\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8\",\"51d06b9f8e2a7c34f1b0d95ea8c64723fb19e0d2\"]},\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\":{\"served\":\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"count\":0,\"on_github\":0,\"first\":[],\"first_shas\":[]}}}],\"prj_2\":[{\"repository\":\"ada/docs\",\"why\":\"not_in_iii_cloud\",\"cloud\":[],\"branch\":null,\"head\":\"e2460d8b7f13c59a08e6b7d4120f5c39ab8e7164\",\"changed\":0,\"unpushed\":0,\"not_live\":{}},{\"repository\":null,\"why\":\"no_git\",\"cloud\":[],\"branch\":null,\"head\":null,\"changed\":0,\"unpushed\":0,\"not_live\":{}}]},\"fixes\":{\"default:harness:agent.session:s_1\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":\"93e50264-df71-4082-8395-a1b2c3d4e5f6\",\"incident_id\":null,\"state\":\"working\",\"why\":null,\"files\":0,\"checked_at\":null,\"pull_url\":null,\"risk\":null},{\"environment_id\":\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\",\"deployment_id\":null,\"incident_id\":null,\"about\":\"unpublished\",\"state\":\"ready\",\"why\":null,\"files\":4,\"checked_at\":\"2026-12-22T08:30:00Z\",\"pull_url\":null,\"risk\":null,\"deploy\":{\"state\":\"sent\",\"deployment_id\":\"a5071486-f193-42a5-b5c7-d3e4f5061728\",\"number\":18,\"why\":null}}],\"default:harness:agent.session:s_2\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":null,\"incident_id\":\"a4f61375-e082-4193-94a6-b2c3d4e5f607\",\"state\":\"ready\",\"why\":null,\"files\":2,\"checked_at\":\"2026-12-22T09:41:07Z\",\"pull_url\":\"https://github.com/ada/loja-api/pull/42\",\"risk\":null,\"deploy\":{\"state\":\"refused\",\"deployment_id\":null,\"number\":null,\"why\":\"values_changed\"}},{\"environment_id\":\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\",\"deployment_id\":null,\"incident_id\":null,\"about\":\"errors\",\"state\":\"failed\",\"why\":\"no_default_model\",\"files\":0,\"checked_at\":null,\"pull_url\":null,\"risk\":null}],\"default:harness:agent.session:s_3\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":\"b6182597-02a4-43b6-86d8-e4f506172839\",\"incident_id\":null,\"state\":\"asking\",\"why\":null,\"files\":0,\"checked_at\":null,\"pull_url\":null,\"risk\":\"prompt_injection\"}]}}",
+      "sealed": {
+        "ct": "aoLPYq3O3saaYUSIh5Fv1Dj1DKHlo7yc6jA920mY7IT5oKab6x9qNCWd4JB9bayqfrXxhJGp1pEOhQsLDDw0S8rri8PB_YIc942uLNkh2-5EnQ7HGlMhOPI_gUESUlZcRwUcl1n9TL_QSXJGZr3XJh0HBiu4tHilgUwvZZHY53WZHpryDVQw8NOAQTHMWvBcF3ih30JNllTq90YzW23D_e2YiA77XNPhcRlCXTvKwmLXCNQTO-tQhBegL19KQWV6tBSRg0Hh7jDq2RgAepAgPbaK6NqY0sEBwQCaIRMHI4jgfYo3vQ737BwjubI-v_tNptopSvK2MxsZsRCX57qGE1PFQ6X4l46h6Ra-rrJTZpQLx0j1XdE4G78XN_fvgrL9Ho0Odlq92DsI5ZpbfOiUMF1-5T6-cW5cJfLO5R4IydbocQlKOGdMZXzQhkMbVsegW0cHWV1Fs7uJnApXU2DZ2L_IVMyfpR8jr1G4_4ZNlkZ5R1F4-LiMrf8c9VCd8RJjLJMprONr_uKPkIQlNjOvjVbXsiTKQTXUv8CVjYuPjimIWLPpFAfnt9F3VnCyEsleODeY0CUD6_7RehI0z4cSL74uyz7xysHPI12KRyMG1nV1s5F1yGKpRNgvfBeEOEndjij7MkGI7yCGRa36LA9bICsKZRtAXLCYfsdgaZ05nRGtMyQKGgPaWQcevSSt0qF0wAA7BXF9QlayrJRMUabRciNqnBNyQr8Mcajj_DHWRka_kQBwNt5mt6A79CaP9zBiS5EbIHd62H0p4Owa6QRuXECzU0dW61AYwyQs7En4QzD8bsVBUnYTRf-qGrS7Qx55Mpsas-rT5-RI8PbzmlxzWjDNDm406cX04_BkrA6FIXVjimp5omF4fWtw1MBsk8OtZ8cribkKEkzwFvAXf1R3HkmU-K1ih8j9L9iBZhpc3yxoydnP7r4UkT5ebKWVzaOIj1Wqnnw_rwrsnZzu021vfl0X9wvk2bf4yT1fV2KKaIIk99eZj8PP7mDhXv76dQZW4SnL-BegVI8M9vbvPs1R7hTOH4gWuwZHs5S82FG5FyMJ1TNoRPNqW5EZVuHl_aEapBY006C7GFdDiNmk7xEI-PS7HE7wn27tearNRszQ1Nn1ymzRXrxsR8XZnpNJ0BesqCuD5nFmZA7moxtNTq0ZS31cJ1BWnOWIF6nN0wshiPZESltbr7WxdbXmIIEC4YFm4A3Mo3aYFuLnDQ9QmPtoN6n0OAJXk6fT5iOGwt1PSKC38W55XFnfhzbUJS-T0N9QIXCzYdDvtY9hD1dOZzvl7dSB1kFV308S0RAPsXssnLnJqCDbq7HQz4PO5PgYsYFaK5-xhi6tgrFj9Wde2Djp3FhKSLaoRie-k_BG19SgzlLwdDjjaIBqFovTUv82mYljmpRNNjJkoDk9K3DKCSokgC1NHKOQhv8PwmYJ_nSj_h_kQ-z6yYh_vp6n1BJ1lthDR6cEsjP0pqBk1LfLL7NbiscYTV5umRoHTEjQegx0cMIcNpMrAGoujQIt-Rm_moOj49PmrLUpboM9TMkkNG1P3MxibKFVCGJ1yxc9Spl8JB4PWOU1chjGK713Rn-PCCp3kpoXvPMKCkltAGGVIXXWnKIU_AeKek6biOR6ANlgNck7flMPN_HXGb9gMS-tA3OOhCdtExDtuaWybS8NqOAtVMaL4lVD9o_UpiIS28VUoK5MrIU4CwfUJbmw7hGcX-31O9djlevzVO9d8BPd8q94T2NzzmKWfwDDUSMgQyBSt5tkR9EN_f804Vpv_PcnfP87IehVTaG-gs4gL__cqzpw7J194HXDmk7-mRCluK5juB8aV_Clsu3gWhsPB2D1drdxCKmvpbts_TW13DKQ69I9m-0JqAblUm2uyxbsF7i1kfIamadFkY8C4MqOhPGs1hea8YeASDcylPyWbp1EetxbBepkRq4ECm4abmghzOPDZGQQjdBZ746UKVZHHPHT1sqdLU0723bm-WShaJ1OBCMSHLb8Kywhk6QvbShaD-CxnPk9Y2jgsZ-NueZhmOguEI2vqJNuqJW4lfhOvprsgzSww32zIh2tL7JmhBOM4d8dD7oQNA8Zr3wupCyqsLG8K5BfB8J69SIzt9ThX4aKYfgHbTkGsw8QwsIe9TRwNz9HonMc7d8I-zdyDubdNozWvew4LaHUyIVzDFYqyhCxNfLPe49X9HUzWR5HHNBv5k3UXf31s8DGPly2EEfa56NdpyYhgiYX0g5ECP5oOUOE7JNNm3pnjiTuxa0Wqnc_4jKqs5oXkvlO4BOB3ihZ5rWy9K3JBz1hBg2Y6914n0BPyu1x9eslIOlgflIhItlX2PZ86z3F0iyZVMpnqwNvK7I2eA6uzg-1k-gbjGrU0UnXH88bvy0owiepYn8rj-LitR1sOMUuDfneUBn2GF7EminXXve7_cRnTs8qmYOaY3pkAjWknlrPPJuiWZPe6_aTo2tIN3j7OKzeW-iE-9o0tj2x7hE5kJJrNYKppXgvh5OhcLkGGpkjRvQFcAM2rmXyBTq-KAyFMum1uN_6atuIvMrhVNTi_hADsvbv7W1X51vCFWRga19ixy0aHvUG_o4KU_NIfkzN4YNmkvGLFeJxywp9Zt6_wK8Auw9DebVw7IviGnzVI3ZrGJ8g7rUqTxVyPgXEF2-VprplCDtxUyF-0z7KtJT2nK3eQfi8T7ab2ZbkV7nfUm_0uaIlxFAZSMfcpeA6eJ_o756CXk7bdrDbc2NchweNXN84WJDiVyNOO8hIie3IEOlj_vaOxjyaUkC0IHNXOcYBW2ySk4LEmpp_k4VEfFe2YX5jQiSgV9L_ub3GAI0zHkF4EenYex8_RsMlFPT8BoGczPE5_L5IF8pIQqgrB5mt6lJi7nnLS_r-YY9UH4Hu2ru8JtGdYyM2v0oXaPjeHl321byzquNQzefVMr0bGuxyjGf7a8iSJDJsJeTPnz9rccXd--2OMO50XOG1wEHjz-xsgDBCO60kleExSwxM6YsznXbUxXUU51on9JegXz2qudF94qdxID3QdU2I5pVr1W89gyg3gBSkNDJgtv7GNFOVniOYsRZTNq5VUGjVrnlUPVOUMXdOJfCdxJUzxTVAPs-dDAJV8WUX0w5pVS6_edY9k7cKgDsVUmYDdHMSRcaIADUFPhIzub0nhkQm6EIXr-k7BskENHS-_4KtLY4PaN0PJhd8E3anOhCTFICQjUVsdBm8kH53plz06t5YWlN-5e4LpxOeRHd0pGdWM13MeQv6lHz9BVAmhGHdtrW88pYy4F0w8CoFmlfiTyDSwwjAsrMkT7twsNqvQ9Fx0ZhN-kieZn8l88dKPyTTpJXi6cnKJyy0XQOXDo3ja2yS_pvJGHKLFmoRN0CIkAB-qBV0vhvhCXSvOIcR0A_ltEfuYhoZQIodO5VwEUgGvCrgL7aZXuw7_13iDw0NeRIWGZlpd8X_ygM-I-Ly0WrmwBHLihcRx8kljy7d-Y7UD_pgdmIjpk5HkhQrfJKXtGWvbEfdkUmI8uoumw2Y6NWzT8bW3-9xBPxRc8oBii4ABINVCVZmKq-xkN0X33zXDq73OgV4wL32c4sQg6FttPj5MZ3njGks94PR8xGuClqil5MbA1xBmMSBaGqC2-pz_18MPbjiXn5-UaQcIq2RJnGsilKKmA3HcuWIJy7q8i_vviwQZpJPahfieheVAIfEWQQER9EHuknldJW-bLnpkpan9Ys2ANdp7k6aePvIobxV3QOarV6IFUF3K_v_9SM",
+        "enc": "zv1c49-c621Qe3ucq28T9cQ0fAcoXoWl7VBgzKgGpCE"
+      }
+    },
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766393600000:1:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766393600000,\"part\":1,\"of\":2,\"at\":1766393600000,\"names\":{\"default:harness:agent.session:s_3\":\"Write the docs\"},\"items\":{},\"made\":{\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\":\"default:harness:agent.session:s_1\",\"0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8\":\"default:harness:agent.session:s_1\",\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\":\"default:harness:agent.session:s_2\"}}",
+      "sealed": {
+        "ct": "7RLArelwRQp_mCCFdLrv8IgnHqAYu_w5DgNvc5sWHIqEOWJpFHpLKreSzEKhoduIswhb3mH-dLTVoC8b64bxMpbOlVVrUbw6NecoCH_kbvqEI-E6KGmwbv5wmnVmpO-m8pT96eXGo-WToIqd6M1bijc8LsmGdnFK-EZLqtg-wLIDcNO3Or6JmNWGxcDC2jUMFHqOreRu6tPFJWX62EYq9Gi-ptT0PjDiEXMrh9M0uxfaCOUEBhPQeG3n-Y_4JoHBspdMcX_V6KF3yO6YCE1rwW49BBO_e75vtJf9zXcDgBZygXr_GYqkiZ4j77bA5EX5ULzPZI_HDaO-9enafEKLFTRji6c-uCWmGV7MYKb83MSSW9lNOO3uQGFXdKn9-jXs6p-7ZB0N-YZd2V2R7UvB2v-KfO9H4AY4PM9oJokuAVbRaig6DpUI-b7TAPIq7MM2FP2MOGXOj1lusgi-yh8pv-htf_DAK515aDzkAkQ6KaV_OgsIMW72DTjffjUmR7kQr_eMOOZ6Je7aY4ngS18-oS-0786BeU_q2_j9l2wDXWFdHvGM-WK1LH7tnpjn1pX8pa32Ltu3vg4Rvh40IcQL4CUdxmF92TgH1EZZwf--kZ1EGDYpq_uUj4HS8iAKQKsaeJuXo5ns0EZwRMq2G3NIUg",
+        "enc": "BR_yQ8wO_p_toy4ggwO1CzFOjoCR1_qM0oPa38RNVnM"
+      }
+    }
+  ],
+  "rev": 1766393600000,
+  "suite": {
+    "aead": "AES-256-GCM",
+    "kdf": "HKDF-SHA256",
+    "kem": "DHKEM(X25519, HKDF-SHA256)",
+    "mode": "auth"
+  }
+}

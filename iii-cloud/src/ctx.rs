@@ -5,9 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use iii_activity::CallerCheck;
 use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -50,11 +51,24 @@ pub trait Platform: Send + Sync {
     }
     /// Call another function on the engine (the session and harness reads of a hand-off).
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>>;
+    /// `call` for a function that may take longer than a read.
+    fn call_within<'a>(
+        &'a self,
+        function: &'a str,
+        payload: Value,
+        _timeout_ms: u64,
+    ) -> Fut<'a, Res<Value>> {
+        self.call(function, payload)
+    }
+    /// Whether this machine's control plane itself makes the call being served.
+    fn control_plane_calls(&self) -> Fut<'_, bool>;
 }
 
 pub struct IiiPlatform {
     pub iii: Arc<IIIClient>,
 }
+
+static CONTROL_PLANE: LazyLock<CallerCheck> = LazyLock::new(CallerCheck::control_plane);
 
 fn vault_error(e: iii_sdk::errors::Error) -> CloudError {
     match e {
@@ -111,9 +125,18 @@ impl Platform for IiiPlatform {
     }
 
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        self.call_within(function, payload, 10_000)
+    }
+
+    fn call_within<'a>(
+        &'a self,
+        function: &'a str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Fut<'a, Res<Value>> {
         Box::pin(async move {
             let request = CallRequest {
-                timeout_ms: Some(10_000),
+                timeout_ms: Some(timeout_ms),
                 ..CallRequest::new(function, payload)
             };
             self.iii.call(request).await.map_err(|e| match e {
@@ -123,6 +146,10 @@ impl Platform for IiiPlatform {
                 _ => CloudError::new("ENGINE_CALL_FAILED", format!("{function} did not answer")),
             })
         })
+    }
+
+    fn control_plane_calls(&self) -> Fut<'_, bool> {
+        Box::pin(CONTROL_PLANE.is_allowed(&self.iii))
     }
 
     fn emit(&self, event: ChangeEvent) {
@@ -215,12 +242,21 @@ pub struct Ctx {
     pub crashes: Mutex<crate::crashes::Book>,
     /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// This machine's link to iii cloud: what the control plane shares and what comes back.
+    pub fleet: crate::fleet::Fleet,
+    /// What iii cloud last said of the account's projects (`linked.rs`).
+    pub linked: crate::linked::Cache,
+    /// When the session was last asked whether it still holds (`Ctx::verify`).
+    pub verified_at: Mutex<Option<std::time::Instant>>,
     /// What a screen has to send back before an agent may act on production (`screen.rs`).
     pub confirms: crate::screen::Confirms,
     /// What every screen was last told of who may act on production (`production.rs`).
     pub told: Mutex<Vec<crate::production::InProduction>>,
     /// What a widget's form was last offered as environments (`options.rs`).
     pub environments: Mutex<crate::options::Kept>,
+    /// By chat, the words that the person last wrote on the page to put its fix live (`heard.rs`): they reach the chat
+    /// from this worker, and the harness can't say whose they are.
+    pub live_words: Mutex<HashMap<String, String>>,
     /// How far iii cloud's clock is ahead of this computer's (ms), by its last answer.
     pub cloud_ahead: std::sync::atomic::AtomicI64,
 }
@@ -238,6 +274,8 @@ impl Ctx {
         plat: Arc<dyn Platform>,
         tick: Option<Duration>,
     ) -> Arc<Self> {
+        let hears = plat.clone();
+        store.tells(move |event| hears.emit(event));
         Arc::new(Self {
             cfg,
             plat,
@@ -270,11 +308,29 @@ impl Ctx {
             follows: Mutex::new(HashMap::new()),
             overheard: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
+            verified_at: Mutex::new(None),
+            linked: crate::linked::Cache::default(),
+            live_words: Mutex::default(),
+            fleet: crate::fleet::Fleet::new(
+                tick.map_or(Duration::from_secs(crate::fleet::KEEPALIVE_S), |t| {
+                    t * crate::fleet::KEEPALIVE_S as u32
+                }),
+            ),
             confirms: Default::default(),
             told: Default::default(),
             environments: Default::default(),
             cloud_ahead: Default::default(),
         })
+    }
+
+    /// The configured iii cloud address without a trailing slash, for places that can't wait.
+    /// While the config is being replaced, the address of the last link record.
+    pub fn cloud_url_now(&self) -> String {
+        let url = match self.cfg.try_read() {
+            Ok(cfg) => cfg.cloud_url.clone(),
+            Err(_) => self.store.read(|s| s.fleet.cloud_url.clone()),
+        };
+        url.trim_end_matches('/').to_owned()
     }
 
     /// The time it is for iii cloud. This computer's clock may be off, and what iii cloud tells is in its own.
@@ -341,6 +397,10 @@ impl Ctx {
             self.forget_pipes();
         }
         let terminal = connection.status != ConnStatus::Waiting;
+        // A person who signs in again is the one a machine waiting at `signed_out` needs.
+        if connection.status == ConnStatus::Connected {
+            self.fleet.wake();
+        }
         let summary = match connection.status {
             ConnStatus::Connected => "signed in to iii cloud".to_string(),
             ConnStatus::Waiting => "waiting for the sign-in approval".to_string(),
@@ -354,6 +414,13 @@ impl Ctx {
             s.refresh_error = None;
             if terminal {
                 s.pending_device = None;
+            }
+            // iii cloud asks nothing of a machine that is signed out, nor of its fixes any more.
+            if matches!(
+                connection.status,
+                ConnStatus::SignedOut | ConnStatus::Expired
+            ) {
+                crate::leave::withdraw(s, None);
             }
             let mut changed_check = false;
             let shown = s.check.is_some();
@@ -388,6 +455,33 @@ impl Ctx {
         );
     }
 
+    /// The person's teams and roles as iii cloud has them now: they change after the sign-in too
+    /// (a team joined, left or renamed, a new role), and every use of them is of today's.
+    pub fn teams_now(&self, teams: Vec<TeamRole>) {
+        let moved = |c: &Connection| c.status == ConnStatus::Connected && c.teams != teams;
+        // Read first: every write of the store is one of its file.
+        if !self
+            .store
+            .read(|s| s.connection.as_ref().is_some_and(moved))
+        {
+            return;
+        }
+        let changed = self.store.update(|s| {
+            let c = s.connection.as_mut().filter(|c| moved(c))?;
+            c.teams = teams.clone();
+            Some(c.clone())
+        });
+        if let Some(connection) = changed {
+            self.emit(
+                EventKind::Connection,
+                "current",
+                true,
+                "the teams of the account changed".to_string(),
+                &connection,
+            );
+        }
+    }
+
     pub fn emit<T: Serialize>(
         &self,
         kind: EventKind,
@@ -396,14 +490,14 @@ impl Ctx {
         summary: String,
         record: &T,
     ) {
-        self.plat.emit(ChangeEvent {
+        if matches!(
             kind,
-            id: id.to_string(),
-            terminal,
-            summary,
-            record: serde_json::to_value(record).unwrap_or(Value::Null),
-            rev: next_rev(),
-        });
+            EventKind::Connection | EventKind::Project | EventKind::Deploy | EventKind::Alerts
+        ) {
+            self.linked.forget();
+        }
+        let event = ChangeEvent::new(kind, id, terminal, summary, record);
+        self.plat.emit(event);
     }
 
     /// `n` seconds; a test tick stands for one second.
@@ -414,7 +508,7 @@ impl Ctx {
     }
 }
 
-fn next_rev() -> u64 {
+pub(crate) fn next_rev() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()

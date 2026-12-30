@@ -2,10 +2,12 @@
 //! a temp file and renamed (spec D4). The file holds no secret value. Missing
 //! fields default, so a hand-written fixture needs only what it shows.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::error::WorkerError;
 use crate::types::*;
@@ -75,8 +77,34 @@ pub struct State {
     pub merges: Vec<PendingMerge>,
     /// Ids of the deployments this worker made or adopted from its own merge.
     pub worker_deploys: Vec<String>,
-    /// Hand-offs to the agent, one per environment.
+    /// Hand-offs to the agent: one per environment (`in_line`), and beside it a live fix about a moment.
     pub handoffs: Vec<Handoff>,
+    /// The fixes that wait for the agent of their environment, in the order they were asked for.
+    #[serde(default)]
+    pub fix_queue: Vec<QueuedFix>,
+    /// The fixes that are ready while the one that began over them works, in the order they became so.
+    /// Their `check_id` is the check that says it.
+    #[serde(default)]
+    pub ready_fixes: Vec<Handoff>,
+    /// The newest messages this worker wrote into the agents' chats by itself.
+    #[serde(default)]
+    pub own_messages: Vec<crate::leave::OwnMessage>,
+    /// The pull requests of the fixes that went up with another one, until they are closed.
+    #[serde(default)]
+    pub pulls_left: Vec<crate::taken_along::PullLeft>,
+    /// Where the agent of each work knows it to stand, by hand-off id.
+    #[serde(default)]
+    pub stands: std::collections::BTreeMap<String, crate::stand::Known>,
+    /// What the agent of each conversation knows of the person's commits that are not live, and of the works that they
+    /// asked for there, by session.
+    #[serde(default)]
+    pub talks: std::collections::BTreeMap<String, crate::stand::Talk>,
+    /// Whether a folder of this machine is of a project of iii cloud, as was last known: every conversation here hears
+    /// how the person's work goes live then (`heard::way`), from the first one after a restart on.
+    #[serde(default)]
+    pub has_projects: bool,
+    /// This machine's part of the names of its fix branches (`branch_part`).
+    pub branch_part: String,
     /// The ones another took the place of, newest first (`history`).
     pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
@@ -133,7 +161,13 @@ pub struct State {
     pub project_deleted: bool,
     pub environment_deleted: bool,
     pub pending_device: Option<(String, u64)>,
+    /// What the machine has in use. For a call of a screen, what that screen is on (`in_use.rs`).
     pub project: Option<Project>,
+    /// What the machine left and a screen may still be on, by environment.
+    pub on_screen: std::collections::BTreeMap<String, crate::in_use::InUse>,
+    /// What the machine has in use, while a call of a screen has another one in its place.
+    #[serde(skip)]
+    pub aside: Option<Box<crate::in_use::InUse>>,
     /// A folder `project::resolve` read while another project is selected:
     /// Setup's add-project steps show it. `project::use` selects it and clears this.
     pub candidate: Option<Project>,
@@ -161,6 +195,9 @@ pub struct State {
     /// The alerts the person dismissed, oldest first, at most `MAX_DISMISSED`: one does not come back for its event.
     #[serde(default)]
     pub dismissed_alerts: Vec<String>,
+    /// The link of this machine's control plane to iii cloud (`fleet.rs`).
+    #[serde(default)]
+    pub fleet: crate::fleet::FleetRecord,
     /// Set when the file was opened and some records could not be read (kept in `file`).
     /// Optional, so older builds still parse a file that has it.
     pub reset: Option<StateReset>,
@@ -207,6 +244,27 @@ fn backup_name(path: &Path) -> PathBuf {
 }
 
 impl State {
+    /// The hand-off of an environment that its page and its line of fixes go by. A live fix about a moment goes beside
+    /// it, and is none of them.
+    pub fn in_line(&self, env: &str) -> Option<&Handoff> {
+        let mut all = self.handoffs.iter();
+        all.find(|h| h.environment_id == env && !crate::live::of_a_moment(h))
+    }
+
+    /// The hand-off a screen shows for an environment: with a live fix about a moment beside another, the one at work
+    /// or that waits for the person, and else the newest.
+    pub fn shown(&self, env: &str) -> Option<&Handoff> {
+        let open = |h: &Handoff| crate::fix::at_work(h) || crate::fix::asks_the_person(h);
+        let beside = |h: &&Handoff| h.environment_id == env && crate::live::of_a_moment(h);
+        match (self.in_line(env), self.handoffs.iter().find(beside)) {
+            (Some(line), Some(live)) if !open(line) => {
+                let newer = live.asked_at_ms > line.asked_at_ms;
+                Some(if open(live) || newer { live } else { line })
+            }
+            (line, live) => line.or(live),
+        }
+    }
+
     /// Parse a state file. A section (top-level key) that does not parse is dropped alone and
     /// named in the second part; the rest is kept. Unknown keys are ignored (a newer build's).
     /// Fails only when the file is not a JSON object.
@@ -229,6 +287,15 @@ impl State {
             map.remove(k);
         }
         serde_json::from_value(serde_json::Value::Object(map)).map(|s| (s, bad))
+    }
+
+    /// What tells this machine's fix branches from a colleague's on GitHub, the same for as long as
+    /// this state is kept. It is drawn, so it says nothing of the person or the machine.
+    pub fn branch_part(&mut self) -> String {
+        if self.branch_part.is_empty() {
+            self.branch_part = crate::ctx::new_id()[..5].to_string();
+        }
+        self.branch_part.clone()
     }
 
     /// A value reached iii cloud for the check's environment after the check: its plan read
@@ -303,6 +370,7 @@ impl State {
             s.merges.iter().any(|m| m.check_id == c.id)
                 || s.handoffs
                     .iter()
+                    .chain(&s.ready_fixes)
                     .any(|h| h.check_id.as_deref() == Some(c.id.as_str()))
                 // The checks of a hand-off that is still going: its agent's passed run is among them.
                 || s.handoffs.iter().any(|h| {
@@ -315,11 +383,18 @@ impl State {
         };
         let mut kept = 0;
         let all = std::mem::take(&mut self.checks);
+        let mut environments = std::collections::BTreeSet::new();
+        // What a screen stays on shows the newest check of its environment.
+        let mut on_a_screen = |s: &State, c: &Check| {
+            let newest = environments.insert(c.environment_id.clone());
+            let its_call = s.aside.is_some() && s.environment_id() == Some(&c.environment_id);
+            newest && (its_call || s.on_screen.contains_key(&c.environment_id))
+        };
         self.checks = all
             .into_iter()
             .filter(|c| {
                 kept += 1;
-                kept <= MAX_CHECKS || referenced(self, c)
+                on_a_screen(self, c) || kept <= MAX_CHECKS || referenced(self, c)
             })
             .collect();
         let kept: std::collections::BTreeSet<&str> =
@@ -343,6 +418,20 @@ impl State {
             workspace: true,
             compose: e.manifest.clone(),
         })
+    }
+
+    /// The copy has the folder's commits up to `tip`. Whether it is the one in use.
+    pub fn took_from_source(&mut self, copy: &str, tip: &str) -> bool {
+        self.worktree_source_sha.insert(copy.into(), tip.into());
+        // A copy can be in use on more than one screen.
+        for used in self.projects_in_use_mut() {
+            let used = used.workspace.as_mut().filter(|w| w.path == copy);
+            if let Some(used) = used {
+                used.source_sha = Some(tip.into());
+            }
+        }
+        let used = self.project.as_ref().and_then(|p| p.workspace.as_ref());
+        used.is_some_and(|w| w.path == copy)
     }
 
     /// Whether the workspace is on what `check_id` was made for. A check with
@@ -378,7 +467,7 @@ impl State {
     pub fn folders(&self) -> std::collections::HashSet<String> {
         let started = self.worktree_started.keys();
         let started = started.map(|k| k.split('\n').next().unwrap_or_default());
-        let own = self.project.iter().map(|p| p.path.as_str());
+        let own = self.projects_in_use().map(|p| p.path.as_str());
         own.chain(self.recent_projects.iter().map(|r| r.path.as_str()))
             .chain(self.handoffs.iter().map(|h| h.workspace_path.as_str()))
             .chain(self.deploy_origins.values().map(|o| o.path.as_str()))
@@ -410,16 +499,25 @@ impl State {
             None => self.deploys.insert(0, deploy),
         }
         self.deploys.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        // The newest ones, and every one still moving, whatever its project.
+        // The newest ones, every one still moving, whatever its project, and what became of each fix in hand.
+        let of_fixes = crate::fix::deploys(self);
+        let of_fixes: std::collections::BTreeSet<String> =
+            of_fixes.into_iter().map(|d| d.id.clone()).collect();
         let mut kept = 0;
         self.deploys.retain(|d| {
             kept += 1;
-            kept <= MAX_DEPLOYS || d.is_moving()
+            kept <= MAX_DEPLOYS || d.is_moving() || of_fixes.contains(&d.id)
         });
         let ids: std::collections::BTreeSet<&str> =
             self.deploys.iter().map(|d| d.id.as_str()).collect();
         self.deploy_origins
             .retain(|id, _| ids.contains(id.as_str()));
+    }
+
+    /// The number of a deployment, when it is one of the last ones read.
+    pub fn deployment_number(&self, id: &str) -> Option<u64> {
+        let deploy = self.deploys.iter().find(|d| d.id == id)?;
+        Some(deploy.number)
     }
 
     pub fn environment_id(&self) -> Option<&str> {
@@ -435,7 +533,41 @@ pub struct Store {
     state: Mutex<State>,
     /// The unreadable `state.json` could not be set aside: never write over it.
     keep_original: bool,
+    /// Who hears that a queue of fixes changed.
+    hears: Mutex<Option<Hears>>,
+    /// For who listens to what is written in the conversations of this machine (`heard`).
+    listens: watch::Sender<Listens>,
 }
+
+/// The chats of every hand-off this worker keeps, the ready ones too.
+pub(crate) fn chats_of_works(state: &State) -> BTreeSet<String> {
+    let all = state.handoffs.iter().chain(&state.ready_fixes);
+    all.filter_map(|h| h.agent.session_id.clone()).collect()
+}
+
+/// Which conversations of this machine this worker has to do with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Listens {
+    /// The ones whose every turn is heard: the chats of the works, and the ones in which this worker spoke of a project.
+    pub chats: BTreeSet<String>,
+    /// The chats of the works alone.
+    pub works: BTreeSet<String>,
+    /// `State::has_projects`.
+    pub has_projects: bool,
+}
+
+fn listens_to(state: &State) -> Listens {
+    let works = chats_of_works(state);
+    let mut chats = works.clone();
+    chats.extend(state.talks.keys().cloned());
+    Listens {
+        chats,
+        works,
+        has_projects: state.has_projects,
+    }
+}
+
+type Hears = Box<dyn Fn(ChangeEvent) + Send>;
 
 impl Store {
     /// Open `<dir>/state.json`. A missing file starts empty. A file that does not parse whole is
@@ -457,10 +589,13 @@ impl Store {
                 (State::default(), vec!["everything".to_string()])
             }
         };
+        crate::queue::adopt(&mut state);
         let mut store = Self {
             path: path.clone(),
             state: Mutex::new(State::default()),
             keep_original: false,
+            hears: Mutex::new(None),
+            listens: watch::Sender::new(listens_to(&state)),
         };
         if !dropped.is_empty() {
             let file = backup_name(&path);
@@ -504,17 +639,42 @@ impl Store {
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
-        f(&self.state.lock().unwrap())
+        let mut state = self.state.lock().unwrap();
+        state.as_used(false, |state| f(state))
     }
 
     /// Change the state and persist it atomically.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.lock().unwrap();
-        let out = f(&mut state);
+        let queues = crate::queue::seen(&state);
+        let ended = state.handoffs.iter().filter(|h| crate::leave::has_ended(h));
+        let ended: Vec<String> = ended.map(|h| h.id.clone()).collect();
+        let out = state.as_used(true, f);
+        crate::leave::close(&mut state.handoffs, &ended);
         if let Err(e) = self.persist(&state) {
             tracing::warn!(error = %e, "could not write state.json");
         }
+        let news = crate::queue::news(&queues, &state);
+        let listens = listens_to(&state);
+        self.listens.send_if_modified(|now| {
+            let other = *now != listens;
+            *now = listens;
+            other
+        });
+        drop(state);
+        if let Some(tell) = self.hears.lock().unwrap().as_ref() {
+            news.into_iter().for_each(tell);
+        }
         out
+    }
+
+    pub(crate) fn listens(&self) -> watch::Receiver<Listens> {
+        self.listens.subscribe()
+    }
+
+    /// Says to `tell` every change of a queue of fixes, from wherever it comes.
+    pub(crate) fn tells(&self, tell: impl Fn(ChangeEvent) + Send + 'static) {
+        *self.hears.lock().unwrap() = Some(Box::new(tell));
     }
 
     /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
@@ -524,7 +684,7 @@ impl Store {
     ) -> std::io::Result<Result<T, E>> {
         let mut state = self.state.lock().unwrap();
         let mut next = state.clone();
-        let out = f(&mut next);
+        let out = next.as_used(true, f);
         if out.is_ok() {
             self.persist(&next)?;
             *state = next;

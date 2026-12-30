@@ -257,17 +257,37 @@ func nativeMessageView(e *events.Message, source string) MessageView {
 	return v
 }
 
+// nativeIsMe reports whether a JID is the linked account's.
+func nativeIsMe(raw string, own, ownLID types.JID) bool {
+	j, err := types.ParseJID(raw)
+	if err != nil || j.IsEmpty() {
+		return false
+	}
+	j = j.ToNonAD()
+	return j == own.ToNonAD() || (!ownLID.IsEmpty() && j == ownLID.ToNonAD())
+}
+
+// nativeInboundOf reads what the inbound report needs out of a live message:
+// whether it mentions the account or quotes one of its messages.
+func nativeInboundOf(session string, e *events.Message, v MessageView, own, ownLID types.JID) nativeInbound {
+	in := nativeInbound{Session: session, Chat: e.Info.Chat, Sender: e.Info.Sender, IsGroup: e.Info.IsGroup, FromMe: v.FromMe, MessageID: v.MessageID, Kind: v.Kind, Text: v.Text, FileName: v.FileName, PushName: e.Info.PushName, TimestampMS: v.TimestampMS}
+	if v.ExpiresAtMS != nil {
+		// A disappearing message keeps no text outside the chat.
+		in.Text, in.FileName = "", ""
+	}
+	for _, jid := range v.Context.GetMentionedJID() {
+		if nativeIsMe(jid, own, ownLID) {
+			in.MentionsMe = true
+		}
+	}
+	in.QuotedMe = v.Context.GetStanzaID() != "" && nativeIsMe(v.Context.GetParticipant(), own, ownLID)
+	return in
+}
+
 // nativeMessageEvent projects message.received data. own and ownLID identify the
 // linked account; either may be empty before login.
 func nativeMessageEvent(e *events.Message, v MessageView, own, ownLID types.JID) map[string]any {
-	isMe := func(raw string) bool {
-		j, err := types.ParseJID(raw)
-		if err != nil || j.IsEmpty() {
-			return false
-		}
-		j = j.ToNonAD()
-		return j == own.ToNonAD() || (!ownLID.IsEmpty() && j == ownLID.ToNonAD())
-	}
+	isMe := func(raw string) bool { return nativeIsMe(raw, own, ownLID) }
 	orNil := func(value string) any {
 		if value == "" {
 			return nil
@@ -385,6 +405,13 @@ func (m *Manager) handleNativeEvent(s *Session, client *whatsmeow.Client, captur
 			return true
 		}
 		err = capture.Record([]MessageView{view})
+		if err == nil && m.arrivals != nil {
+			err = m.arrivals.add(&nativeArrival{
+				Session: s.meta.SessionID, Chat: e.Info.Chat, Sender: e.Info.Sender, FromMe: view.FromMe,
+				Text: view.Text, QuotedID: view.Context.GetStanzaID(),
+				Report: nativeInboundOf(s.meta.SessionID, e, view, client.Store.GetJID(), client.Store.GetLID()),
+			})
+		}
 		if err == nil {
 			err = m.emit(s, "message.received", nativeMessageEvent(e, view, client.Store.GetJID(), client.Store.GetLID()))
 		}

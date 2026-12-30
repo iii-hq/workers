@@ -627,6 +627,16 @@ fn card_answers_are_refused_as_calls_and_observer_targets() {
     }
 }
 
+/// It begins a work in the person's name, by the marks of the turn that asks, and a guest's call has none.
+#[test]
+fn publishing_is_refused_with_who_calls_it() {
+    let error = validate_observer_call("iii-cloud::publish").expect_err("refused");
+    for says in ["call it by itself", "Never use git push instead"] {
+        assert!(error.contains(says), "{error}");
+    }
+    validate_observer_call("iii-cloud::status").expect("a read is allowed");
+}
+
 /// A question card is the person's, but a turn's end is an event a guest may
 /// still react to, as it may to the harness's timer and a session's events.
 #[tokio::test]

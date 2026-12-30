@@ -23,6 +23,7 @@ import {
   flush,
   lastCall,
   mount,
+  PRESS,
   place,
   root,
   text,
@@ -30,6 +31,9 @@ import {
   ui,
   usePage,
   where,
+  windowOpen,
+  withProduction,
+  withUnsentAuto,
 } from './util'
 
 usePage()
@@ -569,7 +573,7 @@ describe('the deployment', () => {
     })
   })
 
-  it('live: dev is serving it, took how long, the address with Open and Copy, and Go to dev', async () => {
+  it('live: dev is serving it, took how long, the address with Open and Copy', async () => {
     await board('deploy-follow-live')
     expect(title()).toBe('dev is serving 9c04e7f')
     expect(el.querySelector('.iii-cloud-nx-meta')?.textContent).toMatch(
@@ -590,8 +594,35 @@ describe('the deployment', () => {
     )
     // The stages say Deployments, never Deploys.
     expect(text()).not.toMatch(/\bDeploys?\b(?! \w{7} to)/)
-    await click(btn('Go to dev'))
-    expect(path()).toBe('Home / registry · dev')
+    // The person is in dev already: no button to go there (D-193).
+    expect(btn('Go to dev')).toBeNull()
+  })
+
+  it('live: one worker is "its worker", and what was read before it went live is not said beside it (D-193)', async () => {
+    const b = boards['deploy-follow-live']
+    const read = (over: object) =>
+      cloudAnswers({
+        ...b.cloud,
+        [apiPath('/machines', DEV.id)]: {
+          ...(b.cloud[apiPath('/machines', DEV.id)] as object),
+          groups: [{ name: 'app', workers: ['web'], replicas: { min: 1, max: 1, current: 1 } }],
+        },
+        [apiPath('/health', DEV.id)]: {
+          ...(b.cloud[apiPath('/health', DEV.id)] as object),
+          workers: [{ group: 'app', worker: 'web', ready: false, restarts: 0, crashloop: false, ...over }],
+        },
+      })
+    await mount(b.status, ctx(b.context), read({}))
+    await flush()
+    expect(region('Where the deploy is')?.textContent).toContain('#6 is live: its worker is up')
+    expect(text()).toContain('1 of 1 up')
+    expect(text()).not.toContain('0 of 1 up')
+    // One that restarts since then is not up, and the headline does not say it is.
+    await mount(b.status, ctx(b.context, 2), read({ restarts: 3, crashloop: true }))
+    await flush()
+    expect(region('Where the deploy is')?.textContent).toContain('#6 is live')
+    expect(text()).not.toContain('its worker is up')
+    expect(text()).toContain('0 of 1 up')
   })
 
   it('failed on the cloud: the cause in one sentence, the explanation, the log lines, the way out', async () => {
@@ -734,6 +765,7 @@ describe('the deployment', () => {
         question: null,
       },
     } as Status
+    windowOpen('ho-5')
     await mount(fixing, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
     // Its bar says what it does, over the failure it works on; the check comes when its fix is checked.
     expect(title()).toBe('The search worker ran out of memory while starting')
@@ -854,6 +886,50 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     ])
   const primaries = () => [...el.querySelectorAll('button[data-variant=primary]')].map((b) => b.textContent)
 
+  it('what its plan blocks is fixed in one press, as a failed one: the worker starts the chat, with no draft (D-90)', async () => {
+    const h = await mount(status(blocked), at, {
+      ...cloudList(),
+      'iii-cloud::handoff': {
+        id: 'ho-5',
+        marker: '[m]',
+        delivered: true,
+        session_id: 's-5',
+        reused: false,
+        asks: false,
+      },
+    })
+    const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
+    Object.assign(h.host.chat as object, chat)
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.other)
+    await click(btn('Fix with your agent'))
+    await flush()
+    const p = boards['deploy-review'].status.project
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)).toEqual([
+      {
+        kind: 'deploy_fix',
+        deployment_id: 'dep-6',
+        text: `iii cloud's plan blocks ${sha(blocked)} on registry · dev. Fix it.`,
+        pressed: true,
+        target: { path: p?.path, cloud_project_id: p?.cloud_project?.id, environment_id: DEV.id },
+      },
+    ])
+    expect(chat.openConversation).toHaveBeenCalledWith('s-5')
+    expect(chat.openDraft).not.toHaveBeenCalled()
+    // It stays on the deployment: that is where the agent's bar is.
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
+  })
+
+  it('what its plan blocks can be fixed while the message of "Do it for me" is not sent: nobody is on it (D-119)', async () => {
+    await mount(withUnsentAuto(status(blocked), DEV.id), at, cloudList())
+    expect(btn('Your agent is on it')).toBeNull()
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.other)
+  })
+
+  it('the button of what its plan blocks names the pull request when the environment is production', async () => {
+    await mount(withProduction(status(blocked), DEV.id, true), at, cloudList())
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.production)
+  })
+
   it("1. a plan with blocking problems: can't start, fix or check, no Confirm, cancel with the confirm", async () => {
     const h = await mount(status(blocked), at, {
       ...cloudList(),
@@ -901,6 +977,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
         .filter((t) => /agent|Do it for me/.test(t ?? ''))
     expect(agentButtons()).toEqual(['Fix with your agent'])
     expect(region('Your agent')).toBeNull()
+    windowOpen('ho-1')
     await mount({ ...status(blocked), agent: { ...agent('working'), kind: 'deploy_fix' } } as Status, at, cloudList())
     expect(agentButtons()).toEqual(['Your agent is on it'])
     // The window, open (not the pill), is the one place that says the agent works: no bar repeats it.
@@ -1226,7 +1303,8 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const s = boards['deploy-review'].status
     const p = s.project as NonNullable<Status['project']>
     const prod = { ...p, environment: { ...p.environment!, production: true } }
-    const h = await mount({ ...s, project: prod, deploys: [held, serving5] }, ctx({ ...route, deploy: 'dep-6' }), {
+    let status: Status = { ...s, project: prod, deploys: [held, serving5] }
+    const h = await mount((() => status) as unknown as Status, ctx({ ...route, deploy: 'dep-6' }), {
       'iii-cloud::deploy': {},
     })
     await click(btn('Confirm deploy'))
@@ -1235,13 +1313,15 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const go = () => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Confirm deploy')
     expect(go()?.hasAttribute('disabled')).toBe(false)
     // Another deployment of dev starts while the dialog is open.
+    const other = { ...running6, id: 'dep-9', number: 9 }
+    status = { ...status, deploys: [other, ...status.deploys] }
     await act(async () =>
       h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
         kind: 'deploy',
         id: 'dep-9',
         terminal: false,
         summary: '',
-        record: { ...running6, id: 'dep-9', number: 9 },
+        record: other,
       }),
     )
     expect(go()?.hasAttribute('disabled')).toBe(true)

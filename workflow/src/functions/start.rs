@@ -2326,7 +2326,7 @@ async fn fetch_registered_models(deps: &Deps) -> Option<BTreeSet<(String, String
 
 /// The caller's model, for nodes that omit `model`.
 #[derive(Debug, Clone, PartialEq)]
-enum CallerModel {
+pub(crate) enum CallerModel {
     /// No hook-stamped caller session (a worker or CLI caller).
     NoSession,
     /// `harness::status` failed, or its snapshot carried no model.
@@ -2338,7 +2338,7 @@ enum CallerModel {
 }
 
 /// A node that runs on the caller's model: `model` and `provider` both omitted.
-fn inherits_model(node: &NodeDef) -> bool {
+pub(crate) fn inherits_model(node: &NodeDef) -> bool {
     node.call.is_none() && node.agent.model.is_empty() && node.agent.provider.is_none()
 }
 
@@ -2994,7 +2994,25 @@ pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::Wo
 /// the caller gets the `run_id` back immediately and receives the outcome through
 /// the `next` observe call or `notify` (or by polling `workflow::status`); the
 /// harness turn is never blocked.
-pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse, WorkflowError> {
+pub async fn handle(deps: &Deps, req: StartRequest) -> Result<StartResponse, WorkflowError> {
+    start_run(deps, req, None).await
+}
+
+/// [`handle`] for work sent from iii cloud: the order has no caller session, so
+/// a node that omits `model` runs on `default`, the machine's default model.
+pub(crate) async fn handle_order(
+    deps: &Deps,
+    req: StartRequest,
+    default: Option<CallerModel>,
+) -> Result<StartResponse, WorkflowError> {
+    start_run(deps, req, default).await
+}
+
+async fn start_run(
+    deps: &Deps,
+    mut req: StartRequest,
+    default: Option<CallerModel>,
+) -> Result<StartResponse, WorkflowError> {
     validate_def(&req.definition)?;
     if req
         .caller_fs_root
@@ -3090,7 +3108,10 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         tracing::warn!("router::models::list unavailable; skipping model validation");
     }
     let caller = if req.definition.nodes.values().any(inherits_model) {
-        read_caller_model(deps, caller_session_id.as_deref()).await
+        match read_caller_model(deps, caller_session_id.as_deref()).await {
+            CallerModel::NoSession => default.unwrap_or(CallerModel::NoSession),
+            caller => caller,
+        }
     } else {
         CallerModel::NoSession
     };
@@ -3182,6 +3203,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         loop_ends: Vec::new(),
         acceptance: None,
         profile_digests,
+        activity_context: crate::activities::stored_context(),
         created_at: now,
         updated_at: now,
     };

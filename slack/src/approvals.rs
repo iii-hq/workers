@@ -1,21 +1,19 @@
-//! A held function call as a card in the thread: what will run, word for word,
-//! and the buttons. The outcome takes the place of the buttons, whoever decided
-//! and wherever.
+//! A held function call as a card in the thread: what it does and to what, and
+//! the buttons. The outcome takes the place of the buttons, whoever decided and
+//! wherever; only a decision the gate took is ever said to be one.
 
-use std::time::{Duration, Instant};
-
+use iii_activity::channel as said;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::channel;
 use crate::clients::{approval, slack};
 use crate::deps::Deps;
 use crate::kv;
 use crate::progress;
-use crate::types::{ApprovalCallback, PendingApprovalRecord, PendingResolvedEvent};
-
-/// How long the gate may take to answer: the call runs meanwhile.
-const LONGEST_CALL_MS: u64 = 60 * 60 * 1000;
-const LOOK_AGAIN: Duration = Duration::from_millis(400);
+use crate::types::{
+    ApprovalCallback, InteractionPayload, PendingApprovalRecord, PendingResolvedEvent,
+};
 
 /// Room for the arguments in one block; Slack refuses a longer one.
 const MAX_DETAIL: usize = 2_500;
@@ -26,247 +24,196 @@ pub async fn ask(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> 
     let Some((session_id, target)) = kv::root_target(deps, &rec.session_id).await else {
         return Ok(());
     };
-    let token = &rec.function_call_id;
-    let (head, detail) = (question(rec), detail(rec.arguments_excerpt.as_ref()));
-    // The card is what the thread waits for now.
+    // The answer is what the thread waits for now.
     progress::pause(deps, &session_id, None).await;
-    let resp = slack::call(
-        deps,
-        "chat.postMessage",
-        json!({ "channel": target.channel, "thread_ts": target.thread_ts, "text": head,
-            "blocks": card(&head, &detail, buttons(token)) }),
-    )
-    .await?;
-    let cb = ApprovalCallback {
+    let mut message = json!({ "channel": target.channel, "thread_ts": target.thread_ts });
+    // Somebody `bridge_users` lets talk to the agent does not decide for the
+    // person, who is asked where the channel posts.
+    let asked = target.recipient_user_id.as_deref();
+    if !channel::may_decide(deps, &target.channel, asked).await {
+        message["text"] =
+            json!("This needs the owner of this machine. It goes on when they answer.");
+        slack::call(deps, "chat.postMessage", message).await?;
+        return Ok(());
+    }
+    let mut cb = ApprovalCallback {
         session_id: rec.session_id.clone(),
         function_call_id: rec.function_call_id.clone(),
         function_id: rec.function_id.clone(),
         channel: target.channel,
-        message_ts: resp["ts"].as_str().unwrap_or_default().to_string(),
+        message_ts: String::new(),
         namespace: rec.namespace.clone(),
-        head,
-        detail,
+        head: rec.words.clone().unwrap_or_else(|| question(rec)),
+        // The gate's line says when it does not tell all of the call.
+        detail: match rec.words.is_none() || rec.words_cut {
+            true => detail(rec.arguments_excerpt.as_ref()),
+            false => String::new(),
+        },
+        pending_at: rec.pending_at,
+        unanswered: false,
     };
-    kv::store_approval_cb(deps, token, &cb).await
+    message["text"] = json!(channel::escape(&head(&cb)));
+    message["blocks"] = card(&cb, buttons(rec));
+    let posted = slack::call(deps, "chat.postMessage", message).await?;
+    cb.message_ts = posted["ts"].as_str().unwrap_or_default().to_string();
+    let store = kv::store_approval_cb(deps, &rec.function_call_id, &cb);
+    kv::alone_with_card(deps, &rec.function_call_id, store).await
 }
 
-/// A click on one of the buttons of the card `message_ts`.
-pub async fn decide(
-    deps: &Deps,
-    action: &str,
-    token: &str,
-    message_ts: Option<&str>,
-    user: Option<&str>,
-) {
-    let allow = match action {
-        "slack_approve" | "slack_approve_always" => true,
-        "slack_reject" => false,
+/// A click on one of the buttons of a card, which carries `token`.
+pub async fn decide(deps: &Deps, payload: &InteractionPayload, action: &str, token: &str) {
+    let (allow, always) = match action {
+        "slack_approve" => (true, false),
+        "slack_approve_always" => (true, true),
+        "slack_reject" => (false, false),
         _ => return,
     };
-    // A second click, or a second person, while the first is on its way.
-    if !deps.runtime.deciding.insert(token.to_string()) {
+    let (call, hold) = ApprovalCallback::read(token);
+    let answer = answer(deps, payload, (allow, always), call, hold);
+    kv::alone_with_card(deps, call, answer).await;
+}
+
+/// The click was on the card of the hold since `hold`.
+async fn answer(
+    deps: &Deps,
+    payload: &InteractionPayload,
+    (allow, always): (bool, bool),
+    call: &str,
+    hold: Option<i64>,
+) {
+    let mut cb = match kv::load_approval_cb(deps, call).await {
+        Ok(Some(cb)) => cb,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(%error, "approval card not read");
+            return channel::ephemeral(deps, payload, said::NOT_DECIDED).await;
+        }
+    };
+    // On an old card too: only whoever the channel posts to now decides.
+    let place = payload.channel.as_ref().map(|c| c.id.as_str());
+    let user = payload.user.as_ref().map(|user| user.id.as_str());
+    if !channel::may_decide(deps, place.unwrap_or_default(), user).await {
+        return channel::ephemeral(deps, payload, said::CANNOT_ANSWER).await;
+    }
+    // The call is held again, for something else, and a newer card asks for it:
+    // this click was on what the older one showed.
+    let on = payload.message.as_ref().and_then(|m| m.ts.as_deref());
+    if hold != cb.pending_at || on != Some(cb.message_ts.as_str()) {
+        if let (Some(channel), Some(ts)) = (place, on) {
+            let text = "Nothing was decided: this request changed. Answer the newer one.";
+            let old = json!({ "channel": channel, "ts": ts, "text": text, "blocks": [] });
+            let _ = slack::call(deps, "chat.update", old).await;
+        }
         return;
     }
-    // A late click on an old card is not for a later hold of the same call.
-    let cb = kv::load_approval_cb(deps, token).await;
-    let cb = cb.filter(|cb| message_ts == Some(cb.message_ts.as_str()));
-    let undone = match &cb {
-        Some(cb) => decide_for(deps, action, allow, token, cb, user).await,
-        None => None,
-    };
-    // Before looking at what became of the call: its event is heard from here on.
-    deps.runtime.deciding.remove(token);
-    if let (Some(cb), Some(undone)) = (cb, undone) {
-        still_waits(deps, token, &cb, user, undone).await;
-    }
-}
-
-/// A decision that did not hold.
-struct Undone {
-    error: Option<Error>,
-    /// The card says it was approved already.
-    shown: bool,
-}
-
-/// Carry the decision out, and say so on the card as soon as the gate took it.
-async fn decide_for(
-    deps: &Deps,
-    action: &str,
-    allow: bool,
-    token: &str,
-    cb: &ApprovalCallback,
-    user: Option<&str>,
-) -> Option<Undone> {
     let timeout_ms = deps.cfg().await.timeout_ms;
-    let (iii, session, call) = (&deps.iii, &cb.session_id, &cb.function_call_id);
-    let ns = cb.namespace.as_deref();
-    // The gate answers an approval when the call it let run is over.
-    let answer = approval::resolve(iii, session, call, allow, ns, LONGEST_CALL_MS);
-    tokio::pin!(answer);
-    let first = tokio::select! {
-        answer = &mut answer => Some(answer),
-        // The mark is of an approval: a rejection that finds one came second.
-        taken = taken(deps, cb, timeout_ms), if allow => taken.err().map(Err),
-        () = tokio::time::sleep(Duration::from_millis(timeout_ms)), if !allow => {
-            Some(Err(Error::Timeout))
+    let answer = match approval::resolve(&deps.iii, &cb, allow, timeout_ms).await {
+        Ok(answer) => answer,
+        // The card stays as it is: to try again, and for the end of its hold to
+        // close it if the answer counted.
+        Err(error) => {
+            tracing::warn!(%error, "approval resolve failed");
+            if said::may_have_counted(&error) && !cb.unanswered {
+                cb.unanswered = true;
+                let _ = kv::store_approval_cb(deps, call, &cb).await;
+            }
+            return channel::ephemeral(deps, payload, said::unanswered(&error)).await;
         }
     };
-    let shown = matches!(first, None | Some(Ok(true)));
-    if shown {
-        let mut outcome = if allow { "Approved" } else { "Rejected" }.to_string();
-        if let Some(user) = user {
-            outcome.push_str(&format!(" by <@{user}>"));
-        }
-        if action == "slack_approve_always" {
-            match approval::approve_always(iii, session, &cb.function_id, ns, timeout_ms).await {
-                Ok(()) => outcome.push_str(", and every later one in this thread"),
-                Err(error) => tracing::warn!(%error, "approve always failed"),
+    if !answer.counted {
+        let outcome = said::decided_before(answer.standing.as_deref())
+            .unwrap_or("Nothing was decided: this request was already answered, or changed.");
+        return settle(deps, &cb, outcome).await;
+    }
+    let mut outcome = if allow { "Approved" } else { "Rejected" }.to_string();
+    if let Some(user) = user {
+        outcome.push_str(&format!(" by <@{user}>"));
+    }
+    // Only an answer that counted makes the rule, which is for the function.
+    if always {
+        let (session, function) = (&cb.session_id, &cb.function_id);
+        let namespace = cb.namespace.as_deref();
+        match approval::approve_always(&deps.iii, session, function, namespace, timeout_ms).await {
+            Ok(()) => outcome.push_str(&format!(", and every later `{function}` in this thread")),
+            Err(error) => {
+                tracing::warn!(%error, "approve always failed");
+                outcome.push_str(&format!(". {}", said::rule_not_saved(&error)));
             }
         }
-        settle(deps, token, cb, &outcome).await;
-        if allow && let Some((root, _)) = kv::root_target(deps, session).await {
-            progress::resume(deps, &root, &format!("Running {}", cb.function_id)).await;
-        }
     }
-    let answer = match first {
-        Some(answer) => answer,
-        None => answer.await,
-    };
-    let error = match answer {
-        Ok(true) => return None,
-        // The gate stopped waiting, and the call it let run goes on.
-        Err(error) if shown && timed_out(&error) => return None,
-        Ok(false) => None,
-        Err(error) => Some(error),
-    };
-    Some(Undone { error, shown })
+    settle(deps, &cb, &outcome).await;
+    // What was approved may still run.
+    if allow && let Some((root, _)) = kv::root_target(deps, &cb.session_id).await {
+        progress::resume(deps, &root, &format!("Running {}", cb.function_id)).await;
+    }
 }
 
-/// Also when it was the gate that waited: its error tells only in words.
-fn timed_out(error: &Error) -> bool {
-    matches!(error, Error::Timeout) || error.to_string().contains("timed out")
-}
-
-/// Wait until the gate marks the call as approved, which it does before it runs it.
-async fn taken(deps: &Deps, cb: &ApprovalCallback, timeout_ms: u64) -> Result<(), Error> {
-    let until = Instant::now() + Duration::from_millis(timeout_ms);
-    while Instant::now() < until {
-        tokio::time::sleep(LOOK_AGAIN).await;
-        let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms);
-        if let Ok(Some(held)) = held.await
-            && held.approved
-        {
-            return Ok(());
-        }
-    }
-    Err(Error::Timeout)
-}
-
-/// A decision did not hold. A call that is still held keeps its buttons, and the
-/// person is told.
-async fn still_waits(
-    deps: &Deps,
-    token: &str,
-    cb: &ApprovalCallback,
-    user: Option<&str>,
-    undone: Undone,
-) {
-    let Undone { error, shown } = undone;
-    tracing::warn!(?error, "the decision did not hold");
-    let timeout_ms = deps.cfg().await.timeout_ms;
-    let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms).await;
-    match held {
-        // The card of a call that ran keeps what it says.
-        Ok(None) if shown => return,
-        Ok(None) => return settle(deps, token, cb, "No longer waiting").await,
-        // It runs, by this decision or another one, and its event says how it ends.
-        Ok(Some(held)) if held.approved => return,
-        _ => {}
-    }
-    if shown {
-        // What waits is a later hold of the same call, with a card of its own.
-        if kv::load_approval_cb(deps, token).await.is_some() {
+/// A hold ended. A click here writes its own outcome; this is for a call decided
+/// elsewhere, or whose turn ended. Only the card of that hold: the call can be
+/// held again already.
+pub async fn resolved(deps: &Deps, evt: &PendingResolvedEvent) {
+    let close = async {
+        let Ok(Some(cb)) = kv::load_approval_cb(deps, &evt.function_call_id).await else {
+            return;
+        };
+        if !evt.ends(cb.pending_at) {
             return;
         }
-        // Kept again first: the buttons need it.
-        if let Err(error) = kv::store_approval_cb(deps, token, cb).await {
-            tracing::warn!(%error, "the approval was not kept");
-        }
-        update(deps, cb, cb.head.clone(), buttons(token)).await;
-    }
-    if let Some(user) = user {
-        let why = error.map(|error| format!(": {error}")).unwrap_or_default();
-        let text = format!("That did not go through, so the call still waits{why}");
-        let params = json!({ "channel": cb.channel, "user": user, "text": text });
-        let _ = slack::call(deps, "chat.postEphemeral", params).await;
-    }
+        let outcome = match (evt.outcome.as_deref(), cb.unanswered) {
+            // It may be the click here that got no answer.
+            (Some("allow"), true) => "Approved",
+            (Some("deny"), true) => "Rejected",
+            (Some("allow"), false) => "Approved outside Slack",
+            (Some("deny"), false) => "Rejected outside Slack",
+            _ => "No longer waiting: the turn ended",
+        };
+        settle(deps, &cb, outcome).await;
+    };
+    kv::alone_with_card(deps, &evt.function_call_id, close).await;
 }
 
-/// The call left the inbox. A click here writes its own outcome; this is for one
-/// decided elsewhere, or whose turn ended.
-pub async fn resolved(deps: &Deps, evt: &PendingResolvedEvent) {
-    let token = &evt.function_call_id;
-    if deps.runtime.deciding.contains(token) {
-        return;
-    }
-    let Some(cb) = kv::load_approval_cb(deps, token).await else {
-        return;
-    };
-    let outcome = match evt.outcome.as_deref() {
-        Some("allow") => "Approved outside Slack",
-        Some("deny") => "Rejected outside Slack",
-        _ => "No longer waiting: the turn ended",
-    };
-    settle(deps, token, &cb, outcome).await;
-}
-
-async fn settle(deps: &Deps, token: &str, cb: &ApprovalCallback, outcome: &str) {
+/// The outcome takes the place of the buttons, and the card is over.
+async fn settle(deps: &Deps, cb: &ApprovalCallback, outcome: &str) {
+    kv::delete_approval_cb(deps, &cb.function_call_id).await;
     let foot = json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": outcome }] });
-    update(deps, cb, format!("{} {outcome}", cb.head), foot).await;
-    kv::delete_approval_cb(deps, token, cb).await;
-}
-
-async fn update(deps: &Deps, cb: &ApprovalCallback, text: String, foot: Value) {
-    // A card of before this worker kept the question.
-    let head = match cb.head.is_empty() {
-        true => format!("*Run `{}`?*", cb.function_id),
-        false => cb.head.clone(),
-    };
-    let params = json!({ "channel": cb.channel, "ts": cb.message_ts, "text": text,
-        "blocks": card(&head, &cb.detail, foot) });
+    let params = json!({ "channel": cb.channel, "ts": cb.message_ts,
+        "text": format!("{outcome}: {}", channel::escape(&head(cb))), "blocks": card(cb, foot) });
     if let Err(error) = slack::call(deps, "chat.update", params).await {
         tracing::warn!(%error, "the approval card was not updated");
     }
 }
 
-fn buttons(token: &str) -> Value {
+fn buttons(rec: &PendingApprovalRecord) -> Value {
+    let token = ApprovalCallback::token(&rec.function_call_id, rec.pending_at);
     let button = |text: &str, action: &str| {
         json!({ "type": "button", "text": { "type": "plain_text", "text": text },
             "action_id": action, "value": token })
     };
-    let mut buttons = [
+    let mut buttons = vec![
         button("Approve", "slack_approve"),
         button("Reject", "slack_reject"),
-        button("Always in this thread", "slack_approve_always"),
     ];
     buttons[0]["style"] = json!("primary");
     buttons[1]["style"] = json!("danger");
+    // No rule spares the person a call they are asked about every time.
+    if !rec.every_time {
+        buttons.push(button("Always in this thread", "slack_approve_always"));
+    }
     json!({ "type": "actions", "elements": buttons })
 }
 
+/// What to ask when the gate does not say what the call does.
 fn question(rec: &PendingApprovalRecord) -> String {
     let namespace = match &rec.namespace {
-        Some(ns) if rec.implicit_namespace.as_ref() != Some(ns) => {
-            format!(" in namespace `{ns}`")
-        }
+        Some(ns) if rec.implicit_namespace.as_ref() != Some(ns) => format!(" in namespace {ns}"),
         _ => String::new(),
     };
     match &rec.access_request {
         Some(access) => format!(
-            "*Let `{}`{namespace} into `{}`?*",
+            "Let {}{namespace} into {}?",
             rec.function_id, access.requested_root
         ),
-        None => format!("*Run `{}`{namespace}?*", rec.function_id),
+        None => format!("Run {}{namespace}?", rec.function_id),
     }
 }
 
@@ -305,17 +252,31 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
-/// The arguments go in a block of plain text, where nothing they hold is markup.
-fn card(head: &str, detail: &str, foot: Value) -> Value {
-    let mut blocks = vec![json!({ "type": "section",
-        "text": { "type": "mrkdwn", "text": head } })];
-    if !detail.is_empty() {
-        blocks.push(json!({ "type": "rich_text", "elements": [{
-            "type": "rich_text_preformatted",
-            "elements": [{ "type": "text", "text": detail }] }] }));
+/// A card of before this worker kept the question has none.
+fn head(cb: &ApprovalCallback) -> String {
+    match cb.head.is_empty() {
+        true => format!("Run {}?", cb.function_id),
+        false => cb.head.clone(),
     }
-    blocks.push(foot);
-    Value::Array(blocks)
+}
+
+/// What the call does, then its arguments: as plain text, where nothing they hold
+/// is markup. "Always" is for the function, which the gate's line may not name.
+fn card(cb: &ApprovalCallback, foot: Value) -> Value {
+    let head = head(cb);
+    let text =
+        |text: &str, style: &str| json!({ "type": "text", "text": text, "style": { style: true } });
+    let mut line = vec![text(&head, "bold")];
+    if !head.contains(&cb.function_id) {
+        line.push(json!({ "type": "text", "text": "\n" }));
+        line.push(text(&cb.function_id, "code"));
+    }
+    let mut call = vec![json!({ "type": "rich_text_section", "elements": line })];
+    if !cb.detail.is_empty() {
+        call.push(json!({ "type": "rich_text_preformatted",
+            "elements": [{ "type": "text", "text": cb.detail }] }));
+    }
+    json!([{ "type": "rich_text", "elements": call }, foot])
 }
 
 #[cfg(test)]
@@ -333,16 +294,16 @@ mod tests {
 
     #[test]
     fn the_question_names_the_function_and_where() {
-        assert_eq!(question(&held(json!({}))), "*Run `shell::exec`?*");
+        assert_eq!(question(&held(json!({}))), "Run shell::exec?");
         assert_eq!(
             question(&held(json!({ "namespace": "laptop" }))),
-            "*Run `shell::exec` in namespace `laptop`?*"
+            "Run shell::exec in namespace laptop?"
         );
         let here = json!({ "namespace": "default", "implicit_namespace": "default" });
-        assert_eq!(question(&held(here)), "*Run `shell::exec`?*");
+        assert_eq!(question(&held(here)), "Run shell::exec?");
         let access =
             json!({ "access_request": { "requested_root": "/etc", "error_code": "S215" } });
-        assert_eq!(question(&held(access)), "*Let `shell::exec` into `/etc`?*");
+        assert_eq!(question(&held(access)), "Let shell::exec into /etc?");
     }
 
     #[test]

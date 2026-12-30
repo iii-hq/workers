@@ -33,6 +33,7 @@ approval::get-pending  never
 approval::get-settings  never
 approval::let-through  never
 approval::list-pending  never
+approval::on-answered  never
 approval::on-pending-created  never
 approval::on-pending-resolved  never
 approval::on-session-deleted  never
@@ -65,6 +66,9 @@ browser::evaluate  each time
 browser::execute  each time
 browser::extract  each time
 browser::fetch  each time
+browser::field::edit  each time
+browser::field::get  each time
+browser::field::step  each time
 browser::find  each time
 browser::find-by-regex  each time
 browser::find-by-text  each time
@@ -441,11 +445,14 @@ iii-cloud::disconnect  each time
 iii-cloud::environments::options  read
 iii-cloud::folders  asks
 iii-cloud::handoff  each time
+iii-cloud::handoff::allows  asks
 iii-cloud::handoff::bind  asks
 iii-cloud::handoff::brief  asks
 iii-cloud::handoff::changes  asks
+iii-cloud::handoff::check_again  asks
 iii-cloud::handoff::file  asks
 iii-cloud::handoff::progress  asks
+iii-cloud::handoff::push  each time
 iii-cloud::handoff::reach  asks
 iii-cloud::handoff::stop  asks
 iii-cloud::handoff::worktree  asks
@@ -454,18 +461,22 @@ iii-cloud::logs::follow  asks
 iii-cloud::logs::lines  asks
 iii-cloud::logs::said  asks
 iii-cloud::logs::unfollow  asks
+iii-cloud::machine::status  read
 iii-cloud::on-change  asks
 iii-cloud::on-log  asks
 iii-cloud::on-stream  asks
 iii-cloud::override::choose  asks
 iii-cloud::problem::skip  asks
+iii-cloud::project::checkout  asks
 iii-cloud::project::create  each time
 iii-cloud::project::create_environment  each time
 iii-cloud::project::forget  asks
 iii-cloud::project::resolve  asks
+iii-cloud::project::status  read
 iii-cloud::project::use  asks
 iii-cloud::promote  each time
 iii-cloud::propose  asks
+iii-cloud::publish  each time
 iii-cloud::secret  each time
 iii-cloud::secret::generate  each time
 iii-cloud::secret::provide  each time

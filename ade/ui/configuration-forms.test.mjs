@@ -1298,3 +1298,22 @@ test('normalization leaves unrelated and already canonical values untouched', as
     futureAdapter,
   )
 })
+
+test('the approval gate asks in plain words, and the list keeps every other function', async () => {
+  const { workerConfigurationSpecs } = await loadManifest()
+  const section = workerConfigurationSpecs.get('approval-gate').sections.find((s) => s.title === 'Always ask')
+  const [field] = section.fields
+  assert.equal(field.kind, 'string-list')
+  assert.deepEqual(field.path, ['always_ask'])
+  assert.deepEqual(
+    field.common.map((c) => c.value),
+    ['iii-cloud::handoff::push', 'github::pr::merge', 'coder::delete-file'],
+  )
+  // No function name in what a person reads.
+  for (const c of field.common) assert.doesNotMatch(`${c.label} ${c.description}`, /::/)
+  // The gate refuses the whole value for one of these, and its answer names no field.
+  for (const ok of ['shell::*', 'laptop/shell::*', 'github::peer::list', ...field.common.map((c) => c.value)])
+    assert.match(ok, field.entry.pattern)
+  for (const no of ['!shell::*', '/x', '*/x', 'a//x', 'desk/', 'hub::x', 'desk/peer::x', 'a b', 'a '])
+    assert.doesNotMatch(no, field.entry.pattern)
+})

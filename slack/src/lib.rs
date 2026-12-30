@@ -1,6 +1,8 @@
 pub mod access;
 pub mod approvals;
 pub mod attached;
+pub mod catch_up;
+pub mod channel;
 pub mod clients;
 pub mod config;
 pub mod configuration;
@@ -8,6 +10,7 @@ pub mod deps;
 pub mod dispatch;
 pub mod functions;
 pub mod httpio;
+pub mod inbound;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;

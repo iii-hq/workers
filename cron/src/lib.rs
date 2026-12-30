@@ -1,3 +1,4 @@
+pub mod activities;
 pub mod agents;
 pub mod boot;
 pub mod bus;
@@ -18,4 +19,5 @@ pub mod scheduler;
 pub mod schedules;
 pub mod titles;
 pub mod ui;
+pub mod went;
 pub mod zone;

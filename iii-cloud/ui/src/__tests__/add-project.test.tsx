@@ -967,6 +967,62 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     expect(stepOf()).toBe('Add a project, step 1 of 3')
   })
 
+  it('the review stays, and says what went wrong, when another project is taken up meanwhile (D-137)', async () => {
+    // Nothing is in use yet: the folder read is the selection itself, as on a machine that never opened a project here.
+    const none: Status = { ...status, project: null, candidate: null }
+    const notes = { ...candidate, importable: notImported.importable }
+    let now = none
+    const refused = Object.assign(new Error('iii cloud had a problem.'), { code: 'CLOUD_ERROR' })
+    const h = await mount(
+      () => now,
+      add,
+      answers({
+        'iii-cloud::project::resolve': () => {
+          now = { ...status, project: notes, candidate: null }
+          return notes
+        },
+        'iii-cloud::project::create': refused,
+      }),
+    )
+    await click(
+      [...el.querySelectorAll('.iii-cloud-listrow-item button')].find((b) => b.textContent?.startsWith('notes-app')),
+    )
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
+    // An agent, or another tab, takes registry up: the worker drops the folder under review.
+    now = { ...status, candidate: null }
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await flush()
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
+    expect(detail('Folder')?.value).toBe('~/workspaces/notes-app')
+    await click(go())
+    await flush()
+    expect(of(h, 'iii-cloud::project::create')).toMatchObject([{ path: `${dir}/notes-app` }])
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
+    expect(text()).toContain(plainMessage({ code: 'CLOUD_ERROR', message: 'iii cloud had a problem.' } as never))
+  })
+
+  it('"Put it online" on a project opens the review of its folder: which one it is was known (D-137)', async () => {
+    let now: Status = { ...status, candidate: null }
+    const read = {
+      'iii-cloud::project::resolve': () => {
+        now = { ...status, candidate }
+        return candidate
+      },
+    }
+    const at = ctx({ at: 'setup', adding: true, path: `${dir}/notes-app` })
+    const h = await mount(() => now, at, answers(read))
+    await flush()
+    expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: `${dir}/notes-app` }])
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
+    // One that can't be read stays in the field, with why.
+    const gone = Object.assign(new Error('The folder does not exist.'), { code: 'NOT_A_GIT_REPO' })
+    await mount({ ...status, candidate: null }, at, answers({ 'iii-cloud::project::resolve': gone }))
+    await flush()
+    expect(stepOf()).toBe('Add a project, step 1 of 3')
+    expect((el.querySelector('input[aria-label=Folder]') as HTMLInputElement).value).toBe('~/workspaces/notes-app')
+    expect(text()).toContain(plainMessage({ code: 'NOT_A_GIT_REPO', message: 'The folder does not exist.' } as never))
+  })
+
   it('a chat folder that failed is forgotten once another folder is read: Back does not bring it back', async () => {
     const gone = Object.assign(new Error('The folder does not exist.'), { code: 'NOT_A_GIT_REPO' })
     let n = 0

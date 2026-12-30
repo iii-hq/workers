@@ -1,13 +1,13 @@
-//! The two event functions this worker calls —
-//! `approval::on-pending-created` / `approval::on-pending-resolved` — and
-//! the [`Emitter`] behind them (the session-manager reactivity model:
+//! The three event functions this worker calls —
+//! `approval::on-pending-created` / `approval::on-pending-resolved` /
+//! `approval::on-answered` — and the [`Emitter`] behind them (the session-manager reactivity model:
 //! consumers observe the function, the emitter calls it only while it is
 //! observed, iii's delivery is fire-and-forget, at-most-once and unordered,
 //! and `list_pending` is the reconciliation read).
 //!
-//! Both are private functions whose handlers return the event they are
+//! All are private functions whose handlers return the event they are
 //! called with: only this worker calls them, anyone may observe them, and
-//! neither takes args. Consumers select calls with filters on the event:
+//! none takes args. Consumers select calls with filters on the event:
 //! `input.session_id`, and `input.session_metadata.<key>` for the tenancy
 //! keys the record denormalizes from its session.
 
@@ -18,7 +18,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde::Serialize;
 
-use crate::types::{PendingApprovalRecord, PendingCreatedEvent, PendingResolvedEvent};
+use crate::types::{
+    AnsweredEvent, PendingApprovalRecord, PendingCreatedEvent, PendingResolvedEvent,
+};
 
 pub const ON_PENDING_CREATED_FN: &str = "approval::on-pending-created";
 pub const ON_PENDING_CREATED_DESC: &str = "Called when a function call was held for human approval and its inbox record written. \
@@ -31,7 +33,13 @@ pub const ON_PENDING_RESOLVED_DESC: &str = "Called when a pending approval left 
      Called exactly once per record; lets UIs clear badges. No args; filter on \
      input.session_id or input.session_metadata.<key>.";
 
-/// Register both event functions: private, no args, each handler returning
+pub const ON_ANSWERED_FN: &str = "approval::on-answered";
+pub const ON_ANSWERED_DESC: &str = "Called when a person allowed or denied a held call, from any surface: once per hold \
+     answered, also when the call is then held again for something else. Never for a call a rule \
+     let through or one that ended unanswered. Says the decision, not what was asked. No args; \
+     filter on input.session_id or input.session_metadata.<key>.";
+
+/// Register the event functions: private, no args, each handler returning
 /// the event it is called with. Runs before `functions::register_all`, whose
 /// handlers call them through the [`Emitter`].
 pub fn register_functions(iii: &IIIClient) {
@@ -47,8 +55,14 @@ pub fn register_functions(iii: &IIIClient) {
             .description(ON_PENDING_RESOLVED_DESC)
             .private(),
     );
+    iii.register_function(
+        ON_ANSWERED_FN,
+        RegisterFunction::new(|event: AnsweredEvent| Ok::<_, Error>(event))
+            .description(ON_ANSWERED_DESC)
+            .private(),
+    );
     tracing::info!(
-        functions = ?[ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_FN],
+        functions = ?[ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_FN, ON_ANSWERED_FN],
         "registered event functions"
     );
 }
@@ -58,6 +72,7 @@ pub fn register_functions(iii: &IIIClient) {
 pub trait EventSink: Send + Sync {
     async fn pending_created(&self, record: &PendingApprovalRecord);
     async fn pending_resolved(&self, event: &PendingResolvedEvent);
+    async fn answered(&self, event: &AnsweredEvent);
 }
 
 /// Fire-and-forget calls of the event functions, made only while something
@@ -107,6 +122,10 @@ impl EventSink for Emitter {
     async fn pending_resolved(&self, event: &PendingResolvedEvent) {
         self.emit(ON_PENDING_RESOLVED_FN, event).await;
     }
+
+    async fn answered(&self, event: &AnsweredEvent) {
+        self.emit(ON_ANSWERED_FN, event).await;
+    }
 }
 
 #[cfg(test)]
@@ -116,7 +135,11 @@ mod tests {
 
     #[test]
     fn descriptions_name_the_filterable_fields() {
-        for description in [ON_PENDING_CREATED_DESC, ON_PENDING_RESOLVED_DESC] {
+        for description in [
+            ON_PENDING_CREATED_DESC,
+            ON_PENDING_RESOLVED_DESC,
+            ON_ANSWERED_DESC,
+        ] {
             assert!(description.contains("input.session_id"), "{description}");
             assert!(
                 description.contains("input.session_metadata.<key>"),
@@ -132,6 +155,7 @@ mod tests {
         register_functions(&iii);
         assert!(!iii.is_observed(ON_PENDING_CREATED_FN));
         assert!(!iii.is_observed(ON_PENDING_RESOLVED_FN));
+        assert!(!iii.is_observed(ON_ANSWERED_FN));
         let emitter = Emitter::new(iii);
         // Returns at once: an unobserved call never reaches the connection.
         emitter
@@ -140,6 +164,7 @@ mod tests {
                 turn_id: "t_1".into(),
                 function_call_id: "c_1".into(),
                 function_id: "shell::run".into(),
+                pending_at: 1,
                 outcome: crate::types::ResolvedOutcome::Allow,
                 reason: None,
                 session_metadata: None,
@@ -216,6 +241,7 @@ mod tests {
                 );
                 let resolved = crate::testkit::log_snapshot(&stack.resolved);
                 assert_eq!(resolved[0]["outcome"], json!("allow"));
+                assert_eq!(resolved[0]["pending_at"], 100, "the hold that ended");
             },
         )
         .await;

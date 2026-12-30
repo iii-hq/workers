@@ -1,8 +1,8 @@
 /**
  * What says that a value is a secret, where nobody marks it as one (`/config`
  * doesn't): the name it is under, or how it looks. The words are the ones of
- * the worker's `src/veil.rs`, which hides the same from an agent: a test reads
- * both. In doubt it is hidden: a setting that isn't shown costs less than a
+ * the worker's `src/veil.rs` and `crates/secret-shapes`, which hide the same from
+ * an agent: a test reads them. In doubt it is hidden: a setting that isn't shown costs less than a
  * key that is.
  */
 
@@ -23,9 +23,9 @@ export const WORDS = {
   /** A value everybody has. */
   COMMON:
     'aes-256-gcm apple argon2 argon2id auth0 auto basic bcrypt bearer bytes cognito cookie cookies database db debug default dev development digest disabled ed25519 eddsa enabled error es256 es384 es512 facebook false file files github gitlab google hs256 hs384 hs512 include info inherit integer jwks jwt kafka keycloak lax local localhost md5 memcached memory microsoft mongodb mysql nil no none null number oauth oauth2 off oidc ok okta omit on optional pbkdf2 postgres postgresql prod production rabbitmq read redis required rs256 rs384 rs512 s3 same-origin saml scrypt session sha1 sha256 sha384 sha512 smtp sqlite stage staging str strict string test testing text trace true undefined unknown warn write yes ~',
-  /** How a known kind of token begins. */
+  /** How a known kind of token begins: the ones of `crates/secret-shapes`, which every text of the worker goes by. */
   KINDS:
-    'AGE-SECRET-KEY-1 AIza AKIA ASIA GOCSPX- dckr_pat_ dop_v1_ gho_ ghp_ ghr_ ghs_ ghu_ github_pat_ glpat- hf_ npm_ pypi- rk_live_ shpat_ sk- sk_live_ sk_test_ tskey- whsec_ xapp- xoxb- xoxp-',
+    'AGE-SECRET-KEY-1 AIza AKIA ASIA GOCSPX- dckr_pat_ dop_v1_ gho_ ghp_ ghr_ ghs_ ghu_ github_pat_ glpat- gsk_ hf_ npm_ pypi- r8_ rk_live_ rk_test_ shpat_ sk- sk_live_ sk_test_ tskey- whsec_ xapp- xoxa- xoxb- xoxp- xoxr- xoxs-',
   /** What only a person's screen looks for: the worker hides these by other lists of its own. */
   MORE: 'bearer hmac nonce pem signature',
   /** The last word of a place, or of what something is told by: its value looks made by a machine, and opens nothing. */

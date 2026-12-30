@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeCron, nextCronRun, validateCron } from './cron'
+import { clockStep, describeCron, nextCronRun, validateCron } from './cron'
 
 describe('describeCron', () => {
   it('describes common seconds-first schedules', () => {
@@ -40,5 +40,11 @@ describe('describeCron', () => {
     expect(validateCron(expression)).toBeNull()
     expect(describeCron(expression)).toBeNull()
     expect(nextCronRun(expression, new Date('2026-08-20T12:56:00Z'))).toEqual(new Date('2026-08-20T13:00:00Z'))
+  })
+  it('moves its clock by the second while a run is counted in seconds (D-139)', () => {
+    const now = new Date('2026-12-23T14:39:32Z')
+    expect(clockStep(['0 0 9 * * *', '0 */5 * * * *'], now)).toBe(1_000)
+    expect(clockStep(['0 0 9 * * *'], now)).toBe(60_000)
+    expect(clockStep([], now)).toBe(60_000)
   })
 })

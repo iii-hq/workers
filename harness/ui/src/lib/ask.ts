@@ -314,6 +314,44 @@ export interface AskEntry {
   outcome?: string
 }
 
+export const LEFT = 'Left to the agent'
+
+/** Every question was skipped: the agent was told so, and decides. */
+export const leftToAgent = (entry: Pick<AskEntry, 'answers'>): boolean =>
+  !!entry.answers?.length && entry.answers.every((answer) => answer.skipped)
+
+const CHANNEL_WORD: Record<string, string> = {
+  slack: 'Slack',
+  telegram: 'Telegram',
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+}
+
+/**
+ * Who answered and where, as Activity says it (control-plane `resultText`). `user` is an id, never shown: from the
+ * control plane, `local` is the person at this machine, a channel's name the person there, and any other one a browser
+ * or a phone of theirs in iii cloud.
+ */
+export function answeredBy({ by, answers }: Pick<AskEntry, 'by' | 'answers'>): string {
+  const verb = leftToAgent({ answers }) ? LEFT : 'Answered'
+  switch (by?.channel) {
+    case 'chat':
+      return `${verb} in the chat.`
+    case 'control-plane':
+      if (!by.user) return `${verb} from Activity.`
+      if (by.user === 'local') return `${verb} by you.`
+      return CHANNEL_WORD[by.user] ? `${verb} from ${CHANNEL_WORD[by.user]}.` : `${verb} by you · iii cloud.`
+    case 'kanban':
+      return `${verb} from the board.`
+    case 'notification':
+      return `${verb} by you, from a notification.`
+    case 'expiry':
+      return 'The deadline passed, so its default was used.'
+    default:
+      return `${verb}.`
+  }
+}
+
 /** A complete successful list is required before using the legacy composer. */
 export async function readAskEntry(
   iii: Pick<Host['iii'], 'call'>,

@@ -46,20 +46,25 @@ pub struct Req {
 }
 
 impl Req {
-    pub fn get(path: impl Into<String>) -> Self {
+    /// `path` never carries the query, which goes in [`Req::query`]: a call by function finds the
+    /// operation by its path.
+    fn of(verb: HttpVerb, path: String) -> Self {
+        debug_assert!(!path.contains('?'), "the query is not in the path: {path}");
         Self {
-            verb: Some(HttpVerb::GET),
-            path: path.into(),
+            verb: Some(verb),
+            path,
             ..Default::default()
         }
     }
 
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::of(HttpVerb::GET, path.into())
+    }
+
     pub fn post(path: impl Into<String>, body: Value) -> Self {
         Self {
-            verb: Some(HttpVerb::POST),
-            path: path.into(),
             body: Some(body),
-            ..Default::default()
+            ..Self::of(HttpVerb::POST, path.into())
         }
     }
 
@@ -263,6 +268,9 @@ impl Ctx {
             }
             .with_status(401));
         }
+        if status == 200 && req.path == "/me" && body["teams"].is_array() {
+            self.teams_now(crate::connect::parse_teams(&body));
+        }
         Ok((status, body))
     }
 
@@ -271,15 +279,8 @@ impl Ctx {
     /// 401 there means expired; an answer that is not a clear yes or no (the
     /// cloud is down) keeps the connection.
     async fn still_valid(&self, cred: &Credential, original: &Req) -> bool {
-        let probe = match cred.method {
-            Method::Browser => "/me".to_string(),
-            Method::ApiKey => {
-                let cfg = self.config().await;
-                match self.connection(&cfg).api_key {
-                    Some(k) => format!("/teams/{}/environments/{}", k.team_id, k.environment_id),
-                    None => return false,
-                }
-            }
+        let Some(probe) = self.probe(cred).await else {
+            return false;
         };
         if original.path == probe {
             return false;
@@ -288,6 +289,49 @@ impl Ctx {
             Ok((401, _)) => false,
             Ok(_) | Err(_) => true,
         }
+    }
+
+    /// A route the credential can always call.
+    async fn probe(&self, cred: &Credential) -> Option<String> {
+        match cred.method {
+            Method::Browser => Some("/me".to_string()),
+            Method::ApiKey => {
+                let cfg = self.config().await;
+                let k = self.connection(&cfg).api_key?;
+                Some(format!(
+                    "/teams/{}/environments/{}",
+                    k.team_id, k.environment_id
+                ))
+            }
+        }
+    }
+
+    /// Asks iii cloud whether the credential still holds, at most once per
+    /// keep-alive: a device removed in iii cloud reads as signed out the next
+    /// time the person looks, not only when this machine next needs iii cloud.
+    /// True when it no longer holds.
+    pub async fn verify(&self) -> bool {
+        let cfg = self.config().await;
+        if self.connection(&cfg).status != ConnStatus::Connected {
+            return false;
+        }
+        {
+            let mut at = self.verified_at.lock().unwrap();
+            if at.is_some_and(|t| t.elapsed() < self.secs(crate::fleet::KEEPALIVE_S)) {
+                return false;
+            }
+            *at = Some(std::time::Instant::now());
+        }
+        let Ok(cred) = self.credential().await else {
+            return false;
+        };
+        let Some(probe) = self.probe(&cred).await else {
+            return false;
+        };
+        // A 401 there expires the connection (`raw`); any other answer keeps it.
+        let _ = self.raw(&Req::get(probe)).await;
+        let cfg = self.config().await;
+        self.connection(&cfg).status != ConnStatus::Connected
     }
 
     /// A 2xx body, or `CLOUD_ERROR` with the cloud's status.
@@ -526,12 +570,17 @@ pub fn routes_of(listed: &Value) -> Vec<Route> {
 }
 
 /// The route of `method path` (under `/api/v1`) and its path parameters,
-/// decoded. A literal segment beats a parameter, as the API's router does.
+/// decoded. A literal segment beats a parameter, as the API's router does. None
+/// for a path that carries its query: read as a segment, `summary?period=1h`
+/// would be the id of a project.
 pub fn route_of<'a>(
     routes: &'a [Route],
     method: &str,
     path: &str,
 ) -> Option<(&'a Route, Vec<(String, String)>)> {
+    if path.contains('?') {
+        return None;
+    }
     let given: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     routes
         .iter()
@@ -999,6 +1048,8 @@ mod tests {
             "a bad escape"
         );
         assert!(route_of(&routes, "GET", "teams/t/projects").is_none());
+        // A query left in the path is no part of a name: HTTP takes the path whole.
+        assert!(route_of(&routes, "GET", "/teams/t/projects/archived?page=2").is_none());
     }
 
     #[test]

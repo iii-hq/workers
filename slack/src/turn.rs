@@ -34,11 +34,7 @@ pub async fn handle_addressed(
         tracing::info!(channel, "message ignored (not in allowlist)");
         return Ok(());
     }
-    if cfg.internal_only
-        && let Err(refusal) = access::check(deps, user_id, channel).await
-    {
-        tracing::info!(channel, ?refusal, "message refused (internal_only)");
-        access::tell(deps, refusal, user_id, channel, thread_ts).await;
+    if access::refused(deps, user_id, channel, thread_ts).await {
         return Ok(());
     }
 
@@ -83,6 +79,9 @@ pub async fn handle_addressed(
         context.extend(kv::take_pending(deps, team, channel, thread_ts).await);
         truncate_front(&mut context, cfg.backfill_max_messages as usize);
     }
+    // The words alone, for every chat and for who reads what the person asks: the
+    // message says who wrote them too, and more.
+    let person_text = (!is_compact(&user_text)).then(|| user_text.clone());
     let files = attached::attached(deps, files).await;
     let text = compose_message(&context, &signed(user_id, user_text)) + &files.text;
     let message = with_pictures(text, files.pictures);
@@ -99,7 +98,10 @@ pub async fn handle_addressed(
     };
 
     let req = harness::SendRequest {
-        options: Some(options(&cfg, channel, thread_ts, &session_id, &model)),
+        options: Some(harness::SendOptions {
+            person_text,
+            ..options(&cfg, channel, thread_ts, &session_id, &model)
+        }),
         session_id: Some(session_id),
         message,
         model: model.id.clone(),
@@ -107,20 +109,27 @@ pub async fn handle_addressed(
         idempotency_key: Some(format!("slack-{channel}-{event_ts}")),
     };
 
-    let resp = match harness::send(&deps.iii, req, cfg.timeout_ms).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "harness::send failed");
-            let _ = slack::call(
-                deps,
-                "chat.postMessage",
-                json!({ "channel": channel, "thread_ts": thread_ts,
+    // The session this opens says where it came from: this thread, by an
+    // opaque id (never a name or a number in clear).
+    let origin = iii_activity::ExecutionContext::current()
+        .started_from("slack", Some(&origin_ref(team, channel, thread_ts)));
+    let resp =
+        match iii_activity::with_context(&origin, harness::send(&deps.iii, req, cfg.timeout_ms))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "harness::send failed");
+                let _ = slack::call(
+                    deps,
+                    "chat.postMessage",
+                    json!({ "channel": channel, "thread_ts": thread_ts,
                     "text": format!("Could not start a turn: {e}") }),
-            )
-            .await;
-            return Ok(());
-        }
-    };
+                )
+                .await;
+                return Ok(());
+            }
+        };
 
     if let Some(user) = user_id {
         // A message to a turn that runs already is not another one.
@@ -131,6 +140,16 @@ pub async fn handle_addressed(
         });
     }
     kv::set_thread_session(deps, team, channel, thread_ts, &resp.session_id, user_id).await?;
+    crate::channel::remember_origin(
+        deps,
+        &origin_ref(team, channel, thread_ts),
+        crate::channel::Origin {
+            channel: channel.to_string(),
+            thread_ts: thread_ts.to_string(),
+            user: user_id.map(str::to_string),
+        },
+    )
+    .await;
 
     // Best-effort "thinking" indicator (valid only in assistant threads).
     let _ = slack::call(
@@ -141,6 +160,16 @@ pub async fn handle_addressed(
     .await;
 
     Ok(())
+}
+
+/// The first 16 bytes of the SHA-256 of the thread's key, as 32 hex characters.
+pub fn origin_ref(team: Option<&str>, channel: &str, thread_ts: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key = kv::new_thread_session_id(team, channel, thread_ts);
+    Sha256::digest(key.as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The whole message is a word for stop, in one of the team's languages.
@@ -227,11 +256,15 @@ fn options(
             allow: cfg.functions_allow.clone(),
         }),
         metadata: Some(harness::metadata(channel, thread_ts, model)),
+        ..harness::SendOptions::default()
     }
 }
 
 const NO_REPLY: &str = "[automatic] Your last turn ended without reply text, so the person in \
     Slack saw no answer. Write the answer now, from what you already found.";
+/// The same, as the conversation shows it: it is no word of the person's.
+const ASKED_AGAIN: &str =
+    "The last turn ended without an answer in Slack, so the agent was asked to write it.";
 
 /// A turn ended well but without a reply: the model stopped after its last
 /// function call. Ask for the reply once; if that turn has none either, say so.
@@ -247,7 +280,11 @@ pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target:
             model: model.id.clone(),
             provider: model.provider.clone(),
             idempotency_key: Some(format!("slack-reply-{turn_id}")),
-            options: Some(options(&cfg, channel, thread_ts, session_id, &model)),
+            options: Some(harness::SendOptions {
+                person_text: Some(String::new()),
+                worker_note: Some(ASKED_AGAIN.into()),
+                ..options(&cfg, channel, thread_ts, session_id, &model)
+            }),
         };
         match harness::send(&deps.iii, req, cfg.timeout_ms).await {
             Ok(_) => return,
@@ -443,6 +480,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_origin_ref_is_32_hex_chars_of_the_thread_key_hash() {
+        let a = origin_ref(Some("T1"), "C1", "1712345678.000100");
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(a, origin_ref(Some("T1"), "C1", "1712345678.000100"));
+        assert_ne!(a, origin_ref(Some("T1"), "C1", "1712345678.000200"));
+        assert!(!a.contains("C1") && !a.contains("T1"));
+    }
+
+    #[test]
     fn strip_mention_removes_bot_tag() {
         assert_eq!(strip_mention("<@U1> hello", Some("U1")), "hello");
         assert_eq!(strip_mention("hi there", Some("U1")), "hi there");
@@ -515,6 +562,14 @@ mod tests {
         let first = build_system_prompt(&cfg, "C1", "1712345678.000100", &id);
         assert!(first.contains(&format!("session_id: {id}")));
         assert!(!first.contains("(new)"));
+    }
+
+    /// The harness's own prompt has a refusal begin with `FAILED: <function> is denied by policy`, for the
+    /// pipelines that read it. Here a person does.
+    #[test]
+    fn a_refusal_is_told_to_a_person_and_not_to_a_pipeline() {
+        let prompt = build_system_prompt(&WorkerConfig::default(), "C1", "1.0", "s");
+        assert!(prompt.contains("never begin with\n`FAILED:`"));
     }
 
     #[test]

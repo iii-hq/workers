@@ -34,7 +34,7 @@
         ]
       },
       "reason": {
-        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.",
+        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found`, `error` (iii cloud answered with another error) or `unreachable`.",
         "type": [
           "string",
           "null"
@@ -92,7 +92,7 @@
         ]
       },
       "reason": {
-        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.",
+        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found`, `error` (iii cloud answered with another error) or `unreachable`.",
         "type": [
           "string",
           "null"

@@ -636,9 +636,15 @@ async fn a_stop_ends_what_was_not_sent() {
     let s = setup().await;
     let (id, chat) = s.trusted().await;
     let p = ask(&s, &chat, &id, back_to_v1()).await.unwrap();
-    stop(&s.h.ctx, HandoffStopRequest { id: id.clone() })
-        .await
-        .unwrap();
+    stop(
+        &s.h.ctx,
+        HandoffStopRequest {
+            id: id.clone(),
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     let e = as_agent(&chat, p.writing()).await.unwrap_err();
     assert_eq!(e.code, "HANDOFF_ENDED");
     p.ended(Err(&e));
@@ -653,9 +659,15 @@ async fn a_stop_the_harness_did_not_take_still_ends_its_power() {
     let (id, chat) = s.trusted().await;
     s.chats.lock().unwrap().stop_fails = true;
     assert!(
-        stop(&s.h.ctx, HandoffStopRequest { id: id.clone() })
-            .await
-            .is_err()
+        stop(
+            &s.h.ctx,
+            HandoffStopRequest {
+                id: id.clone(),
+                waiting: None
+            }
+        )
+        .await
+        .is_err()
     );
     // Its turn goes on, and the page says so.
     assert_ne!(s.handoff(&id).agent.state, AgentPhase::Stopped);

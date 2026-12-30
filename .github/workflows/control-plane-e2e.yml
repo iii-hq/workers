@@ -1,0 +1,103 @@
+name: control-plane E2E
+run-name: 'Test · control-plane_e2e · ${{ github.event_name }}'
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'control-plane/**'
+      - 'crates/activity/**'
+      - 'harness/**'
+      - 'workflow/**'
+      - 'ide/**'
+      - 'system/**'
+      - '.github/workflows/control-plane-e2e.yml'
+
+concurrency:
+  group: control-plane-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  # The engine release the workers are tested against.
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  e2e:
+    name: Engine suites, experiments E1-E6 and overhead
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Cache cargo registry & build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: control-plane
+          cache-directories: target/e2e
+
+      - name: Install iii engine (latest from main)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify engine
+        run: iii --version
+
+      # The suite starts the workers itself from these binaries (no compose,
+      # no registry). The embedded UIs are stubs: nothing serves them.
+      - name: Build the workers of the stack
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/e2e
+        run: control-plane/tests/e2e/build.sh "$RUNNER_TEMP/e2e-bin"
+
+      # Every suite of tests/ but e2e, which runs below: without an engine they skip, and
+      # ci.yml has none for this worker. A new suite is picked up by its file.
+      - name: Run the engine suites
+        env:
+          SKIP_UI_BUILD: '1'
+          III_E2E_REQUIRE: '1'
+          III_SYSTEM_BIN: ${{ runner.temp }}/e2e-bin/system
+          III_IDE_BIN: ${{ runner.temp }}/e2e-bin/ide
+        working-directory: control-plane
+        run: |
+          suites=()
+          for file in tests/*.rs; do suites+=(--test "$(basename "$file" .rs)"); done
+          cargo test --locked --release "${suites[@]}"
+
+      - name: Run E1-E6
+        env:
+          SKIP_UI_BUILD: '1'
+          III_E2E_REQUIRE: '1'
+          E2E_BIN_DIR: ${{ runner.temp }}/e2e-bin
+          E2E_WORK_DIR: ${{ runner.temp }}/e2e-work
+          E2E_OVERHEAD_JSON: ${{ runner.temp }}/e2e-work/overhead.json
+        working-directory: control-plane
+        run: |
+          mkdir -p "$E2E_WORK_DIR"
+          cargo test --locked --release --test e2e -- --test-threads=1 --nocapture
+
+      - name: Upload overhead.json and logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: control-plane-e2e
+          path: |
+            ${{ runner.temp }}/e2e-work/overhead.json
+            ${{ runner.temp }}/e2e-work/**/logs/
+          retention-days: 14

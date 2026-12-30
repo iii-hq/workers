@@ -8,7 +8,9 @@
 //! and matching files are omitted; opt out per call with
 //! `use_default_excludes: false`. That filter is hide-only and
 //! independent of the `is_non_accessible` access control (REDACTION
-//! INVARIANT) — never merge the two. Path matches and content matches are
+//! INVARIANT) — never merge the two. `open_files_only` is a third filter: the
+//! files an agent may read without an approval (`iii_open_files`), judged on
+//! the resolved path, so a link to a closed folder does not open it. Path matches and content matches are
 //! reported in separate arrays of one response; result paths are
 //! canonical-absolute.
 //!
@@ -113,6 +115,15 @@ pub struct SearchInput {
     /// explicit intent.
     #[serde(default = "default_true")]
     pub include_hidden: bool,
+    /// Search only what an agent may read without an approval: skip hidden
+    /// files and folders (but `.github`, `.gitignore`, `.gitattributes`,
+    /// `.editorconfig` and `.dockerignore`), `config` and `data` folders, and
+    /// names that say they hold a key (`prod.env`, `*.pem`,
+    /// `credentials.json`), in both result lists; the `notice` says when some
+    /// were skipped. The approval gate sets it on a search it lets through.
+    /// Default false.
+    #[serde(default)]
+    pub open_files_only: bool,
     /// Internal harness filesystem scope; omitted from published schema.
     #[serde(default)]
     #[schemars(skip)]
@@ -242,6 +253,10 @@ pub struct SearchOutput {
     pub notice: Option<String>,
 }
 
+const CLOSED_NOTICE: &str = "Hidden files, `config` and `data` folders and files whose name \
+     says they hold a key were not searched: a person approves reading those. To search one, name it \
+     in `path`.";
+
 pub async fn handle(
     resolver: Arc<PathResolver>,
     cfg: Arc<CoderConfig>,
@@ -328,6 +343,27 @@ fn inner(
         .filter(|scope| walk_root.starts_with(scope))
         .unwrap_or_else(|| searched_dir.clone());
 
+    // The root the names are judged from. A search outside the session's
+    // folder has none, so nothing it finds is open.
+    let open_root = match (
+        req.open_files_only,
+        crate::fs::scope_anchor(req.fs_scope.as_ref()).and_then(|root| resolver.session_root(root)),
+    ) {
+        (false, _) => None,
+        (true, Some(root)) => Some(root),
+        (true, None) => {
+            return Err(CoderError::BadInput(
+                "open_files_only needs a session folder".into(),
+            ));
+        }
+    };
+    let is_open = move |path: &std::path::Path| {
+        open_root
+            .as_ref()
+            .is_none_or(|root| iii_open_files::path_is_open(root, path))
+    };
+    let closed_seen = Arc::new(std::sync::atomic::AtomicBool::new(!is_open(&walk_root)));
+
     let include = build_globset(&req.include_globs)?;
     let exclude = build_globset(&req.exclude_globs)?;
 
@@ -394,10 +430,19 @@ fn inner(
     // directory are unaffected). Excluded FILES are skipped in the loop
     // body below.
     let filter_resolver = resolver.clone();
+    let saw_closed = closed_seen.clone();
     walker.filter_entry(move |e| {
-        !(use_default_excludes
+        if use_default_excludes
             && e.file_type().is_some_and(|t| t.is_dir())
-            && filter_resolver.is_default_excluded_dir(e.path()))
+            && filter_resolver.is_default_excluded_dir(e.path())
+        {
+            return false;
+        }
+        let open = is_open(e.path());
+        if !open {
+            saw_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        open
     });
 
     // Files that survive every filter, in walk order, for content scanning.
@@ -409,7 +454,9 @@ fn inner(
         std::collections::BinaryHeap::new();
     let mut fuzzy_seen: usize = 0;
 
-    for entry in walker.build().filter_map(|e| e.ok()) {
+    // The filter above sees everything below the walk root, not the root itself.
+    let entries = (!closed_seen.load(std::sync::atomic::Ordering::Relaxed)).then(|| walker.build());
+    for entry in entries.into_iter().flatten().filter_map(|e| e.ok()) {
         // Directories participate in PATH matching (a folder is findable
         // by name); only files go on to content matching. Symlinks and
         // special files stay out of both lists, as before.
@@ -569,6 +616,9 @@ fn inner(
         scan_files_in_order(&content_files, matcher, &scan, &mut consume);
     }
 
+    if closed_seen.load(std::sync::atomic::Ordering::Relaxed) {
+        notices.push(CLOSED_NOTICE.into());
+    }
     Ok(SearchOutput {
         content_matches,
         path_matches,
@@ -1119,6 +1169,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1169,6 +1220,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1218,6 +1270,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1271,6 +1324,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1306,6 +1360,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1342,6 +1397,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1384,6 +1440,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1431,6 +1488,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1464,6 +1522,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1500,6 +1559,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1533,6 +1593,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1566,6 +1627,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1600,6 +1662,7 @@ mod tests {
                 respect_gitignore: false,
                 fuzzy_paths: false,
                 include_hidden: true,
+                open_files_only: false,
                 fs_scope: None,
                 notice: None,
             },
@@ -1638,6 +1701,7 @@ mod tests {
             respect_gitignore: false,
             fuzzy_paths: false,
             include_hidden: true,
+            open_files_only: false,
             fs_scope: None,
             notice: None,
         }
@@ -2571,6 +2635,128 @@ mod tests {
         .unwrap();
         assert_eq!(out.content_matches.len(), 1);
         assert_eq!(out.content_matches[0].line, 1);
+    }
+
+    /// What the approval gate lets an agent search without a person shows no
+    /// line, no context and no path of a file that a read would ask about.
+    #[tokio::test]
+    async fn open_files_only_shows_nothing_of_a_closed_file() {
+        let (tmp, r, c) = setup();
+        let closed = [
+            ".envrc",
+            ".notes.txt",
+            "deploy/prod.env",
+            "certs/server.pem",
+            "credentials.json",
+            "config/llm-router.yaml",
+            "app/data/store.jsonl",
+            ".aws/anything",
+        ];
+        for path in closed {
+            write(&tmp, path, "before\nneedle = 1\nafter\n");
+        }
+        for path in ["README.md", "src/main.rs", ".github/workflows/ci.yml"] {
+            write(&tmp, path, "needle\n");
+        }
+        let root = tmp.path().canonicalize().unwrap();
+        let search = |path: &str, open_files_only: bool| SearchInput {
+            path: path.into(),
+            open_files_only,
+            context_lines_before: Some(1),
+            context_lines_after: Some(1),
+            search_paths: true,
+            fs_scope: Some(crate::fs::FsScope {
+                root: root.display().to_string(),
+                grants: vec![],
+                boundary: crate::fs::FsBoundary::Workspace,
+            }),
+            ..base_input("needle")
+        };
+        let found = |out: &SearchOutput| {
+            let mut paths: Vec<String> = out
+                .content_matches
+                .iter()
+                .map(|m| {
+                    m.path
+                        .strip_prefix(&format!("{}/", root.display()))
+                        .unwrap()
+                        .into()
+                })
+                .collect();
+            paths.sort();
+            paths
+        };
+
+        let all = handle(r.clone(), c.clone(), search(".", false))
+            .await
+            .unwrap();
+        assert_eq!(all.content_matches.len(), closed.len() + 3);
+        assert!(all.notice.is_none());
+
+        let open = handle(r.clone(), c.clone(), search(".", true))
+            .await
+            .unwrap();
+        assert_eq!(
+            found(&open),
+            [".github/workflows/ci.yml", "README.md", "src/main.rs"]
+        );
+        assert!(open.notice.unwrap().contains("name it in `path`"));
+
+        // Their names stay out too.
+        let names = SearchInput {
+            search_content: false,
+            ..search(".", true)
+        };
+        let names = SearchInput {
+            query: "e".into(),
+            fuzzy_paths: true,
+            ..names
+        };
+        for m in handle(r.clone(), c.clone(), names)
+            .await
+            .unwrap()
+            .path_matches
+        {
+            assert!(
+                !closed.iter().any(|path| m.path.ends_with(path)),
+                "{}",
+                m.path
+            );
+        }
+
+        // Nothing was left out of a folder with nothing closed in it.
+        let src = handle(r.clone(), c.clone(), search("src", true))
+            .await
+            .unwrap();
+        assert_eq!((found(&src).len(), src.notice), (1, None));
+
+        // A closed folder or file named, or reached by a link, stays closed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("config"), root.join("docs")).unwrap();
+            std::os::unix::fs::symlink(root.join(".envrc"), root.join("notes")).unwrap();
+        }
+        let named: &[&str] = if cfg!(unix) {
+            &["config", ".envrc", "docs", "notes"]
+        } else {
+            &["config", ".envrc"]
+        };
+        for path in named {
+            let out = handle(r.clone(), c.clone(), search(path, true))
+                .await
+                .unwrap();
+            assert!(
+                out.content_matches.is_empty() && out.path_matches.is_empty(),
+                "{path}"
+            );
+        }
+
+        // With no session folder there is nothing to judge the names from.
+        let adrift = SearchInput {
+            fs_scope: None,
+            ..search(".", true)
+        };
+        assert!(handle(r, c, adrift).await.is_err());
     }
 
     /// `include_hidden: false` filters what the walk finds, not what `path`

@@ -102,7 +102,9 @@ test.describe('side chats from the engine', () => {
     await expect(strip).toContainText(
       "Knows the conversation up to the agent's reply at",
     )
-    await expect(strip).toContainText(`Nothing here goes into ${title}.`)
+    await expect(strip).toContainText(
+      `Nothing said here goes into ${title}, but it works in the same folder: files it changes there can.`,
+    )
     // The lock names the model and its effort (D97), with no picker.
     const locked = view.locator('[data-locked-model]:visible')
     await expect(locked).toBeVisible()

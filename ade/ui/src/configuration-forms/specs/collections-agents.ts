@@ -175,6 +175,42 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
+        title: 'Always ask',
+        description:
+          'You are asked before each of these, in every mode and whatever the rules allow. While one is on, agents cannot change settings.',
+        fields: [
+          stringList('always_ask', 'Other functions', 'By name, or a pattern with *.', {
+            common: [
+              {
+                value: 'iii-cloud::handoff::push',
+                label: 'Sending a fix',
+                description: 'Before an agent pushes a fix to GitHub or opens its pull request.',
+              },
+              {
+                value: 'github::pr::merge',
+                label: 'Merging a pull request',
+                description: 'Before an agent merges one on GitHub.',
+              },
+              {
+                value: 'coder::delete-file',
+                label: 'Deleting files',
+                description: 'Before an agent deletes files in a project.',
+              },
+            ],
+            // What the gate refuses (`FLOOR_PATTERN_REFUSED`, approval-gate/src/config.rs).
+            entry: {
+              pattern: /^(?!!|\/|[^/:]*[*?[{][^/:]*\/|[^/:]+\/\/|[^/:]+\/$|([^/:]+\/)?(hub|peer)::)\S+$/,
+              error:
+                "Write a function's name, as in shell::run, or a pattern, as in shell::*. No spaces, and no ! or / before it.",
+            },
+            itemLabel: 'Function',
+            addLabel: 'Add function',
+            emptyLabel: 'None',
+            placeholder: 'shell::*',
+          }),
+        ],
+      },
+      {
         title: 'Ordered rules',
         description: 'First match wins. Prefix a function glob with ! to deny it.',
         fields: [
@@ -193,6 +229,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'rules[].modes[]',
       'rules[].args.*',
       'grant_reask_limit',
+      'always_ask[]',
     ],
   },
   {

@@ -1,0 +1,142 @@
+[
+  {
+    "is": "what a fix found",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]}",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "the same over several lines",
+    "text": "{\n  \"cause\": \"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\n  \"cause_found\": true,\n  \"plan\": \"One key.\",\n  \"risks\": []\n}",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "the same in a fence",
+    "text": "```json\n{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]}\n```",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "a guess",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":false,\"plan\":\"One key.\",\"risks\":[]}",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 1",
+    "text": "{",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 2",
+    "text": "{\"",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 5",
+    "text": "{\"cau",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 9",
+    "text": "{\"cause\":",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 20",
+    "text": "{\"cause\":\"The check ",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 60",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table h",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 127",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]",
+    "words": ""
+  },
+  {
+    "is": "a sentence",
+    "text": "I read the log.\n",
+    "words": "I read the log.\n"
+  },
+  {
+    "is": "a sentence that quotes one",
+    "text": "It answered {\"cause\":\"late\"}.",
+    "words": "It answered {\"cause\":\"late\"}."
+  },
+  {
+    "is": "an object the person asked for",
+    "text": "{\"plan\":\"pro\",\"seats\":3}",
+    "words": "{\"plan\":\"pro\",\"seats\":3}"
+  },
+  {
+    "is": "an object with a cause of its own",
+    "text": "{\"cause\":\"late\",\"minutes\":4}",
+    "words": "{\"cause\":\"late\",\"minutes\":4}"
+  },
+  {
+    "is": "another object, cut",
+    "text": "{\"na",
+    "words": "{\"na"
+  },
+  {
+    "is": "code",
+    "text": "```rust\nfn main() {}\n```",
+    "words": "```rust\nfn main() {}\n```"
+  },
+  {
+    "is": "nothing",
+    "text": "",
+    "words": ""
+  },
+  {
+    "is": "the field as a label",
+    "text": "The fix is ready.\n\n- **cause_found:** true. Two files had the same typo, `[i[\"id\"]`.\n- **Change:** both lines.",
+    "words": "The fix is ready.\n\n- **Cause:** Two files had the same typo, `[i[\"id\"]`.\n- **Change:** both lines."
+  },
+  {
+    "is": "the label with its mark before the colon",
+    "text": "* **cause_found**: true — **Two** files.\n1. `cause_found: true` The key.",
+    "words": "* **Cause:** **Two** files.\n1. Cause: The key."
+  },
+  {
+    "is": "the label of a guess",
+    "text": "- cause_found: false. The key may be old.\n- Risks: none.",
+    "words": "- Cause (a guess): The key may be old.\n- Risks: none."
+  },
+  {
+    "is": "the label alone",
+    "text": "Ready.\n- cause_found: true\n- cause_found: false\nDone.",
+    "words": "Ready.\n- Cause: a guess\nDone."
+  },
+  {
+    "is": "the field with its value inside a sentence",
+    "text": "The check reads cause_found: true from the call.",
+    "words": "The check reads cause: found from the call."
+  },
+  {
+    "is": "the field between parentheses, after what it repeats",
+    "text": "The cause is confirmed (`cause_found: true`). In `cupons.py`, line 2 had `i[\"id\" for i in itens]`.",
+    "words": "The cause is confirmed. In `cupons.py`, line 2 had `i[\"id\" for i in itens]`."
+  },
+  {
+    "is": "a guess between parentheses",
+    "text": "A causa é um palpite (**cause_found**: `false`), e o log não ajuda [cause_found=true].",
+    "words": "A causa é um palpite (a guess), e o log não ajuda."
+  },
+  {
+    "is": "the marks around the field, and one that was open before it",
+    "text": "I sent `cause_found`: `true`, cause_found: `true`, **cause_found:** false, **cause_found:** `true` and **said cause_found: true**.",
+    "words": "I sent cause: found, cause: found, cause: a guess, cause: found and **said cause: found**."
+  },
+  {
+    "is": "a field whose name only ends the same, and the name alone",
+    "text": "root_cause_found: true, cause_founded: true and the field `cause_found` of the call.",
+    "words": "root_cause_found: true, cause_founded: true and the field `cause_found` of the call."
+  },
+  {
+    "is": "the field in a block of code",
+    "text": "See:\n```json\ncause_found: true\n```\nSent with `cause_found: true`.",
+    "words": "See:\n```json\ncause_found: true\n```\nSent with cause: found."
+  }
+]

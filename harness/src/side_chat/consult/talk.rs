@@ -426,6 +426,7 @@ pub async fn take_back(
                 session_id: req.session_id.clone(),
                 turn_id: Some(turn.turn_id.clone()),
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             },
         )
         .await?;

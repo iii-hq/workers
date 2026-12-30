@@ -1,19 +1,27 @@
 // What iii cloud says while the person works elsewhere: a failed deploy, one waiting for them, an engine restarting
 // or down, a worker that keeps restarting. Drawn over any console screen (an `OverlayRegistration`), from the worker's book of alerts: read once
 // (`iii-cloud::alerts`), then pushed (`iii-cloud::on-change`, kind `alerts`). Nothing here reads on a timer.
-// Desktop: a stack of up to 3 at the top right. A phone (under 640px): one white band at the top, the most important.
+// Desktop: a card at the top right. A phone (under 640px): one line above the pane, which the console makes room for, so it
+// covers nothing; it says the most important, how many more there are, and opens them all. Both show news once and fold by
+// themselves into a tab in the screen's side gutter, where no pane has content: an outage can last an hour, and the person
+// works meanwhile.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
-import { Bot, X } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { ago, PAGE_ID } from './model'
+import { Bot, ChevronDown, X } from '@iii-workers/icons'
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { hubOf } from './hub'
+import { ago, PAGE_ID, plural } from './model'
 import { Dot, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { Alerts, CloudAlert, Status } from './types'
 
 const HANDLER = 'iii::iii-cloud-ui::alerts'
 const PHONE = '(max-width: 639px)'
+/** How long news stays over the screen before it folds: enough to read its three lines and reach for a button. */
+const NEWS_MS = 10_000
+/** The alerts this browser showed already: a reload never puts an old outage over the screen again. */
+const SHOWN = 'iii-cloud:alerts:shown'
 
 /** What fails now (a failure, a down engine, a crash loop whose calls fail) is red; waiting for the person, or an engine coming back, is amber. */
 const failing = (a: CloudAlert) => a.kind === 'failed' || a.kind === 'engine_down' || a.kind === 'crashloop'
@@ -41,13 +49,16 @@ export async function takeUp(host: Host, environment: string, project?: string |
     const s = await host.iii.call<Status>('iii-cloud::status', {})
     const here = s.project?.environments.some((e) => e.id === environment) || s.project?.environment?.id === environment
     const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === project)
-    if (recent)
+    if (recent) {
       await host.iii.call('iii-cloud::project::use', {
         path: recent.path,
         cloud_project_id: recent.cloud_project_id,
         environment_id: environment,
         mode: recent.mode,
       })
+      hubOf(host).used(environment)
+      void hubOf(host).refresh(false)
+    }
     return true
   } catch {
     return false
@@ -149,20 +160,105 @@ export function AlertRows({ host, alerts }: { host: Host; alerts: CloudAlert[] }
     ))
 }
 
-/** `first`: what is drawn above them, in the same place (`ProductionCards`). */
-export function AlertOverlay({ host, first = null }: { host: Host; first?: ReactNode }) {
+/** Which alerts were shown, by id. Best effort: without storage, a reload shows them once more. */
+function readShown(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(SHOWN) ?? '[]')
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Whether the card is over the screen. News (an alert this browser has not shown) puts it there for `NEWS_MS`, longer
+ * while the person is on it; then it folds. Unfolded by the person, it stays until they fold it.
+ */
+function useFold(alerts: CloudAlert[]) {
+  const [over, setOver] = useState<'news' | 'person' | null>(null)
+  const [held, setHeld] = useState(false)
+  const [news, setNews] = useState<readonly string[]>([])
+  const shown = useRef<string[] | null>(null)
+  const fold = useCallback(() => {
+    setHeld(false)
+    setNews([])
+    setOver(null)
+  }, [])
+  const ids = alerts.map((a) => a.id).join('\n')
+  useEffect(() => {
+    if (!ids) return fold()
+    shown.current ??= readShown()
+    const now = ids.split('\n')
+    const known = shown.current
+    const fresh = now.filter((id) => !known.includes(id))
+    if (!fresh.length) return
+    shown.current = now
+    setNews(fresh)
+    try {
+      localStorage.setItem(SHOWN, JSON.stringify(now))
+    } catch {
+      // Kept for this tab.
+    }
+    setOver((o) => o ?? 'news')
+  }, [ids, fold])
+  useEffect(() => {
+    if (over !== 'news' || held) return
+    const t = setTimeout(fold, NEWS_MS)
+    return () => clearTimeout(t)
+  }, [over, held, ids, fold])
+  return {
+    over: over !== null,
+    /** The person brought it up. */
+    open: over === 'person',
+    /** What the card came up for: it leads, before an outage the person knows of. */
+    news,
+    unfold: useCallback(() => setOver('person'), []),
+    fold,
+    hold: {
+      onPointerEnter: () => setHeld(true),
+      onPointerLeave: () => setHeld(false),
+      onFocus: () => setHeld(true),
+      onBlur: () => setHeld(false),
+    },
+  }
+}
+
+/** What is drawn above the alerts, in the same place (`ProductionCards`), and what a phone's line says of it. */
+export type Lead = {
+  /** `opened`: a card took the person to a page. */
+  cards: (opened: () => void) => ReactNode
+  count: number
+  words: string
+  /** One of them may act now. */
+  now: boolean
+  /** The one button of a phone's line. */
+  act?: ReactNode
+}
+
+export function AlertOverlay({ host, lead = null }: { host: Host; lead?: Lead | null }) {
   const alerts = useAlerts(host)
+  const { over, open: byPerson, news, unfold, fold, hold } = useFold(alerts)
   const phone = usePhone()
+  // On a phone the list is over the page it leads to.
+  const first = lead?.cards(phone ? fold : () => undefined)
+  // Hide hands the focus to the tab, and the tab hands it to the card.
+  const byHand = useRef(false)
+  const take = useCallback((n: HTMLElement | null) => {
+    if (!n || !byHand.current) return
+    byHand.current = false
+    n.focus({ preventScroll: true })
+  }, [])
   const [expanded, setExpanded] = useState(false)
   // The ages tick: "3 min ago" is not read once and left.
   useNow(60_000)
   const { open, busy, failed, dismiss } = useAlertActions(host)
-  const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
+  const old = (a: CloudAlert) => (over && news.includes(a.id) ? 0 : 1)
+  const ranked = [...alerts].sort((x, y) => old(x) - old(y) || rank(x) - rank(y))
   const top = ranked[0]
   // Esc dismisses the card on top (never an approval), when nothing else is taking the key: focus on the page's
   // body or inside the card, no dialog open.
   useEffect(() => {
-    if (phone || !top || waits(top)) return
+    if (!over || phone || !top || waits(top)) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       const t = e.target as HTMLElement | null
@@ -172,15 +268,74 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [phone, top, dismiss])
-  if (alerts.length === 0 && !first) return null
+  }, [over, phone, top, dismiss])
+  const show = () => {
+    byHand.current = true
+    unfold()
+  }
+  const hide = () => {
+    byHand.current = true
+    fold()
+  }
+  // Who may act on production is never folded: Stop stays in reach, beside the tab of the rest.
+  const alone =
+    first && !phone ? (
+      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
+        {first}
+      </section>
+    ) : null
+  const total = (lead?.count ?? 0) + alerts.length
+  if (total === 0) return null
+  if (alerts.length === 0 && !phone) return alone
+  if (phone && !byPerson && (lead || over))
+    return (
+      <section
+        className="iii-cloud-alerts"
+        data-iii-ui="iii-cloud"
+        data-phone=""
+        data-overlay-strip
+        aria-label="From iii cloud"
+      >
+        <div className="iii-cloud-alertline" role="status">
+          <button ref={take} type="button" aria-expanded={false} onClick={show}>
+            <Dot tone={lead ? (lead.now ? 'alert' : 'warn') : tone(top)} />
+            <span>{lead?.words ?? top.title}</span>
+            {total > 1 ? <b>+{total - 1}</b> : null}
+            <ChevronDown aria-hidden />
+          </button>
+          {lead?.act}
+        </div>
+      </section>
+    )
+  if (!over && !(phone && byPerson)) {
+    const words = alerts.length === 1 ? top.title : `${plural(alerts.length, 'alert')} from iii cloud`
+    return (
+      <>
+        {alone}
+        <button
+          ref={take}
+          type="button"
+          className="iii-cloud-alerttab"
+          data-iii-ui="iii-cloud"
+          data-phone={phone ? '' : undefined}
+          aria-label={`Show ${words}`}
+          title={words}
+          onClick={show}
+        >
+          <Dot tone={tone(top)} />
+        </button>
+      </>
+    )
+  }
+  // What waits for the person stays in the book after it was opened: its card would sit over the page it opened.
+  const go = (a: CloudAlert) => void open(a).then(() => (phone || waits(a)) && fold())
   const open1 = (a: CloudAlert, size: 'sm' | 'lg') => (
     <Button
       size={size}
       variant="secondary"
       className={size === 'sm' ? 'cl-xs' : undefined}
       disabled={busy.has(a.id)}
-      onClick={() => void open(a)}
+      onClick={() => go(a)}
     >
       {busy.has(a.id) ? <Spinner /> : null}
       {action(a)}
@@ -193,27 +348,27 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
   ) : null
   const note = (a: CloudAlert) => `${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`
 
-  if (phone) {
-    // "N more" opens the rest.
-    const list = expanded ? ranked : ranked.slice(0, 1)
+  if (phone)
     return (
-      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" data-phone="" aria-label="From iii cloud">
+      <section
+        ref={take}
+        tabIndex={-1}
+        className="iii-cloud-alerts"
+        data-iii-ui="iii-cloud"
+        data-phone=""
+        data-overlay-strip
+        aria-label="From iii cloud"
+        {...hold}
+      >
         {first}
-        {list.map((a, i) => (
+        {ranked.map((a) => (
           <div className="iii-cloud-alert" key={a.id} role="status">
             <Dot tone={tone(a)} />
             <div className="iii-cloud-alert-body">
               <strong className="iii-cloud-alert-title">{a.title}</strong>
               <span className="iii-cloud-alert-meta">{note(a)}</span>
               <span className="iii-cloud-alert-detail">{a.detail}</span>
-              <div className="iii-cloud-alert-actions">
-                {open1(a, 'lg')}
-                {i === 0 && alerts.length > 1 ? (
-                  <Button size="lg" variant="ghost" onClick={() => setExpanded(!expanded)}>
-                    {expanded ? 'Show less' : `${alerts.length - 1} more`}
-                  </Button>
-                ) : null}
-              </div>
+              <div className="iii-cloud-alert-actions">{open1(a, 'lg')}</div>
             </div>
             <IconButton label="Dismiss" variant="ghost" onClick={() => void dismiss({ id: a.id })}>
               <X />
@@ -221,13 +376,9 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
           </div>
         ))}
         {lost}
-      </section>
-    )
-  }
-  if (alerts.length === 0)
-    return (
-      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
-        {first}
+        <Button size="lg" variant="ghost" className="iii-cloud-alerts-rest" onClick={hide}>
+          Hide
+        </Button>
       </section>
     )
   // One card, the most important alert; "N more" opens the rest in the same card.
@@ -238,7 +389,14 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
     })
   }
   return (
-    <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
+    <section
+      ref={take}
+      tabIndex={-1}
+      className="iii-cloud-alerts"
+      data-iii-ui="iii-cloud"
+      aria-label="From iii cloud"
+      {...hold}
+    >
       {first}
       <div className="iii-cloud-alertcard">
         {list.map((a) => (
@@ -275,6 +433,9 @@ export function AlertOverlay({ host, first = null }: { host: Host; first?: React
               <Kbd>Esc</Kbd> dismiss
             </span>
           )}
+          <button type="button" className="iii-cloud-alerts-more iii-cloud-alerts-hide" onClick={hide}>
+            Hide
+          </button>
         </div>
       </div>
       {lost}

@@ -17,7 +17,9 @@ use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolve
 use crate::ids;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
-use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
+use crate::types::turn::{
+    AnsweredHold, CallState, FunctionContractLedgerEntry, HoldAnswer, TurnRecord, TurnStatus,
+};
 
 fn apply_deferred_contract_updates_after_append(
     ledger: &mut BTreeMap<String, FunctionContractLedgerEntry>,
@@ -27,10 +29,30 @@ fn apply_deferred_contract_updates_after_append(
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
 }
 
-/// Settle a pending call and resume the parked turn.
+/// Settle a pending call and resume the parked turn. Returns once the call
+/// settled: for a released one, once its function ended. A person's answer
+/// goes through [`crate::decisions::accept`], which does not wait.
 pub async fn resolve(
     deps: &Deps,
     req: FunctionResolveRequest,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    settle(deps, req, None).await
+}
+
+/// [`resolve`] for an answer on record, which names the hold it answers by its
+/// `pending_at`: a later hold of the same call is not touched.
+pub(crate) async fn resolve_recorded(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+    pending_at: Option<i64>,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    settle(deps, req, Some(pending_at)).await
+}
+
+async fn settle(
+    deps: &Deps,
+    mut req: FunctionResolveRequest,
+    answered_hold: Option<Option<i64>>,
 ) -> Result<FunctionResolveResponse, HarnessError> {
     let _guard = deps.locks.guard(&req.session_id).await;
     let cfg = deps.cfg().await;
@@ -53,9 +75,36 @@ pub async fn resolve(
     let Some(checkpoint) = record.calls.get(&req.function_call_id).cloned() else {
         return Ok(not_resolved());
     };
-    if checkpoint.state != CallState::Pending {
+    let answer = answered_hold.map(|_| AnsweredHold {
+        hold: req.hold,
+        answer: match req.action.as_deref() {
+            Some("execute") => HoldAnswer::Released,
+            _ => HoldAnswer::Delivered,
+        },
+    });
+    match (checkpoint.state, answered_hold) {
+        (CallState::Pending, None) => {}
+        (CallState::Pending, Some(pending_at)) if pending_at == checkpoint.pending_at => {}
+        // A released call runs only under this lock: found dispatched here, it
+        // was cut off (the harness died, or the store failed after it ran).
+        (CallState::Dispatched, Some(_)) => {
+            let interrupted = crate::turn_loop::interrupted_result();
+            req = FunctionResolveRequest {
+                action: Some("deliver".into()),
+                content: Some(interrupted.content),
+                is_error: Some(interrupted.is_error),
+                details: Some(interrupted.details),
+                ..req
+            };
+        }
         // Already delivered / unknown — duplicate resolves are no-ops.
-        return Ok(not_resolved());
+        _ => return Ok(not_resolved()),
+    }
+    // Stored with what this answer does to the call. One cut off left it there.
+    if let (Some(answer), Some(call)) = (answer, record.calls.get_mut(&req.function_call_id))
+        && !call.answers.iter().any(|given| given.hold == answer.hold)
+    {
+        call.answers.push(answer);
     }
     if req.checked_holder.is_some() && req.checked_holder != checkpoint.held_by {
         // Their first release went through, and a later hook holds the call now.
@@ -121,6 +170,7 @@ pub async fn resolve(
             Ok(FunctionResolveResponse {
                 resolved: true,
                 turn_resumed,
+                answer: None,
             })
         }
         "execute" => {
@@ -185,6 +235,7 @@ pub async fn resolve(
                 return Ok(FunctionResolveResponse {
                     resolved: true,
                     turn_resumed,
+                    answer: None,
                 });
             }
             // The checkpoint carries the arguments as mutated by the chain up
@@ -267,6 +318,7 @@ pub async fn resolve(
                     return Ok(FunctionResolveResponse {
                         resolved: true,
                         turn_resumed,
+                        answer: None,
                     });
                 }
                 crate::hooks::runner::PreCallOutcome::Hold {
@@ -287,6 +339,7 @@ pub async fn resolve(
                     return Ok(FunctionResolveResponse {
                         resolved: true,
                         turn_resumed: false,
+                        answer: None,
                     });
                 }
             };
@@ -322,6 +375,9 @@ pub async fn resolve(
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
                     Err(data) => (data, None),
                 };
+                if child.is_some() {
+                    note_ran(&mut record, &req);
+                }
                 let mut origin = serde_json::Map::new();
                 origin.insert("turn_id".into(), json!(record.turn_id));
                 origin.extend(pre_annotations);
@@ -374,6 +430,7 @@ pub async fn resolve(
                 return Ok(FunctionResolveResponse {
                     resolved: true,
                     turn_resumed,
+                    answer: None,
                 });
             }
             // The release path runs OUTSIDE the turn loop, so re-apply the
@@ -425,8 +482,9 @@ pub async fn resolve(
                 kind: crate::policy::CallKind::Call,
                 namespace: checkpoint.namespace.clone(),
             };
+            let in_turn = engine.in_a_turn(checkpoint.by_person);
             let Some(raw) = crate::turn_loop::invoke_unless_stopped(
-                deps, &engine, &policy, &record, &call, &arguments,
+                deps, &in_turn, &policy, &record, &call, &arguments,
             )
             .await
             else {
@@ -437,8 +495,13 @@ pub async fn resolve(
                 return Ok(FunctionResolveResponse {
                     resolved: true,
                     turn_resumed,
+                    answer: None,
                 });
             };
+            // An error may be a refusal that never reached the function.
+            if !raw.is_error {
+                note_ran(&mut record, &req);
+            }
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
             let post_outcome = deps
                 .hooks
@@ -480,6 +543,7 @@ pub async fn resolve(
                     return Ok(FunctionResolveResponse {
                         resolved: true,
                         turn_resumed: false,
+                        answer: None,
                     });
                 }
             };
@@ -576,11 +640,21 @@ pub async fn resolve(
             Ok(FunctionResolveResponse {
                 resolved: true,
                 turn_resumed,
+                answer: None,
             })
         }
         other => Err(HarnessError::InvalidRequest(format!(
             "unknown resolve action `{other}`"
         ))),
+    }
+}
+
+/// The function of the call `req` released ran: its answer says so.
+fn note_ran(record: &mut TurnRecord, req: &FunctionResolveRequest) {
+    let call = record.calls.get_mut(&req.function_call_id);
+    let given = call.and_then(|call| call.answers.iter_mut().find(|given| given.hold == req.hold));
+    if let Some(given) = given {
+        given.answer = HoldAnswer::Ran;
     }
 }
 
@@ -711,6 +785,7 @@ pub async fn resolve_parent(
         turn_id: parent.turn_id.clone(),
         function_call_id: parent.function_call_id.clone(),
         action: Some("deliver".to_string()),
+        hold: None,
         fs_scope: None,
         content: Some(content),
         is_error: Some(is_error),
@@ -784,6 +859,7 @@ pub async fn sweep_expired(
             turn_id,
             function_call_id: call_id,
             action: Some("deliver".to_string()),
+            hold: None,
             fs_scope: None,
             content: Some(vec![ContentBlock::text(
                 "pending call timed out".to_string(),
@@ -802,10 +878,7 @@ pub async fn sweep_expired(
 }
 
 pub(crate) fn not_resolved() -> FunctionResolveResponse {
-    FunctionResolveResponse {
-        resolved: false,
-        turn_resumed: false,
-    }
+    FunctionResolveResponse::default()
 }
 
 /// A tombstoned session never resumes, but deletion treats an unresolved
@@ -862,6 +935,7 @@ async fn settle_tombstoned(
     Ok(FunctionResolveResponse {
         resolved: true,
         turn_resumed: false,
+        answer: None,
     })
 }
 
@@ -1003,6 +1077,8 @@ mod tests {
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,
+            answers: Vec::new(),
+            by_person: false,
         }
     }
 

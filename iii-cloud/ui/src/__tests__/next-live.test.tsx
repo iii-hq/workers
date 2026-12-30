@@ -153,10 +153,10 @@ describe('board 3: a rollback preview that failed', () => {
     await settle()
     let n = 0
     const preview = apiPath('/deployments/dep-5/rollback', DEV.id)
-    h.host.iii.call = ((id: string, payload?: Record<string, unknown>) =>
+    h.called.mockImplementation(((id: string, payload?: Record<string, unknown>) =>
       id === 'iii-cloud::api' && payload?.path === preview && ++n === 1
         ? Promise.resolve({ status: 500, body: { code: 'BOOM', message: 'It broke.' } })
-        : Promise.resolve({ status: 200, body: boards['next-rollback'].cloud?.[preview] })) as never
+        : Promise.resolve({ status: 200, body: boards['next-rollback'].cloud?.[preview] })) as never)
     await click(btn('Roll back to #5'))
     await settle()
     expect([...(dialog()?.querySelectorAll('button') ?? [])].some((b) => b.textContent === 'Try again')).toBe(true)

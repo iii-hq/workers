@@ -113,10 +113,26 @@ export const devList = {
   next_cursor: null,
 }
 
-const devStatus: Status = { ...base, project: devProject, check: null, deploys: devDeploys }
+// As it was when #2 failed: #1 serves, and nothing came after.
+const live1: Deploy = { ...devDeploys[0], id: 'dep-1', number: 1, created_at: T(800), finished_at: T(797) }
+const devStatus: Status = { ...base, project: devProject, check: null, deploys: [devDeploys[4], live1] }
 
+const listed1 = devList.deployments[4]
 const failedCloud = {
-  [apiPath('/deployments', DEV.id)]: devList,
+  [apiPath('/deployments', DEV.id)]: {
+    deployments: [
+      listed1,
+      {
+        ...listed1,
+        id: 'dep-1',
+        number: 1,
+        status: 'ready',
+        current: true,
+        commit: { ...listed1.commit, ...live1.commit },
+      },
+    ],
+    next_cursor: null,
+  },
 }
 
 const manageDeploysFailed: Board = {

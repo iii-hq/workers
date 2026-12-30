@@ -341,6 +341,7 @@ pub async fn handoffs(ctx: &Arc<Ctx>, request: HandoffsRequest) -> Res<Handoffs>
     let mut rows: Vec<HandoffRow> = ctx.store.read(|s| {
         s.handoffs
             .iter()
+            .chain(&s.ready_fixes)
             .map(row)
             .chain(s.past_handoffs.iter().cloned())
             .filter(|r| request.open.is_none_or(|open| r.open == open))
@@ -371,6 +372,7 @@ pub(crate) fn hide<T: Serialize + DeserializeOwned>(ctx: &Ctx, answer: T) -> Res
     let others: Vec<String> = ctx.store.read(|s| {
         s.handoffs
             .iter()
+            .chain(&s.ready_fixes)
             .filter(|h| {
                 session.is_none()
                     || ![h.live.chat.as_deref(), h.agent.session_id.as_deref()].contains(&session)
@@ -429,6 +431,14 @@ pub(crate) async fn keep_changed(ctx: &Ctx, which: impl Fn(&Handoff) -> bool) {
     }
 }
 
+/// What a hand-off that was read before is known to have done until now.
+pub(crate) fn up_to_now(s: &State, mut h: Handoff) -> Handoff {
+    if let Some(now) = s.handoffs.iter().find(|x| x.id == h.id) {
+        h.live.clone_from(&now.live);
+    }
+    h
+}
+
 /// Tell whoever listens how a hand-off is now.
 pub fn tell(ctx: &Ctx, id: &str) {
     let Some(row) = ctx.store.read(|s| {
@@ -453,12 +463,15 @@ pub fn tell(ctx: &Ctx, id: &str) {
     crate::production::tell(ctx);
 }
 
-/// Another hand-off takes this one's place: its row stays.
-pub fn put_away(s: &mut State, environment_id: &str) {
-    let rows: Vec<HandoffRow> = s
-        .handoffs
-        .iter()
-        .filter(|h| h.environment_id == environment_id)
+/// Another hand-off takes the place of these: their rows stay.
+pub fn put_away(s: &mut State, which: impl Fn(&Handoff) -> bool) {
+    let over: Vec<Handoff> = s.handoffs.extract_if(.., |h| which(h)).collect();
+    remember(s, over.iter());
+}
+
+/// The rows of hand-offs that are over.
+pub(crate) fn remember<'a>(s: &mut State, over: impl Iterator<Item = &'a Handoff>) {
+    let rows: Vec<HandoffRow> = over
         .map(|h| HandoffRow {
             // Nobody works on it any more, whatever it was at.
             open: false,
@@ -485,7 +498,6 @@ pub fn put_away(s: &mut State, environment_id: &str) {
             ..row(h)
         })
         .collect();
-    s.handoffs.retain(|h| h.environment_id != environment_id);
     for row in rows {
         s.past_handoffs.insert(0, row);
     }

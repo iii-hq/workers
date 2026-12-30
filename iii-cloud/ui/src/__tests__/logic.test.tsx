@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 // The shared cases the worker's Rust rule reads too.
 import wayCases from '../../../tests/fixtures/deploy-way.json'
 import setup from '../../page'
-import { clock } from '../asked'
+import { clock, shortDate } from '../asked'
 import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
@@ -24,7 +24,6 @@ import {
   runWords,
   servingId,
   settingWords,
-  shortDate,
   whatWaits,
   whoLine,
   workerError,
@@ -200,7 +199,7 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
 
 describe('check events', () => {
   it('an older check does not replace the current one; a newer one does', async () => {
-    const h = await mount(base, ctx({ at: 'deploy', env: ENV.id }))
+    const h = await mount({ ...base, checks: [] }, ctx({ at: 'deploy', env: ENV.id }))
     const cur = base.check!
     const fire = (c: typeof cur) =>
       act(async () =>
@@ -223,6 +222,12 @@ describe('check events', () => {
     expect(title()).toBe('4 problems before production · 2 are yours')
     await fire(older)
     expect(title()).toBe('4 problems before production · 2 are yours')
+    // The timeline and the deployments go by the short list: it has every check, the newest first.
+    const listed = () =>
+      hubOf(h.host)
+        .get()
+        .status?.checks?.map((c) => [c.id, c.ready])
+    expect(listed()).toEqual([['chk-older', true]])
     await fire({
       ...cur,
       id: 'chk-newer',
@@ -328,7 +333,8 @@ describe("codes that keep the worker's own words", () => {
 
 describe('live data', () => {
   it('upserts a deploy event into the page and observes once per tab', async () => {
-    const h = await mount(base, ctx({ at: 'deploy', env: ENV.id, deploy: following.id }))
+    let status = base
+    const h = await mount((() => status) as unknown as Status, ctx({ at: 'deploy', env: ENV.id, deploy: following.id }))
     // The header's bell observes the alerts book too: that is its own listener.
     expect(h.observed.filter((o) => o.source === 'iii-cloud::on-change')).toEqual([
       { source: 'iii-cloud::on-change', target: 'iii::iii-cloud-ui::events::console-test' },
@@ -341,6 +347,7 @@ describe('live data', () => {
       summary: '',
       record: following,
     }
+    status = { ...base, deploys: [following, ...base.deploys] }
     await act(async () => h.handlers.get('iii::iii-cloud-ui::events::console-test')?.(ev))
     expect(text()).toContain('7a1f3b2')
     expect(text()).toContain('Deploying')

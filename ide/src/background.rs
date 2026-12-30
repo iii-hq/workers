@@ -690,7 +690,13 @@ fn unfinished(data: &[u8]) -> usize {
 async fn owned(session_ids: &[String]) -> Vec<(Arc<Mutex<JobHandle>>, Arc<Background>)> {
     let mut out = Vec::new();
     for handle in jobs::handles().await {
-        let background = handle.lock().await.background.clone();
+        let h = handle.lock().await;
+        // One that waits for admission has not begun: nothing of it to show.
+        let background = match h.record.status {
+            JobStatus::Pending => None,
+            _ => h.background.clone(),
+        };
+        drop(h);
         if let Some(background) = background
             && background.owner.vouched
             && session_ids.iter().any(|id| id == background.session_id())

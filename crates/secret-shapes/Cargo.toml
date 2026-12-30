@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "iii-secret-shapes"
+version = "0.1.0"
+edition = "2024"
+description = "The shapes a secret has in text: provider keys, private keys, passwords in an address"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+regex = "1"

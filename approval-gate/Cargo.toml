@@ -31,6 +31,7 @@ opentelemetry = { version = "0.32", default-features = false }
 # Must stay on the same schemars major as iii-sdk so the derived
 # `JsonSchema` impls satisfy `RegisterFunction::new_async`.
 schemars = "0.8"
+iii-open-files = { path = "../crates/open-files" }
 base64 = "0.22"
 regex = "1"
 

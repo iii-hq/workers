@@ -15,6 +15,7 @@
 //!   [`choices`] — what a widget can be about.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
+//! - [`activities`] — the activity provider: tickets in progress as work in the local control plane.
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
 //! - [`dispatch`] — opt-in: start the agent assigned to a To do card;
 //!   [`limits`] — how many a project may have at once.
@@ -29,6 +30,7 @@
 //! - [`backup`] — copies of the board file.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.
 
+pub mod activities;
 pub mod after;
 pub mod agents;
 pub mod backup;

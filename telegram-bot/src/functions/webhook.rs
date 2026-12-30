@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use iii_activity::channel;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -112,14 +113,34 @@ async fn handle_message(
     let chat_id = message.chat.id;
     let cfg = deps.cfg().await;
 
+    // A reply to an item that needs the person belongs to the attention
+    // channel, not to the harness; a `/start` or the first message also says
+    // where the channel sends.
+    if crate::channel::on_message(deps, &message).await? {
+        return Ok(());
+    }
+
     if let Some(text) = message.text.as_deref()
         && text.starts_with('/')
     {
+        // What the commands show and change is this machine's.
+        let user_id = message.from.as_ref().map(|from| from.id);
+        if !crate::channel::may_use(deps, chat_id, user_id).await? {
+            let first = iii_activity::channel::ACCEPT_FIRST;
+            telegram::send_message(deps, chat_id, first, None, None).await?;
+            return Ok(());
+        }
         return handle_command(deps, chat_id, text, &cfg).await;
     }
 
     let user_text = extract_user_content(&message);
     if user_text.is_empty() {
+        return Ok(());
+    }
+
+    // Another chat writing to the bot is a message for the person, not work for
+    // the agent.
+    if crate::inbound::route(deps, &message).await? == crate::inbound::Verdict::Taken {
         return Ok(());
     }
 
@@ -159,6 +180,9 @@ async fn handle_message(
                 return Ok(());
             }
             Ok(false) => {}
+            Err(e) if iii_activity::channel::unreachable(&e) => {
+                return Err(crate::channel::not_taken(e));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, session_id = %sid, "harness::status failed; queueing message");
                 deps.runtime
@@ -180,8 +204,12 @@ async fn handle_message(
         &cfg,
         &model,
     )
-    .await?;
-    Ok(())
+    .await
+    // The update's id is the idempotency key: sent again, it is one turn.
+    .map_err(|e| match iii_activity::channel::unreachable(&e) {
+        true => crate::channel::not_taken(e),
+        false => e,
+    })
 }
 
 fn extract_user_content(message: &crate::types::TelegramMessage) -> String {
@@ -458,6 +486,12 @@ async fn handle_callback(
         .unwrap_or(0);
 
     if data.starts_with("m:") {
+        let user_id = cb.from.as_ref().map(|from| from.id);
+        if !crate::channel::may_use(deps, chat_id, user_id).await? {
+            let first = iii_activity::channel::ACCEPT_FIRST;
+            telegram::answer_callback_query(deps, &cb.id, Some(first)).await?;
+            return Ok(());
+        }
         let parts: Vec<&str> = data.splitn(3, ':').collect();
         if parts.len() == 3 {
             let model = ModelRef {
@@ -478,24 +512,66 @@ async fn handle_callback(
         return Ok(());
     }
 
-    if let Some(token) = data.strip_prefix("a:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved")).await?;
-        return Ok(());
+    // The buttons of an item delivered by the control plane.
+    if crate::channel::is_channel_callback(&data) {
+        let cb = crate::types::TelegramCallbackQuery {
+            data: Some(data),
+            ..cb
+        };
+        return crate::channel::on_callback(deps, &cb).await;
     }
-    if let Some(token) = data.strip_prefix("d:") {
-        resolve_callback(deps, token, ResolveDecision::Deny, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Rejected")).await?;
-        return Ok(());
-    }
-    if let Some(token) = data.strip_prefix("w:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, true, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved always")).await?;
+
+    let decided = match data.split_at_checked(2) {
+        Some(("a:", token)) => Some((token, ResolveDecision::Allow, false, "Approved")),
+        Some(("d:", token)) => Some((token, ResolveDecision::Deny, false, "Rejected")),
+        Some(("w:", token)) => Some((token, ResolveDecision::Allow, true, "Approved always")),
+        _ => None,
+    };
+    if let Some((token, decision, always, word)) = decided {
+        // An old message too: only where the channel sends now decides.
+        if !crate::channel::may_decide(deps, chat_id).await? {
+            if let Some(message) = &cb.message {
+                let id = message.message_id;
+                let _ = telegram::edit_message_reply_markup(deps, chat_id, id).await;
+            }
+            let said = channel::CANNOT_ANSWER;
+            telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
+            return Ok(());
+        }
+        let tapped = resolve_callback(deps, token, decision, always, &cfg).await;
+        // Its buttons decide nothing any more; a newer message, if the call
+        // is held for something else, keeps its own.
+        if let (Tapped::Nothing(_), Some(message)) = (&tapped, &cb.message) {
+            let _ = telegram::edit_message_reply_markup(deps, chat_id, message.message_id).await;
+        }
+        let said = match tapped {
+            Tapped::Decided => word.to_owned(),
+            Tapped::DecidedOnce(unsaved) => format!("Approved. {unsaved}"),
+            Tapped::Nothing(why) | Tapped::Unanswered(why) => why.to_owned(),
+        };
+        telegram::answer_callback_query(deps, &cb.id, Some(&said)).await?;
         return Ok(());
     }
 
     telegram::answer_callback_query(deps, &cb.id, None).await?;
     Ok(())
+}
+
+const NOTHING_LEFT: &str = "Nothing was decided: this request was already answered, or changed.";
+
+/// What came of a tap on a held call's button.
+enum Tapped {
+    Decided,
+    /// The call was approved, and the rule for later ones was not saved: what
+    /// to say of it.
+    DecidedOnce(&'static str),
+    /// There is nothing left to decide, or the call is held for something else
+    /// than the message shows: what to say, which is the decision that came
+    /// first when the gate knows it.
+    Nothing(&'static str),
+    /// Nobody said it counted: what to say. The message keeps its buttons, to
+    /// try again, and the end of its hold closes it if it did count.
+    Unanswered(&'static str),
 }
 
 async fn resolve_callback(
@@ -504,42 +580,60 @@ async fn resolve_callback(
     decision: ResolveDecision,
     approve_always: bool,
     cfg: &WorkerConfig,
-) -> Result<(), Error> {
-    if !deps.approval_gate.is_available() {
-        return Ok(());
-    }
-    let Some(data) = kv::load_approval_callback(deps, token).await else {
-        return Ok(());
+) -> Tapped {
+    let data = match kv::load_approval_callback(deps, token).await {
+        Ok(Some(data)) => data,
+        Ok(None) => return Tapped::Nothing(NOTHING_LEFT),
+        Err(error) => {
+            tracing::warn!(%error, "approval callback not read");
+            return Tapped::Unanswered(channel::NOT_DECIDED);
+        }
     };
-    if approve_always {
-        approval::approve_always(
+    let reason = if decision == ResolveDecision::Deny {
+        Some("rejected via telegram".into())
+    } else {
+        None
+    };
+    let answer = approval::resolve(
+        &deps.iii,
+        approval::ResolveRequest {
+            session_id: data.session_id.clone(),
+            function_call_id: data.function_call_id,
+            decision,
+            reason,
+            namespace: data.namespace.clone(),
+            pending_at: data.pending_at,
+        },
+        cfg.timeout_ms,
+    )
+    .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            tracing::warn!(%error, "approval resolve failed");
+            return Tapped::Unanswered(channel::unanswered(&error));
+        }
+    };
+    kv::delete_approval_callback(deps, token).await;
+    // A tap that decided nothing allows no later call either.
+    if !answer.resolved {
+        let first = channel::decided_before(answer.standing.as_deref());
+        return Tapped::Nothing(first.unwrap_or(NOTHING_LEFT));
+    }
+    if approve_always
+        && let Err(error) = approval::approve_always(
             &deps.iii,
             &data.session_id,
             &data.function_id,
             data.namespace.as_deref(),
             cfg.timeout_ms,
         )
-        .await?;
+        .await
+    {
+        tracing::warn!(%error, "approve always failed");
+        return Tapped::DecidedOnce(channel::rule_not_saved(&error));
     }
-    let reason = if decision == ResolveDecision::Deny {
-        Some("rejected via telegram".into())
-    } else {
-        None
-    };
-    approval::resolve(
-        &deps.iii,
-        approval::ResolveRequest {
-            session_id: data.session_id,
-            function_call_id: data.function_call_id,
-            decision,
-            reason,
-            namespace: data.namespace,
-        },
-        cfg.timeout_ms,
-    )
-    .await?;
-    kv::delete_approval_callback(deps, token).await;
-    Ok(())
+    Tapped::Decided
 }
 
 pub async fn send_user_message(
@@ -594,31 +688,48 @@ pub async fn send_user_message(
     };
 
     let resp = telemetry::with_baggage(&session_id, &message_id, || async {
-        harness::send(
-            &deps.iii,
-            harness::HarnessSendRequest {
-                session_id: Some(session_id.clone()),
-                message: text.to_string(),
-                model: model.id.clone(),
-                provider: model.provider.clone(),
-                idempotency_key: idempotency_key.map(|id| id.to_string()),
-                session: Some(harness::SessionSeed {
-                    title: Some(format!("Telegram {chat_id}")),
-                    metadata: Some(harness::metadata_for_chat(chat_id, model)),
-                }),
-                options: Some(options),
-            },
-            cfg.timeout_ms,
+        // The session this opens says where it came from: this chat, by an
+        // opaque id (never a name or a number in clear).
+        let origin = iii_activity::ExecutionContext::current()
+            .started_from("telegram", Some(&origin_ref(chat_id)));
+        iii_activity::with_context(
+            &origin,
+            harness::send(
+                &deps.iii,
+                harness::HarnessSendRequest {
+                    session_id: Some(session_id.clone()),
+                    message: text.to_string(),
+                    model: model.id.clone(),
+                    provider: model.provider.clone(),
+                    idempotency_key: idempotency_key.map(|id| id.to_string()),
+                    session: Some(harness::SessionSeed {
+                        title: Some(format!("Telegram {chat_id}")),
+                        metadata: Some(harness::metadata_for_chat(chat_id, model)),
+                    }),
+                    options: Some(options),
+                },
+                cfg.timeout_ms,
+            ),
         )
         .await
     })
     .await?;
 
+    crate::channel::remember_origin(deps, &origin_ref(chat_id), chat_id).await;
     deps.runtime
         .active_turns
         .insert(resp.session_id.clone(), resp.turn_id.clone());
 
     Ok(())
+}
+
+/// The first 16 bytes of the SHA-256 of `chat:{id}`, as 32 hex characters.
+pub fn origin_ref(chat_id: i64) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("chat:{chat_id}").as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Compose the per-send system prompt the bot hands to the harness: the
@@ -663,9 +774,10 @@ async fn catch_up_approvals(deps: &Deps, session_id: &str, cfg: &WorkerConfig) {
         return;
     };
     for record in pending {
-        if kv::approval_message_id(deps, &record.session_id, &record.function_call_id)
+        // One for an earlier hold of the call does not ask for this one.
+        if kv::approval_message(deps, &record.session_id, &record.function_call_id)
             .await
-            .is_some()
+            .is_some_and(|sent| sent.pending_at.is_none() || sent.pending_at == record.pending_at)
         {
             continue;
         }
@@ -693,6 +805,16 @@ fn header_matches(headers: &Option<serde_json::Map<String, Value>>, secret: &str
 mod tests {
     use super::*;
     use crate::config::ChannelContext;
+
+    #[test]
+    fn the_origin_ref_is_32_hex_chars_and_hides_the_chat_id() {
+        let a = origin_ref(123456789);
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(a, origin_ref(123456789));
+        assert_ne!(a, origin_ref(123456780));
+        assert!(!a.contains("123456789"));
+    }
 
     #[test]
     fn parses_model_callback() {

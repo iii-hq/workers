@@ -6,6 +6,7 @@ import { FileDiff } from '@/components/ui/FileDiff'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { getPageCommands, registerPageCommands } from '@/lib/page-commands'
 import { Workers } from '@/pages/Workers'
+import { HeaderPreview } from './header.jsx'
 import { harness } from './mock-iii.js'
 import '@/index.css'
 import './preview.css'
@@ -84,6 +85,7 @@ if (!root) throw new Error('missing regression harness root')
 
 function Preview() {
   useKeybindings({})
+  if (parameters.has('header')) return <HeaderPreview client={queryClient} />
   if (parameters.get('monacoCase') === 'fill') {
     return (
       <section

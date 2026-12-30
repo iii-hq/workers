@@ -13,6 +13,28 @@ import {
 /** How often active time is banked while the tab is on screen. */
 const TICK_MS = 15_000
 
+/** No click or key for this long: the person is not in the middle of something. */
+export const QUIET_MS = 60_000
+
+/**
+ * Whether the page is at rest, so the prompt interrupts nothing: no click or
+ * key lately, no field in use and no other dialog open.
+ */
+export function atRest(
+  lastInput: number,
+  now: number,
+  doc: Document = document,
+): boolean {
+  if (now - lastInput < QUIET_MS) return false
+  if (doc.querySelector('[role="dialog"], [role="alertdialog"]')) return false
+  const active = doc.activeElement as HTMLElement | null
+  return !(
+    active &&
+    (active.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))
+  )
+}
+
 /**
  * Counts time this tab spends on screen and opens the email prompt once it has
  * earned one.
@@ -35,9 +57,16 @@ export function useEmailPrompt(): {
   // the record stays `pending` with no snooze and the next run asks again.
   const [deferred, setDeferred] = React.useState(false)
 
+  // The last click or key; none yet reads as long ago, so a prompt earned in
+  // an earlier run opens as the console loads.
+  const lastInput = React.useRef(0)
+
+  // From what is stored, not this tab's copy: "Don't ask again" in one tab
+  // must not be written back as `pending` by another.
   const update = React.useCallback(
     (next: (current: EmailPromptRecord) => EmailPromptRecord) => {
-      setRecord((current) => {
+      setRecord(() => {
+        const current = loadRecord()
         const updated = next(current)
         if (updated !== current) saveRecord(updated)
         return updated
@@ -45,6 +74,18 @@ export function useEmailPrompt(): {
     },
     [],
   )
+
+  React.useEffect(() => {
+    const touched = () => {
+      lastInput.current = Date.now()
+    }
+    window.addEventListener('pointerdown', touched, true)
+    window.addEventListener('keydown', touched, true)
+    return () => {
+      window.removeEventListener('pointerdown', touched, true)
+      window.removeEventListener('keydown', touched, true)
+    }
+  }, [])
 
   React.useEffect(() => {
     if (record.status !== 'pending') return
@@ -70,8 +111,17 @@ export function useEmailPrompt(): {
 
   React.useEffect(() => {
     // Opening is one-way here: once shown, only a decision closes it, so a
-    // later tick cannot reopen the dialog under the operator.
-    if (!open && !deferred && shouldPrompt(record, Date.now())) setOpen(true)
+    // later tick cannot reopen the dialog under the operator. It waits for
+    // the page to be at rest; the next tick looks again.
+    const now = Date.now()
+    if (
+      !open &&
+      !deferred &&
+      shouldPrompt(record, now) &&
+      atRest(lastInput.current, now)
+    ) {
+      setOpen(true)
+    }
   }, [open, deferred, record])
 
   return {

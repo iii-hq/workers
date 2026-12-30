@@ -86,6 +86,8 @@ All fields hot-reload through the `configuration` worker — no restart required
 | `system_prompt` | Optional system prompt on every send |
 | `system_prompt_mode` | `override` (default, replaces the harness prompt) or `enrich` (appends `system_prompt` to it) |
 | `channel_context` | `auto` (default, injects the built-in Telegram channel-context prompt) or `off` |
+| `bridge_users` | Chat or user ids besides the linked chat that may talk to the agent; `["*"]` for everybody. Empty (default): only the linked chat, and what other chats write to the bot is reported as a message for the person (see "Messages for the person") |
+| `api_base_url` | Root of the Bot API (default `https://api.telegram.org`). Nothing else is accepted, so the token cannot be sent to another host; a loopback `http://127.0.0.1:<port>` stand-in is accepted only when the worker's process has `TELEGRAM_ALLOW_LOOPBACK_API=1` |
 | `timeout_ms` | Timeout for harness, approval, state, and configuration RPCs (default `10000`) |
 
 ### Telegram channel awareness
@@ -145,6 +147,103 @@ Verbosity levels:
 Persisted at `./data/configuration/telegram-bot.yaml` when using the default fs adapter.
 
 Final assistant messages are rendered as Telegram HTML (LLM markdown converted to bold, code, links, lists). Live streaming edits stay plain text until finalization to avoid broken partial markup.
+
+## Attention channel
+
+The worker is a channel for the control plane's "needs you" (an approval or a
+question that waits for the person). It registers
+`telegram-bot::attention::deliver` and `telegram-bot::attention::withdraw`
+(callable only by the control plane), with the channel manifest in the first
+one's metadata. The channel id is `telegram` (label "Telegram", pairing
+`message`): that is the id the control plane, `started_from` and the Console use,
+while the functions keep this worker's `telegram-bot::` prefix.
+
+- **Where it sends.** No code. The worker calls `control-plane::channels::pair`
+  with `{channel: "telegram", sender: {id: <chat id>, label}}` when a chat sends
+  `/start` (every time, in a private chat or a group; the label is `Ana (@ana)`,
+  or the group's title) and on the first message a private chat sends while the
+  worker has no destination yet (kept in the worker's own state; the next message
+  asks again if the control plane did not take it). The bot answers "Linked to
+  <machine>." with the machine's name from the response, and `/start` starts a
+  session as before.
+- **Another chat.** Once it sends somewhere, only the person changes it, in the
+  Console. `/start` from another chat asks them, and that chat hears "The owner
+  of this machine has to accept this chat first."; no session starts. Its
+  commands and model buttons run nothing, unless its user is in `bridge_users`.
+  When the person accepts the chat, or writes its id in the Console,
+  `telegram-bot::attention::connect {sends_to}` moves the channel at once.
+- **Delivery.** `deliver` sends a message to that chat, with an inline keyboard
+  whose `callback_data` is `i:<action>:<item_ref>` (`a` approve, `d` deny, `x`
+  dismiss, `o<n>` the question's n-th option). Telegram caps `callback_data` at 64
+  bytes: an item whose reference does not fit is refused with `item_ref_too_long`,
+  never cut. The message shows the machine, the project (or "Other work"), the
+  kind's label, the function id of an approval, and every question's text and
+  options. Every project goes to the channel.
+- **Answers.** A button press, or a text message that replies to the item's
+  message (`reply_to_message`), goes to `control-plane::channels::reply` with the
+  sender's `from.id`, `verified: true` and a `label` (`@username`, else the first
+  name), and the chat it was given in. Only the chat the channel sends to
+  answers (anybody there, in a group), also on an old message. A refusal is told
+  in a short note that names nothing of the item: a chat that can't answer it, already closed, an option that does not exist, an
+  answer the item does not take, or a failure.
+- **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
+  "Answered in Slack.", and so on, and takes the keyboard away.
+- **Webhook needs its secret.** `from.id` proves who wrote only when the update
+  came from Telegram. With the `webhook` adapter, `updates.webhook.config.secret`
+  is mandatory for the channel: without it `deliver` answers
+  `webhook_secret_required`, `/start` does not say where to send (the bot says
+  why) and a press on an item's button is not an answer. Long polling needs
+  nothing more.
+- **Session chats.** The approval buttons in the chats of harness sessions (`a:`,
+  `d:`, `w:`) work only in the chat the channel sends to, once it has one. A
+  `bridge_users` chat that talks to the agent is told that the owner of the
+  machine has to answer, and the approval goes where the channel sends. An answer
+  the gate did not take is told so, and the buttons stay. An approval resolved
+  somewhere else already edits its prompt and removes its buttons.
+- **Disconnect.** `telegram-bot::attention::connect {connected: false}`: the bot
+  forgets the chat at once, and no message links another, also after a restart,
+  until the person presses Connect in the Console. Meanwhile every chat is one
+  more that writes to the bot, unless `bridge_users` lists it: `/start` hears that
+  the owner has to accept it, the rest is a message for the person, and no
+  approval button answers. After Connect (`{connected: true}`) the next private
+  message, or a `/start` anywhere, links its chat.
+- **Status, link and more kinds.** `telegram-bot::attention::status` answers
+  `{ready, account}` (the bot's @name); `telegram-bot::origin::link {ref}` answers the
+  `url` of the thread or conversation that started a session (no url for an
+  unknown ref; it never leaves the machine). Both are declared in the manifest as
+  `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
+  A message ends "Approved by @ana", "@ana answered <answer>" or "Answered on <where>".
+  A fix that asks to be sent to GitHub is shown as what it does and changes, not as the function's name.
+- **Where sessions come from.** The `harness::send` that opens a session carries
+  `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
+  the SHA-256 of `chat:{id}` as 32 hex characters.
+
+## What arrives while the machine is off
+
+Telegram keeps an update for a day, until the worker confirms it. With polling,
+the worker confirms an update only when somebody took it: the control plane or
+the harness. While neither answers, the update waits, with the later messages of
+its own chat, and is tried again every 1 to 5 seconds; other chats go on. What was
+already handled past it is remembered in the state (`poll:handled`), so nothing goes
+twice after a restart. When 100 updates wait, which is all Telegram gives at
+once, the oldest is given up. With no chat linked nothing waits for a control plane.
+
+## Messages for the person
+
+A bot cannot read what other people send to the person, but it hears what they
+send to the bot. Once a chat is linked (see "Where it sends"), a message from
+any other chat that is not a command nor an answer to an item is reported with
+`control-plane::messages::received` (`why: bot`, thread = the chat id, `dm` for a
+private chat, `group` with its title otherwise) and does not start the agent. The
+linked chat keeps talking to the agent. List chat or user ids in `bridge_users`
+(or `"*"`) to let others use the bridge. With no chat linked nothing changes.
+
+`telegram-bot::inbound::reply {thread_ref, text, in_reply_to?}` (callable only by
+the control plane) sends the answer from the bot with `sendMessage` and
+`reply_to_message_id`; the manifest says `sends_as: bot`. A 403 from Telegram (the
+bot was blocked or removed) comes back as `not_allowed`, anything else as
+`failed`. Telegram keeps no history for a bot, so the first report carries no
+earlier messages; the thread's history is the control plane's.
 
 ## Trace correlation
 

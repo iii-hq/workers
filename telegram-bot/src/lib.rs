@@ -1,9 +1,11 @@
 pub mod approval_gate;
+pub mod channel;
 pub mod clients;
 pub mod config;
 pub mod configuration;
 pub mod deps;
 pub mod functions;
+pub mod inbound;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;

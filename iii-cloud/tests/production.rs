@@ -85,6 +85,9 @@ async fn every_screen_hears_it_at_once() {
     assert_eq!((&one.handoff_id, one.now), (&made.id, true));
     assert_eq!(one.project.as_deref(), Some("courier"));
     assert_eq!(one.environment.as_deref(), Some("production"));
+    // The error is what it is about, and never its name (R16).
+    assert_eq!(one.name.as_deref(), Some("Fix the live app · production"));
+    assert_ne!(one.title, one.name.clone().unwrap());
     assert_eq!(one.given, first_given(&s, &made.id));
     assert_eq!(one.given.by, SCREEN);
     assert_eq!(one.given.screen, Some(ScreenKind::Web));

@@ -1,7 +1,8 @@
 //! Docker's names for its containers: `GET /containers/json` on its socket
 //! (`/var/run/docker.sock`), when this user can reach it (the `docker`
 //! group), with a short timeout. No CLI. Without the socket, a container
-//! is named by its short id.
+//! is named by its short id. `system::containers::*` ask the same socket
+//! for the list and for stop and restart ([`call`]).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,10 +31,18 @@ pub async fn names(socket: &Path) -> Option<HashMap<String, String>> {
 }
 
 async fn ask(socket: &Path) -> Option<HashMap<String, String>> {
+    parse(&exchange(socket, "GET", "/containers/json").await?)
+}
+
+/// One request and the whole answer, head and body.
+async fn exchange(socket: &Path, method: &str, path: &str) -> Option<Vec<u8>> {
     let mut stream = tokio::net::UnixStream::connect(socket).await.ok()?;
     // HTTP/1.0: the daemon answers with the whole body and closes.
     stream
-        .write_all(b"GET /containers/json HTTP/1.0\r\nHost: docker\r\n\r\n")
+        .write_all(
+            format!("{method} {path} HTTP/1.0\r\nHost: docker\r\nContent-Length: 0\r\n\r\n")
+                .as_bytes(),
+        )
         .await
         .ok()?;
     let mut answer = Vec::new();
@@ -42,17 +51,31 @@ async fn ask(socket: &Path) -> Option<HashMap<String, String>> {
         .read_to_end(&mut answer)
         .await
         .ok()?;
-    parse(&answer)
+    Some(answer)
 }
 
-/// The names in an HTTP answer to `/containers/json`.
-pub fn parse(answer: &[u8]) -> Option<HashMap<String, String>> {
-    let split = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let (head, body) = (&answer[..split], &answer[split + 4..]);
-    let status = head.split(|&b| b == b' ').nth(1)?;
-    if status != b"200" {
-        return None;
-    }
+/// `method path` on the socket, within `timeout`: the answer's status and
+/// body. `None` when the socket does not answer.
+pub async fn call(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    timeout: Duration,
+) -> Option<(u16, Vec<u8>)> {
+    let answer = tokio::time::timeout(timeout, exchange(socket, method, path))
+        .await
+        .ok()??;
+    split(&answer)
+}
+
+/// The status and the (dechunked) body of an HTTP answer.
+fn split(answer: &[u8]) -> Option<(u16, Vec<u8>)> {
+    let at = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let (head, body) = (&answer[..at], &answer[at + 4..]);
+    let status = std::str::from_utf8(head.split(|&b| b == b' ').nth(1)?)
+        .ok()?
+        .parse()
+        .ok()?;
     let chunked = String::from_utf8_lossy(head)
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked");
@@ -61,6 +84,15 @@ pub fn parse(answer: &[u8]) -> Option<HashMap<String, String>> {
     } else {
         body.to_vec()
     };
+    Some((status, body))
+}
+
+/// The names in an HTTP answer to `/containers/json`.
+pub fn parse(answer: &[u8]) -> Option<HashMap<String, String>> {
+    let (status, body) = split(answer)?;
+    if status != 200 {
+        return None;
+    }
     let list: Vec<Summary> = serde_json::from_slice(&body).ok()?;
     Some(
         list.into_iter()

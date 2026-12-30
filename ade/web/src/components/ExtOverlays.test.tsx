@@ -113,4 +113,16 @@ describe('ExtOverlays', () => {
     expect(Number(phone?.[1])).toBe(56 + 56 + 1)
     expect(Number(desktop?.[1])).toBe(48 + 44 + 1)
   })
+
+  it('makes room for a line above the pane on a phone, so it covers nothing', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const css = readFileSync(join(here, '../index.css'), 'utf8')
+    // Under the 56px bar, and under the row of workspaces where there is one.
+    expect(css).toMatch(/--overlay-strip-top: calc\(56px \+ env\(safe-area/)
+    expect(css).toMatch(
+      /:has\(> \[data-ext-overlays\] \[data-overlay-strip\]\) > \[data-workspace-panes\] \{\s*margin-top: var\(--spacing-control-touch\);/,
+    )
+    const app = readFileSync(join(here, '../App.tsx'), 'utf8')
+    expect(app).toContain('data-workspace-panes>')
+  })
 })

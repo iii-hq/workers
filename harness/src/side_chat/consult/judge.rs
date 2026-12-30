@@ -362,11 +362,11 @@ async fn open_card(
 }
 
 /// The person answered a card of [`open_card`]: the held call runs, or ends
-/// with their no. `false`: nothing waits for it any more.
-pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
-    let Some(answer) = call_card::answer(deps, entry).await else {
-        return false;
-    };
+/// with their no. Whether they allowed it, or `None` when nothing waits for it
+/// any more.
+pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> Option<bool> {
+    let answer = call_card::answer(deps, entry).await?;
+    let allowed = answer.allows();
     if let Some(permission) = &entry.card.permission
         && let Some(rule) = answer.always.as_deref()
         && let Err(error) = allow_here(deps, &entry.session_id, permission, rule).await
@@ -375,7 +375,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the side chat may do");
     }
     call_card::settle(deps, entry, answer);
-    true
+    Some(allowed)
 }
 
 async fn allow_here(

@@ -759,6 +759,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -2501,6 +2516,7 @@ dependencies = [
  "clap",
  "fp",
  "globset",
+ "iii-activity",
  "iii-config-client",
  "iii-console-ui",
  "iii-helpers",

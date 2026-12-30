@@ -37,8 +37,8 @@ pub enum RunStatus {
     /// Nothing could run it: the computer, the engine or this worker was off,
     /// or State did not answer.
     Missed,
-    /// A tick sent to the observers of `cron::on-tick`, which do not say how
-    /// it went.
+    /// A tick sent to an observer of `cron::on-tick`, and the engine does not
+    /// say how it went: it may still be working, or have failed.
     Sent,
 }
 

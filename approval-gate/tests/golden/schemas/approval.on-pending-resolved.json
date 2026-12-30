@@ -24,6 +24,11 @@
       "outcome": {
         "$ref": "#/definitions/ResolvedOutcome"
       },
+      "pending_at": {
+        "description": "The `pending_at` of the hold that ended: the same call can be held again under the same ids, and this says nothing of the new hold.",
+        "format": "int64",
+        "type": "integer"
+      },
       "reason": {
         "description": "Operator-supplied on deny.",
         "type": [
@@ -55,6 +60,7 @@
       "function_call_id",
       "function_id",
       "outcome",
+      "pending_at",
       "resolved_at",
       "session_id",
       "turn_id"
@@ -85,6 +91,11 @@
       "outcome": {
         "$ref": "#/definitions/ResolvedOutcome"
       },
+      "pending_at": {
+        "description": "The `pending_at` of the hold that ended: the same call can be held again under the same ids, and this says nothing of the new hold.",
+        "format": "int64",
+        "type": "integer"
+      },
       "reason": {
         "description": "Operator-supplied on deny.",
         "type": [
@@ -116,6 +127,7 @@
       "function_call_id",
       "function_id",
       "outcome",
+      "pending_at",
       "resolved_at",
       "session_id",
       "turn_id"

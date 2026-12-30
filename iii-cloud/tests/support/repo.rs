@@ -21,6 +21,15 @@ pub const TEAM: &str = "11111111-1111-4111-8111-111111111111";
 pub const ENV: &str = "22222222-2222-4222-8222-222222222222";
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, None)
+}
+
+/// `git`, whose commits are made in 2030: a cherry-pick gets another identifier than what it picks.
+pub fn later(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, Some("2030-01-01T00:00:00Z"))
+}
+
+fn git_at(dir: &Path, args: &[&str], at: Option<&str>) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -28,6 +37,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@example.test")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.test")
+        .envs(at.map(|at| ("GIT_COMMITTER_DATE", at)))
         .output()
         .unwrap();
     assert!(
@@ -36,6 +46,22 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Makes git's next `status` want to write the index: a tracked file has another time.
+pub fn out_of_date(tracked: &Path) {
+    let file = std::fs::File::options().write(true).open(tracked).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    file.set_modified(std::time::SystemTime::now() - hour)
+        .unwrap();
+}
+
+/// Moves when git takes the lock: `index.lock` is made in the folder of the index (its time) and
+/// takes the index's place (its inode).
+pub fn lock_mark(path: &Path) -> (u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).unwrap();
+    (m.ino(), m.mtime(), m.mtime_nsec())
 }
 
 pub struct Repo {
@@ -59,7 +85,30 @@ pub fn repo() -> Repo {
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "first"]);
     git(&seed, &["push", origin.to_str().unwrap(), "main"]);
-    let work = root.path().join("work");
+    let checkout = clone_into(root.path(), &origin);
+    Repo {
+        root,
+        origin,
+        checkout,
+    }
+}
+
+impl Repo {
+    /// The same repository on another machine: a clone of its own, on a disk of its own.
+    pub fn elsewhere(&self) -> Repo {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = clone_into(root.path(), &self.origin);
+        Repo {
+            root,
+            origin: self.origin.clone(),
+            checkout,
+        }
+    }
+}
+
+/// `work/hello-iii` in this folder, cloned from `origin`.
+fn clone_into(root: &Path, origin: &Path) -> PathBuf {
+    let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     git(&work, &["clone", origin.to_str().unwrap(), "hello-iii"]);
     let checkout = work.join("hello-iii");
@@ -89,11 +138,7 @@ pub fn repo() -> Repo {
     for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.test")] {
         git(&checkout, &["config", key, value]);
     }
-    Repo {
-        root,
-        origin,
-        checkout,
-    }
+    checkout
 }
 
 /// A key-connected context whose cloud answers the one environment.

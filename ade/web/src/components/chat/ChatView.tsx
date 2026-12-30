@@ -182,7 +182,11 @@ import {
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
-import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import {
+  belongsToEntry,
+  isCallSettled,
+  isHoldOver,
+} from '@/lib/sessions/entry-mapper'
 import { heldCall } from '@/lib/sessions/stored-records'
 import {
   expandSlashInvocations,
@@ -191,7 +195,12 @@ import {
   slashChip,
 } from '@/lib/slash-commands'
 import { startedByLine } from '@/lib/started-by'
-import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
+import {
+  loadDraftContext,
+  loadLastModel,
+  saveDraftContext,
+  saveNewChatNoProject,
+} from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -2253,6 +2262,8 @@ export function ChatView({
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
   const announcedApprovalIdsRef = useRef(new Set<string>())
+  /** The newest hold heard of each call: its card may not be drawn yet. */
+  const heardHoldsRef = useRef(new Map<string, number>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList
    * row-level memoization isn't broken by a fresh lambda identity on
@@ -2266,7 +2277,8 @@ export function ChatView({
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
-    ) => fn(sessionId, functionCallId, decision, { namespace })
+      pendingAt?: number,
+    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -2284,6 +2296,8 @@ export function ChatView({
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
+        if (event.functionCallId && event.pendingAt !== undefined)
+          heardHoldsRef.current.set(event.functionCallId, event.pendingAt)
         const existing = event.functionCallId
           ? messagesRef.current.find(
               (message): message is FunctionCallMessage =>
@@ -2318,6 +2332,9 @@ export function ChatView({
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
+            pendingAt: event.pendingAt,
+            asksEveryTime: event.asksEveryTime,
+            asks: event.asks,
             filesystemAccess: event.filesystemAccess,
           }))
           return
@@ -2333,6 +2350,9 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
+          pendingAt: event.pendingAt,
+          asksEveryTime: event.asksEveryTime,
+          asks: event.asks,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -2345,6 +2365,10 @@ export function ChatView({
           message.role === 'function-call' &&
           message.functionCallId === event.functionCallId,
       )
+      const heldAt =
+        heardHoldsRef.current.get(event.functionCallId) ?? existing?.pendingAt
+      // The call is held again already, for something else: it still asks.
+      if (!isHoldOver(heldAt, event)) return
       announcedApprovalIdsRef.current.delete(event.functionCallId)
       if (existing) {
         onPatchMessage(conversation.id, existing.id, {
@@ -2545,7 +2569,11 @@ export function ChatView({
       functionCallId: string,
       functionId: string,
       namespace?: string,
+      pendingAt?: number,
     ) => {
+      // Rejects when nothing was decided: only a decision that counted
+      // makes the rule.
+      await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
       // The gate reads the grants of the chat that made the call, and that can
       // be a sub-agent's.
       if (sId === sessionId) {
@@ -2553,7 +2581,6 @@ export function ChatView({
       } else {
         await approveAlways(sId, functionId, namespace)
       }
-      await resolveFn(sId, functionCallId, 'allow', { namespace })
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
   }, [backend, approvalSettings, announcer, sessionId])
@@ -2572,6 +2599,7 @@ export function ChatView({
       functionCallId: string,
       action: FilesystemAccessAction,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2579,7 +2607,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny')
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2594,6 +2622,7 @@ export function ChatView({
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
         namespace,
+        pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         filesystemGrants.addOptimistic(requestedRoot)
@@ -2706,12 +2735,16 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
+  // The lines for the agent the send in flight carries (`setDraftContext`):
+  // the composer never shows them, and a send that stops short keeps them.
+  const sendingContextRef = useRef('')
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
+      saveDraftContext(conversation.id, sendingContextRef.current)
       const prefix = sendingQuoteRef.current?.prefix
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
@@ -2743,6 +2776,9 @@ export function ChatView({
     async (payload: ComposerSubmitPayload) => {
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
+      const context = loadDraftContext(conversation.id) ?? ''
+      sendingContextRef.current = context
+      saveDraftContext(conversation.id, '')
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -3285,6 +3321,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(context ? { context } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3360,6 +3397,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(context ? { context } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>
@@ -3408,6 +3446,11 @@ export function ChatView({
             }
             case 'fcall-start': {
               if (event.functionCallId) {
+                if (event.pendingAt !== undefined)
+                  heardHoldsRef.current.set(
+                    event.functionCallId,
+                    event.pendingAt,
+                  )
                 // Dedupe against rows created earlier in this stream AND
                 // rows the session-events reconciler derived from the
                 // assistant entry's function_call blocks.
@@ -3430,6 +3473,9 @@ export function ChatView({
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
+                    pendingAt: event.pendingAt,
+                    asksEveryTime: event.asksEveryTime,
+                    asks: event.asks,
                     filesystemAccess: event.filesystemAccess,
                   }))
                   fcallId = existing
@@ -3454,6 +3500,9 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
+                pendingAt: event.pendingAt,
+                asksEveryTime: event.asksEveryTime,
+                asks: event.asks,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
@@ -3503,6 +3552,10 @@ export function ChatView({
                   (m): m is FunctionCallMessage =>
                     m.id === clearedId && m.role === 'function-call',
                 )
+                const heldAt =
+                  heardHoldsRef.current.get(event.functionCallId) ??
+                  cleared?.pendingAt
+                if (!isHoldOver(heldAt, event)) break
                 onPatchMessage(conversationId, clearedId, {
                   pendingApproval: false,
                   // Allowed calls execute now; their result pairs in from

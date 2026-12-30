@@ -279,12 +279,14 @@ async fn close(deps: &Deps, st: &StreamState) {
     }
 }
 
-/// Drop a session's stream state and its lock, under that lock, without calling
-/// Slack: what [`finalize`] removes, for when there is no bot to finalize with.
+/// Drop a session's stream state, its step and its lock, under that lock, without
+/// calling Slack: what the end of the turn removes, for when there is no bot to
+/// finalize with, or its thread shows nothing more.
 pub async fn forget(deps: &Deps, session_id: &str) {
     let lock = deps.runtime.stream_lock(session_id);
     let _guard = lock.lock().await;
     deps.runtime.streams.remove(session_id);
+    deps.runtime.steps.remove(session_id);
     // Revisions that took or wait on this lock keep it; it goes when none do.
     deps.runtime.release_stream_lock(session_id, &lock);
 }

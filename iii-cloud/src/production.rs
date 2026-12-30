@@ -20,6 +20,9 @@ pub struct InProduction {
     pub handoff_id: String,
     /// What it is about. Part of it may be a log line: show it as text.
     pub title: String,
+    /// What its chat is called, as Activity and iii cloud show it, where `title` is only the error it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub environment_id: String,
     pub environment: Option<String>,
     pub cloud_project_id: Option<String>,
@@ -65,6 +68,8 @@ fn of(row: &crate::history::HandoffRow, now: bool, given: Given) -> InProduction
     InProduction {
         handoff_id: row.id.clone(),
         title: row.title.clone(),
+        name: (row.kind == HandoffKind::LiveFix && row.moment.is_some())
+            .then(|| crate::live::name(row.environment.as_deref())),
         environment_id: row.environment_id.clone(),
         environment: row.environment.clone(),
         cloud_project_id: row.cloud_project_id.clone(),

@@ -169,6 +169,8 @@ pub struct Ctx {
     pub config_id: &'static str,
     /// Board dispatch ([`crate::dispatch`]): poked after every write.
     pub dispatch: crate::dispatch::Dispatcher,
+    /// The activity provider ([`crate::activities`]): told after every write.
+    pub activities: crate::activities::Provider,
     /// The team board, when the configuration names one ([`crate::remote`]).
     pub remote: crate::remote::Remote,
     /// Who works on this machine's board from theirs ([`crate::members`]),
@@ -191,6 +193,7 @@ impl Ctx {
             config,
             config_id: crate::configuration::config_id(),
             dispatch: Default::default(),
+            activities: Default::default(),
             working: Default::default(),
             remote: Default::default(),
             team: Default::default(),
@@ -1067,6 +1070,11 @@ pub(crate) async fn apply<T>(
     for event in &plans {
         events::announce_plan(ctx, event).await;
     }
+    crate::activities::publish(
+        ctx,
+        outcome.tickets.iter().map(|view| view.ticket.id.as_str()),
+    )
+    .await;
     if crate::dispatch::relevant(
         &config_snapshot(&ctx.config).dispatch,
         outcome.tickets.iter().map(|view| &view.ticket),
@@ -1300,6 +1308,7 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         criteria: input.criteria,
         after: input.after,
         actor: input.actor,
+        started_from: iii_activity::ExecutionContext::current().started_from,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
         let ticket = board::create_ticket(board, &create, context, at)?;

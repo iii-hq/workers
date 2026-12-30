@@ -46,7 +46,7 @@ export function registerCronPalette(host: Host): void {
     {
       id: 'open',
       title: 'Open schedules',
-      detail: 'Natural-language and manual cron schedules, and system observers',
+      detail: 'Your schedules, and the ones workers set for themselves',
       keywords: ['cron', 'schedule', 'tasks'],
       run: () => host.panels?.open({ pageId: 'cron', context: {} }),
     },

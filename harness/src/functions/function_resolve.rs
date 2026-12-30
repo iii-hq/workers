@@ -6,29 +6,35 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::ask_store::{RelayCaller, is_registrant};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
-use crate::types::turn::CallState;
+use crate::types::turn::HoldAnswer;
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ResolveFsScope {
     #[serde(default)]
     pub grants: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionResolveRequest {
     pub session_id: String,
+    /// Not looked at by `read`.
     pub turn_id: String,
     pub function_call_id: String,
     /// `deliver` (default) supplies the result; `execute` releases a
-    /// hook-held call through the remaining call pipeline.
+    /// hook-held call through the remaining call pipeline; `read` decides
+    /// nothing and says the `answer` that stands for `hold`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// The holder's own mark of the hold this answers (approval-gate's
+    /// `pending_at`). A call can be held more than once: it tells whose
+    /// `answer` a later request asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<i64>,
     /// execute only: one-shot additional roots trusted by the caller and
     /// unioned with the session's durable filesystem grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,52 +51,32 @@ pub struct FunctionResolveRequest {
     #[serde(skip)]
     #[schemars(skip)]
     pub by_card: bool,
-    /// The holder whose worker [`handle`] saw calling. A call another one holds
+    /// The holder whose worker [`crate::decisions::accept`] saw calling. A call another one holds
     /// by the time it is settled is not theirs. Never from the wire.
     #[serde(skip)]
     #[schemars(skip)]
     pub checked_holder: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionResolveResponse {
-    /// False when the call is unknown, already done, or (execute) not held or
-    /// held for the person's own card.
+    /// False when the call is unknown, already done or answered, or (execute)
+    /// not held or held for the person's own card. True for a held call says
+    /// that the answer is recorded and will be carried out, not that the
+    /// released function ended.
     pub resolved: bool,
-    /// True when this resolve re-enqueued the turn.
+    /// True when the turn goes on without another answer.
     pub turn_resumed: bool,
+    /// With `resolved: false`: the answer that stands for the request's
+    /// `hold`, given before this one. Absent when none is known: the hold ended
+    /// some other way, or a later turn took the place of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<HoldAnswer>,
 }
 
 pub async fn handle(
     deps: &Deps,
-    mut req: FunctionResolveRequest,
+    req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
-    // Read under the session's lock: a holder can decide before the step that got
-    // its hold has stored it. The lock is given back for the engine's answer below;
-    // `deferred::resolve` takes it again and reads the call anew.
-    let pending = {
-        let _guard = deps.locks.guard(&req.session_id).await;
-        let timeout = deps.cfg().await.session_timeout_ms;
-        crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout)
-            .await?
-            .filter(|turn| turn.turn_id == req.turn_id)
-            .and_then(|mut turn| turn.calls.remove(&req.function_call_id))
-            .filter(|call| call.state == CallState::Pending)
-            .map(|call| call.held_by)
-    };
-    // Not left to `resolve`: by then the call could be there, and held.
-    let Some(held_by) = pending else {
-        return Ok(crate::deferred::not_resolved());
-    };
-    if let Some(holder) = &held_by
-        && !Box::pin(is_registrant(deps, &RelayCaller::current(), holder)).await?
-    {
-        return Err(HarnessError::rejected(
-            "function.resolve_not_holder",
-            format!("{holder} holds this call: only the worker that registers it may settle it."),
-            json!({ "function_call_id": req.function_call_id, "held_by": holder }),
-        ));
-    }
-    req.checked_holder = held_by;
-    crate::deferred::resolve(deps, req).await
+    crate::decisions::accept(deps, req).await
 }

@@ -143,6 +143,7 @@ of the user token.
 signing_secret: "${SLACK_SIGNING_SECRET}"      # required for the bridge
 public_base_url: "https://your-engine.example" # Slack posts events here
 require_mention: true        # channels fire only on @bot mention (DMs always)
+bridge_users: []             # Slack user ids besides the person that may use the bridge; ["*"] = all
 backfill_thread: true        # pull prior thread replies into the session on first mention
 default_model: null          # optional; else the first model from router::models::list
 functions_allow: ["slack::*"]
@@ -203,18 +204,23 @@ added to the person whose message started it. `slack::usage
 the bot call it sees everybody's.
 
 **Approving a call:** with the `approval-gate` worker connected, a call it holds
-is a card in the thread: the function, its arguments word for word, and
-**Approve**, **Reject** and **Always in this thread** (that function, in that
-session). The card keeps the call and says who decided. A sub-agent's call is
-asked for in the thread of the session it works for. Whoever may start a turn may
-decide, so use `internal_only` with it. Everybody in the conversation reads the
-arguments: approval-gate masks the fields it knows to be secret, not a password
+is a card in the thread: what the call does and to what, in one line that
+approval-gate writes from the arguments ("Delete shop/dist, with everything in
+it"), the function, and **Approve**, **Reject** and **Always in this thread**
+(that function, in that session; not offered for one the person is asked about
+every time). The arguments are under the line when it does not tell all of the
+call. The card keeps the call and says who decided; only a decision approval-gate
+took is said to be one. A sub-agent's call is asked for in the thread of the
+session it works for. Who decides is whoever the channel posts to (see
+[Where it posts](#attention-channel)), and everybody who may start a turn while it
+posts nowhere, so use `internal_only` with it. Everybody in the conversation reads
+the card: approval-gate masks the fields it knows to be secret, not a password
 written inside a command. What is held is approval-gate's configuration, not this
 worker's.
 
 **Stopping a turn:** a message that is only `stop`, `cancel`, `para`, `pare` or
 `cancela` stops the turn that runs in its thread, in a channel without a mention
-too. Written to the bot outside a thread, it stops what the person has running in
+too, from whoever may talk to the agent. Written to the bot outside a thread, it stops what the person has running in
 that conversation. While a turn runs, the thread shows
 the step it is at and, past a minute, for how long.
 
@@ -298,6 +304,126 @@ bound to a session out-of-band (e.g. a scheduled reminder). `slack::events` and
 approvals.
 
 The worker provides no observable event functions of its own.
+
+## Attention channel
+
+The worker is a channel for the control plane's "needs you" (an approval or a
+question that waits for the person). It registers `slack::attention::deliver`
+and `slack::attention::withdraw` (callable only by the control plane), with the
+channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadata.
+
+- **Where it posts.** The app being installed is enough: no code. The worker
+  calls `control-plane::channels::pair` with `{channel: "slack", sender: {id:
+  <channel id>, label}}`, where the channel is the configured `default_channel`
+  (label `#name`), else the DM of the person who installed the app (the owner of
+  the configured `user_token`; label `@name`). It says so at start and whenever
+  `default_channel`, `bot_token` or `user_token` change, trying again while the
+  control plane is not up yet, and confirms in that channel, naming the machine,
+  the first time a target is said. With a bot token alone nobody is known as the
+  installer: the first person who writes to the bot in a DM makes that DM the
+  place it posts to.
+- **Another place.** Once it posts somewhere, only the person changes it, in the
+  Console. `start` in another DM, or a setting that now names another channel,
+  asks them; the DM hears "The owner of this machine has to accept this chat
+  first." When the person accepts it, or writes a channel's or a member's id in
+  the Console, `slack::attention::connect {sends_to}` moves the channel at once.
+- **Disconnect and Connect.** `slack::attention::connect {connected}`: on
+  `false` the worker forgets where it posts, at once, and neither starting again
+  nor a message brings it back: only the person's Connect. Until then nobody
+  answers an approval in Slack. With no channel and no user token configured, the
+  bot also stops talking to the agent for everybody `bridge_users` does not list:
+  what they write is a message for the person, and `start` hears the line above.
+  On `true` it says again where it posts or, with nothing configured, the next
+  direct message to the bot does.
+- **Delivery.** `deliver` posts the item in that channel with Block Kit buttons
+  whose value is the item's opaque `item_ref`. The message shows the machine, the
+  project (or "Other work"), the kind's label, the function id of an approval, and
+  every question's text and options. A question's options are buttons; free text
+  is a reply in the message's thread. Every project goes to the channel.
+- **Answers.** A click or a thread reply (in a DM or a channel) goes to
+  `control-plane::channels::reply` with the sender of the signed payload (HMAC or
+  Socket Mode), `verified: true` and a `label` (`@display name`), and the channel
+  it was given in. Only where the worker posts now answers (anybody there, in a
+  channel), also on an old message. A refusal is told in a short note that names
+  nothing of the item: a place that can't answer it, already closed, an option that does not exist, an answer the item does not
+  take, or a failure.
+- **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
+  "Answered in Slack.", and so on, and takes the buttons away.
+- **Session threads.** The approval buttons in the threads of harness sessions
+  accept only the place the worker posts to (when it is a DM, the person of that
+  DM, in any thread), once there is one; a thread where nobody can answer gets no
+  buttons. An answer the gate did not take is told so, and the buttons stay. An
+  approval resolved somewhere else also loses
+  its buttons in the thread.
+- **Status, link and more kinds.** `slack::attention::status` answers
+  `{ready, account}` (the workspace name); `slack::origin::link {ref}` answers the
+  `url` of the thread or conversation that started a session (no url for an
+  unknown ref; it never leaves the machine). Both are declared in the manifest as
+  `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
+  A message ends "Approved by @ana", "@ana answered <answer>" or "Answered on <where>".
+  A fix that asks to be sent to GitHub is shown as what it does and changes, not as the function's name.
+- **Where sessions come from.** The `harness::send` that opens a session for a
+  thread carries `iii.started_from=slack` and `iii.started_from.ref`, the first
+  16 bytes of the SHA-256 of the thread key as 32 hex characters.
+
+## Messages for the person
+
+With the control plane running, the worker also reports what is addressed to the
+person (the owner of `user_token`, else whoever the channel is linked to) with
+`control-plane::messages::received`, and sends the person's answer with
+`slack::inbound::reply` (callable only by the control plane). None of these
+messages reaches the agent: a DM between Bob and the person never starts a turn
+or gets an answer from the bot. Until the worker knows the person, nothing here
+applies and the bridge works as before.
+
+- **What is reported.** A DM or group DM the bot is not in (`why: dm`; the test
+  is `conversations.info` with the bot's token, which answers
+  `channel_not_found`, remembered per channel); a message with `<@person>` in a
+  channel (`mention`); a reply by somebody else in a thread already reported
+  (`reply`); and the person's own message in a thread already reported (`from.me`,
+  how an answer given in Slack closes the item). The first report of a thread
+  carries up to ten earlier messages of it. The thread is `team:channel:thread_ts`,
+  or `team:channel` for a DM without a thread. A channel's label is `#name`; a
+  sender's, the name `users.info` gives. A message with files (`file_share`) is reported like any other, its files named in `attachments` (name, else title; kind from the mimetype).
+- **What others say to the bot.** A DM to the bot or a mention of the bot by
+  anybody but the person is reported as `why: bot`, and starts no turn. To let
+  a team talk to the agent through the bot, list Slack user ids in
+  `bridge_users` (`["U123", "U456"]`, or `["*"]` for everybody). The person's
+  own DM to the bot and mentions of the bot go to the agent as before.
+- **Answering.** With `user_token`, `slack::inbound::reply` posts as the person
+  in the thread (`chat.postMessage`, `thread_ts`); the manifest says
+  `sends_as: person`. Without one the bot posts in the thread with the person's
+  name on the first line (`sends_as: bot`) and cannot answer in a DM it is not
+  in (`no_user_token`). Slack's `not_in_channel`, `channel_not_found` and
+  `restricted_*` come back as `not_allowed`, anything else as `failed`. The
+  manifest is read as the worker starts, so a change to `user_token` is declared
+  at the next start.
+- **Slack app setup.** For DMs and group DMs the bot is not in, the app
+  subscribes to events on behalf of users: `message.im`, `message.mpim`,
+  `message.channels` and `message.groups`, with the user scopes `im:history`,
+  `mpim:history`, `channels:history`, `groups:history`, `chat:write` and
+  `users:read`. To read what was said while the machine was off, both tokens also
+  list their conversations: `im:read`, `mpim:read`, `channels:read` and
+  `groups:read`, and the bot reads them with its own `*:history` scopes. With only a bot token the app sees what the bot sees: mentions of
+  the person in its channels, and what others write to the bot.
+
+## What arrives while the machine is off
+
+Slack does not send an event again. Once a control plane took something from the
+worker, the state keeps the last message handled (`inbound:read`), and on each
+Socket Mode connection (at start, with the HTTP bridge) the worker reads the
+history since then: the conversations the bot and the person are in, direct
+messages first, and the threads that were reported, belong to an open item or to
+a session of the agent (the last 30 days). Each message is handled as if it had
+just arrived, and once, whether its event or the history brings it first. The
+agent does not start on a request more than a day old, and what a channel said
+without naming anybody starts nothing. A report nobody took is made again when
+the control plane is back.
+
+Above 40 conversations the reading slows down to stay under Slack's limit for
+each method. A conversation the app may not list or read is left out, and the
+status then has no `read_since`: the control plane tells the person to check
+Slack. Without a control plane no history is read.
 
 ## Observers
 

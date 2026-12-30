@@ -1,0 +1,35 @@
+{
+  "description": "Publish, deploy, ship or put live the person's own commits of an iii cloud project, when they ask for it in whatever words or say yes to your offer: it begins the work that checks the commits and opens the pull request, as “Publish with your agent” does. Use it instead of git push, and never advise a push: what lands on the branch of production goes live with no check. Nothing goes live by it, so it needs no other OK: the work ends in “Ready to deploy”, and the person presses “Deploy”. `project` is its name; you need no folder, remote or branch. `says` tells what began, or why nothing did: more than one project (ask them which), a work that has the commits already, nothing to publish. A question, as whether there is something to publish, asks for nothing: answer it with control-plane::summary::get. Only the agent of a conversation the person opened calls it, by itself and in a turn that their words began: PERSON_ONLY says where it is done.",
+  "function_id": "iii-cloud::publish",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::publish` input: what the agent of the person's conversation asks for in their name.",
+    "properties": {
+      "project": {
+        "description": "The project, by its name in iii cloud or on this machine. Leave it out when they named none and you don't know which: the answer says which there are.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "PublishRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What came of `iii-cloud::publish`.",
+    "properties": {
+      "says": {
+        "description": "What began and with which commits, or why nothing did, and what to do now.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "says"
+    ],
+    "title": "Published",
+    "type": "object"
+  }
+}

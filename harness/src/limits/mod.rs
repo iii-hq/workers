@@ -518,12 +518,11 @@ fn every_time() -> Value {
     })
 }
 
-/// The person answered a card of [`judge`]. `false`: nothing waits for it any
-/// more.
-pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
-    let Some(answer) = call_card::answer(deps, entry).await else {
-        return false;
-    };
+/// The person answered a card of [`judge`]: whether they allowed the call, or
+/// `None` when nothing waits for it any more.
+pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> Option<bool> {
+    let answer = call_card::answer(deps, entry).await?;
+    let allowed = answer.allows();
     if let Some(name) = answer.always.as_deref()
         && let Err(error) = keep_always(deps, &entry.session_id, name).await
     {
@@ -531,7 +530,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the person always allows here");
     }
     call_card::settle(deps, entry, answer);
-    true
+    Some(allowed)
 }
 
 /// A turn ended: its open cards, a side chat's too, ask about nothing any

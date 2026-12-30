@@ -74,12 +74,18 @@ pub fn boot_time(stat: &[u8]) -> Option<u64> {
 }
 
 /// The name a person knows a process by: `comm`, or when the kernel cut
-/// it at 15 bytes, the base name of `argv0` that it is the start of.
+/// it at 15 bytes, the base name of `argv0` that it is the start of. A
+/// program that rewrote its command line into one string (Chrome's
+/// processes do) is the part before the first space (D-49).
 pub fn full_name(comm: &[u8], cmdline: &[u8]) -> Vec<u8> {
     if comm.len() < 15 {
         return comm.to_vec();
     }
-    let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+    let mut args = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty());
+    let mut argv0 = args.next().unwrap_or_default();
+    if args.next().is_none() {
+        argv0 = argv0.split(|&b| b == b' ').next().unwrap_or_default();
+    }
     let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or_default();
     if base.len() > comm.len() && base.starts_with(comm) {
         base.to_vec()
@@ -273,5 +279,33 @@ mod tests {
         );
         assert_eq!(full_name(b"kworker/u64:2-ev", b""), b"kworker/u64:2-ev");
         assert_eq!(boot_time(b"cpu 1\nbtime 1794562985\n"), Some(1_794_562_985));
+    }
+
+    /// D-49: Chrome rewrites its command line into one string with spaces;
+    /// its name is the program, not the whole line.
+    #[test]
+    fn a_command_line_rewritten_into_one_string_is_named_by_its_program() {
+        assert_eq!(
+            full_name(
+                b"chrome-headless",
+                b"chrome-headless-shell --type=renderer --headless=old --no-sandbox\0"
+            ),
+            b"chrome-headless-shell"
+        );
+        assert_eq!(
+            full_name(
+                b"chrome-headless",
+                b"/opt/pw/chrome-headless-shell --type=gpu-process --user-data-dir=/tmp/x\0\0\0"
+            ),
+            b"chrome-headless-shell"
+        );
+        // Arguments of their own stay arguments: a space inside one is kept out.
+        assert_eq!(
+            full_name(
+                b"provider-claude",
+                b"/opt/my apps/provider-claude-code\0--url\0"
+            ),
+            b"provider-claude-code"
+        );
     }
 }

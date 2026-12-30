@@ -10,6 +10,22 @@
       "outcome": {
         "type": "string"
       },
+      "pending_at": {
+        "description": "The `pending_at` of the hold that ended; none from an older gate.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "resolved_at": {
+        "description": "When it ended (ms epoch).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

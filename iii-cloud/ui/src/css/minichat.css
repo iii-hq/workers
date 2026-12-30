@@ -184,6 +184,11 @@
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
 }
+/* What the worker told the agent by itself: a note between the two, nobody's bubble. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say[data-from='worker'] {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-function {
   display: flex;
   align-items: center;
@@ -226,6 +231,44 @@
   margin: 0;
   font-weight: var(--font-weight-normal);
   line-height: 1.5;
+}
+/* What a sending of a fix changes: one line each, whole. */
+[data-iii-ui='iii-cloud'] .iii-cloud-sends {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends :is(ul, p, dl, dd) {
+  margin: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends ul {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends > p,
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dt {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  padding-top: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sends dd {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sendcard {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
   display: flex;
@@ -571,24 +614,31 @@
   outline-offset: -2px;
 }
 
-/* A phone: the window is a bottom sheet across the pane, its controls 44 px; the pill is at the bottom edge, and
-   above the bar with the page's action where there is one. */
+/* A narrow pane, or a phone: the window is a bottom sheet across the pane, never past it (the chat beside keeps its
+   buttons), its controls 44 px; the pill is at the bottom edge, and above the bar with the page's action where there is
+   one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot {
   right: 16px;
   /* Above the page's own bottom bar, as measured (useFit); at the edge when there is none. */
   bottom: calc(var(--iii-cloud-mini-lift, 0px) + 16px);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot:has(> .iii-cloud-mini) {
+  inset: 0;
+  width: auto;
+  height: auto;
+  pointer-events: none;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini {
-  position: fixed;
   right: 0;
   /* Above the on-screen keyboard (useFit), and no taller than what is left of the screen. */
   bottom: var(--iii-cloud-mini-kb, 0px);
   left: 0;
   width: auto;
-  max-height: min(78dvh, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
+  max-height: min(78%, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
   overflow-y: auto;
   border-width: 1px 0 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  pointer-events: auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-head {
   height: 48px;
@@ -651,4 +701,412 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say p {
   margin: 0;
   font-size: 13px;
+}
+
+/* The fix of a conversation, above the box where the person writes: a mark, what it is at, and its one button. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  box-sizing: border-box;
+  container-type: inline-size;
+  margin: 1px 1px 8px;
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  color: var(--color-ink);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar[data-mark='ok'] {
+  box-shadow: inset 0 0 0 1px var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar[data-mark='warn'] {
+  box-shadow: inset 0 0 0 1px var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar[data-mark='bad'] {
+  box-shadow: inset 0 0 0 1px var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar > .iii-cloud-mark[data-mark='bad'] {
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-text > b {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-text > span:not(.iii-cloud-fixbar-steps) {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+/* The steps of its deployment, in the order they go. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-steps {
+  display: flex;
+  gap: 3px;
+  max-width: 240px;
+  margin: 4px 0 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-steps > i {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-steps > i[data-tone='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-steps > i[data-tone='live'] {
+  background: var(--color-accent);
+}
+/* The way to production and the visit go together, at the end of their line. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+@container (max-width: 400px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go {
+    flex: 1 1 100%;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go > :is(button, a) {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fixbar > :is(button, a) {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+}
+
+/* A ready fix in its conversation, as Needs you shows it (control-plane/ui): what is known of it, its main change whole, and the others under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar.iii-cloud-fx {
+  display: block;
+  padding: 12px 14px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-in {
+  display: grid;
+  grid-template: 'head go' auto 'card card' auto / minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile:not([data-is]) > svg:first-child {
+  position: absolute;
+  inset: 0;
+  stroke-width: 3;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path {
+  stroke: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path[data-is='seen'] {
+  stroke: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path:is([data-is='no'], [data-is='unknown']) {
+  stroke: var(--color-ink-ghost);
+  stroke-dasharray: 4 3.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile[data-is='message'] {
+  border: 3px solid var(--color-accent-ink);
+  border-radius: var(--radius-lg);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-text, .iii-cloud-fx-card) b {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-signs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-signs > span {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign {
+  display: inline-grid;
+  box-sizing: border-box;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='seen'] {
+  background: var(--color-ok);
+  color: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='seen'] svg {
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign:is([data-is='no'], [data-is='unknown']) {
+  position: relative;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign rect {
+  stroke: var(--color-ink-ghost);
+  stroke-width: 2;
+  stroke-dasharray: 2.9 2.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='unknown'] > svg {
+  position: absolute;
+  inset: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card {
+  grid-area: card;
+  position: relative;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more {
+  margin-bottom: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::before, [data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::after {
+  position: absolute;
+  right: 8px;
+  bottom: -5px;
+  left: 8px;
+  height: 4px;
+  border: solid var(--color-edge);
+  border-width: 0 1px 1px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--color-surface);
+  content: '';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::after {
+  right: 16px;
+  bottom: -9px;
+  left: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main > b, [data-iii-ui='iii-cloud'] .iii-cloud-fx-foot > .iii-cloud-fx-files {
+  grid-column: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-foot {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main :is(.iii-cloud-fx-more, .iii-cloud-fx-see) {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-self: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main.has-seal :is(.iii-cloud-fx-more, .iii-cloud-fx-see) {
+  grid-row: 1 / span 3;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-was {
+  align-items: center;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-was .iii-cloud-fx-more {
+  grid-row: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-accent-ink);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-seal[data-is='same'] {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-seal > svg {
+  flex: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-what > s {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-files {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-file {
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-more, [data-iii-ui='iii-cloud'] .iii-cloud-fx-see {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-see {
+  color: var(--color-ink);
+  padding-left: 0;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-more, .iii-cloud-fx-see):hover {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-more, .iii-cloud-fx-see):focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+/* The whole of the closed card opens it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main .iii-cloud-fx-more::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-what {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tested {
+  display: inline-flex;
+  flex: none;
+  gap: 7px;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 10px 0 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end .iii-cloud-fx-more {
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end > * {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-go {
+  display: flex;
+  grid-area: go;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-note {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+/* As wide as a chat beside a page: the signals one under the other, and of each change its sign alone. */
+@container (max-width: 560px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-head:not(:has([data-is='message'])) {
+    align-items: flex-start;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-head {
+    gap: 12px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-signs {
+    flex-direction: column;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-main:not(.iii-cloud-fx-was) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-tested > span {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 400px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-in {
+    grid-template: 'head' auto 'card' auto 'go' auto / minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-go {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-go > button {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
 }

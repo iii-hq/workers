@@ -41,8 +41,17 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
       },
     ])
+  })
+
+  it('carries since when the call waits, which tells two holds of it apart', () => {
+    const [start] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ pending_at: 1_800 }),
+    })
+    expect(start).toMatchObject({ functionCallId: 'fc-1', pendingAt: 1_800 })
   })
 
   it('carries the record namespace onto the pending fcall-start', () => {
@@ -55,6 +64,26 @@ describe('translateTurnSource — approvals', () => {
       functionId: 'shell::fs::write',
       namespace: 'laptop',
     })
+  })
+
+  it('says the person is asked about the function every time (D-193)', () => {
+    const [start] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ every_time: true }),
+    })
+    expect(start).toMatchObject({ asksEveryTime: true })
+  })
+
+  it('carries what the call does in the words of the gate', () => {
+    const asks = (over: Partial<PendingApprovalRecord>) => {
+      const record = pendingRecord(over)
+      const [start] = translateTurnSource({ kind: 'approval-created', record })
+      return start.kind === 'fcall-start' ? start.asks : null
+    }
+    const words = 'Read the conversation “Revisor de logs”'
+    expect(asks({ words })).toEqual({ words, cut: false })
+    expect(asks({ words, words_cut: true })).toEqual({ words, cut: true })
+    expect(asks({})).toBeUndefined()
   })
 
   it('defaults input to {} when the record omits arguments_excerpt', () => {
@@ -70,6 +99,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
       },
     ])
   })
@@ -95,6 +125,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
           attemptedPath: '/abs/existing/dir/secret.txt',
@@ -160,6 +191,7 @@ describe('translateTurnSource — approvals', () => {
       session_id: 'sess-a',
       turn_id: 't-1',
       outcome: 'allow',
+      pending_at: 3,
       resolved_at: 5,
     }
     const event: TurnSourceEvent = {
@@ -170,6 +202,8 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        pendingAt: 3,
+        resolvedAt: 5,
         running: true,
       },
     ])
@@ -192,6 +226,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        resolvedAt: 5,
         running: false,
       },
     ])

@@ -7,6 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+mod decisions;
+mod whose_words;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -1492,6 +1495,29 @@ async fn a_conversations_limits_come_after_the_hooks() {
             assert!(!result.unwrap().resolved);
             assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
             assert_eq!(turn["calls"]["call_hold"]["state"], "pending");
+            // Nor is whoever asks told that their answer was taken.
+            let (told, calls, _) = run_on_fake_engine(
+                checkpoints.clone(),
+                json!([]),
+                None,
+                hooks.clone(),
+                |deps| async move {
+                    let request = resolve_request("call_hold", "execute");
+                    crate::functions::function_resolve::handle(&deps, request).await
+                },
+            )
+            .await;
+            assert_eq!(
+                told.unwrap_err().rejected_code().as_deref(),
+                Some("function.resolve_not_holder")
+            );
+            assert!(
+                !calls
+                    .iter()
+                    .any(|(_, data)| data["scope"] == crate::decisions::SCOPE
+                        && data["value"].is_object()),
+                "{calls:?}"
+            );
             let said = json!({ "session_id": "s", "turn_id": "t1",
                 "function_call_id": "call_hold", "action": "execute", "by_card": true });
             let request: crate::functions::function_resolve::FunctionResolveRequest =
@@ -1577,7 +1603,11 @@ async fn resolve_over_the_wire(
         gate_connected(),
         |deps| async move {
             let resolved = crate::functions::function_resolve::handle(&deps, request);
-            iii_sdk::scope(caller, Box::pin(resolved)).await
+            let resolved = iii_sdk::scope(caller, Box::pin(resolved)).await;
+            if resolved.as_ref().is_ok_and(|answer| answer.resolved) {
+                decisions::until(&deps, "call_hold", |call| call.state == CallState::Done).await;
+            }
+            resolved
         },
     )
     .await
@@ -1638,7 +1668,7 @@ async fn a_second_release_leaves_the_next_holders_hold() {
         let mut engine = gate_connected();
         engine["harness::hook::on-pre-call"] =
             json!({"decision": "hold", "targets": ["test::gate", "test::next"]});
-        let ((first, second), calls, turn) = run_on_fake_engine(
+        let ((first, other), calls, turn) = run_on_fake_engine(
             json!({"call_hold": held_call()}),
             json!([]),
             None,
@@ -1654,12 +1684,16 @@ async fn a_second_release_leaves_the_next_holders_hold() {
                     let gate = called_by(Some("conn-gate"), "gate", false);
                     iii_sdk::scope(gate, Box::pin(resolved))
                 };
-                tokio::join!(settle("execute"), settle(second))
+                let answers = tokio::join!(settle("execute"), settle(second));
+                let next = Some("test::next");
+                decisions::until(&deps, "call_hold", |call| call.held_by.as_deref() == next).await;
+                answers
             },
         )
         .await;
         assert!(first.unwrap().resolved);
-        assert!(!second.unwrap().resolved);
+        // The same answer to the hold both read is taken as given, once.
+        assert_eq!(other.unwrap().resolved, second == "execute");
         let call = &turn["calls"]["call_hold"];
         assert_eq!(call["state"], "pending", "{call}");
         assert_eq!(call["held_by"], "test::next", "{call}");
@@ -1720,7 +1754,10 @@ async fn a_release_that_arrives_before_the_hold_is_stored_waits_for_it() {
                     .unwrap();
                 drop(step);
             };
-            tokio::join!(iii_sdk::scope(gate, Box::pin(release)), stores_the_hold).0
+            let release = iii_sdk::scope(gate, Box::pin(release));
+            let (released, ()) = tokio::join!(release, stores_the_hold);
+            decisions::until(&deps, "call_hold", |call| call.state == CallState::Done).await;
+            released
         },
     )
     .await;
@@ -2462,6 +2499,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 origin: None,
                 channel: None,
                 written_at: None,
+                by_person: None,
                 turn_opts: None,
                 voice: None,
                 queued_at: 1,
@@ -2940,6 +2978,7 @@ async fn queue_three_messages(deps: &Deps) {
             origin: None,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at,
@@ -3031,6 +3070,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             origin,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at,
@@ -3265,6 +3305,7 @@ async fn a_stop_that_finds_the_promise_under_the_lock_takes_it_back() {
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: false,
+                    keep_job_ids: Vec::new(),
                 };
                 crate::functions::stop::stop_one(&stopping, req).await
             });
@@ -3337,6 +3378,7 @@ async fn a_stop_that_cannot_take_back_the_promised_turn_ends_nothing() {
                 session_id: "s".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             };
             crate::functions::stop::stop_one(&deps, req).await
         },
@@ -3390,6 +3432,7 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: false,
+                    keep_job_ids: Vec::new(),
                 };
                 let stopped = crate::functions::stop::stop_one(&deps, req).await;
                 let after =
@@ -3437,6 +3480,52 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
     }
 }
 
+/// D-78: what was asked of a session with no title is read once, whoever created the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_asked_names_a_session_with_no_title_and_is_read_once() {
+    use crate::activity::{learn_asked, record::Facts};
+    for (messages, asked) in [
+        (json!([]), None),
+        (
+            json!([{ "entry_id": "e1", "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "Read the README\nand say what it is" }] } }]),
+            Some("Read the README"),
+        ),
+    ] {
+        let hooks = json!({ "session::messages": { "messages": messages } });
+        let (known, calls, _) =
+            run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+                let mut untitled = Facts::default();
+                let mut titled = Facts {
+                    title: "README summary".into(),
+                    ..Facts::default()
+                };
+                learn_asked(&deps, "s", &mut titled).await;
+                for _ in 0..2 {
+                    learn_asked(&deps, "s", &mut untitled).await;
+                }
+                assert_eq!(titled.asked, None);
+                untitled.asked
+            })
+            .await;
+        assert_eq!(known.as_deref(), asked);
+        let reads: Vec<&Value> = calls
+            .iter()
+            .filter(|(function, data)| {
+                function == "session::messages" && data["roles"] == json!(["user"])
+            })
+            .map(|(_, data)| data)
+            .collect();
+        // With nothing asked yet it looks again.
+        assert_eq!(
+            reads.len(),
+            if asked.is_some() { 1 } else { 2 },
+            "{reads:?}"
+        );
+        assert_eq!(reads[0]["limit"], 1);
+    }
+}
+
 /// On the live finalize path the reseed holds the session lock with the
 /// terminal write, so a stop that read the finished turn first finds the turn
 /// it seeded once it gets the lock: that turn is the one it came for.
@@ -3465,6 +3554,7 @@ async fn a_stop_that_waited_out_the_reseed_stops_the_turn_it_seeded() {
                         session_id: "s".into(),
                         turn_id: None,
                         quiet_deadlines: true,
+                        keep_job_ids: Vec::new(),
                     };
                     crate::functions::stop::stop_one(&deps, req).await
                 }
@@ -3730,6 +3820,7 @@ async fn a_stop_with_an_observer_left_takes_back_the_promised_turn_and_ends_noth
                 session_id: "s".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             };
             let outcome = crate::functions::stop::stop_one(&deps, req).await.unwrap();
             (outcome.stopping, step_one(deps.clone()).await)
@@ -3797,6 +3888,7 @@ async fn redeliver_finished(
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: true,
+                    keep_job_ids: Vec::new(),
                 };
                 let outcome = crate::functions::stop::stop_one(&deps, req).await.unwrap();
                 assert!(outcome.stopping);
@@ -3926,6 +4018,7 @@ async fn finalize_t1_after_queueing_a_notification(
         queued_at: 1,
         channel: None,
         written_at: None,
+        by_person: None,
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -4844,6 +4937,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         let mut queue = serde_json::Map::new();
         let mut prompts = serde_json::Map::new();
         let mut bindings = serde_json::Map::new();
+        // `decisions`: the answers to held calls already on record, by key.
+        let mut answers = hooks["decisions"].as_object().cloned().unwrap_or_default();
         let mut pending_append = None;
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -4941,6 +5036,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn[field] = value.clone();
                 }
             }
+            // `never_answers`: a function that runs for longer than the test.
+            if hooks["never_answers"] == function.as_str() {
+                continue;
+            }
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -4959,6 +5058,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                "engine::workers::info" if data["name"] == "gate" => {
+                    gate_connected()["engine::workers::info"].clone()
+                }
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
                     stored_turn.lock().unwrap().clone()
                 }
@@ -5010,6 +5112,24 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         *stored_turn.lock().unwrap() = hooks["turn_seeded_by_an_observer"].clone();
                     }
                     Value::Array(bindings.values().cloned().collect())
+                }
+                "harness::state::get" if data["scope"] == crate::decisions::SCOPE => {
+                    let key = data["key"].as_str().unwrap();
+                    answers.get(key).cloned().unwrap_or(Value::Null)
+                }
+                "harness::state::list" if data["scope"] == crate::decisions::SCOPE => {
+                    Value::Array(answers.values().cloned().collect())
+                }
+                "harness::state::compare-and-set" if data["scope"] == crate::decisions::SCOPE => {
+                    let key = data["key"].as_str().unwrap().to_string();
+                    let current = answers.get(&key).cloned().unwrap_or(Value::Null);
+                    let swapped = current == data["expected"];
+                    if swapped && data["value"].is_null() {
+                        answers.remove(&key);
+                    } else if swapped {
+                        answers.insert(key, data["value"].clone());
+                    }
+                    json!({"swapped": swapped, "current": current})
                 }
                 "state::list" | "harness::state::list" => json!([]),
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),

@@ -10,14 +10,13 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;
-use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::config::{ImapConfig, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
 use crate::provider::credential::{Credential, LoginError, XOAuth2, login_with_refresh};
 
-use super::Session;
+use super::{ImapStream, Session};
 
 /// A logged-in session with `folder` selected.
 pub struct Opened {
@@ -71,22 +70,27 @@ pub async fn open_and_select_with_cred(
     })?
     .map_err(|e| handler_err("E614", &format!("imap connect failed: {e}")))?;
 
-    if !cfg.tls {
+    let timeout = Duration::from_millis(connect_timeout_ms);
+    let stream = if cfg.tls {
+        let tls = build_tls_connector()?;
+        let server_name = rustls::pki_types::ServerName::try_from(cfg.host.clone())
+            .map_err(|e| handler_err("E614", &format!("invalid imap host `{}`: {e}", cfg.host)))?;
+        ImapStream::Tls(Box::new(
+            tokio::time::timeout(timeout, tls.connect(server_name, tcp))
+                .await
+                .map_err(|_| handler_err("E614", "imap TLS handshake timed out"))?
+                .map_err(|e| handler_err("E614", &format!("imap TLS handshake failed: {e}")))?,
+        ))
+    } else if is_loopback_host(&cfg.host) && !cred.is_oauth() {
+        // A server on this machine (a test mail server): nothing crosses a network.
+        ImapStream::Plain(tcp)
+    } else {
         return Err(handler_err(
             "E615",
-            "plain (non-TLS) imap is refused; set imap.tls: true",
+            "plain (non-TLS) imap is refused except for a password on a loopback host; set imap.tls: true",
         )
         .into());
-    }
-
-    let tls = build_tls_connector()?;
-    let server_name = rustls::pki_types::ServerName::try_from(cfg.host.clone())
-        .map_err(|e| handler_err("E614", &format!("invalid imap host `{}`: {e}", cfg.host)))?;
-    let timeout = Duration::from_millis(connect_timeout_ms);
-    let stream: TlsStream<TcpStream> = tokio::time::timeout(timeout, tls.connect(server_name, tcp))
-        .await
-        .map_err(|_| handler_err("E614", "imap TLS handshake timed out"))?
-        .map_err(|e| handler_err("E614", &format!("imap TLS handshake failed: {e}")))?;
+    };
 
     let client = async_imap::Client::new(stream);
     let mut session = login(client, cred, account, timeout).await?;
@@ -273,6 +277,15 @@ async fn fetch_credential(account: &str) -> Result<Value, Error> {
     crate::provider::fetch_vault_credential(&iii, account, "imap").await
 }
 
+/// `localhost` or a loopback address.
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn build_tls_connector() -> Result<TlsConnector, Error> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -305,3 +318,30 @@ fn iii_handle() -> Option<Arc<IIIClient>> {
 
 #[allow(dead_code)]
 fn _suppress_unused(_: anyhow::Error) {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn only_this_machine_is_loopback() {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "imap.example.com",
+            "10.0.0.5",
+            "0.0.0.0",
+            "localhost.example.com",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+}

@@ -118,7 +118,7 @@ describe('hello-api: the Check, its chat and the fix', () => {
     Object.assign(host.host.chat as object, { openDraft })
     ;(host.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
     const h = await show(hello({}), host)
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     const [made] = handoffs(h)
     expect(made).toMatchObject({

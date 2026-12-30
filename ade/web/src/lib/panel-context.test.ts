@@ -22,15 +22,31 @@ describe('panel context bridge', () => {
     })
 
     expect(listener).toHaveBeenCalledWith(event)
-    expect(event.id).toBe(1)
     off()
   })
 
   it('emits a fresh event for repeated context', () => {
     const first = requestPanelOpen({ pageId: 'ide', context: null })
     const second = requestPanelOpen({ pageId: 'ide', context: null })
-    expect(second.id).toBe(first.id + 1)
+    expect(second.id).toBeGreaterThan(first.id)
     expect(getPanelContext('ide')).toBe(second)
+  })
+
+  it('gives no id again after a reload (D-182)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const open = { pageId: 'iii-cloud', context: null }
+    const before = [requestPanelOpen(open), requestPanelOpen(open)]
+    vi.advanceTimersByTime(1000)
+    vi.resetModules()
+    const reloaded = await import('./panel-context')
+    const after = [
+      reloaded.requestPanelOpen(open),
+      reloaded.requestPanelOpen(open),
+    ]
+    vi.useRealTimers()
+    const ids = [...before, ...after].map((event) => event.id)
+    expect(new Set(ids).size).toBe(4)
+    expect(ids).toEqual([...ids].sort((a, b) => a - b))
   })
 
   it('hands a screen request to every workspace listener until it unsubscribes', () => {

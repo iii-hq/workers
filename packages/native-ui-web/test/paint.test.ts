@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { barCorner, barPath } from '../src/render/data-math'
 import { chrome, inChrome } from './chrome'
 
-const css = ['tokens', 'base', 'surface', 'data']
+const css = ['tokens', 'type', 'base', 'surface', 'parts', 'data']
   .map((name) => readFileSync(join(import.meta.dirname, `../src/render/${name}.css`), 'utf8'))
   .join('\n')
 

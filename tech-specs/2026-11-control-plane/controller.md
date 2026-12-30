@@ -1,3 +1,5 @@
+> Superseded by the local control plane worker (`control-plane/`, activity providers and Command Gateway).
+
 # Project controller
 
 Status: phases 1 and 2 (the controller chat) built 2026-11-24; phase 3 (autonomous orchestration) blocked on the open problems below. Revision 4.

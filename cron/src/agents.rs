@@ -207,6 +207,7 @@ mod tests {
                     session_id: None,
                     profile: profile.map(str::to_string),
                     model: model.map(str::to_string),
+                    folder: None,
                 },
             }),
             ..Wanted::default()

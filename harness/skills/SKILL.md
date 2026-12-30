@@ -81,7 +81,9 @@ Consumer-facing:
 
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
-- `harness::stop` — request cancellation of an in-flight turn. What already
+- `harness::stop` — request cancellation of an in-flight turn (what a person
+  names is found and stopped with `control-plane::activities::list` and
+  `control-plane::commands::preview`, when they are installed). What already
   waited in its queue goes to the transcript unanswered; a person's message
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped

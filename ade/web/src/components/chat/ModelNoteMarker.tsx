@@ -96,8 +96,9 @@ export function ModelNoteMarker({
               ) : memory ? (
                 <MemorySummary memory={memory} />
               ) : (
-                <span className="truncate">
-                  Note to the model
+                // A worker's sentence is read to its end, on a narrow chat too.
+                <span className={note.says ? 'text-pretty' : 'truncate'}>
+                  {note.says ?? 'Note to the model'}
                   {note.label ? (
                     <span className="text-ink-ghost"> · {note.label}</span>
                   ) : null}

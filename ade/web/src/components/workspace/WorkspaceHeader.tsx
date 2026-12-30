@@ -13,6 +13,7 @@ import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
+import { NeedsCount } from '@/components/workspace/NeedsCount'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
@@ -22,8 +23,14 @@ import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
+import { useExtPages, useMachine, usePageNeeds } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import { tabColumns } from '@/lib/workspace-tabs'
+import {
+  extPageIdForScreen,
+  tabColumns,
+  tabLabel,
+  tabNeeds,
+} from '@/lib/workspace-tabs'
 
 // viewport: phone chrome — the two sm utilities here swap the phone header
 // (menu, panel dots, 48px touch targets) for the desktop menu bar.
@@ -72,6 +79,22 @@ export function WorkspaceHeader({
     () => new Map(screenOptions.map((option) => [option.value, option.icon])),
     [screenOptions],
   )
+  const pageNeeds = usePageNeeds()
+  const machine = useMachine()
+  // On a phone the workspaces are in a sheet. The page the Console opens on
+  // has a number to show, so while a tab has it they are in view.
+  const firstPages = useExtPages()
+    .filter((page) => page.opensFirst)
+    .map((page) => page.id)
+  const phoneTabs =
+    workspace.tabs.length > 1 &&
+    workspace.tabs.some((tab) =>
+      tab.screens.some(
+        (screen) =>
+          screen !== null &&
+          firstPages.includes(extPageIdForScreen(screen) ?? ''),
+      ),
+    )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
@@ -138,6 +161,8 @@ export function WorkspaceHeader({
                 </Pressable>
               )}
             </nav>
+          ) : machine ? (
+            <EngineIndicator align="center" className="h-control-touch" />
           ) : (
             // One panel: the bar's middle carries the mark, as the desktop
             // bar does, so the header reads as the app's and not as a gap.
@@ -164,11 +189,36 @@ export function WorkspaceHeader({
         </div>
       </header>
 
+      {phoneTabs ? (
+        <nav
+          aria-label="Workspaces"
+          data-phone-tabs
+          className="flex shrink-0 overflow-x-auto border-b border-border bg-background font-inter sm:hidden"
+        >
+          {workspace.tabs.map((tab) => (
+            <Pressable
+              key={tab.id}
+              aria-current={
+                tab.id === workspace.activeTabId ? 'page' : undefined
+              }
+              onClick={() => workspace.activateTab(tab.id)}
+              className="flex h-control-touch min-w-28 flex-auto items-center justify-center gap-2 px-3 text-sm whitespace-nowrap text-muted-foreground focus-visible:ring-inset border-b-2 border-transparent aria-[current]:border-foreground aria-[current]:font-medium aria-[current]:text-foreground"
+            >
+              <span className="min-w-0 truncate">
+                {tabLabel(tab, extPageTitles)}
+              </span>
+              <NeedsCount count={tabNeeds(tab, pageNeeds)} />
+            </Pressable>
+          ))}
+        </nav>
+      ) : null}
+
       <MobileWorkspaceMenu
         open={mobileMenuOpen}
         onOpenChange={setMobileMenuOpen}
         workspace={workspace}
         extPageTitles={extPageTitles}
+        pageNeeds={pageNeeds}
         settingsOpen={settingsOpen}
         onActivate={workspace.activateTab}
         onCloseTab={onCloseTab}
@@ -190,11 +240,16 @@ export function WorkspaceHeader({
             {/* 20% under the 24px mark it replaced: 19.2px. */}
             <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
           </span>
+          {/* Which computer this is comes before what is open on it. */}
+          {machine ? (
+            <EngineIndicator className="mr-1 shrink-0 self-center" />
+          ) : null}
           <TabStrip
             tabs={workspace.tabs}
             activeTabId={workspace.activeTabId}
             extPageTitles={extPageTitles}
             screenIcons={screenIcons}
+            pageNeeds={pageNeeds}
             onActivate={workspace.activateTab}
             onClose={onCloseTab}
             onCreate={() => workspace.createTab({ columns: 1 })}
@@ -215,7 +270,7 @@ export function WorkspaceHeader({
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
-          <EngineIndicator />
+          {machine ? null : <EngineIndicator />}
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}
           <Button

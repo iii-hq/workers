@@ -30,6 +30,18 @@ describe('an agent’s chat', () => {
     // It had no profile nor model, which a chat of its own needs: the first offered.
     expect(sent.target).toEqual({ agent: { prompt: 'Summarise open and stale PRs', profile: 'ops' } })
   })
+
+  it('keeps the folder it works in when something else changes', async () => {
+    host = await app(cron({ over: { digest: { target: { agent: { model: 'acme::m', folder: '/work/shop' } } } } }))
+    await host.mount('new', { id: 'digest' })
+    await host.tick(250)
+    await host.type('prompt', 'Summarise open and stale PRs')
+    await host.press('save')
+    const [sent] = called(host, 'cron::schedules::update')
+    expect(sent.target).toEqual({
+      agent: { prompt: 'Summarise open and stale PRs', folder: '/work/shop', model: 'acme::m' },
+    })
+  })
 })
 
 describe('without the state worker', () => {

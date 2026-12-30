@@ -1,17 +1,22 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { EVENTS_FN, handoffPr, signInRequired, workerError } from './model'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { EVENTS_FN, handoffPr, heldCall, signInRequired, workerError } from './model'
+import { placeOf, stayOn } from './onScreen'
 import type {
   AgentRun,
   ChangeEvent,
   Check,
+  CheckSummary,
   Connection,
   Deploy,
+  HeldCall,
   Production,
   Project,
+  PullRequest,
   Run,
   SecretRequest,
+  SendingDeploy,
   Status,
   WorkerError,
 } from './types'
@@ -30,6 +35,8 @@ export type Hub = {
   subscribe(listener: () => void): () => void
   /** `coalesce`: a read already going answers it (focus and visibility fire together). A read asked after a write is never coalesced. */
   refresh(fresh?: boolean, coalesce?: boolean): Promise<void>
+  /** The folder of the project in use alone, as git has it now. A read of the status that is going answers it. */
+  look(): Promise<void>
   /**
    * A check of an environment is running: the page shows it for that environment everywhere, not only on the button
    * that asked. No `envId`: the environment is unknown, and it counts for every one.
@@ -101,9 +108,29 @@ export function forgetHubMemory() {
 const hubs = new WeakMap<Host, Hub>()
 const bySort = (a: Deploy, b: Deploy) => Date.parse(b.created_at) - Date.parse(a.created_at)
 
+const byTime = (a: CheckSummary, b: CheckSummary) => Date.parse(b.checked_at) - Date.parse(a.checked_at)
+/** A check as `Status.checks` lists it. */
+const inShort = (c: Check): CheckSummary => ({
+  id: c.id,
+  environment_id: c.environment_id,
+  commit: c.commit,
+  checked_at: c.checked_at,
+  duration_ms: c.duration_ms,
+  ready: c.ready,
+  problems: c.problems.filter((p) => p.owner !== 'none').length,
+  handoff_id: c.handoff_id ?? null,
+  manifest: c.manifest ?? null,
+})
+
 /** Whether something is left out of a deployment's lines, or of what quotes them. */
 function hides(d: Deploy): boolean {
   return !!d.unhidden || JSON.stringify([d.log_tail, d.failure]).includes('[redacted]')
+}
+
+/** A deployment of another environment than the one this screen is on: `deploys` is of that one alone. */
+const isElsewhere = (s: Status, d: Deploy) => {
+  const env = s.project?.environment?.id
+  return !!env && !!d.environment_id && d.environment_id !== env
 }
 
 /** Applies one `iii-cloud::on-change` record to the status: upsert by kind and id. */
@@ -119,7 +146,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const current = !s.check || s.check.id === c.id || Date.parse(c.checked_at) >= Date.parse(s.check.checked_at)
       // `check_values_changed` stays as it is: whether another check is after the saved values is the worker's to say
       // (the hub reads the status again for it).
-      return (!env || c.environment_id === env) && current ? { ...s, check: c } : s
+      const checks = s.checks && [inShort(c), ...s.checks.filter((x) => x.id !== c.id)].sort(byTime)
+      return (!env || c.environment_id === env) && current ? { ...s, check: c, checks } : { ...s, checks }
     }
     case 'run': {
       const r = ev.record as Run
@@ -156,7 +184,7 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
         a.state === 'done' &&
         !!a.environment_id &&
         a.environment_id === env &&
-        !(a.pr_open || handoffPr(s)?.state === 'OPEN')
+        !(a.pr_open ?? handoffPr(s)?.state === 'OPEN')
       const agents =
         a.state === 'stopped' || unlisted
           ? rest
@@ -169,7 +197,23 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     }
     case 'deploy': {
       const d = ev.record as Deploy
+      if (isElsewhere(s, d)) {
+        // It goes on step by step where it is listed; which ones are listed is the worker's to say.
+        const running = s.running_deploys ?? []
+        if (!running.some((r) => r.deploy.id === d.id)) return s
+        return { ...s, running_deploys: running.map((r) => (r.deploy.id === d.id ? { ...r, deploy: d } : r)) }
+      }
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
+    }
+    case 'pull':
+      return { ...s, pr: ev.record as PullRequest, pr_error: null }
+    case 'sending': {
+      const going = ev.record as SendingDeploy
+      if (s.project?.environment?.id === going.environment_id) return { ...s, sending: going.commit }
+      // One of another environment ends with its deployment there: a read of the status brings both together.
+      if (!going.commit) return s
+      const rest = s.sending_deploys?.filter((d) => d.environment_id !== going.environment_id) ?? []
+      return { ...s, sending_deploys: [...rest, going] }
     }
     case 'production':
       return { ...s, production: (ev.record as Production).handoffs }
@@ -213,6 +257,12 @@ export function hubOf(host: Host): Hub {
       if (ev.kind === 'project') void hub.refresh(false)
       return
     }
+    // Another screen, or an agent, took up a project: this screen stays on its own. Home lists the other one.
+    const here = placeOf(host)
+    if (here && ev.kind === 'project' && (ev.record as Project).environment?.id !== here) {
+      void hub.refresh(false)
+      return
+    }
     // Events can arrive out of order: an older one would put back a stage or a log already past. A check's event
     // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
     // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought
@@ -233,7 +283,13 @@ export function hubOf(host: Host): Hub {
         }
       }
     }
+    const was = records.get(`${ev.kind}:${ev.id}`)
     remember(ev.kind, ev.id, ev.record)
+    // It doesn't say whose pull request it is: the status has this screen's.
+    if (here && ev.kind === 'pull') {
+      void hub.refresh(false)
+      return
+    }
     // A check that arrived (the agent's own, one that outlived the page's call) replaces a refusal kept for it.
     if (ev.kind === 'check') {
       const c = ev.record as Check
@@ -247,6 +303,16 @@ export function hubOf(host: Host): Hub {
     const before = state.status
     const after = before ? applyChange(before, ev) : before
     set({ status: after })
+    // What no event brings: the pull request a deployment came from, merged here or elsewhere. A hidden tab reads all of
+    // it when the person is back.
+    if (before && ev.kind === 'deploy' && document.visibilityState === 'visible') {
+      const { id, outcome } = ev.record as Deploy
+      // One of another environment is in the lists of what runs, which the worker has as they are.
+      if (isElsewhere(before, ev.record as Deploy)) {
+        if ((was as Deploy | undefined)?.outcome !== outcome) void hub.refresh(false)
+      } else if (before.deploys.find((d) => d.id === id)?.outcome !== outcome) void hub.refresh(true, true)
+    }
+    if (ev.kind === 'sending' && after === before) void hub.refresh(false)
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
     if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
@@ -256,6 +322,7 @@ export function hubOf(host: Host): Hub {
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null
   let reading = 0
+  let looking = false
   // While the worker does not answer, the page asks again by itself: 2 s, 4 s, ... up to a minute.
   let retry: ReturnType<typeof setTimeout> | null = null
   let failures = 0
@@ -271,6 +338,13 @@ export function hubOf(host: Host): Hub {
         timeoutMs: fresh ? 60_000 : 15_000,
       })
       if (mine !== seq) return
+      // The worker has nothing more of the project this screen was on: what the machine has in use, from here on.
+      if (placeOf(host) && !next.project) {
+        stayOn(host, '')
+        return readStatus(fresh)
+      }
+      const inUse = next.project?.workspace && next.project.environment
+      if (inUse && !placeOf(host)) stayOn(host, inUse.id)
       if (next.check) remember('check', next.check.id, next.check)
       if (next.check?.run) remember('run', next.check.run.id, next.check.run)
       for (const d of next.deploys) remember('deploy', d.id, d)
@@ -327,6 +401,7 @@ export function hubOf(host: Host): Hub {
     },
     selectedEnv: () => pendingEnv || (state.status?.project?.environment?.id ?? ''),
     used(envId) {
+      stayOn(host, envId)
       pendingEnv = envId
       pendingSeq = seq
       emit()
@@ -351,6 +426,22 @@ export function hubOf(host: Host): Hub {
       })
       inflight = shared
       return shared
+    },
+    async look() {
+      if (looking || reading || !state.status?.project) return
+      looking = true
+      const asked = seq
+      const now = await host.iii
+        .call<CheckoutNow>('iii-cloud::project::checkout', {}, { timeoutMs: 15_000 })
+        .catch(() => null)
+      looking = false
+      // A whole status read since, or another project in use, says more than this.
+      const status = state.status
+      const p = status?.project
+      if (!now?.checkout || asked !== seq || !status || !p) return
+      if (p.path !== now.path || (p.environment?.id ?? null) !== now.environment_id) return
+      if (JSON.stringify(p.checkout) === JSON.stringify(now.checkout)) return
+      set({ status: { ...status, project: { ...p, checkout: now.checkout } } })
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -384,6 +475,29 @@ export function hubOf(host: Host): Hub {
   return hub
 }
 
+/** What `iii-cloud::project::checkout` answers. */
+type CheckoutNow = {
+  path: string
+  environment_id: string | null
+  checkout: NonNullable<Status['project']>['checkout']
+}
+
+/** How often a page that is looked at reads the folder again (its git alone), and all of it. */
+const LOOK_EVERY = 5_000
+const READ_EVERY = 60_000
+
+/** While the page is on screen, a commit made in the folder shows in seconds, and what changed in iii cloud in a minute. */
+export function useWatched(host: Host, visible: boolean) {
+  useEffect(() => {
+    if (!visible) return
+    const hub = hubOf(host)
+    const each = (ms: number, read: () => void) =>
+      setInterval(() => document.visibilityState === 'visible' && read(), ms)
+    const timers = [each(LOOK_EVERY, () => void hub.look()), each(READ_EVERY, () => void hub.refresh(true, true))]
+    return () => timers.forEach(clearInterval)
+  }, [host, visible])
+}
+
 /** A status the worker kept longer than this is read again from iii cloud when the page opens. */
 const STALE_AFTER = 5 * 60_000
 
@@ -396,10 +510,13 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
   const hub = hubOf(host)
   const state = useSyncExternalStore(hub.subscribe, hub.get)
   useEffect(() => {
-    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud.
+    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud. So is that of
+    // one that started again and read nothing since.
     void hub.refresh(false).then(() => {
-      const at = hub.get().status?.refreshed_at
-      if (refresh && at && Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
+      const { status } = hub.get()
+      if (!refresh || !status?.project) return
+      const at = status.refreshed_at
+      if (!at || Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
     })
     if (!refresh) return
     const back = () => {
@@ -413,6 +530,55 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
     }
   }, [hub, refresh])
   return { ...state, refresh: hub.refresh }
+}
+
+type Pending = {
+  pending: Omit<HeldCall, 'namespace'> & { namespace?: string | null; implicit_namespace?: string | null }
+}
+
+/**
+ * The status, with what the call that waits for the person's OK would do. The worker's own status only says which call it
+ * is, since any agent of the machine reads that; the approval gate tells the person the rest.
+ */
+export function useHeld(host: Host, status: Status | null): Status | null {
+  const held = heldCall(status?.agent)
+  const key = held ? `${held.session_id}/${held.function_call_id}/${held.pending_at}` : null
+  const [read, setRead] = useState<{ key: string; call: HeldCall } | null>(null)
+  useEffect(() => {
+    if (!held || !key) return
+    let on = true
+    const { session_id, function_call_id, pending_at, function_id } = held
+    const none: HeldCall = { session_id, function_call_id, pending_at, function_id, words: null }
+    host.iii
+      .call<Pending | null>('approval::get-pending', { session_id, function_call_id })
+      .then((answer) => {
+        const p = answer?.pending
+        if (!p) return none
+        const elsewhere = p.namespace && p.namespace !== p.implicit_namespace ? p.namespace : null
+        // The hold that was read is the one to answer: the same call can be held again since.
+        return {
+          ...none,
+          pending_at: p.pending_at,
+          function_id: p.function_id,
+          words: p.words || null,
+          words_cut: p.words_cut,
+          sends: p.sends,
+          namespace: elsewhere,
+        }
+      })
+      .catch(() => none)
+      .then((call) => on && setRead({ key, call }))
+    return () => {
+      on = false
+    }
+  }, [host, key])
+  return useMemo(
+    () =>
+      status?.agent && read && read.key === key
+        ? { ...status, agent: { ...status.agent, approval: read.call } }
+        : status,
+    [status, read, key],
+  )
 }
 
 /** A card's record: the first one it was handed, then the same record by id as the hub sees it. */

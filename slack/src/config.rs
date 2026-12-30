@@ -104,6 +104,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_true")]
     pub backfill_thread: bool,
 
+    /// Slack user ids (`U…`) besides the person who may talk to the agent through
+    /// the bot (a DM to it, a mention of it); `*` lets everybody. Empty (the
+    /// default) means only the person: what anybody else writes to the bot is
+    /// reported to the control plane as a message for the person, and no turn
+    /// starts. It applies only once the worker knows the person (the owner of
+    /// `user_token`, or whoever the channel is linked to); before that the bridge
+    /// answers everybody, as it always did.
+    #[serde(default)]
+    pub bridge_users: Vec<String>,
+
     /// Bridge: cap on backfilled/pending context messages (budget guard).
     #[serde(default = "default_backfill_max")]
     pub backfill_max_messages: u32,
@@ -184,6 +194,7 @@ impl Default for WorkerConfig {
             default_channel: None,
             allowed_channels: Vec::new(),
             allowed_teams: Vec::new(),
+            bridge_users: Vec::new(),
             internal_only: false,
             require_mention: true,
             backfill_thread: true,

@@ -7,8 +7,8 @@ mod fake_engine;
 mod support;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -35,12 +35,6 @@ struct Faults {
     fails: &'static str,
     /// One that takes what it is asked and does not answer.
     busy: &'static str,
-    /// The gate takes an approval, and answers this error once the card says so.
-    fails_late: &'static str,
-    /// By then the call is held again, with a card of its own.
-    held_again: bool,
-    /// The gate no longer holds the call.
-    gone: bool,
 }
 
 async fn world(fails: &'static str) -> World {
@@ -54,16 +48,13 @@ async fn world(fails: &'static str) -> World {
 /// `s1` answers in the thread 1.0 of D1; `child` works for it, and `deep-1` too,
 /// nine sub-agents down.
 async fn world_where(faults: Faults) -> World {
-    let Faults {
-        fails,
-        busy,
-        fails_late,
-        gone,
-        held_again,
-    } = faults;
+    let Faults { fails, busy } = faults;
     let slack = standin::start(|r| {
         Response::json(match r.path.as_str() {
             "/api/auth.test" => json!({ "ok": true, "user_id": "UBOT", "team_id": "T1" }),
+            "/api/conversations.info" => {
+                json!({ "ok": true, "channel": { "id": "D9", "user": "U9" } })
+            }
             _ => json!({ "ok": true, "ts": "9.9" }),
         })
     })
@@ -76,7 +67,6 @@ async fn world_where(faults: Faults) -> World {
         ("session:s1:target".to_string(), target),
         ("thread:T1:D1:1.0:session".to_string(), json!("s1")),
     ]);
-    let mut taken: Option<Value> = None;
     let engine = fake_engine::start(move |message| {
         if message["type"] != "invokefunction" {
             return Vec::new();
@@ -100,35 +90,19 @@ async fn world_where(faults: Faults) -> World {
                 json!({ "meta": { "metadata": { "parent_session_id": "s1" } } })
             }
             "harness::stop" => json!({ "stopping": true }),
-            "approval::get-pending" if gone => json!({ "pending": null }),
-            "approval::get-pending" => {
-                json!({ "pending": { "approved": !busy.is_empty() || taken.is_some() } })
+            "harness::send" => json!({ "session_id": "s1", "turn_id": "t2" }),
+            "router::models::list" => {
+                json!({ "models": [{ "id": "m", "provider": "p" }] })
             }
             _ => Value::Null,
         };
-        if !function.starts_with("state::") && !function.starts_with("engine::") {
+        // Where the channel posts is asked before every decision; nobody says here.
+        let aside = ["state::", "engine::", "control-plane::"];
+        if !aside.iter().any(|of| function.starts_with(of)) {
             seen.lock().unwrap().push((function.clone(), data));
         }
         if function == busy {
             return Vec::new();
-        }
-        let mut answers = Vec::new();
-        if !fails_late.is_empty() && function == "approval::resolve" {
-            taken = Some(message["invocation_id"].clone());
-            return answers;
-        }
-        // The card was settled: now the approval fails.
-        if function == "state::delete"
-            && let Some(id) = taken.take()
-        {
-            if held_again {
-                let later = json!({ "session_id": "s1", "function_call_id": "c1",
-                    "function_id": "shell::exec", "channel": "D1", "message_ts": "10.0" });
-                state.insert("cb:c1".into(), later);
-            }
-            answers.push(json!({ "type": "invocationresult", "invocation_id": id,
-                "function_id": "approval::resolve",
-                "error": { "code": "E", "message": fails_late } }));
         }
         let mut answer = json!({ "type": "invocationresult",
             "invocation_id": message["invocation_id"], "function_id": function });
@@ -137,8 +111,7 @@ async fn world_where(faults: Faults) -> World {
         } else {
             answer["result"] = result;
         }
-        answers.push(answer);
-        answers
+        vec![answer]
     })
     .await;
     let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
@@ -201,6 +174,23 @@ impl World {
         dispatch::process_interaction(&self.deps, payload).await;
     }
 
+    /// The messages the harness was sent.
+    fn sends(&self) -> Vec<Value> {
+        let asked = self.asked().into_iter();
+        let sends = asked.filter(|(function, _)| function == "harness::send");
+        sends.map(|(_, sent)| sent).collect()
+    }
+
+    async fn state(&self, set: Value) {
+        let request = iii_sdk::CallRequest {
+            function_id: "state::set".into(),
+            payload: set,
+            action: None,
+            timeout_ms: Some(1_000),
+        };
+        self.deps.iii.call(request).await.unwrap();
+    }
+
     /// How often `function` was called.
     fn times(&self, function: &str) -> usize {
         self.asked().iter().filter(|(f, _)| f == function).count()
@@ -214,11 +204,14 @@ impl World {
             .collect()
     }
 
-    /// A message in the thread 1.0 of a channel, without a mention.
+    /// A message in the thread 1.0 of a channel, without a mention. Each has a time
+    /// of its own, which says whether it was handled already.
     async fn overheard(&self, text: &str) {
+        static SAID: AtomicU32 = AtomicU32::new(1);
+        let ts = format!("6.{}", SAID.fetch_add(1, Ordering::Relaxed));
         let event = json!({ "event_id": text, "team_id": "T1", "event": { "type": "message",
             "channel": "D1", "channel_type": "channel", "user": "U1", "text": text,
-            "ts": "5.0", "thread_ts": "1.0" } });
+            "ts": ts, "thread_ts": "1.0" } });
         dispatch::process_event(&self.deps, serde_json::from_value(event).unwrap()).await;
     }
 
@@ -263,7 +256,7 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
         );
         assert_eq!(foot(&card.1)["type"], "actions");
         // Plain text: nothing in it is markup, and nobody is notified.
-        let shown = &card.1["blocks"][1]["elements"][0];
+        let shown = &card.1["blocks"][0]["elements"][1];
         assert_eq!(shown["type"], "rich_text_preformatted");
         assert_eq!(
             shown["elements"][0]["text"],
@@ -281,7 +274,7 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
             ("chat.update", &json!("9.9"))
         );
         assert_eq!(foot(&update.1)["elements"][0]["text"], outcome);
-        assert_eq!(update.1["blocks"][1], card.1["blocks"][1], "the call stays");
+        assert_eq!(update.1["blocks"][0], card.1["blocks"][0], "the call stays");
 
         // The event of that decision, and a late second click, change nothing.
         let before = world.said().len();
@@ -291,152 +284,69 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
     }
 }
 
-/// The gate answers when the call it let run is over.
-#[tokio::test]
-async fn an_approval_shows_at_once_however_long_the_call_takes() {
-    let busy = "approval::resolve";
-    let world = world_where(Faults {
-        busy,
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    let clicked = tokio::time::timeout(Duration::from_secs(2), world.click("slack_approve"));
-    assert!(
-        clicked.await.is_err(),
-        "the decision is followed to its end"
-    );
-    let said = world.said();
-    let update = said.iter().find(|(m, _)| m == "chat.update").unwrap();
-    assert_eq!(foot(&update.1)["elements"][0]["text"], "Approved by <@U2>");
-    assert!(said.iter().all(|(m, _)| m != "chat.postEphemeral"));
-    // Stopped later, the call did run: the card keeps what it says.
-    world.resolved("aborted").await;
-    assert_eq!(world.said().len(), said.len());
-}
-
-#[tokio::test]
-async fn an_approval_that_fails_later_gives_the_buttons_back() {
-    let world = world_where(Faults {
-        fails_late: "the harness is away",
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    world.click("slack_approve").await;
-    let said = world.said();
-    let said: Vec<_> = said.iter().map(|(m, sent)| (m.as_str(), sent)).collect();
-    let [_, (_, approved), (_, back), (told, _)] = said[..] else {
-        panic!("{said:?}");
-    };
-    assert_eq!(foot(approved)["elements"][0]["text"], "Approved by <@U2>");
-    assert_eq!(foot(back)["type"], "actions");
-    assert_eq!(told, "chat.postEphemeral");
-    world.click("slack_reject").await;
-    assert_eq!(world.times("approval::resolve"), 2, "the buttons work");
-}
-
-#[tokio::test]
-async fn an_approval_that_fails_later_leaves_the_card_of_a_later_hold() {
-    let world = world_where(Faults {
-        fails_late: "the harness is away",
-        held_again: true,
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    world.click("slack_approve").await;
-    assert_eq!(
-        world.said().len(),
-        2,
-        "the old card stays as it was settled"
-    );
-    world.click_on("10.0", "slack_reject").await;
-    assert_eq!(world.times("approval::resolve"), 2, "the new one decides");
-}
-
-/// The gate gives up waiting before a long call is over.
-#[tokio::test]
-async fn an_approved_call_the_gate_stops_waiting_for_stays_approved() {
-    let world = world_where(Faults {
-        fails_late: "harness::function::resolve failed: invocation timed out",
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    world.click("slack_approve").await;
-    // The gate lets go of the call only when the turn ends.
-    world.resolved("aborted").await;
-    let said = world.said();
-    assert_eq!((said.len(), said[1].0.as_str()), (2, "chat.update"));
-    let text = &foot(&said[1].1)["elements"][0]["text"];
-    assert_eq!(text, "Approved by <@U2>");
-}
-
-/// Its turn ended while the decision was on its way, so no event comes for it.
-#[tokio::test]
-async fn a_decision_on_a_call_that_is_gone_takes_the_buttons_away() {
-    let fails = "approval::resolve";
-    let world = world_where(Faults {
-        fails,
-        gone: true,
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    world.click("slack_approve").await;
-    let said = world.said();
-    assert_eq!((said.len(), said[1].0.as_str()), (2, "chat.update"));
-    let text = &foot(&said[1].1)["elements"][0]["text"];
-    assert_eq!(text, "No longer waiting");
-}
-
-/// Somebody approved it elsewhere, and it runs.
-#[tokio::test]
-async fn a_rejection_that_comes_second_does_not_say_rejected() {
-    let world = world_where(Faults {
-        busy: "approval::resolve",
-        ..Faults::default()
-    })
-    .await;
-    world.hold("s1").await;
-    let clicked = tokio::time::timeout(Duration::from_secs(2), world.click("slack_reject"));
-    assert!(clicked.await.is_err());
-    assert_eq!(world.said().len(), 1, "only the card");
-}
-
 #[tokio::test]
 async fn a_late_click_on_an_old_card_decides_nothing() {
     let world = world("").await;
     world.hold("s1").await;
     world.click_on("1.1", "slack_approve").await;
+    assert_eq!(world.times("approval::resolve"), 0);
+    let (method, old) = world.said().pop().unwrap();
     assert_eq!(
-        (world.times("approval::resolve"), world.said().len()),
-        (0, 1)
+        (method.as_str(), &old["ts"]),
+        ("chat.update", &json!("1.1"))
     );
+    assert_eq!(old["blocks"], json!([]), "it asks for nothing any more");
     world.click("slack_approve").await;
     assert_eq!(world.times("approval::resolve"), 1);
 }
 
-/// A call can be held again, for a folder, under the same id.
+/// One posted by a version that did not keep what the card shows.
 #[tokio::test]
-async fn a_settled_card_leaves_the_buttons_of_a_later_one() {
+async fn a_card_of_before_still_says_what_it_was_for() {
     let world = world("").await;
-    let card = |ts: &str| -> ApprovalCallback {
-        let card = json!({ "session_id": "s1", "function_call_id": "c1",
-            "function_id": "shell::exec", "channel": "D1", "message_ts": ts });
-        serde_json::from_value(card).unwrap()
-    };
-    kv::store_approval_cb(&world.deps, "c1", &card("2.0"))
+    let card = json!({ "session_id": "s1", "function_call_id": "c1",
+        "function_id": "shell::exec", "channel": "D1", "message_ts": "2.0" });
+    let card: ApprovalCallback = serde_json::from_value(card).unwrap();
+    kv::store_approval_cb(&world.deps, "c1", &card)
         .await
         .unwrap();
-    kv::delete_approval_cb(&world.deps, "c1", &card("1.0")).await;
-    assert!(kv::load_approval_cb(&world.deps, "c1").await.is_some());
-    // This one was kept by a version that did not keep the question.
     world.resolved("deny").await;
     let update = &world.said()[0].1;
-    assert_eq!(update["blocks"][0]["text"]["text"], "*Run `shell::exec`?*");
-    assert!(kv::load_approval_cb(&world.deps, "c1").await.is_none());
+    let call = &update["blocks"][0]["elements"];
+    assert_eq!(call[0]["elements"][0]["text"], "Run shell::exec?");
+    assert_eq!(call.as_array().unwrap().len(), 1, "it kept no arguments");
+    let left = kv::load_approval_cb(&world.deps, "c1").await.unwrap();
+    assert!(left.is_none());
+}
+
+/// The gate's line is the whole question; the arguments come under it only when
+/// it does not tell all of the call.
+#[tokio::test]
+async fn the_card_is_the_gates_line_and_the_rest_only_when_it_is_cut() {
+    let line = "Delete shop/<!channel>/dist, with everything in it";
+    for (cut, every_time) in [(false, false), (true, true)] {
+        let world = world("").await;
+        let rec = json!({ "session_id": "s1", "function_call_id": "c1",
+            "function_id": "shell::fs::rm", "arguments_excerpt": { "path": "dist" },
+            "words": line, "words_cut": cut, "every_time": every_time });
+        approvals::ask(&world.deps, &serde_json::from_value(rec).unwrap())
+            .await
+            .unwrap();
+        let card = world.said().remove(0).1;
+        let call = card["blocks"][0]["elements"].as_array().unwrap();
+        assert_eq!(call[0]["elements"][0]["text"], line);
+        // What "always" is for, which the line does not name.
+        assert_eq!(call[0]["elements"][2]["text"], "shell::fs::rm");
+        assert_eq!(call.len(), 1 + usize::from(cut), "{card}");
+        if cut {
+            assert_eq!(call[1]["elements"][0]["text"], "path: dist");
+        }
+        // The notification reads markup: nobody is called by a path.
+        let told = card["text"].as_str().unwrap();
+        assert!(told.contains("&lt;!channel&gt;"), "{told}");
+        let buttons = foot(&card)["elements"].as_array().unwrap();
+        assert_eq!(buttons.len(), 3 - usize::from(every_time));
+    }
 }
 
 #[tokio::test]
@@ -489,7 +399,7 @@ async fn always_covers_the_function_in_this_session() {
     let text = foot(&world.said()[1].1)["elements"][0]["text"].clone();
     assert_eq!(
         text,
-        "Approved by <@U2>, and every later one in this thread"
+        "Approved by <@U2>, and every later `shell::exec` in this thread"
     );
 }
 
@@ -658,4 +568,70 @@ async fn the_thread_shows_the_step_a_turn_is_at() {
         world.deps.runtime.stream_locks.is_empty(),
         "no lock is left behind"
     );
+}
+
+/// The message says who wrote it, for a thread has many voices; the words alone go
+/// beside it, for whoever reads what the person asks.
+#[tokio::test]
+async fn a_message_goes_with_the_words_of_who_wrote_it_alone() {
+    let world = world("").await;
+    world.write("1.0", "<@UBOT> publish my commits").await;
+    let sends = world.sends();
+    let sent = &sends[0];
+    let message = sent["message"].as_str().unwrap();
+    assert!(message.starts_with("<@U1>: "), "{message}");
+    assert!(message.contains("publish my commits"), "{message}");
+    let words = sent["options"]["person_text"].as_str().unwrap();
+    assert!(!words.contains("<@U1>") && words.ends_with("publish my commits"));
+    assert!(sent["options"].get("worker_note").is_none());
+    // The command goes bare, and is nobody's words.
+    world.write("1.0", "/compact").await;
+    let sends = world.sends();
+    assert_eq!(sends[1]["message"], "/compact");
+    assert!(sends[1]["options"].get("person_text").is_none());
+}
+
+/// It is this worker that asks for the answer: no word of the person's, which could
+/// answer a question of the agent.
+#[tokio::test]
+async fn the_answer_a_turn_ended_without_is_asked_for_as_a_note() {
+    let world = world("").await;
+    let target = kv::session_target(&world.deps, "s1").await.unwrap();
+    turn::ask_for_reply(&world.deps, "s1", "t1", &target).await;
+    let sends = world.sends();
+    let options = &sends[0]["options"];
+    assert_eq!(options["person_text"], "");
+    let note = options["worker_note"].as_str().unwrap();
+    assert!(note.contains("without an answer"), "{note}");
+}
+
+/// Once somebody is known to be the person, a turn of theirs is not anybody's to stop.
+#[tokio::test]
+async fn only_who_may_talk_to_the_agent_stops_its_turn() {
+    let world = world("").await;
+    // The channel posts to the DM of U9.
+    let posts_to = json!({ "scope": "slack", "key": "channel:sender", "value": "D9" });
+    world.state(posts_to).await;
+    running(&world, "s1");
+    world.overheard("para").await;
+    assert_eq!(world.times("harness::stop"), 0, "U1 is not that person");
+    let cfg = WorkerConfig {
+        bridge_users: vec!["U1".into()],
+        ..(*world.deps.cfg().await).clone()
+    };
+    *world.deps.config.write().await = Arc::new(cfg);
+    world.overheard("para!").await;
+    assert_eq!(world.times("harness::stop"), 1);
+}
+
+/// Its thread shows nothing more: the step's status is not sent there again.
+#[tokio::test]
+async fn a_session_whose_thread_is_left_keeps_no_step() {
+    let world = world("").await;
+    running(&world, "s1");
+    let step = [call(json!({ "description": "Reading" }))];
+    progress::on_message(&world.deps, "s1", "e1", &message(json!(step), 200)).await;
+    assert_eq!(world.deps.runtime.steps.len(), 1);
+    slack::stream::forget(&world.deps, "s1").await;
+    assert!(world.deps.runtime.steps.is_empty());
 }

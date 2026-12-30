@@ -675,6 +675,48 @@ export function defaultTabs(): WorkspaceTab[] {
   return [{ id: 'tab-home', columns: 2, screens: [CHAT_SCREEN, 'traces'] }]
 }
 
+/** The tab a page that opens first gets (`PageRegistration.opensFirst`). */
+const FIRST_TAB_ID = 'tab-first'
+
+/**
+ * A layout nobody has written yet, opened on `pageId`, with the chat in a tab
+ * beside it; one with tabs comes back untouched. `busy`: the person already
+ * did something in the chat the strip starts with, so it stays as it was and
+ * in front.
+ */
+export function layoutOpeningOn(
+  layout: WorkspaceLayoutDocument,
+  pageId: string,
+  busy: boolean,
+  now: number = Date.now(),
+): WorkspaceLayoutDocument {
+  if (parseWorkspaceTabs(layout).length > 0) return layout
+  const [home] = defaultTabs()
+  const first: WorkspaceTab = {
+    id: FIRST_TAB_ID,
+    columns: 1,
+    screens: [screenForExtPage(pageId)],
+  }
+  const chat = busy ? home : { ...home, columns: 1, screens: [CHAT_SCREEN] }
+  return withActiveTabId(
+    withWorkspaceTabs(layout, [first, chat]),
+    busy ? home.id : first.id,
+    'browser',
+    now,
+  )
+}
+
+/** How many things need the person on the pages a tab shows. */
+export function tabNeeds(
+  tab: WorkspaceTab,
+  needs: ReadonlyMap<string, number>,
+): number {
+  return tab.screens.reduce((sum, screen) => {
+    const id = screen === null ? null : extPageIdForScreen(screen)
+    return sum + (id === null ? 0 : (needs.get(id) ?? 0))
+  }, 0)
+}
+
 /**
  * The classic chat-beside-traces tab — the one the strip lands on when no
  * active pointer is recorded (or the recorded one no longer exists).

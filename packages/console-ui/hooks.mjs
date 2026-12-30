@@ -143,27 +143,78 @@ export function useCopyFlash(text, ms = 1400) {
   return { state, copy }
 }
 
+/** An event here only says "read again": its content stays in the engine unless the source asks for it. */
+function signalOnly(source) {
+  if (typeof source === 'string') return { function_id: source, capture: [] }
+  return source.capture || source.deliver ? source : { ...source, capture: [] }
+}
+
 /**
  * Live worker data: `fetch()` once, re-fetch on every call of the observed
  * `sources` (a function id, or `{ function_id, args?, filters? }` for one
  * that takes args or a filtered feed; each observed with the one tab-scoped
- * handler `handlerId::<browserId>` as target). There is no timer: while the
- * observers are missing (`live: false`), the data is re-read when the tab
- * becomes visible or focused again, and on `refresh()`. Stale responses are
- * dropped by a monotonic token; every observer is disposed on cleanup.
+ * handler `handlerId::<browserId>` as target), and once more when a lost
+ * connection is back, since the events of the gap are not sent again.
+ *
+ * One read at a time: an event during a read asks for one more after it, and
+ * the answer is shown. Events faster than the answers therefore never keep
+ * the data from arriving. `refresh()` starts over: it drops the read in
+ * flight, whose arguments may be old.
+ *
+ * There is no timer: while `live` is false (no observers, or no connection),
+ * the data is re-read when the tab becomes visible or focused again.
  * `pollMs` is accepted for compatibility and ignored.
  */
 export function useWorkerLive({ iii, sources, fetch, handlerId }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [live, setLive] = useState(false)
-  const [token, setToken] = useState(0)
+  const [observing, setObserving] = useState(false)
+  const [connected, setConnected] = useState(true)
+  // When the engine last said something: an event, or a good read.
+  const [at, setAt] = useState(null)
+  // The read whose answer counts, whether it is in flight, and whether an event came meanwhile.
   const seq = useRef(0)
+  const reading = useRef(false)
+  const again = useRef(false)
 
   const fetchRef = useRef(fetch)
   fetchRef.current = fetch
-  const refresh = useCallback(() => setToken((t) => t + 1), [])
+
+  const refresh = useCallback(() => {
+    const mine = ++seq.current
+    reading.current = true
+    again.current = false
+    setLoading(true)
+    void Promise.resolve()
+      .then(() => fetchRef.current())
+      .then(
+        (next) => {
+          if (mine !== seq.current) return
+          setData(next)
+          setError(null)
+          setAt(Date.now())
+        },
+        (err) => {
+          if (mine !== seq.current) return
+          setError(errorMessage(err))
+        },
+      )
+      .finally(() => {
+        if (mine !== seq.current) return
+        reading.current = false
+        if (again.current) refresh()
+        else setLoading(false)
+      })
+  }, [])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another client is another engine, read again
+  useEffect(() => {
+    refresh()
+    return () => {
+      seq.current++
+    }
+  }, [iii, refresh])
 
   // Keyed on the source list's contents so an inline array literal does
   // not observe again every render.
@@ -171,17 +222,22 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
   useEffect(() => {
     const offs = []
     let ok = sources.length > 0
+    const onEvent = () => {
+      setAt(Date.now())
+      if (reading.current) again.current = true
+      else refresh()
+    }
     try {
-      offs.push(iii.on(handlerId, refresh))
+      offs.push(iii.on(handlerId, onEvent))
       const target = `${handlerId}::${iii.browserId}`
-      for (const source of sources) offs.push(iii.observe(source, target))
+      for (const source of sources) offs.push(iii.observe(signalOnly(source), target))
     } catch {
       // The client refused to observe — re-read on tab focus.
       ok = false
     }
-    setLive(ok)
+    setObserving(ok)
     return () => {
-      setLive(false)
+      setObserving(false)
       for (const off of offs) {
         try {
           off()
@@ -193,27 +249,24 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
     // biome-ignore lint/correctness/useExhaustiveDependencies: sourceKey stands in for the array's contents
   }, [iii, handlerId, sourceKey, refresh])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: token is a re-run token (events, poll, manual refresh)
   useEffect(() => {
-    const mine = ++seq.current
-    setLoading(true)
-    void Promise.resolve()
-      .then(() => fetchRef.current())
-      .then(
-        (next) => {
-          if (mine !== seq.current) return
-          setData(next)
-          setError(null)
-        },
-        (err) => {
-          if (mine !== seq.current) return
-          setError(errorMessage(err))
-        },
-      )
-      .finally(() => {
-        if (mine === seq.current) setLoading(false)
-      })
-  }, [iii, token])
+    let had = false
+    let lost = false
+    return iii.addConnectionStateListener?.((state) => {
+      const on = state === 'connected'
+      setConnected(on)
+      if (!on) {
+        lost = had
+        return
+      }
+      had = true
+      // A read of the dead connection may never be answered: start over.
+      if (lost) refresh()
+      lost = false
+    })
+  }, [iii, refresh])
+
+  const live = observing && connected
 
   // Without live observers, catch up when the person comes back to the tab
   // instead of re-reading on a timer.
@@ -231,7 +284,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
     }
   }, [live, refresh])
 
-  return { data, loading, error, live, refresh }
+  return { data, loading, error, live, connected, at, refresh }
 }
 
 export function useDateTimeFormat() {

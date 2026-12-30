@@ -35,6 +35,8 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::folders",
             "iii-cloud::clone",
             "iii-cloud::project::resolve",
+            "iii-cloud::project::status",
+            "iii-cloud::project::checkout",
             "iii-cloud::project::use",
             "iii-cloud::project::forget",
             "iii-cloud::project::create",
@@ -57,6 +59,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::auto::cancel",
             "iii-cloud::auto::restart",
             "iii-cloud::auto::set",
+            "iii-cloud::publish",
             "iii-cloud::promote",
             "iii-cloud::version::changes",
             "iii-cloud::version::file",
@@ -71,6 +74,9 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::handoff::file",
             "iii-cloud::handoff::progress",
             "iii-cloud::handoff::brief",
+            "iii-cloud::handoff::push",
+            "iii-cloud::handoff::allows",
+            "iii-cloud::handoff::check_again",
             "iii-cloud::handoff::worktree",
             "iii-cloud::agent::feed",
             "iii-cloud::agent::send",
@@ -91,6 +97,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::alerts::dismiss",
             "iii-cloud::state::reset::dismiss",
             "iii-cloud::site::preview",
+            "iii-cloud::machine::status",
             "iii-cloud::on-change",
             "iii-cloud::on-log",
             "iii-cloud::on-stream",
@@ -138,4 +145,25 @@ fn connect_api_key_ids_are_optional() {
         .find(|v| v.pointer("/properties/secret").is_some())
         .unwrap();
     assert_eq!(api_key["required"], serde_json::json!(["method", "secret"]));
+}
+
+/// The agent's calls follow these rules, and a function they don't name waits for the person's OK.
+/// That is right for the one that writes on their GitHub, and an oversight for any other.
+#[test]
+fn the_permission_rules_name_every_function_but_the_one_that_asks() {
+    for rules in [
+        include_str!("../../iii-permissions.yaml"),
+        include_str!("../iii-permissions.yaml"),
+    ] {
+        let unnamed: Vec<&str> = catalog()
+            .iter()
+            .map(|s| s.function_id)
+            .filter(|id| {
+                !["", "!"]
+                    .iter()
+                    .any(|sign| rules.contains(&format!("\n  - '{sign}{id}'\n")))
+            })
+            .collect();
+        assert_eq!(unnamed, ["iii-cloud::handoff::push"]);
+    }
 }

@@ -128,13 +128,17 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
   Leave the files the repository runs with today as they are. Commit the
   files you wrote by name, push the branch and open a pull request to the
   default branch. The person merges it and imports the project on the page:
-  wait as for the kind `import` in `iii-cloud` (`iii-cloud::on-change` kind
-  `project`, with an expiry), then resolve again. iii cloud's plan checks the
+  wait as for the kind `import` in `iii-cloud` (the same filters, with an
+  expiry), then resolve again. iii cloud's plan checks the
   file from step 4 on.
 - Not imported, `importable` set: the person imports it on the page, choosing
   the environment name, whether it is production (production deploys by pull
   request; any other environment gets an assisted deploy), and one of the listed
-  `manifests`. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` kind `project` with an expiry, and when it fires or expires call `project::resolve` again; never import it yourself. When several were detected, recommend one with the cloud's
+  `manifests`. The page proposes `test`, not
+  production. Observe `iii-cloud::on-change` with the filters
+  `{"input.kind": {"$eq": "project"}, "input.record.cloud_project.id": {"$exists": true}}`
+  and an expiry, then call `project::resolve` once: the project may be there
+  already. The same when it fires or expires. Never import it yourself. When several were detected, recommend one with the cloud's
   `suggested_environment`. Each environment has one manifest; see "Several
   compose files" in `iii-cloud`.
 
@@ -145,13 +149,17 @@ Recommend the worktree. It holds commits only: when the checkout has
 uncommitted changes, they stay in the person's folder until they commit them.
 Unpushed commits do not come along. Tell the person.
 
-Then move the session:
+Work in that directory from now on, by `cwd` and absolute paths, never in the
+person's folder. When the project is in this chat's folder, the worktree is open
+to the chat already, and the chat stays where it is. When the project is
+somewhere else, offer the worktree before any call there, say in one sentence
+that they press "Use for chat" on its card, and end your turn there:
 
 ```
 ade::working-directory::propose {path: "<project.workspace.path>"}
 ```
 
-Work in that directory from now on. A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
+A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
 
 ## 4. Check, and fix
 
@@ -173,8 +181,8 @@ Call `iii-cloud::check`. Read `plan`, `here` and every problem.
 ## 5. Write the `cloud:` block
 
 Put `web`, `build`, `release` and `healthcheck` in the production compose
-file, so they are versioned with the code. The block needs the iii version iii cloud's engine runs on this machine:
-iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` says when it is the wrong one.
+file, so they are versioned with the code. The block needs, on this machine, the iii version iii cloud's engine runs or a newer one:
+iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` blocks when yours is too old.
 Only iii cloud's plan checks the block's content.
 
 ## 6. The web part
@@ -212,17 +220,18 @@ On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-clo
 
 ## 9. Commit, push, and for production open the pull request
 
+In a hand-off, one call does it: `iii-cloud::handoff::push` (step 5 of the "Fix loop" of `iii-cloud`). Without one:
+
 ```
 git add <the files you changed> && git commit -m "<message>"
-git push --force-with-lease -u origin HEAD
+git push -u origin HEAD
 gh pr create --base <environment branch> --head <fix branch> \
   --title "<title>" --body "<check.report>
 
 Changes: <one line of what you changed>"
 ```
 
-Run it from the worktree. The fix branch is `worktree.branch` of the brief
-(`project.workspace.branch`).
+Run it from the worktree. The fix branch is `project.workspace.branch`.
 
 An environment that is not production (`pushes_directly` in the brief) has no
 pull request: it gets an assisted deploy. Push only your fix branch, check and
@@ -238,11 +247,13 @@ own GitHub login. Run `iii-cloud::status {refresh: true}` to see the pull reques
 
 Your job ends when `check {run: true}` passed on the commit. Tell the person
 to review and deploy on the page: the "Merge and deploy…" button for production
-(its dialog merges and deploys), "Deploy <commit> to <env>" for any other
+(its dialog merges and deploys), the "Deploy" button for any other
 environment (an assisted deploy). Only the person deploys, merges, confirms a
 waiting deployment, rolls back, or writes variables and settings:
 `iii-cloud::deploy` and `iii-cloud::api::write` are denied to you, and you
-never do it another way (`gh pr merge`, raw HTTP), even when asked. The merge
+never do it another way (`gh pr merge`, raw HTTP), even when asked. (A ready
+fix that the person asks you to put live, in a chat of theirs that is no
+hand-off's, is another thing: the `iii-cloud` skill's Boundaries.) The merge
 is pinned to what you checked: the merged tree must equal the checked commit's
 tree, and its first parent must be the base. If the person merges on GitHub
 instead, tell them to confirm the waiting deployment on the page ("Confirm
@@ -265,6 +276,12 @@ deployment replaces it, that is not the end. When a deployment iii-cloud did
 not create replaces it (a push by someone else), the deployment ends with
 `outcome: "replaced"` and `replaced_by: <id>`. iii-cloud follows the
 successor: tell the person, and observe the new id.
+
+`status: "ready"` is proof that it is live: iii cloud moves the address only after the workers are up and every
+replica answered the health path, when the compose file has one. Say it is live, with the address, and what
+answered. Leave `E/health` alone at that moment: iii cloud reads it every 15 s, and until the first reading of a new
+environment it says `down` with no workers and a `checked_at` from before the deployment. That is "not read yet",
+never "it may be down".
 
 A `needs_action` event carries the id of the push's deployment, not yours, so
 that filter never sees it. Observe it for the environment instead, without the id:

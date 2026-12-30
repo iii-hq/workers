@@ -19,6 +19,14 @@
           "null"
         ]
       },
+      "pending_at": {
+        "description": "Since when it waits (ms epoch).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

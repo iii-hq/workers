@@ -33,12 +33,14 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { NeedsCount } from '@/components/workspace/NeedsCount'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { cn } from '@/lib/utils'
 import {
   CHAT_SCREEN,
   isChatScreen,
   tabLabel,
+  tabNeeds,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
 
@@ -57,6 +59,8 @@ interface TabStripProps {
    * glyph while nothing is attached yet.
    */
   screenIcons?: ReadonlyMap<string, LucideIcon>
+  /** Page id -> how many things on it need the person. */
+  pageNeeds?: ReadonlyMap<string, number>
   onActivate: (id: string) => void
   onClose: (id: string) => void
   /** Create an EMPTY single-column tab (panes grow via the edge zones). */
@@ -105,6 +109,8 @@ interface Overflow {
   start: boolean
   end: boolean
 }
+
+const NO_NEEDS: ReadonlyMap<string, number> = new Map()
 
 const NO_OVERFLOW: Overflow = { overflowing: false, start: false, end: false }
 
@@ -218,6 +224,7 @@ export function TabStrip({
   tabs,
   activeTabId,
   extPageTitles,
+  pageNeeds = NO_NEEDS,
   screenIcons,
   onActivate,
   onClose,
@@ -286,7 +293,9 @@ export function TabStrip({
 
   // The active tab stays in view whatever selected it; labels remeasure
   // overflow when a rename or a page title changes a tab's width.
-  const labels = tabs.map((tab) => tabLabel(tab, extPageTitles)).join('\n')
+  const labels = tabs
+    .map((tab) => `${tabLabel(tab, extPageTitles)} ${tabNeeds(tab, pageNeeds)}`)
+    .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: the labels are the trigger, not a value read here.
   useLayoutEffect(() => {
     const pending = pendingCloseRef.current
@@ -669,7 +678,10 @@ export function TabStrip({
                     onCancel={() => setRenamingId(null)}
                   />
                 ) : (
-                  <span className={TAB_LABEL}>{label}</span>
+                  <>
+                    <span className={TAB_LABEL}>{label}</span>
+                    <NeedsCount count={tabNeeds(tab, pageNeeds)} />
+                  </>
                 )}
                 {tabs.length > 1 && renamingId !== tab.id ? (
                   // An inactive tab's close waits for the tab's hover or
@@ -767,6 +779,7 @@ export function TabStrip({
           tabs={tabs}
           activeTabId={activeTabId}
           extPageTitles={extPageTitles}
+          pageNeeds={pageNeeds}
           onActivate={onActivate}
         />
       ) : null}
@@ -795,6 +808,7 @@ interface OverflowMenuProps {
   tabs: WorkspaceTab[]
   activeTabId: string
   extPageTitles: ReadonlyMap<string, string>
+  pageNeeds: ReadonlyMap<string, number>
   onActivate: (id: string) => void
 }
 
@@ -803,6 +817,7 @@ function OverflowMenu({
   tabs,
   activeTabId,
   extPageTitles,
+  pageNeeds,
   onActivate,
 }: OverflowMenuProps) {
   return (
@@ -837,6 +852,7 @@ function OverflowMenu({
               <span className="min-w-0 flex-1 truncate">
                 {tabLabel(tab, extPageTitles)}
               </span>
+              <NeedsCount count={tabNeeds(tab, pageNeeds)} />
               {index < 9 ? (
                 <span className="ml-4 font-mono text-xs text-ink-faint">
                   {index + 1}

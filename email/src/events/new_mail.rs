@@ -8,12 +8,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Event;
+use super::auth::Authentication;
 
 /// Id of the function observers observe for new mail.
 pub const ON_NEW_MAIL_FN: &str = "email::on-new-mail";
 
 pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called once per message IMAP IDLE pushes to a configured (account, folder); returns \
-     the event: { account, folder, uid, message_id, from, subject, snippet, ts }. Observe it \
+     the event: { account, folder, uid, message_id, from, subject, snippet, ts, authentication }. Observe it \
      with filters on input.account and input.folder. Only the email worker calls it. If the \
      IMAP server lacks the IDLE capability, the account fails at startup (E610).";
 
@@ -33,6 +34,9 @@ pub struct NewMailEvent {
     pub snippet: Option<String>,
     /// RFC 3339 `Date` header, when the message carries one.
     pub ts: Option<String>,
+    /// What the account's own provider verified about the sender (DKIM).
+    #[serde(default)]
+    pub authentication: Authentication,
 }
 
 impl From<Event> for NewMailEvent {
@@ -46,6 +50,7 @@ impl From<Event> for NewMailEvent {
             subject: event.subject,
             snippet: event.snippet,
             ts: event.ts.map(|t| t.to_rfc3339()),
+            authentication: event.authentication,
         }
     }
 }
@@ -78,6 +83,14 @@ mod tests {
             subject: Some("Ticket #42".into()),
             snippet: Some("hello".into()),
             ts: Some(Utc.with_ymd_and_hms(2026, 5, 28, 10, 14, 0).unwrap()),
+            authentication: Authentication {
+                dkim: "pass".into(),
+                domain: Some("example.com".into()),
+                aligned: true,
+            },
+            in_reply_to: vec!["x@y.test".into()],
+            body_head: "private".into(),
+            envelope: Default::default(),
         };
         let wire = serde_json::to_value(NewMailEvent::from(event)).unwrap();
         assert_eq!(
@@ -91,6 +104,7 @@ mod tests {
                 "subject": "Ticket #42",
                 "snippet": "hello",
                 "ts": "2026-05-28T10:14:00+00:00",
+                "authentication": { "dkim": "pass", "domain": "example.com", "aligned": true },
             })
         );
     }

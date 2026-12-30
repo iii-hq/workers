@@ -74,6 +74,19 @@ impl InflightSteps {
         }
     }
 
+    /// [`Self::enter`], unless something already runs under `key`.
+    pub fn enter_alone(&self, key: &str) -> Option<InflightGuard> {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if map.contains_key(key) {
+            return None;
+        }
+        map.insert(key.to_string(), 1);
+        Some(InflightGuard {
+            steps: self.clone(),
+            session_id: key.to_string(),
+        })
+    }
+
     pub fn contains(&self, session_id: &str) -> bool {
         let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.get(session_id).is_some_and(|n| *n > 0)
@@ -515,6 +528,7 @@ pub async fn run(deps: std::sync::Arc<Deps>) {
         .inspect_err(|e| tracing::warn!(error = %e, "boot read of the turn records failed"))
         .ok();
     event_pass(&deps).await;
+    crate::decisions::recover(&deps).await;
     if let Some(listing) = boot_listing {
         let report = crate::turn_compaction::compact(&deps, &listing, AgentMessage::now_ms()).await;
         tracing::info!(
@@ -543,6 +557,7 @@ pub async fn serve(deps: std::sync::Arc<Deps>) {
         tokio::select! {
             _ = deps.kicks.turns.notified() => {
                 event_pass(&deps).await;
+                crate::decisions::recover(&deps).await;
             }
             // A new or earlier suspect: recompute the deadline.
             _ = SUSPECTS.changed.notified() => {}
