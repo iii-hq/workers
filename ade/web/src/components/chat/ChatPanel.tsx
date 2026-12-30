@@ -737,15 +737,17 @@ export function ChatPanel({
           settling.available ||
           archivedConversations.available === true)),
   )
+  const withLinks = useConversationsWithLinkReadings(
+    conversations,
+    archivedConversations.chats,
+    realBackend && showList,
+  )
   const listedConversations = useConversationsWithNeeds(
-    useConversationsWithWaiting(
-      useConversationsWithLinkReadings(conversations, realBackend && showList),
-      observerWaiting,
-    ),
+    useConversationsWithWaiting(withLinks.listed, observerWaiting),
     needs,
   )
   const archivedChats = useConversationsWithNeeds(
-    useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
+    useConversationsWithWaiting(withLinks.archived, observerWaiting),
     needs,
   )
   const belowArchived = useConversationsWithNeeds(

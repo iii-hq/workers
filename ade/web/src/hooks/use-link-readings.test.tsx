@@ -42,13 +42,25 @@ const list = [
 
 let root: Root
 let shown: Conversation[]
+let filed: Conversation[]
 let beside: Conversation[]
-function List({ enabled, chats }: { enabled: boolean; chats: Conversation[] }) {
-  shown = useConversationsWithLinkReadings(chats, enabled)
+const NONE: Conversation[] = []
+function List({
+  enabled,
+  chats,
+  archived = NONE,
+}: {
+  enabled: boolean
+  chats: Conversation[]
+  archived?: Conversation[]
+}) {
+  const both = useConversationsWithLinkReadings(chats, archived, enabled)
+  shown = both.listed
+  filed = both.archived
   return null
 }
 function Beside({ chats }: { chats: Conversation[] }) {
-  beside = useConversationsWithLinkReadings(chats, true)
+  beside = useConversationsWithLinkReadings(chats, NONE, true).listed
   return null
 }
 const render = (enabled = true) =>
@@ -109,6 +121,27 @@ it('joins what it reads onto the chats with links, and keeps it while the harnes
   await render(false)
   expect(mocks.off).toHaveBeenCalledTimes(3)
   expect(state()).toBe('merged')
+})
+
+it('says it of an archived chat too, and reads both lists at once', async () => {
+  await can(true)
+  const archived = [chat('filed')]
+  mocks.call.mockResolvedValue({
+    sessions: [
+      {
+        session_id: 'filed',
+        items: [{ id: 'i', state: { category: 'merged' } }],
+      },
+    ],
+  })
+  await act(async () =>
+    root.render(<List enabled chats={list} archived={archived} />),
+  )
+  expect(mocks.call.mock.calls.map(([, payload]) => payload)).toEqual([
+    { session_ids: ['linked', 'filed'] },
+  ])
+  expect(filed[0].linkReadings?.[0].state?.category).toBe('merged')
+  expect(shown[0].linkReadings).toBeUndefined()
 })
 
 it('forgets what it read when a harness is back that cannot say', async () => {

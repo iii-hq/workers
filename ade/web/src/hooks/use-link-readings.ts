@@ -105,15 +105,31 @@ export function withLinkReadings(
   return changed ? next : conversations
 }
 
-/** The list with how what each chat is linked to stands. */
-export function useConversationsWithLinkReadings(
+/** A list with how what each of its chats is linked to stands. */
+function useWithLinkReadings(
   conversations: Conversation[],
-  enabled: boolean,
+  readings: LinkReadings,
 ): Conversation[] {
-  const readings = useLinkReadings(conversations, enabled)
   const [copies] = useState(linkReadingCopies)
   return useMemo(
     () => withLinkReadings(conversations, readings, copies),
     [conversations, readings, copies],
   )
+}
+
+/** The same for the chats of the list and the archived ones, read together. */
+export function useConversationsWithLinkReadings(
+  conversations: Conversation[],
+  archived: Conversation[],
+  enabled: boolean,
+): { listed: Conversation[]; archived: Conversation[] } {
+  const both = useMemo(
+    () => [...conversations, ...archived],
+    [conversations, archived],
+  )
+  const readings = useLinkReadings(both, enabled)
+  return {
+    listed: useWithLinkReadings(conversations, readings),
+    archived: useWithLinkReadings(archived, readings),
+  }
 }
