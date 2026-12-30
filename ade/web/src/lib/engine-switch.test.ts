@@ -25,11 +25,14 @@ import {
   HOME_ENGINE_ID,
   loadSavedEngines,
   pinRawStores,
+  setEngineTrust,
   takeArriving,
   upsertSavedEngine,
 } from './engines'
 
 type Behaviour = {
+  /** By function, before `list`. */
+  answers?: Record<string, unknown>
   /** What the socket does: open, fail, or open and then close. */
   socket: 'open' | 'fail' | 'open-then-close'
   /** What `engine::workers::list` answers, or throws. */
@@ -67,7 +70,10 @@ function fakeRegister(behaviour: Behaviour) {
           listener = undefined
         }
       },
-      call: vi.fn(async () => {
+      call: vi.fn(async ({ function_id }: { function_id: string }) => {
+        const own = behaviour.answers?.[function_id]
+        if (own instanceof Error) throw own
+        if (own !== undefined) return own
         if (behaviour.error) throw behaviour.error
         if (behaviour.silent) await new Promise(() => {})
         return behaviour.list
@@ -370,6 +376,25 @@ describe('switching engines', () => {
     expect(loadSavedEngines()).toHaveLength(1)
   })
 
+  it('keeps what another tab changed on the engine during the check', async () => {
+    __setReloadForTests(vi.fn())
+    upsertSavedEngine(engine)
+    setEngineTrust(engine.id, true)
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({
+        socket: 'open',
+        list: { workers: [{ name: 'harness', namespace: 'pn-engine' }] },
+      }),
+    })
+    const switching = switchEngine(target)
+    setEngineTrust(engine.id, false)
+    await switching
+    expect(getSwitchState().phase).toBe('connected')
+    expect(loadSavedEngines()).toEqual([{ ...engine, namespace: 'pn-engine' }])
+  })
+
   it('stays on the current engine when the target does not answer', async () => {
     const reload = vi.fn()
     __setReloadForTests(reload)
@@ -541,5 +566,35 @@ describe('switching to an iii Cloud computer', () => {
     expect(getSwitchState().phase).toBe('idle')
     expect(activeEngineId()).toBe(HOME_ENGINE_ID)
     expect(takeArriving()).toBeNull()
+  })
+})
+
+describe('what an engine calls itself', () => {
+  const ours = { metadata: { iii_console: 'engine-name' } }
+  const check = (answers: Record<string, unknown>, withName = true) => {
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] }, answers }),
+    })
+    return checkEngine(engine, 1_000, { withName })
+  }
+
+  it('comes with a check that asks for it', async () => {
+    const answers = {
+      'configuration::schema': ours,
+      'configuration::get': { value: 'Server' },
+    }
+    expect(await check(answers)).toMatchObject({ ok: true, name: 'Server' })
+    expect(await check(answers, false)).not.toHaveProperty('name')
+    expect(
+      await check({ ...answers, 'configuration::get': { value: null } }),
+    ).toMatchObject({ name: null })
+  })
+
+  it('never makes an engine that answers look like one that does not', async () => {
+    for (const schema of [new Error('no such entry'), { metadata: null }]) {
+      const result = await check({ 'configuration::schema': schema })
+      expect(result.ok).toBe(true)
+      expect(result).not.toHaveProperty('name')
+    }
   })
 })

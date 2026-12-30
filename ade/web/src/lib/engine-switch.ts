@@ -23,6 +23,7 @@ import {
 } from './cloud'
 import { markComputerGone } from './cloud-gone'
 import { editedElsewhere } from './edit-engine'
+import { readEngineName } from './engine-name'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
@@ -53,7 +54,13 @@ export const ENGINE_RELOAD_STUCK_MS = 4_000
 const PROJECT_WORKERS = ['harness', 'ade', 'session-manager', 'llm-router']
 
 export type EngineCheck =
-  | { ok: true; namespace?: string; workers: number }
+  | {
+      ok: true
+      namespace?: string
+      workers: number
+      /** What it calls itself, `null` for nothing; absent when it didn't say. */
+      name?: string | null
+    }
   | {
       ok: false
       reason: 'insecure' | 'unreachable' | 'closed' | 'refused'
@@ -120,10 +127,14 @@ function where(url: string): string {
   }
 }
 
+/** An engine that has no name to give is not waited for. */
+const NAME_WITHIN_MS = 2_000
+
 /** Check that `target` answers, and find its namespace when none is pinned. */
 export async function checkEngine(
   target: EngineTarget | typeof HOME_ENGINE_ID,
   timeoutMs = ENGINE_CHECK_TIMEOUT_MS,
+  { withName = false }: { withName?: boolean } = {},
 ): Promise<EngineCheck> {
   const home = target === HOME_ENGINE_ID
   const url = home ? deps.homeSocketUrl() : engineSocketUrl(target)
@@ -231,8 +242,23 @@ export async function checkEngine(
     const workers = (listed as { workers?: unknown })?.workers
     const namespace =
       !home && target.namespace ? target.namespace : projectNamespace(listed)
+    const name = withName
+      ? await Promise.race([
+          readEngineName((function_id, payload) =>
+            sdk.call({
+              function_id,
+              payload,
+              timeoutMs: NAME_WITHIN_MS,
+              namespace: 'default',
+            }),
+          ),
+          closing,
+          timer.then(() => undefined),
+        ]).catch(() => undefined)
+      : undefined
     return {
       ok: true,
+      ...(name === undefined ? {} : { name }),
       ...(namespace ? { namespace } : {}),
       workers: Array.isArray(workers) ? workers.length : 0,
     }

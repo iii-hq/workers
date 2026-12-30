@@ -25,6 +25,7 @@ import {
   HOME_ENGINE_ID,
   loadSavedEngines,
   mixedContentError,
+  noteGivenName,
   type SavedEngine,
 } from './engines'
 
@@ -173,7 +174,10 @@ async function look(choice: EngineChoice): Promise<EngineStatus> {
   const result = await checkEngine(
     choice.saved ?? HOME_ENGINE_ID,
     Math.max(1, until - Date.now()),
+    { withName: true },
   )
+  if (result.ok && result.name !== undefined && stillListed(choice))
+    noteGivenName(choice.id, result.name)
   return result.ok
     ? { phase: 'reachable' }
     : { phase: result.reason, message: result.message }

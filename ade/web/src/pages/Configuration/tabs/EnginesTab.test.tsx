@@ -13,11 +13,13 @@ import {
   reloadEngine,
   switchEngine,
 } from '@/lib/engine-switch'
+import { nameForEveryone } from '@/lib/engine-name'
 import {
   changeEngine,
   engineChoices,
   loadSavedEngines,
   noteConnectedEngine,
+  noteGivenName,
   pinRawStores,
   removeSavedEngine,
   type SavedEngine,
@@ -25,7 +27,7 @@ import {
 } from '@/lib/engines'
 import { EnginesTab } from './EnginesTab'
 
-const current = vi.hoisted(() => ({ id: 'home' }))
+const current = vi.hoisted(() => ({ id: 'home', keepsName: false }))
 
 vi.mock('@/lib/engine-storage', async (original) => ({
   ...(await original<typeof import('@/lib/engine-storage')>()),
@@ -36,6 +38,13 @@ vi.mock('@/lib/engine-switch', async (original) => ({
   checkEngine: vi.fn(),
   switchEngine: vi.fn(),
   reloadEngine: vi.fn(),
+}))
+vi.mock('@/lib/engine-name', async (original) => ({
+  ...(await original<typeof import('@/lib/engine-name')>()),
+  useKeepsName: () => current.keepsName,
+  nameForEveryone: vi.fn(async (id: string, name: string) =>
+    noteGivenName(id, name || null),
+  ),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -129,6 +138,7 @@ beforeEach(() => {
   pinRawStores(localStorage, sessionStorage)
   __resetChecksForTests()
   current.id = 'home'
+  current.keepsName = false
   answer = {}
   vi.mocked(checkEngine)
     .mockReset()
@@ -418,4 +428,36 @@ it('says when the browser keeps nothing', async () => {
   expect(host.querySelector('[role="alert"]')?.textContent).toMatch(
     /^Not saved/,
   )
+})
+
+it('shows the name an engine gives itself once it was checked', async () => {
+  upsertSavedEngine({ ...studio, name: '10.0.0.2' })
+  answer[studio.url] = { ok: true, workers: 1, name: 'Big server' }
+  await render()
+  expect(row('studio').textContent).toContain('Big server')
+})
+
+it('names the engine this page is on for every device, or for this browser', async () => {
+  current.keepsName = true
+  changeEngine('home', { name: 'Mine' })
+  await render()
+  const rename = async (from: string, name: string) => {
+    await press(`More actions for ${from}`)
+    await press('Rename…')
+    await type('Name', name)
+  }
+  await rename('Mine', 'Server')
+  await press('Save')
+  expect(nameForEveryone).toHaveBeenCalledWith('home', 'Server')
+  // This browser's own name for it is gone, so it follows the engine.
+  expect(engineChoices()[0]).toMatchObject({ name: 'Server', given: true })
+  await rename('Server', 'Desk')
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[role="dialog"] [role="switch"]')
+      ?.click(),
+  )
+  await press('Save')
+  expect(nameForEveryone).toHaveBeenCalledTimes(1)
+  expect(engineChoices()[0]).toMatchObject({ name: 'Desk' })
 })

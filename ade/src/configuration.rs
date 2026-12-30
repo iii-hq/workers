@@ -315,6 +315,9 @@ pub async fn register_console_config(
 
 mod date_time;
 pub use date_time::register_date_time;
+mod engine_name;
+pub use engine_name::register_engine_name;
+mod own_entries;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {

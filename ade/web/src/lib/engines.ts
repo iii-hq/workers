@@ -57,6 +57,11 @@ export interface SavedEngine {
    * session, never straight from the browser. `url` is its engine address.
    */
   cloud?: { team: string; computer: string }
+  /**
+   * The person lets this engine's worker pages run in this console (they get
+   * the console's own rights). Unset, the console leaves them out.
+   */
+  trusted?: true
   addedAt: number
   /** The machine the person picked an icon of; unset: the detected one. */
   icon?: MachineKind
@@ -64,6 +69,8 @@ export interface SavedEngine {
   pinned?: boolean
   /** Switched off: kept in the list, never checked and never offered. */
   off?: boolean
+  /** What it called itself when it was last read; a typed `name` goes before it. */
+  given?: string
 }
 
 export type EngineKind = 'local' | 'remote' | 'cloud'
@@ -80,6 +87,8 @@ export interface EngineChoice {
   icon: MachineKind
   /** The home engine under a name the person gave it. */
   renamed?: boolean
+  /** Its name is the engine's own, the same on every device. */
+  given?: true
 }
 
 /** The storage this module reads, before any per-engine scoping. */
@@ -194,10 +203,14 @@ export function loadSavedEngines(): SavedEngine[] {
             cloud: { team: engine.cloud.team, computer: engine.cloud.computer },
           }
         : {}),
+      ...(engine.trusted === true ? { trusted: true } : {}),
       addedAt: typeof engine.addedAt === 'number' ? engine.addedAt : 0,
       ...(isMachineKind(engine.icon) ? { icon: engine.icon } : {}),
       ...(engine.pinned === true ? { pinned: true } : {}),
       ...(engine.off === true ? { off: true } : {}),
+      ...(typeof engine.given === 'string' && engine.given
+        ? { given: engine.given }
+        : {}),
     }))
   } catch {
     return []
@@ -224,15 +237,21 @@ export function upsertSavedEngine(engine: SavedEngine): boolean {
 }
 
 /** The home engine's name and icon in this browser. */
-export function loadHomeLook(): { name?: string; icon?: MachineKind } {
+export function loadHomeLook(): {
+  name?: string
+  icon?: MachineKind
+  given?: string
+} {
   try {
     const v = JSON.parse(read(store(), HOME_KEY) ?? '{}') as {
       name?: unknown
       icon?: unknown
+      given?: unknown
     } | null
     return {
       ...(typeof v?.name === 'string' && v.name ? { name: v.name } : {}),
       ...(isMachineKind(v?.icon) ? { icon: v.icon } : {}),
+      ...(typeof v?.given === 'string' && v.given ? { given: v.given } : {}),
     }
   } catch {
     return {}
@@ -281,6 +300,37 @@ export function changeEngine(id: string, change: EngineChange): boolean {
     write(store(), ACTIVE_KEY, null)
   }
   return saved
+}
+
+/** Remember what an engine calls itself; `null` when it has no name. */
+export function noteGivenName(id: string, given: string | null): void {
+  if (id === HOME_ENGINE_ID) {
+    const look = loadHomeLook()
+    if ((look.given ?? null) === given) return
+    write(
+      store(),
+      HOME_KEY,
+      JSON.stringify({ ...look, given: given ?? undefined }),
+    )
+    notify()
+    return
+  }
+  const engine = loadSavedEngines().find((e) => e.id === id)
+  if (!engine || (engine.given ?? null) === given) return
+  upsertSavedEngine({ ...engine, given: given ?? undefined })
+}
+
+/**
+ * Keep the person's answer to "Trust this engine", which only the dialog in
+ * `EngineHost` asks. `false` when nothing was kept: the engine is gone from
+ * the list, or the browser refused the write.
+ */
+export function setEngineTrust(id: string, trusted: boolean): boolean {
+  const list = loadSavedEngines()
+  const engine = list.find((e) => e.id === id)
+  if (!engine) return false
+  engine.trusted = trusted ? true : undefined
+  return saveList(list)
 }
 
 /**
@@ -391,12 +441,13 @@ export function engineChoices(homeAddress?: string): EngineChoice[] {
   const homeKind = homeAddress ? engineKind(homeAddress) : 'local'
   const home: EngineChoice = {
     id: HOME_ENGINE_ID,
-    name: look.name ?? 'This ADE’s engine',
+    name: look.name ?? look.given ?? 'This ADE’s engine',
     address: homeAddress ? displayAddress(homeAddress) : 'Through this ADE',
     kind: homeKind,
     home: true,
     icon: look.icon ?? detectedMachine(homeKind),
-    ...(look.name ? { renamed: true } : {}),
+    ...(look.name || look.given ? { renamed: true } : {}),
+    ...(!look.name && look.given ? { given: true as const } : {}),
   }
   const saved = loadSavedEngines()
   return [
@@ -408,17 +459,29 @@ export function engineChoices(homeAddress?: string): EngineChoice[] {
   ]
 }
 
+/** Nobody typed a name here, and an iii Cloud computer has one from there. */
+function takesGivenName(
+  saved: SavedEngine,
+): saved is SavedEngine & { given: string } {
+  return (
+    saved.given !== undefined &&
+    !saved.cloud &&
+    saved.name === defaultEngineName(saved.url)
+  )
+}
+
 /** A saved engine as the lists show it. */
 export function engineChoice(saved: SavedEngine): EngineChoice {
   const kind = savedEngineKind(saved)
   return {
     id: saved.id,
-    name: saved.name,
+    name: takesGivenName(saved) ? saved.given : saved.name,
     address: displayAddress(saved.url),
     kind,
     home: false,
     saved,
     icon: saved.icon ?? detectedMachine(kind),
+    ...(takesGivenName(saved) ? { given: true as const } : {}),
   }
 }
 

@@ -7,17 +7,23 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { Switch } from '@/components/shadcn/switch'
+import {
+  ENGINE_NAME_MAX,
+  nameForEveryone,
+  useKeepsName,
+} from '@/lib/engine-name'
+import { bootEngineId } from '@/lib/engine-storage'
 import { changeEngine, type EngineChoice, NOT_SAVED } from '@/lib/engines'
 import { EngineField } from './EngineField'
 
 /*
  * After T3 Code's `RenameEnvironmentDialog`
  * (`apps/web/src/components/settings/RenameEnvironmentDialog.tsx`). There the
- * machine keeps its name; an engine has none, so this browser does.
+ * machine keeps its name. Here an engine with this ADE on it does, and a browser
+ * can have another name for it.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
-
-const NAME_MAX = 64
 
 /** Unmounts when closed, so each opening starts from the current name. */
 function RenameForm({
@@ -28,21 +34,48 @@ function RenameForm({
   onClose: () => void
 }) {
   const [name, setName] = useState(engine.name)
-  const [refused, setRefused] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  // Only the engine this page is on can be told its name.
+  const canTell = useKeepsName() && engine.id === bootEngineId()
+  const [wantsAll, setWantsAll] = useState(true)
+  const forAll = canTell && wantsAll
+  const unchanged =
+    name.trim() === engine.name && (!forAll || engine.given || !name.trim())
+  const save = async () => {
+    if (forAll) {
+      setSaving(true)
+      try {
+        await nameForEveryone(engine.id, name)
+      } catch {
+        setSaving(false)
+        setProblem('Not saved: the engine didn’t take it. Try again.')
+        return
+      }
+    }
+    // Named for all, it needs no name of this browser's own any more.
+    if (changeEngine(engine.id, { name: forAll ? '' : name })) onClose()
+    else {
+      setSaving(false)
+      setProblem(NOT_SAVED)
+    }
+  }
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        if (name.trim() === engine.name) return
-        if (changeEngine(engine.id, { name })) onClose()
-        else setRefused(true)
+        if (!unchanged && !saving) void save()
       }}
     >
       <div className="flex flex-col gap-4 p-5">
         <div className="flex flex-col gap-1 pr-8">
           <FormDialogTitle>Rename engine</FormDialogTitle>
           <FormDialogDescription>
-            The name shows in this browser only.
+            {forAll
+              ? 'Every device that opens this engine shows the name.'
+              : canTell
+                ? 'The name shows in this browser only.'
+                : 'The name shows in this browser only. To name it for every device, open the engine first.'}
           </FormDialogDescription>
         </div>
         <EngineField
@@ -57,15 +90,22 @@ function RenameForm({
           <Input
             id="engine-rename"
             autoComplete="off"
-            maxLength={NAME_MAX}
+            maxLength={ENGINE_NAME_MAX}
             value={name}
             aria-describedby="engine-rename-hint"
             onChange={(event) => setName(event.target.value)}
           />
         </EngineField>
-        {refused ? (
+        {canTell ? (
+          // biome-ignore lint/a11y/noLabelWithoutControl: the switch inside is its control
+          <label className="flex min-h-8 cursor-pointer items-center justify-between gap-3 text-sm text-ink">
+            On every device
+            <Switch checked={wantsAll} onCheckedChange={setWantsAll} />
+          </label>
+        ) : null}
+        {problem ? (
           <p role="alert" className="text-sm text-destructive-ink">
-            {NOT_SAVED}
+            {problem}
           </p>
         ) : null}
       </div>
@@ -73,7 +113,7 @@ function RenameForm({
         <DialogClose render={<Button type="button" variant="secondary" />}>
           Cancel
         </DialogClose>
-        <Button type="submit" disabled={name.trim() === engine.name}>
+        <Button type="submit" disabled={unchanged || saving}>
           Save
         </Button>
       </DialogFooter>

@@ -4,7 +4,7 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { type Payload, start } from './fake'
+import { onTeam, type Payload, shown, start } from './fake'
 import { programme } from './world'
 
 /**
@@ -22,6 +22,19 @@ const ICON = 36
 const GAP = 4
 const LONG = 'Webhooks v2, the deliveries, their retries and everything that signs them'
 
+const NOTICE = {
+  id: 'n1',
+  kind: 'mention',
+  ticket_id: 'team-t1',
+  ticket_key: 'TEAM-1',
+  ticket_title: 'Login page',
+  text: '',
+  by: 'duda',
+  at: '2026-12-27T10:00:00Z',
+  read: false,
+  board: 'team',
+}
+
 type View = 'pulse' | 'timeline' | 'board' | 'list'
 
 /** What the bar takes on `on`, from what is in it, and by how much the name and the views are over the row they share. */
@@ -35,7 +48,8 @@ function taken(host: TestHost, on: keyof typeof HOSTS): { bar: number; squeezed:
   const [project] = within(leading, 'project-row')
   const views = within(leading, 'views-wide').length ? 8 + sizes.views : 0
   const row = Number(name.props?.width)
-  const names = Number(project.props?.width ?? 0) + views
+  const twoBoards = within(leading, 'board-switch').some((n) => n.props?.visible !== false)
+  const names = Number(project.props?.width ?? 0) + views + (twoBoards ? ICON + 8 : 0)
   const seen = (tag: string) => within(actions, tag).some((n) => n.props?.visible !== false)
   const make = within(actions, 'new-ticket-wide')[0]
   const picker = within(actions, 'group')[0] ?? within(actions, 'span')[0]
@@ -43,7 +57,7 @@ function taken(host: TestHost, on: keyof typeof HOSTS): { bar: number; squeezed:
   const parts = [
     ...(picker ? [16 + (picker.props?.testTag === 'span' ? sizes.spans : lanes === 3 ? sizes.three : sizes.two)] : []),
     ...(seen('search') ? [FIELD] : []),
-    ...['search-toggle', 'choose', 'new-ticket', 'board-menu'].filter(seen).map(() => ICON),
+    ...['inbox-unread', 'search-toggle', 'choose', 'new-ticket', 'board-menu'].filter(seen).map(() => ICON),
     ...(seen('new-ticket-wide') ? [MAKE[String(make.props?.text) as keyof typeof MAKE]] : []),
   ]
   const bar = sizes.sides + row + parts.reduce((all, dp) => all + dp + GAP, -GAP) + sizes.own
@@ -51,18 +65,25 @@ function taken(host: TestHost, on: keyof typeof HOSTS): { bar: number; squeezed:
 }
 
 describe('the header', () => {
-  const everywhere = async (windowClass: 'wide' | 'compact', from: number, to: number) => {
+  /** `team`: with the button of the other board, and the one of what nobody read yet. */
+  const everywhere = async (windowClass: 'wide' | 'compact', from: number, to: number, team = false) => {
     const over: string[] = []
     for (const view of ['pulse', 'timeline', 'board', 'list'] as View[])
       for (const project of ['webhooks', '']) {
         const fake = programme()
         for (const p of fake.projects) p.name = LONG
+        if (team) {
+          const { team: theirs, remote } = onTeam()
+          Object.assign(fake, { team: theirs, remote, notices: [NOTICE] })
+        }
         const { host } = await start({
           fake,
           env: { windowClass, width: to, platform: windowClass === 'wide' ? 'ipados' : 'ios' },
           storage: { view, filters: { projects: project ? [project] : [] } },
         })
         expect(host.prop('project', 'text')).toBe(project ? LONG : 'All projects')
+        expect(shown(host, 'board-switch')).toBe(team)
+        expect(shown(host, 'inbox-unread')).toBe(team)
         // What doesn't fit doesn't over the whole stretch in which only the name grows, 160 dp of it.
         for (let width = to; width >= from; width -= 5) {
           await host.env({ width })
@@ -83,5 +104,10 @@ describe('the header', () => {
 
   it('fits at every width of a phone', async () => {
     expect(await everywhere('compact', 320, 719)).toEqual([])
+  }, 60_000)
+
+  it('and with the button of a team’s board and the one of the inbox', async () => {
+    expect(await everywhere('wide', 320, 1600, true)).toEqual([])
+    expect(await everywhere('compact', 320, 719, true)).toEqual([])
   }, 60_000)
 })
