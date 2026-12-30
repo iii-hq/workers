@@ -1900,9 +1900,12 @@ Limits:
 
 Agents and the person who watches use the same pages. The person's fingers,
 keys, address and Back always go to the page, and take it from nobody: the
-answer to the agent's next call, whatever it calls, has `person_acted: true`,
-and `detail` says once what they did ("2 touches, and typing"), never what they
-wrote. To have a page to themselves, a person takes it:
+next answer to the agent from that page has `person_acted: true`, and `detail`
+says once what they did ("2 touches, and typing"), never what they wrote. While
+they have the page to themselves, a look says only that, and leaves the rest for
+after. Not every answer can say so: `browser::downloads::list` and
+`browser::sessions::list`, for two, have no such flag, and one that is missing
+doesn't mean that the person did nothing. To have a page to themselves, a person takes it:
 
 | Function | Input | Output |
 |---|---|---|
@@ -1937,6 +1940,20 @@ in `browser::on-session-updated`, says who has a page now:
   or `handoff_id`. It returns once no person has the page and nobody asks them
   for anything there, with `via: "given_back"` (or how its own request went),
   where the page is now and where it `was`.
+- **Once it is free** an agent hears so by its next call there. If its turn is
+  over by then, its conversation gets one message (`harness::send`), and only if
+  the agent asked for the page (`browser::handoff`) or an act of its own was not
+  done there, and a person came. While the turn goes on it gets none: the worker
+  listens for its end, for ten minutes at most, and writes nothing if the agent
+  called for something on the page meanwhile, if a person or another agent has it,
+  or if the tab is closed. The message for a sub-agent goes to the conversation
+  that it is part of. One whose turn a person stopped gets none, nor does an
+  archived one or one below it. An agent that
+  names no conversation (see below) can't be written to, so it waits with
+  `browser::handoff`, or a person tells it. The message has the site
+  (`shop.example`, but for an incognito tab) and the tab's id, and no word of the
+  page's: it comes to the agent as a person's messages do. Without a harness, or with one that
+  refuses, the page is free all the same, and the worker's log has a warning.
 - **It always comes back**, and with the tab when that closes. A worker that
   starts again keeps a page a person's (in `tabs.json`, but for an incognito
   tab, which is gone then) and counts its times anew.
@@ -1951,8 +1968,9 @@ video is a person's. Anybody else is an agent: of the tab's
 conversation, which `browser::sessions::start` and `attach` take in
 `conversation_id` (an agent in a shell passes `$III_SESSION_ID`). A row has it,
 with the name of that conversation in `conversation`. All of this decides who
-goes first and what the screen says. It is no permission: any caller can use any
-tab, and one in a shell could call itself a person.
+goes first, what the screen says, and which conversation hears that a page is
+free. It is no permission: any caller can use any tab, and one in a shell could
+call itself a person.
 
 ## Element picking
 

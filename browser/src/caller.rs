@@ -30,7 +30,7 @@ const FRESH: Duration = Duration::from_secs(60);
 /// A list waits this long for a name it never had.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// How far up the conversation is looked for that a person has on their screen.
-const MAX_PARENTS: usize = 8;
+pub const MAX_PARENTS: usize = 8;
 /// Conversations whose names are remembered.
 const MAX_KNOWN: usize = 500;
 

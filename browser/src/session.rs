@@ -57,6 +57,7 @@ use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
 pub mod holds;
+mod message;
 mod windows;
 
 use windows::{Context, Windows};
