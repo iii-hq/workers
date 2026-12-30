@@ -523,6 +523,44 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.done().await;
 }
 
+/// Chromium numbers the documents of each site from the start: that of the next
+/// page is often the number of the one before.
+#[tokio::test]
+async fn a_question_goes_with_its_page_to_another_site() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let page = |title: &str, options: &str| {
+        let page = format!(
+            "<!doctype html><title>{title}</title><meta name=viewport content='width=device-width'>\
+             <select id=s style='width:200px;height:40px'>{options}</select>"
+        );
+        serve_html(Box::leak(page.into_boxed_str()))
+    };
+    // The first of a tab has the empty page before it.
+    let mut on = Asking::on(&h, &page("First", "<option>None")).await;
+    let one = other_site(&page("One", "<option>May<option>June"));
+    let go = json!({ "session_id": on.id, "url": one });
+    call(&on.client, "browser::navigate", go).await;
+    on.arrives("One").await;
+    on.tap("s").await;
+    let old = on.ask("list").await;
+    let go = json!({ "session_id": on.id, "url": page("Two", "<option>Rome<option>Lima") });
+    call(&on.client, "browser::navigate", go).await;
+    on.arrives("Two").await;
+    on.nothing().await;
+    on.tap("s").await;
+    let new = on.ask("list").await;
+    assert_ne!(new["id"], old["id"]);
+    assert_eq!(new["options"][1]["text"], "Lima");
+    assert!(!on.answer(&old, json!({ "ok": true, "picked": [1] })).await);
+    assert!(on.answer(&new, json!({ "ok": true, "picked": [1] })).await);
+    on.nothing().await;
+    assert_eq!(on.page("s.value").await, "Lima");
+    on.done().await;
+}
+
 #[tokio::test]
 async fn a_frame_of_another_site_asks_too() {
     let Some(h) = boot("").await else {

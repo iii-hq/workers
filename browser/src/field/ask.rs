@@ -274,6 +274,7 @@ struct Logged {
     message: Option<String>,
     answered: Option<bool>,
     told: bool,
+    /// When it was asked, then when it was answered.
     at: Instant,
 }
 
@@ -323,7 +324,8 @@ impl Asking {
             at: now,
         });
         if self.log.len() > MAX_ASKED {
-            self.log.pop_front();
+            let over = self.log.iter().position(|old| old.answered.is_some());
+            self.log.remove(over.unwrap_or_default());
         }
         self.open.push(Open {
             ask,
@@ -351,6 +353,7 @@ impl Asking {
         let at = self.open.iter().position(|open| open.ask.id == id)?;
         if let Some(logged) = self.log.iter_mut().find(|logged| logged.id == id) {
             logged.answered = Some(ok);
+            logged.at = Instant::now();
         }
         let open = self.open.remove(at);
         if matches!(open.of, Of::Dialog) {
@@ -393,6 +396,13 @@ pub struct Asks {
 impl Asks {
     fn lock(&self) -> MutexGuard<'_, Asking> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The page's own document is another one, perhaps with the number that the
+    /// one before had in another process.
+    pub(super) fn page_went(&self) {
+        let of_it = |open: &Open| open.of.of_page().is_some_and(|((of, _), _)| of.is_none());
+        self.lock().drop_if(of_it);
     }
 
     /// Whether the page's fields are asked about: the script stays for it.
@@ -444,7 +454,10 @@ impl Asks {
     /// What was asked since an agent last heard of it.
     pub fn asked(&self) -> Vec<Asked> {
         let mut inner = self.lock();
-        inner.log.retain(|logged| logged.at.elapsed() < ASKED_FOR);
+        let is_new = |logged: &Logged| logged.at.elapsed() < ASKED_FOR;
+        inner
+            .log
+            .retain(|logged| logged.answered.is_none() || is_new(logged));
         let new = inner.log.iter_mut().filter(|logged| !logged.told);
         new.map(|logged| {
             logged.told = logged.answered.is_some();
@@ -668,11 +681,12 @@ impl Came {
 // In the page
 
 impl Fields {
-    /// Ask about the page's fields, from now on. Nothing while they are.
-    async fn ask_on(self: &Arc<Self>) -> Result<(), String> {
+    /// Ask about the page's fields, from now on. False when the script that
+    /// follows them is no longer there.
+    async fn ask_on(self: &Arc<Self>) -> Result<bool, String> {
         let watch = self.watch.lock().await;
         if watch.script.is_none() || self.asks.are_on() {
-            return Ok(());
+            return Ok(watch.script.is_some());
         }
         self.install_asks(None).await?;
         self.asks.on.store(true, Ordering::Relaxed);
@@ -682,7 +696,7 @@ impl Fields {
         }
         drop(watch);
         self.follow_frames();
-        Ok(())
+        Ok(true)
     }
 
     /// In the page's own target, or in that of a frame of another site.
@@ -892,8 +906,14 @@ impl Session {
         if !self.has_fields() || self.asks().are_on() {
             return Ok(());
         }
-        self.watch_fields(emitter).await?;
-        self.fields.ask_on().await
+        // The fields may be let go of between the two.
+        for _ in 0..3 {
+            self.watch_fields(emitter).await?;
+            if self.fields.ask_on().await? {
+                return Ok(());
+            }
+        }
+        Err("the page's fields are not followed".to_string())
     }
 
     /// Somebody observes the tab's questions. Back once they are followed, or
@@ -910,7 +930,8 @@ impl Session {
         let _ = tokio::time::timeout(Duration::from_millis(500), followed).await;
     }
 
-    /// Called now and then, as `reap_fields`.
+    /// Called now and then, after `reap_fields`, which may have taken these
+    /// from somebody who came meanwhile.
     pub async fn reap_asks(self: &Arc<Self>, emitter: &Arc<Emitter>) {
         if !self.has_fields() {
             return;
@@ -920,8 +941,13 @@ impl Session {
             // Frames in the frames of other sites are not told of.
             (true, true) => self.fields.follow_frames(),
             (false, true) => {
-                let _watch = self.fields.watch.lock().await;
+                let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
+                drop(watch);
+                // Somebody came on the way, and took them for followed.
+                if self.asks_watched(emitter) {
+                    self.asks_observed(emitter).await;
+                }
             }
             (false, false) => {}
         }
@@ -1555,6 +1581,22 @@ mod tests {
             assert_eq!(told[0].id.as_deref(), Some("a1"));
             assert_eq!(told[0].answered, None);
         }
+        // However long ago it was asked, nor does it make room for others.
+        if let Some(before) = Instant::now().checked_sub(ASKED_FOR * 2) {
+            asks.lock().log[0].at = before;
+        }
+        for i in 0..2 * MAX_ASKED {
+            let mut inner = asks.lock();
+            let other = Ask {
+                id: format!("b{i}"),
+                ..inner.open[0].ask.clone()
+            };
+            inner.push(other, Of::Dialog);
+            inner.close(&format!("b{i}"), true);
+        }
+        let told = asks.asked();
+        assert_eq!(told.len(), MAX_ASKED);
+        assert_eq!(told[0].id.as_deref(), Some("a1"));
         assert!(asks.lock().close("a1", true).is_some());
         assert!(asks.lock().close("a1", false).is_none());
         let told = asks.asked();

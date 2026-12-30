@@ -4853,8 +4853,8 @@ impl Sessions {
                 sessions.reap_streams().await;
                 let live = sessions.live_sessions();
                 let reaps = live.iter().map(|session| async {
-                    session.reap_asks(&sessions.emitter).await;
                     session.reap_fields().await;
+                    session.reap_asks(&sessions.emitter).await;
                 });
                 futures::future::join_all(reaps).await;
             }

@@ -623,6 +623,7 @@ impl Fields {
         if target.is_none() && frame == self.page.target_id().inner() {
             // Another page: the frames of the one before went with it.
             inner.docs.retain(|(of, _), _| of.is_some());
+            self.asks.page_went();
         } else if inner.docs.len() >= MAX_DOCS {
             return;
         }
