@@ -144,6 +144,14 @@ const CATCH_UP_TAU_MS = 100
 /** Further behind than this the view glides; nearer it follows step by step. */
 const GLIDE_PX = 6
 
+/** Where each track was put last: one that stays is not written to again. */
+const placed = new WeakMap<HTMLElement, string>()
+function place(el: HTMLElement, shift: string): void {
+  if (placed.get(el) === shift) return
+  placed.set(el, shift)
+  el.style.transform = shift
+}
+
 /** How long the track takes for one pixel of the screen, within reason. */
 export function pixelMs(pxPerMs: number, devicePixelRatio: number): number {
   const ms = 1 / (pxPerMs * (devicePixelRatio || 1))
@@ -840,7 +848,9 @@ function Timeline({
       setStructureNow(Math.round(desired))
     } else if (gap > 0) {
       // Frame-rate-independent exponential ease toward the target.
-      const k = 1 - Math.exp(-dt / CATCH_UP_TAU_MS)
+      // A glide starts with a frame's step, however long the view stood still.
+      const isFar = gap * m.pxPerMs > GLIDE_PX
+      const k = 1 - Math.exp(-(isFar ? Math.min(dt, 34) : dt) / CATCH_UP_TAU_MS)
       const next = clock.viewNow + gap * k
       clock.viewNow = desired - next < 1 ? desired : next
     }
@@ -848,9 +858,9 @@ function Timeline({
 
     const viewNow = clock.viewNow
     const shift = `translate3d(${m.width - (viewNow - m.timeBase) * m.pxPerMs}px, 0, 0)`
-    if (track.style.transform !== shift) track.style.transform = shift
+    place(track, shift)
     const ruler = rulerTrackRef.current
-    if (ruler && ruler.style.transform !== shift) ruler.style.transform = shift
+    if (ruler) place(ruler, shift)
     const nowEdge = (viewNow - m.timeBase) * m.pxPerMs
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
@@ -873,7 +883,11 @@ function Timeline({
   }, [])
 
   // Re-position after every commit so newly mounted bars never flash at x=0.
-  useLayoutEffect(() => void applyMotion())
+  // What lets go of the view (a bar no longer hovered) starts the glide here.
+  const glideRef = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => {
+    if (applyMotion()) glideRef.current?.()
+  })
 
   // The loop. Frame by frame only while the view glides to catch up. Else the
   // track goes about ten pixels a second, or nowhere: a step for each pixel of
@@ -897,10 +911,18 @@ function Timeline({
       const { pxPerMs } = motionRef.current
       timer = setTimeout(step, pixelMs(pxPerMs, window.devicePixelRatio))
     }
-    step()
-    return () => {
+    const stop = () => {
       cancelAnimationFrame(raf)
       clearTimeout(timer)
+    }
+    glideRef.current = () => {
+      stop()
+      raf = requestAnimationFrame(step)
+    }
+    step()
+    return () => {
+      glideRef.current = null
+      stop()
     }
   }, [applyMotion])
 
