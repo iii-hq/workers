@@ -51,3 +51,35 @@ export function onChatDialogRequest(listener: ChatDialogListener): () => void {
     dialogListeners.delete(listener)
   }
 }
+
+/** Another chat of the list: so many rows on, or the one at this place. */
+export type ChatMove = { step: 1 | -1 } | { index: number }
+
+type ChatMoveListener = (move: ChatMove) => void
+
+const moveListeners = new Set<ChatMoveListener>()
+let pendingMove: { move: ChatMove; until: number } | null = null
+/** How long a key pressed before its pane is there still counts. */
+const MOVE_WAITS_MS = 5_000
+
+/** Asks the chat pane to open another chat of its list. It waits for a pane
+ *  the way a dialog does. */
+export function requestChatMove(move: ChatMove): void {
+  if (moveListeners.size === 0) {
+    pendingMove = { move, until: Date.now() + MOVE_WAITS_MS }
+    return
+  }
+  for (const listener of moveListeners) listener(move)
+}
+
+export function onChatMoveRequest(listener: ChatMoveListener): () => void {
+  moveListeners.add(listener)
+  if (pendingMove !== null) {
+    const { move, until } = pendingMove
+    pendingMove = null
+    if (Date.now() < until) listener(move)
+  }
+  return () => {
+    moveListeners.delete(listener)
+  }
+}

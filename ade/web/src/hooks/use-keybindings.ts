@@ -143,12 +143,16 @@ export function createKeyDispatcher(
     }
   }
   const standsDown = (
-    binding: { id: string; firesWhileTyping?: boolean },
+    binding: {
+      id: string
+      firesWhileTyping?: boolean
+      outsideDialogs?: boolean
+    },
     event: DispatchEvent,
     typing: boolean,
     inDialog: boolean,
   ): boolean =>
-    (inDialog && !binding.firesWhileTyping) ||
+    (inDialog && (!binding.firesWhileTyping || binding.outsideDialogs)) ||
     (typing &&
       !binding.firesWhileTyping &&
       !allowsWhileTyping(event.target, binding.id))

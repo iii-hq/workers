@@ -38,6 +38,9 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'chat.next'
+  | 'chat.previous'
+  | 'chat.selectByIndex'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -82,6 +85,11 @@ export type KeybindingDefinition = {
    * leave wherever you are.
    */
   firesWhileTyping?: boolean
+  /**
+   * Stands down while a dialog has the keyboard, although it fires while
+   * typing: what it changes lies behind the dialog.
+   */
+  outsideDialogs?: boolean
   /** Extra words the palette should match on. */
   keywords?: readonly string[]
   /**
@@ -277,6 +285,42 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // T3 Code's pair is Mod+Shift+] and [. On a Mac those switch the browser's
+  // tabs, as Ctrl+Tab does everywhere, so there the pair sits on the go-to
+  // keys' tier (⌃⌘). The digits are the workspaces' own with Shift: ⌘1–9 is the
+  // browser's, and ⌃⌘1 and 2 open Safari's sidebars. They all fire while typing:
+  // the caret waits in the composer of every chat they open.
+  {
+    id: 'chat.next',
+    title: 'Go to next chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+]'], other: ['Ctrl+Shift+]'] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'down'],
+  },
+  {
+    id: 'chat.previous',
+    title: 'Go to previous chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+['], other: ['Ctrl+Shift+['] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'up'],
+  },
+  {
+    id: 'chat.selectByIndex',
+    title: 'Go to chat 1–9',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+1'], other: ['Alt+Shift+1'] },
+    digitIndex: true,
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'jump'],
   },
   {
     id: 'palette.next',

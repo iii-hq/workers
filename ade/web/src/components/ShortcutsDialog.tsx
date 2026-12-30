@@ -33,7 +33,7 @@ import { ShortcutKeys } from './ShortcutKeys'
  *  work. A group the registry adds later lands at the end, undescribed. */
 const GROUPS: ReadonlyArray<{ group: string; detail: string }> = [
   { group: 'ADE', detail: 'From anywhere in the console' },
-  { group: 'Chat', detail: 'Start work, from anywhere' },
+  { group: 'Chat', detail: 'Start and switch chats, from anywhere' },
   { group: 'Go to', detail: 'Jump straight to a page' },
   { group: 'Workspace', detail: 'Tabs and the panels inside them' },
   { group: 'Search', detail: 'While the ⌘K palette is open' },

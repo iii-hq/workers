@@ -44,12 +44,13 @@ vi.mock('./ChatView', () => ({
 }))
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { registerChatOrder } from '@/lib/chat-order'
 import {
   chatPaneKey,
   resetChatPanesForTest,
   savePaneChat,
 } from '@/lib/chat-pane-selection'
-import { requestChatShown } from '@/lib/chat-requests'
+import { requestChatMove, requestChatShown } from '@/lib/chat-requests'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string): Conversation {
@@ -209,6 +210,38 @@ describe('ChatPanel in workspace panes', () => {
     await render(<Workspace tab="tab-a" initial="chat-a" />)
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')
+  })
+
+  it('goes to another chat by key only in the pane used last', async () => {
+    const forget = registerChatOrder(() => ({
+      order: ['chat-c', 'chat-a', 'chat-b'],
+      open: null,
+    }))
+    await render(<Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />)
+    await pick('tab-a:pane-2', 'chat-a')
+    await act(async () => requestChatMove({ step: 1 }))
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    await act(async () => requestChatMove({ step: 1 }))
+    expect(shownIn('tab-a:pane-2')).toBe('chat-c')
+    await act(async () => requestChatMove({ step: -1 }))
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    await act(async () => requestChatMove({ index: 1 }))
+    expect(shownIn('tab-a:pane-2')).toBe('chat-a')
+    await act(async () => requestChatMove({ index: 7 }))
+    expect(shownIn('tab-a:pane-2')).toBe('chat-a')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+    forget()
+  })
+
+  it('goes to another chat once the pane it was asked of is there', async () => {
+    const forget = registerChatOrder(() => ({
+      order: ['chat-a', 'chat-b'],
+      open: 'chat-a',
+    }))
+    requestChatMove({ step: 1 })
+    await render(<Workspace tab="tab-a" />)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    forget()
   })
 
   it('shows a chat an outside request opened the pane for', async () => {
