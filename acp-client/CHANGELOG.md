@@ -20,6 +20,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **The agents' descriptions say that a file's name in the sentence is read**
+  (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
@@ -253,6 +256,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **A Codex chat follows your trust in its folder.** Codex uses a folder's own
+  settings (`.codex`) once you trust the folder there. A chat now looks that
+  answer up and gives it to the adapter: in a folder you have not trusted, Codex
+  works without those settings and without the folder's `AGENTS.md`, and the chat
+  says so once when you have not decided yet. The probe, the sign-in, the session
+  list and the copy of a session's earlier messages do the same. Trusted folders,
+  and folders without a `.codex`, are as before. Through `npx` the adapter is now
+  `@agentclientprotocol/codex-acp@2.18.0` (it was 2.13.0), so a conversation on it
+  starts a new agent session with its next message, which gets the earlier
+  messages as text. With an older adapter installed, no session opens in a folder
+  that has a `.codex` and that you have not trusted, and the chat says how to
+  update it.
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are
