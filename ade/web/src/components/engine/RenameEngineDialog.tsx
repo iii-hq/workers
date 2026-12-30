@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogClose, DialogFooter } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
+import { Switch } from '@/components/shadcn/switch'
 import {
   FormDialogContent,
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
-import { Switch } from '@/components/shadcn/switch'
 import {
   ENGINE_NAME_MAX,
   nameForEveryone,

@@ -573,7 +573,11 @@ describe('what an engine calls itself', () => {
   const ours = { metadata: { iii_console: 'engine-name' } }
   const check = (answers: Record<string, unknown>, withName = true) => {
     __setEngineCheckDepsForTests({
-      register: fakeRegister({ socket: 'open', list: { workers: [] }, answers }),
+      register: fakeRegister({
+        socket: 'open',
+        list: { workers: [] },
+        answers,
+      }),
     })
     return checkEngine(engine, 1_000, { withName })
   }

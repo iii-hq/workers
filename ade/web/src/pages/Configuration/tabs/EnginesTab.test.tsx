@@ -7,13 +7,13 @@ import {
   __resetChecksForTests,
   CHECK_AGAIN_AFTER_MS,
 } from '@/lib/engine-checks'
+import { nameForEveryone } from '@/lib/engine-name'
 import {
   checkEngine,
   type EngineCheck,
   reloadEngine,
   switchEngine,
 } from '@/lib/engine-switch'
-import { nameForEveryone } from '@/lib/engine-name'
 import {
   changeEngine,
   engineChoices,
