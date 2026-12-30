@@ -272,8 +272,8 @@ export function ShellExplorerPage({
     }
   }, [])
   const currentChat = useCallback(() => (mountedRef.current ? (conversationIdRef.current ?? null) : undefined), [])
-  const [lateNote, setLateNote] = useState<{ text: string } | null>(null)
-  const onLateNote = useCallback((text: string | null) => setLateNote(text === null ? null : { text }), [])
+  const [lateNote, setLateNote] = useState<{ text: string; at: number } | null>(null)
+  const onLateNote = useCallback((text: string | null) => setLateNote(text === null ? null : { text, at: Date.now() }), [])
   const acknowledgedWorkingDirRef = useRef<string | null>(null)
   const workingDirFollowRequestSeqRef = useRef(0)
   const workingDirFollowPendingRef = useRef<{ path: string; request: number } | null>(null)

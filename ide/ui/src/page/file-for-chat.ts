@@ -1,10 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { coderStatFiles } from './coder'
+import { coderInfo, coderStatFiles } from './coder'
 import type { EditorCacheEntry } from './EditorPane'
 import { readFileBytes } from './file-bytes'
 import { imageMimeFromPath } from './file-kinds'
 import { readErrorMessage } from './load-error'
+import { basename, dirname } from './paths'
+import { isProtectedPath } from './protected-paths'
 
 /** What the message box takes by hand: 50 MB, a picture 32 MB. */
 const MAX_BYTES = 50 * 1024 * 1024
@@ -20,10 +22,16 @@ interface OpenFile {
   missing?: boolean
 }
 
-/** The text of a file that was protected since it was opened stays here. */
-async function stillReadable(host: Host, absPath: string): Promise<void> {
-  const [answer] = await coderStatFiles(host, [absPath])
-  if (!answer?.success) throw new Error('file not found or not accessible')
+/** The text of a file that was protected since it was opened stays here. The
+    worker says the same of one that is gone, so that one is told by the paths
+    that are protected now. */
+async function stillReadable(host: Host, absPath: string, missing: boolean): Promise<void> {
+  const refused = async () => {
+    if (!missing) return !(await coderStatFiles(host, [absPath]))[0]?.success
+    const { non_accessible_globs = [], base_paths } = await coderInfo(host)
+    return isProtectedPath(basename(absPath), non_accessible_globs, dirname(absPath), base_paths)
+  }
+  if (await refused()) throw new Error('file not found or not accessible')
 }
 
 /**
@@ -44,7 +52,7 @@ export async function fileForChat(
   if (entry.readOnly === null) {
     const file = new File([draft], name, { type: 'text/plain' })
     if (file.size > limit) throw tooLarge(file.size)
-    if (!missing) await stillReadable(host, absPath)
+    await stillReadable(host, absPath, missing)
     return file
   }
   if (entry.size != null && entry.size > limit) throw tooLarge(entry.size)
@@ -87,7 +95,8 @@ export function attachToChat(host: Host, file: File, absPath: string, conversati
   // Added again, it takes the place of the copy that is still in the message.
   const files = { files: [file], sources: [absPath] }
   // The one this page belongs to, if it is open; else the only one that is.
-  if (conversationId && compose({ ...files, sessionId: conversationId }) === 'composed') return true
+  // An older console says nothing when it has taken it.
+  if (conversationId && compose({ ...files, sessionId: conversationId }) !== 'unavailable') return true
   const result = compose({ ...files, beside: 'ext:ide', ifUnambiguous: true })
   return result !== 'ambiguous' && result !== 'unavailable'
 }

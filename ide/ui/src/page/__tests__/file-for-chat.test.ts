@@ -36,12 +36,16 @@ describe('fileForChat', () => {
     expect(call.mock.calls).toEqual([['coder::read-file', { paths: [{ path: '/w/a/config.json', stat: true }] }]])
   })
 
-  it('keeps back the text of a file that was protected since, not of one that is gone', async () => {
-    const call = vi.fn(async () => ({ results: [{ success: false }] }))
-    const h = { iii: { call } } as unknown as Host
-    const open = { ...at('a.env'), entry: text, draft: 'typed' }
-    await expect(fileForChat(h, open)).rejects.toThrow('not accessible')
-    expect(await (await fileForChat(h, { ...open, missing: true })).text()).toBe('typed')
+  it('keeps back the text of a file that was protected since, also when it is gone', async () => {
+    const answers: Record<string, unknown> = {
+      'coder::read-file': { results: [{ success: false }] },
+      'coder::info': { base_paths: ['/w'], non_accessible_globs: ['**/*.env'] },
+    }
+    const h = { iii: { call: vi.fn(async (id: string) => answers[id]) } } as unknown as Host
+    const open = (path: string, missing: boolean) => fileForChat(h, { ...at(path), entry: text, draft: 'typed', missing })
+    await expect(open('a.env', false)).rejects.toThrow('not accessible')
+    await expect(open('in/a.env', true)).rejects.toThrow('not accessible')
+    expect(await (await open('in/a.ts', true)).text()).toBe('typed')
   })
 
   it.each([
@@ -141,6 +145,10 @@ describe('attachToChat', () => {
     const own = chat('composed')
     expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe(true)
     expect(own.compose.mock.calls).toEqual([[{ files: [file], sources: ['/w/a.txt'], sessionId: 's1' }]])
+    // An older console says nothing, and has taken it: never twice.
+    const old = chat(undefined)
+    expect(attachToChat(old.host, file, '/w/a.txt', 's1')).toBe(true)
+    expect(old.compose).toHaveBeenCalledTimes(1)
     expect(attachToChat(chat('unavailable', 'composed').host, file, '/w/a.txt', 's1')).toBe(true)
     expect(attachToChat(chat('unavailable', 'ambiguous').host, file, '/w/a.txt', 's1')).toBe(false)
     expect(attachToChat(chat('ambiguous').host, file, '/w/a.txt', null)).toBe(false)

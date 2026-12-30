@@ -1077,6 +1077,14 @@ export function Composer({
     if (decided?.trim() && decided === textRef.current) handleSubmit()
   }, [submitDisabled, model, claimDraftSend, handleSubmit])
 
+  /** A chip that goes. While a queued message is looked at, what is stored of
+   * its files stays. */
+  const buried = useCallback(
+    (chip: Attachment) =>
+      browseIdRef.current === null ? withoutStored(chip) : chip,
+    [],
+  )
+
   // Files over the size limit never become chips: they would only fail at
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
@@ -1106,7 +1114,7 @@ export function Composer({
       if (kept.length < held.length) {
         for (const a of held) {
           if (newer.has(a.id))
-            graveyardRef.current.set(a.id, withoutStored(a))
+            graveyardRef.current.set(a.id, buried(a))
         }
         updateAttachments(kept, { reason: 'remove' })
       }
@@ -1121,7 +1129,7 @@ export function Composer({
         $insertAttachmentNodes(added, placement)
       })
     },
-    [updateAttachments],
+    [updateAttachments, buried],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1161,7 +1169,7 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, withoutStored(chip))
+          graveyardRef.current.set(id, buried(chip))
           next = next.filter((a) => a.id !== id)
           dropped = true
         }

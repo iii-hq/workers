@@ -165,7 +165,7 @@ interface EditorPaneProps {
   currentChat?: () => string | null | undefined
   /** A note about a file whose tab was left meanwhile, for the next one. */
   onLateNote?: (text: string | null) => void
-  lateNote?: { text: string } | null
+  lateNote?: { text: string; at: number } | null
   /** The folder that chat works in. */
   chatFolder?: string | null
   /** Open the page's go-to-file overlay. The editor body reclaims its
@@ -439,7 +439,8 @@ function EditorPaneView({
   // What became of a file whose tab was left while it was read.
   useEffect(() => {
     if (!lateNote) return
-    setReferenceNote(lateNote.text)
+    // With no file on screen it waited, and is no news any more.
+    if (Date.now() - lateNote.at < 2 * REFERENCE_NOTE_MS) setReferenceNote(lateNote.text)
     onLateNote?.(null)
   }, [lateNote, onLateNote])
   const addToMessage = async () => {
