@@ -134,7 +134,10 @@ pub fn project_view(board: &Board, project: &Project, context: &BoardContext) ->
         } else {
             ProjectStatus::Active
         },
-        project: project.clone(),
+        project: Project {
+            agents_changes: Vec::new(),
+            ..project.clone()
+        },
         total,
         done,
         open_questions: members

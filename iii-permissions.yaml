@@ -423,6 +423,10 @@ rules:
   - '!kanban::mention::milestone::get'
   - '!kanban::working::on-status-changed'
   - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.

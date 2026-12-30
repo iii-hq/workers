@@ -25,7 +25,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Release, type Summary } from '../api'
+import { kanban, type Project, type Release, type Summary } from '../api'
 import { allLabels, fold } from '../filters'
 import { plural, projectHue, shortDate, statusLabel } from '../format'
 import { faceHue } from '../look'
@@ -44,6 +44,8 @@ export interface PickParams {
   self?: string
   /** `label`: the labels the ticket already has. */
   exclude?: string[]
+  /** `project`: the runs of the agent kits alone, to look at one. */
+  runs?: boolean
 }
 
 /** Pushes the picker; resolves with the choice (`value: null` = none), or null after Back. */
@@ -53,6 +55,9 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   const value = (result as { value?: unknown }).value
   return { value: typeof value === 'string' ? value : null }
 }
+
+/** Tickets listed at once: past these, a search finds the others. */
+const MOST_TICKETS = 200
 
 /** An agent id, null for nobody, undefined after Back. */
 export async function pickAgent(current: string | null): Promise<string | null | undefined> {
@@ -148,21 +153,34 @@ export function PickPage(props: { params: JsonObject }) {
         ].filter((r) => matchesQuery(r.title, r.subtitle))
       case 'project': {
         // Active projects; the current one stays listed even when archived.
-        const list = projects().filter((p) => !p.archived || p.id === current)
+        const list = projects().filter((p) => (!p.archived || p.id === current) && matchesQuery(p.name))
+        const row = (p: Project) =>
+          choice({
+            key: p.id,
+            title: p.archived ? `${p.name} (archived)` : p.name,
+            subtitle: plural(p.total, 'ticket'),
+            icon: p.run ? 'bot' : 'folder',
+            hue: projectHue(p.color),
+            value: p.id,
+            selected: p.id === current,
+          })
+        const runs = list.filter((p) => p.run).map(row)
+        if (params.runs === true) return runs
         return [
-          choice({ key: 'none', title: 'No project', icon: 'circle-dashed', value: '', selected: current === null }),
-          ...list.map((p) =>
-            choice({
-              key: p.id,
-              title: p.archived ? `${p.name} (archived)` : p.name,
-              subtitle: plural(p.total, 'ticket'),
-              icon: 'folder',
-              hue: projectHue(p.color),
-              value: p.id,
-              selected: p.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title))
+          ...(matchesQuery('No project')
+            ? [
+                choice({
+                  key: 'none',
+                  title: 'No project',
+                  icon: 'circle-dashed',
+                  value: '',
+                  selected: current === null,
+                }),
+              ]
+            : []),
+          ...list.filter((p) => !p.run).map(row),
+          ...(runs.length ? [header('Agent runs'), ...runs] : []),
+        ]
       }
       case 'release': {
         const row = (r: Release) =>
@@ -218,13 +236,13 @@ export function PickPage(props: { params: JsonObject }) {
         const parents = new Set(list.filter((t) => t.parent_id).map((t) => t.parent_id as string))
         const self = typeof params.self === 'string' ? params.self : ''
         const mode = params.mode === 'attach' ? 'attach' : 'parent'
-        return list
-          .filter((t) => matchesQuery(t.key, t.title))
+        const found = list
+          .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
           .map((t) => ({ t, why: pickRefusal(t, self, mode, parents, keys) }))
-          .filter(({ t }) => t.id !== self)
           .sort((a, b) => Number(!!a.why) - Number(!!b.why) || keyNumber(a.t.key) - keyNumber(b.t.key))
-          .slice(0, 200)
-          .map(({ t, why }) =>
+        const more = found.length - MOST_TICKETS
+        return [
+          ...found.slice(0, MOST_TICKETS).map(({ t, why }) =>
             choice({
               key: t.id,
               title: `${t.key}  ${t.title}`,
@@ -233,7 +251,9 @@ export function PickPage(props: { params: JsonObject }) {
               value: mode === 'parent' ? t.key : t.id,
               enabled: !why,
             }),
-          )
+          ),
+          ...(more > 0 ? [header(`${plural(more, 'more ticket')}: search for a word of the title or a number`)] : []),
+        ]
       }
     }
   })
@@ -248,7 +268,7 @@ export function PickPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="pick"
-      title={TITLES[kind] ?? 'Pick'}
+      title={params.runs === true ? 'Agent runs' : (TITLES[kind] ?? 'Pick')}
       top={
         <Show when={searchable()}>
           <TextField

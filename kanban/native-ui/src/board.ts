@@ -175,10 +175,12 @@ export interface Write {
 export function applyRead(read: BoardRead, journal: readonly Write[], memo: Memo): Lane[] {
   memo.placed.clear()
   let lanes: Lane[] = read.columns.map((column) => {
-    const rows = column.rows.filter((row) => {
-      const deletedAt = memo.tombstones.get(row.id)
-      return deletedAt === undefined || time(row.updated_at) > deletedAt
-    })
+    const rows = memo.tombstones.size
+      ? column.rows.filter((row) => {
+          const deletedAt = memo.tombstones.get(row.id)
+          return deletedAt === undefined || time(row.updated_at) > deletedAt
+        })
+      : column.rows
     return { id: column.id, label: column.label, rows, total: column.total - (column.rows.length - rows.length) }
   })
   for (const lane of lanes) for (const row of lane.rows) memo.versions.set(row.id, movedAt(row) || 0)

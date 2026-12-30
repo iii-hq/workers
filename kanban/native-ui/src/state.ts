@@ -7,7 +7,7 @@
  * waiting.ts, how the person looks at it all in choices.ts.
  */
 
-import { batch, createSignal, IiiError, iii } from '@iii-dev/native-ui'
+import { batch, createSignal, IiiError, iii, type JsonObject } from '@iii-dev/native-ui'
 import {
   type Agent,
   type BoardRead,
@@ -17,6 +17,7 @@ import {
   FIRST_PAGE,
   kanban,
   listen,
+  PLAN_EVENT,
   type Project,
   type Release,
   type Summary,
@@ -48,6 +49,9 @@ import {
   validVisit,
   withoutScope,
 } from './filters'
+import { statusLabel } from './format'
+import type { Milestone } from './overview'
+import { alike } from './read'
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -77,7 +81,7 @@ export const unsure = (err: unknown): boolean =>
     // The worker's own call to the harness ends the same way, inside another error.
     (err.code === 'timeout' || err.code === 'connection_lost' || /\btimed out\b/i.test(err.message)))
 
-const CODE = /^(Error|IiiError|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
+const CODE = /^(Error|IiiError|(handler|runtime) error|remote error \([^()]*\)|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
 
 function clean(message: string): string {
   const text = message.trim()
@@ -90,8 +94,8 @@ function clean(message: string): string {
       // Not JSON after all.
     }
   }
-  // `invocation_failed: harness/invalid_request: already answered`: the codes, one per worker it came through, are
-  // for programs.
+  // `handler error: remote error (invocation_failed): harness/invalid_request: already answered`: what the SDK and
+  // each worker it came through put before the words is for programs.
   const rest = text.replace(CODE, '')
   return rest === text ? text : clean(rest)
 }
@@ -117,14 +121,17 @@ const [loadError, setLoadError] = createSignal<string | null>(null)
 const [agents, setAgents] = createSignal<Agent[]>([])
 const [projects, setProjects] = createSignal<Project[]>([])
 const [releases, setReleases] = createSignal<Release[]>([])
+/** Of every project, by name and place: their days are in the overview. */
+const [milestones, setMilestones] = createSignal<Milestone[]>([])
 const [paging, setPaging] = createSignal<ReadonlySet<string>>(new Set())
 const [readingAll, setReadingAll] = createSignal(false)
-/** What needs every card, besides a filter: the filters page's counts, the list, a question past the first rows. */
-const wholeFor = new Set<'filters' | 'list' | 'asks'>()
+/** What needs every card, besides a filter: the filters page's counts, the list, lanes that aren't the columns, a question past the first rows. */
+type Why = 'filters' | 'list' | 'lanes' | 'asks'
+const wholeFor = new Set<Why>()
 const wantAll = () => filtering() || wholeFor.size > 0
 
 /** `why` needs the whole board (read now, when it isn't here), or no longer does (reads page again). */
-export function needWhole(why: 'filters' | 'list' | 'asks', on: boolean): void {
+export function needWhole(why: Why, on: boolean): void {
   if (!on) wholeFor.delete(why)
   else if (!wholeFor.has(why)) {
     wholeFor.add(why)
@@ -134,8 +141,10 @@ export function needWhole(why: 'filters' | 'list' | 'asks', on: boolean): void {
 /** How far a lane was paged (the first page, then each Load more): a quiet read keeps that many rows. */
 let pagedTo = FIRST_PAGE
 const [now, setNow] = createSignal(Date.now())
+/** How many times what changes began to be heard since somebody keeps it: what else is read is read then. 0: not yet. */
+export const [heard, setHeard] = createSignal(0)
 
-export { agents, lanes, loadError, loaded, meta, now, paging, projects, readingAll, releases, setNow }
+export { agents, lanes, loadError, loaded, meta, milestones, now, paging, projects, readingAll, releases, setNow }
 
 const memo = newMemo()
 
@@ -163,27 +172,16 @@ export function write(summary: Summary, kind: WriteKind = {}): void {
   setLanes((current) => applyWrite(current, summary, memo, kind))
 }
 
-/** The card fields of a ticket (a write answers with the whole ticket). */
+/** The card of a ticket (a write answers with the whole ticket). */
 export function summaryOf(t: Ticket): Summary {
-  return {
-    id: t.id,
-    key: t.key,
-    title: t.title,
-    status: t.status,
-    priority: t.priority,
-    assignee: t.assignee,
-    labels: t.labels,
-    pills: t.pills,
-    order: t.order,
-    created_at: t.created_at,
-    updated_at: t.updated_at,
-    deleted_at: t.deleted_at,
-    comment_count: t.comment_count,
-    parent_id: t.parent_id,
-    project_id: t.project_id,
-    release_id: t.release_id,
-    open_questions: t.open_questions,
-  }
+  const { description, created_by, comments, activity, parent, children, progress, activity_total, ...rest } = t
+  const { criteria, steps, ...card } = rest
+  return card
+}
+
+/** One this app just made: it has a name before the board is read again, and if it can't be. */
+export const madeProject = (made: Project): void => {
+  if (!projectOf(made.id)) setProjects((all) => [...all, made])
 }
 
 function applyMeta(read: BoardRead): void {
@@ -197,6 +195,7 @@ function applyMeta(read: BoardRead): void {
   })
   setProjects(read.projects)
   setReleases(read.releases)
+  setMilestones(read.milestones)
 }
 
 let loadSeq = 0
@@ -218,7 +217,7 @@ export async function load(quiet = false): Promise<LoadResult> {
   // The newest read is the one that counts: a whole one before it won't be applied.
   setReadingAll(all)
   try {
-    const read = await kanban.board(all ? undefined : limit)
+    const read = await kanban.board(all ? undefined : limit, () => token === loadSeq)
     if (token !== loadSeq) return 'superseded'
     batch(() => {
       applyMeta(read)
@@ -237,7 +236,8 @@ export async function load(quiet = false): Promise<LoadResult> {
     return 'applied'
   } catch (err) {
     if (token !== loadSeq) return 'superseded'
-    if (!quiet || !meta()) setLoadError(readable(err))
+    // Something needs every card, and they aren't here: a list of some of them would say it is whole.
+    if (!quiet || !meta() || (all && !complete())) setLoadError(readable(err))
     setLoaded(true)
     return 'failed'
   } finally {
@@ -283,7 +283,7 @@ export async function more(id: string): Promise<void> {
 
 let planTimer: number | undefined
 
-/** A card names a project or release the app has not heard of: read the board again, after the burst. */
+/** The projects or the releases changed, or a card names one not heard of: read the board again, after the burst. */
 function planSoon(): void {
   if (planTimer !== undefined) clearTimeout(planTimer)
   planTimer = setTimeout(() => {
@@ -292,13 +292,19 @@ function planSoon(): void {
   }, 400)
 }
 
+/** The agents were asked for, and came or didn't. */
+const [staffed, setStaffed] = createSignal(false)
+
 export async function loadAgents(): Promise<void> {
   try {
     setAgents(await kanban.agents())
   } catch {
     // The board shows ids instead of names; the next visible read tries again.
   }
+  setStaffed(true)
 }
+/** What gives names to the ids of a ticket is here, or won't be. */
+export const named = () => (!!meta() && staffed()) || !!loadError()
 
 // ── Live ────────────────────────────────────────────────────────────────────
 
@@ -308,13 +314,17 @@ const listeners = new Set<Listener>()
 
 /** The ticket screens hear every event the board applies. */
 export function onChange(listener: Listener): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+  // One for each that asks: with two first pages, the one that leaves must not take the other's with it.
+  const own: Listener = (event, late) => listener(event, late)
+  listeners.add(own)
+  return () => listeners.delete(own)
 }
 
 function onEvent(event: ChangeEvent): void {
   const late = !!event.ticket && isLate(memo, event.ticket)
   if (event.event === CONFIG_EVENT) void load(true)
+  // A project or a release changed: the board names them.
+  else if (event.event === PLAN_EVENT) planSoon()
   else if (event.ticket) {
     const s = event.ticket
     write(s, {
@@ -324,7 +334,8 @@ function onEvent(event: ChangeEvent): void {
     })
     if (
       (s.project_id && !projects().some((p) => p.id === s.project_id)) ||
-      (s.release_id && !releases().some((r) => r.id === s.release_id))
+      (s.release_id && !releases().some((r) => r.id === s.release_id)) ||
+      s.milestone_ids.some((id) => !milestones().some((m) => m.id === id))
     )
       planSoon()
   }
@@ -357,6 +368,16 @@ export function goLive(also?: () => unknown): () => void {
 }
 
 // ── Moving ──────────────────────────────────────────────────────────────────
+
+/** The ticket after a write nobody answered for: the write may have been made. Null when it was refused, or can't be read. */
+const asItIs = (id: string, err: unknown): Promise<Ticket | null> =>
+  unsure(err) ? kanban.ticket(id).catch(() => null) : Promise.resolve(null)
+
+/** Why a write isn't there: refused, not there when it was looked for (`notYet`: it can still come), or nobody knows. */
+const failure = (err: unknown, looked: unknown, act: string, notYet: string, done: string): string =>
+  !unsure(err)
+    ? `Couldn't ${act}: ${readable(err)}`
+    : `${looked ? notYet : `It isn't known whether ${done}`}. ${readable(err)}`
 
 /** The writes of one card go one after the other: a second drop must not overtake the first. */
 const tails = new Map<string, Promise<unknown>>()
@@ -400,7 +421,28 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
       return ticket
     } catch (err) {
       if (optimistic.get(id) === pending) optimistic.delete(id)
-      toast(`Couldn't move ${row?.key ?? 'the ticket'}: ${readable(err)}`, 'error')
+      const key = row?.key ?? 'the ticket'
+      const now = await asItIs(id, err)
+      // In the same column its place says so: somebody else's comment gives it another time as well.
+      const put = () => (index === undefined ? now?.order !== row?.order : now?.order === index + 1)
+      if (
+        now?.status === status &&
+        (left !== status || (row && Date.parse(now.updated_at) > Date.parse(row.updated_at) && put()))
+      ) {
+        noteOwn(now)
+        write(summaryOf(now), { moved: true, from: left })
+        return now
+      }
+      toast(
+        failure(
+          err,
+          now,
+          `move ${key}`,
+          `${key} is in ${statusLabel(meta()?.columns ?? [], now?.status ?? '')} now`,
+          `${key} moved`,
+        ),
+        'error',
+      )
       if ((await load(true)) === 'failed' && row && at >= 0 && memo.versions.get(id) === version) {
         setLanes((current) => upsert(current, { ...row, order: at + 1 }, { moved: true }, memo.placed))
       }
@@ -409,12 +451,62 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
       end()
     }
   }
+  return queued(id, save)
+}
+
+/** The same, a list in whatever order: a ticket's milestones come back as the worker keeps them. */
+const says = (a: unknown, b: unknown): boolean =>
+  Array.isArray(a) && Array.isArray(b) ? alike([...a].sort(), [...b].sort()) : alike(a, b)
+
+/** `save` once the writes of the card before it are over; it never rejects. */
+function queued<T>(id: string, save: () => Promise<T>): Promise<T> {
   const job = (tails.get(id) ?? Promise.resolve()).then(save)
   tails.set(id, job)
   void job.then(() => {
     if (tails.get(id) === job) tails.delete(id)
   })
   return job
+}
+
+/**
+ * Changes a card where it was dropped: on screen at once as `drawn` says, then the worker with `patch`; a failure says
+ * why and puts the card back as it was, then as the worker has it: what it was may be a change that was refused too.
+ * Something newer of it stays. Resolves with whether it was saved.
+ */
+export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonObject): Promise<boolean> {
+  if (!online()) {
+    toast(OFFLINE, 'error')
+    return Promise.resolve(false)
+  }
+  const next = { ...row, ...drawn }
+  const put = (card: Summary) =>
+    setLanes((now) =>
+      now.map((l) => (l.id === card.status ? { ...l, rows: l.rows.map((r) => (r.id === card.id ? card : r)) } : l)),
+    )
+  put(next)
+  return queued(row.id, async () => {
+    try {
+      wrote(await kanban.update(row.id, patch))
+      return true
+    } catch (err) {
+      const now = await asItIs(row.id, err)
+      const card = now && summaryOf(now)
+      if (now && card && (Object.keys(drawn) as (keyof Summary)[]).every((k) => says(card[k], drawn[k]))) {
+        wrote(now)
+        return true
+      }
+      const { key } = row
+      toast(failure(err, now, `change ${key}`, `${key} doesn't have the change yet`, `${key} changed`), 'error')
+      if (findRow(lanes(), row.id) !== next) return false
+      put(row)
+      const sure = card ?? (await kanban.ticket(row.id).then(summaryOf, () => null))
+      if (sure && findRow(lanes(), row.id) === row) {
+        put(sure)
+        write(sure)
+      }
+      return false
+    }
+  })
 }
 
 // ── Own writes and the last visit ───────────────────────────────────────────
@@ -516,11 +608,15 @@ export function saveable(f: Filters): { value: Filters; trimmed: boolean } {
     priorities: cut(f.priorities),
     projects: cut(f.projects),
     releases: cut(f.releases),
+    milestones: cut(f.milestones),
   }
   return { value, trimmed: true }
 }
 
-export function setFilters(next: Filters): void {
+export function setFilters(to: Filters): void {
+  // A milestone is of one project: with another one on screen it would keep nothing.
+  const moved = to.projects.join('\n') !== filters().projects.join('\n')
+  const next = moved && to.milestones === filters().milestones ? { ...to, milestones: [] } : to
   setFiltersSignal(next)
   if (!isEmpty(next)) readAll()
   if (saveTimer !== undefined) clearTimeout(saveTimer)
@@ -549,4 +645,8 @@ export async function restore(): Promise<void> {
 export const agentOf = (id: string | null | undefined) => (id ? agents().find((a) => a.id === id) : undefined)
 export const nameOf = (id: string) => agentOf(id)?.name ?? (id === 'user' ? 'You' : id)
 export const boardRows = () => allRows(lanes())
+export const milestoneOf = (id: string) => milestones().find((m) => m.id === id)
+/** The open milestones of a project, in their order. */
+export const openMilestones = (project: string | null | undefined) =>
+  milestones().filter((m) => m.project_id === project && m.state !== 'completed')
 export const projectOf = (id: string | null | undefined) => (id ? projects().find((p) => p.id === id) : undefined)

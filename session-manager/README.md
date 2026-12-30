@@ -232,7 +232,10 @@ anywhere in a run of text, and only its places are marked. A typo doesn't count
 together with another spelling. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
-instance writes to its transcript.
+instance writes to its transcript. Searches at the same time share
+what one of them builds. A search box that asks on every letter names itself with
+`searcher`: its newer search then ends the older one, which answers no results
+and `superseded: true`.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,

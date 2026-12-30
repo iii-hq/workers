@@ -3,7 +3,7 @@
  * are called, and the small block that draws one. Pure: no `iii`.
  */
 
-import type { Hue } from '@iii-dev/native-ui'
+import type { Block, Hue } from '@iii-dev/native-ui'
 import type { Column } from './api'
 import { last } from './format'
 
@@ -55,21 +55,14 @@ export function asideOf(board: Board): string[] {
     .map((c) => c.id)
 }
 
-export interface Block {
-  state: 'done' | 'doing' | 'todo' | 'past'
-  hue?: Hue
-}
-
-/** A stage's block. Review has no look of its own in catalogue 7: it is drawn as what is behind, in the ink. */
+/** A stage's block. */
 export function blockOf(stage: Stage | undefined, hue: Hue): Block[] {
   const own = hue === 'none' ? {} : { hue }
   switch (stage) {
     case 'done':
-      return [{ state: 'done', ...own }]
-    case 'doing':
-      return [{ state: 'doing', ...own }]
     case 'review':
-      return [{ state: 'past' }]
+    case 'doing':
+      return [{ state: stage, ...own }]
     default:
       return [{ state: 'todo' }]
   }
