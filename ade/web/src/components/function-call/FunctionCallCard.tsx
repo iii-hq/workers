@@ -769,28 +769,31 @@ export function FunctionCallCard({
   // shows what was hidden.
   // Memoized because `redactRaw` deep-walks the payload and this runs for
   // every card of a claimed function id, collapsed ones included.
-  const { rawInput, rawOutput, rowOutput, hidden, writtenHidden } = useMemo(() => {
-    const redact = rawRedactor(renderers, message.functionId)
-    const shown = redact ?? ((value: unknown) => value)
-    const rawOutput = shown(message.output)
-    const hides = (value: unknown) =>
-      pending && !!redact && formatJson(redact(value)) !== formatJson(value)
-    return {
-      rawInput: shown(message.input),
-      rawOutput,
-      rowOutput: message.brief ? shown(briefOutput(message.brief)) : rawOutput,
-      hidden: hides(message.input),
-      writtenHidden: hides(message.writtenInput),
-    }
-  }, [
-    renderers,
-    message.functionId,
-    message.input,
-    message.output,
-    message.brief,
-    message.writtenInput,
-    pending,
-  ])
+  const { rawInput, rawOutput, rowOutput, hidden, writtenHidden } =
+    useMemo(() => {
+      const redact = rawRedactor(renderers, message.functionId)
+      const shown = redact ?? ((value: unknown) => value)
+      const rawOutput = shown(message.output)
+      const hides = (value: unknown) =>
+        pending && !!redact && formatJson(redact(value)) !== formatJson(value)
+      return {
+        rawInput: shown(message.input),
+        rawOutput,
+        rowOutput: message.brief
+          ? shown(briefOutput(message.brief))
+          : rawOutput,
+        hidden: hides(message.input),
+        writtenHidden: hides(message.writtenInput),
+      }
+    }, [
+      renderers,
+      message.functionId,
+      message.input,
+      message.output,
+      message.brief,
+      message.writtenInput,
+      pending,
+    ])
   // A `content` list is how a result comes. A request that has one is shown as
   // it is sent, without a worker's words or preview.
   const requestLikeResult =
