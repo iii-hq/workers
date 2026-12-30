@@ -15,9 +15,8 @@ import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. A line about a call is only
- *  28 px high: with half as many, scrolling fast showed an empty chat. */
-export const WINDOW_OVERSCAN_ROWS = 12
+/** Rows kept mounted past each edge of the viewport. */
+export const WINDOW_OVERSCAN_ROWS = 6
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
 /**
