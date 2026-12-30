@@ -40,8 +40,8 @@ pub struct ScreencastStartInput {
     /// A corner thumbnail rather than a pane: streams frames but does not
     /// count as a viewer for `browser::resize` fit arbitration. With
     /// `max_width` or `every_ms`, one of a grid of thumbnails: it does not
-    /// watch the tab, which sleeps when its time comes and is not woken for
-    /// it, and its pictures are read with `browser::frame` alone.
+    /// watch the tab, which sleeps when its time comes and stays asleep, and
+    /// its pictures are read with `browser::frame` alone.
     #[serde(default)]
     pub preview: Option<bool>,
     /// Names this viewer (up to 128 characters) and makes the start
@@ -66,9 +66,10 @@ pub struct ScreencastStartInput {
     /// share one picture, the widest that one of them asks for.
     #[serde(default)]
     pub max_width: Option<u32>,
-    /// Shortest time between two pictures of a thumbnail (ms, with `preview`
-    /// and a `viewer_id`; 500..60000, default 1000). None comes while the
-    /// page stands still.
+    /// About the shortest time between two pictures of a thumbnail (ms, with
+    /// `preview` and a `viewer_id`; 500..60000, default 1000): after one that
+    /// came late the next may come up to a quarter sooner. None comes while
+    /// the page stands still.
     #[serde(default)]
     pub every_ms: Option<u64>,
 }
