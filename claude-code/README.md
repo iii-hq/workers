@@ -396,8 +396,7 @@ When `terminal.setup_workspace` is on, that preparation:
   `claude plugin marketplace update iii`; then `claude plugin list --json`,
   which decides between `claude plugin install iii@iii --scope local` and
   `claude plugin update iii@iii` (followed by `claude plugin enable` for a
-  local install that was disabled). They run before the session opens, so
-  before Claude Code asks whether you trust the folder; with
+  local install that was disabled). They run before the session opens; with
   `terminal.setup_workspace` off they are not run. The plugin is not
   configured and no copy of it is written: no `--plugin-dir`, no generated
   hooks, commands or agent.
