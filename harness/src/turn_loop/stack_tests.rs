@@ -2471,6 +2471,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 hold_on_restart: false,
                 held: false,
                 held_for: None,
+                editors: Vec::new(),
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -3073,6 +3074,7 @@ async fn queue_three_messages(deps: &Deps) {
             hold_on_restart: false,
             held: false,
             held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -3170,6 +3172,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             hold_on_restart: false,
             held: false,
             held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -4069,6 +4072,7 @@ async fn finalize_t1_after_queueing_a_notification(
         hold_on_restart: false,
         held: false,
         held_for: None,
+        editors: Vec::new(),
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await

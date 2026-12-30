@@ -118,7 +118,13 @@ pub(crate) fn begin_queued<'a>(
             Err(error) => return Err(error),
         };
         let timeout = deps.cfg().await.session_timeout_ms;
-        crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
+        let deleted = crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout);
+        if let Err(error) = deleted.await {
+            // Only its answer may be lost: gone from the queue, nothing else would run it.
+            if let Ok(Some(_)) = crate::state::queued_now(&deps.iii, row, timeout).await {
+                return Err(error);
+            }
+        }
         Ok(ready)
     })
 }

@@ -458,11 +458,13 @@ running turn can't take it, so it goes first after that: its harness has no `ste
 (the harness's worker did not say whether it took it: the message is held with
 `held_for: "unconfirmed"`, and only `harness::resume_queued` or another
 `harness::send_queued` sends it again), `held` (a stop came meanwhile) or `gone`
-(it doesn't wait any more). `harness::hold_queued { session_id, entry_id, held }`
+(it doesn't wait any more). `harness::hold_queued { session_id, entry_id, held, editor? }`
 (internal) is for a client in which the person edits a waiting message: with
 `held: true` it stays in the queue at its place, and nothing sends it
 (`held_for: "edit"`), with `held: false` it goes on, unless a stop or a restart came
-meanwhile. A client that goes away in between leaves it paused. It answers `{ held }`.
+meanwhile. `editor` names the place it is open in, a tab say: a message that is open in
+several goes on once each of them is done. Without it `held: false` lets it go for all. A
+client that goes away in between leaves it paused. It answers `{ held }`.
 
 `options.hold_on_restart: true` holds a person's own message instead of sending
 it when the harness starts again while the message still waits in the queue: it

@@ -26,6 +26,8 @@ export interface KeptMessage {
   newChat?: boolean
   /** The queued message whose edit this is: it was not sent. */
   editOf?: string
+  /** Where it was open: the message is held in the queue for that. */
+  editor?: string
   /** That edit was in the composer already, and why: its message stays as it is. */
   drafted?: 'edit' | 'unsure'
   /** Its words are in the saved draft, whatever became of them there: only files can be
@@ -141,6 +143,18 @@ function store(): OutboxStore | null {
 
 const tab =
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+/** This tab, by a name that outlives a reload: what it had open in the queue is still its own. */
+export function lastingTab(): string {
+  const key = 'iii-console-editor'
+  try {
+    const known = sessionStorage.getItem(key)
+    if (known) return known
+    sessionStorage.setItem(key, tab)
+  } catch {
+    // Not allowed: a message left open stays paused then.
+  }
+  return tab
+}
 let alive: Promise<void> | null = null
 
 /** Resolves once this tab holds its lock, which it does until it is gone. */
@@ -204,6 +218,11 @@ const firstWords = {
       // As above.
     }
   },
+  /** Unless newer ones were written since. */
+  forgetUntil(id: string, at: number): void {
+    const words = this.all().find((message) => message.id === id)
+    if (words && words.at <= at) this.forget(id)
+  },
   all(): KeptMessage[] {
     try {
       return Object.keys(localStorage)
@@ -224,18 +243,20 @@ async function catchUp(at: OutboxStore): Promise<void> {
   }
   if (firstWords.all().length === 0) return
   const move = async () => {
-    const there = new Set((await at.all()).map((message) => message.id))
+    const there = new Map((await at.all()).map((kept) => [kept.id, kept.at]))
     const living = testStore ? new Set<string>() : await livingTabs()
     for (const message of firstWords.all()) {
       if (message.tab === tab || living.has(message.tab)) continue
-      const { id, state, newChat, wordsSaved } = message
-      if (!there.has(id)) await at.put(message)
+      const { id, state, newChat, wordsSaved, editOf, text } = message
+      const keptAt = there.get(id)
+      if (keptAt === undefined) await at.put(message)
       // The database can lag behind what was written at once.
       else {
         await at.patch(id, {
           state,
           ...(newChat === undefined ? {} : { newChat }),
           ...(wordsSaved ? { wordsSaved } : {}),
+          ...(editOf !== undefined && message.at > keptAt ? { text } : {}),
         })
       }
       firstWords.forget(message.id)
@@ -284,6 +305,7 @@ export function keepMessage(
   const state = message.attachments.length > 0 ? 'preparing' : 'out'
   const copy: KeptMessage = { ...message, state, tab, at: Date.now() }
   firstWords.write(copy)
+  let session = message.newChat
   let written = false
   let steps = saysItLives()
     .then(() => at.put(copy))
@@ -315,12 +337,14 @@ export function keepMessage(
       return !over
     },
     hasSession: () => {
+      session = false
       firstWords.patch(id, { newChat: false })
       then(() => at.patch(id, { newChat: false }))
     },
     out: () => {
       if (state === 'out') return null
-      firstWords.patch(id, { state: 'out' })
+      // Anew: they went when the database had the message, and it can hang now.
+      if (!over) firstWords.write({ ...copy, newChat: session, state: 'out' })
       then(() => at.patch(id, { state: 'out' }))
       // A browser whose storage hangs does not keep the message from going out.
       const enough = new Promise<void>((resolve) =>
@@ -355,17 +379,25 @@ function nextOfEdit(id: string, step: () => Promise<void>): void {
   editSteps.set(id, next)
 }
 
-type Edit = Pick<KeptMessage, 'text' | 'attachments'>
+type Edit = Pick<KeptMessage, 'text' | 'attachments' | 'editor'>
+
+let lastStamp = 0
+/** Never the same twice: what was typed last counts. */
+function nextStamp(): number {
+  lastStamp = Math.max(Date.now(), lastStamp + 1)
+  return lastStamp
+}
 
 function putEdit(
   id: string,
   conversationId: string,
   editOf: string,
-  { text, attachments }: Edit,
+  { text, attachments, editor }: Edit,
   drafted?: KeptMessage['drafted'],
 ): void {
   const at = store()
   if (!at) return
+  const keptAt = nextStamp()
   nextOfEdit(id, async () => {
     await saysItLives()
     await at.put({
@@ -374,11 +406,32 @@ function putEdit(
       text,
       attachments,
       editOf,
+      ...(editor ? { editor } : {}),
       ...(drafted ? { drafted } : {}),
       state: 'preparing',
       tab,
-      at: Date.now(),
+      at: keptAt,
     })
+    firstWords.forgetUntil(id, keptAt)
+  })
+}
+
+/** The words of an edit as they are typed, written at once. {@link keepEdit} follows when
+ *  the person pauses, files and all. */
+export function noteEdit(
+  conversationId: string,
+  queuedId: string,
+  edit: Edit,
+): void {
+  if (!store()) return
+  firstWords.write({
+    ...edit,
+    id: idOfEdit(queuedId),
+    conversationId,
+    editOf: queuedId,
+    state: 'preparing',
+    tab,
+    at: nextStamp(),
   })
 }
 
@@ -418,6 +471,7 @@ function patchEdit(id: string, next: Partial<KeptMessage>): void {
   if (at) nextOfEdit(id, () => at.patch(id, next))
 }
 function dropEdit(id: string): void {
+  firstWords.forget(id)
   const at = store()
   if (at) nextOfEdit(id, () => at.remove(id))
 }
@@ -465,7 +519,7 @@ export function takeOverMessages(
 /** Whether edits of this chat's queued messages are kept, by whichever tab. */
 export async function hasKeptEdits(conversationId: string): Promise<boolean> {
   const all = (await store()?.all()) ?? []
-  return all.some(
+  return [...all, ...firstWords.all()].some(
     (message) =>
       message.editOf !== undefined &&
       message.conversationId === conversationId &&

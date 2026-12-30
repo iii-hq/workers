@@ -210,6 +210,48 @@ it('what was typed until the answer came is handed over', async () => {
   await expectTheDraft()
 })
 
+// Prevents: a file added to the message lost, because its words were the same.
+it('and so is a change of its files alone', async () => {
+  let answer = (_held: boolean) => {}
+  onReserveQueued.mockReturnValue(
+    new Promise<boolean>((resolve) => {
+      answer = resolve
+    }),
+  )
+  await open('b')
+  await act(async () => {
+    document
+      .querySelector<HTMLElement>('[aria-label="remove log.txt"]')
+      ?.click()
+    await settle()
+  })
+  await act(async () => {
+    answer(false)
+    await settle()
+  })
+  expect(onAbandonQueued).toHaveBeenCalledExactlyOnceWith('b', {
+    text: 'second',
+    attachments: [],
+  })
+})
+
+it('a file stands in the message where it stood when it was sent', async () => {
+  queue = [
+    {
+      id: 'c',
+      text: 'look at  first',
+      attachments: [{ ...plan, id: 'log', name: 'log.txt', offset: 8 }],
+    },
+  ]
+  await open('c')
+  expect(box().textContent).toMatch(/^look at .*log\.txt.* first$/)
+  await press('Enter', 13)
+  expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('c', {
+    text: 'look at  first',
+    attachments: [{ ...plan, id: 'log', name: 'log.txt', offset: 8 }],
+  })
+})
+
 it('a message that goes while it is changed hands the change over', async () => {
   await open('a')
   await type('first, better')

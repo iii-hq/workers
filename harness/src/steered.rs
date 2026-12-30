@@ -187,9 +187,67 @@ async fn note_all(deps: &Deps, session_id: &str, new: Vec<Row>) -> Result<(), Ha
     let mut rows = rows(deps, session_id).await?;
     rows.retain(|noted| new.iter().all(|row| row.entry_id != noted.entry_id));
     rows.extend(new);
-    let over = rows.len().saturating_sub(MAX);
-    rows.drain(..over);
+    let mut over = rows.len().saturating_sub(MAX);
+    // One the agent may have is more than a mark: its words are kept here.
+    rows.retain(|row| {
+        let goes = over > 0 && row.given.is_none();
+        over -= usize::from(goes);
+        !goes
+    });
     store(deps, session_id, &rows).await
+}
+
+/// The worker gets the message next. From here on it may have it, also when the harness dies
+/// before it answers: the same send made again is not given to the agent a second time
+/// ([`given`]). Answers what was noted of it before, for [`refused`]. When this fails, the
+/// worker must not get it. The caller holds the session lock.
+pub(crate) fn offered<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+    entry_id: &'a str,
+    given: Given,
+) -> BoxFuture<'a, Result<Before, HarnessError>> {
+    Box::pin(async move {
+        let noted = rows(deps, session_id).await?;
+        let before = noted.into_iter().find(|row| row.entry_id == entry_id);
+        note(deps, session_id, given_row(turn_id, entry_id, given)).await?;
+        Ok(Before(before))
+    })
+}
+
+fn given_row(turn_id: &str, entry_id: &str, given: Given) -> Row {
+    Row {
+        entry_id: entry_id.into(),
+        turn_id: turn_id.into(),
+        read: None,
+        lost: false,
+        given: Some(given),
+    }
+}
+
+/// What was noted of a message before it was offered.
+pub(crate) struct Before(Option<Row>);
+
+/// The worker did not take the message: what was known of it before counts again. Best
+/// effort. The caller holds the session lock.
+pub(crate) fn refused<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+    before: Before,
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let done = async {
+            let mut rows = rows(deps, session_id).await?;
+            rows.retain(|row| row.entry_id != entry_id);
+            rows.extend(before.0);
+            store(deps, session_id, &rows).await
+        };
+        if let Err(error) = done.await {
+            tracing::warn!(session_id, entry_id, %error, "a message the agent did not take counts as one it may have");
+        }
+    })
 }
 
 /// The worker can have the message, and did not say so or the chat could not write it down.
@@ -204,16 +262,32 @@ pub(crate) fn may_have<'a>(
     given: Given,
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        let row = Row {
-            entry_id: entry_id.into(),
-            turn_id: turn_id.into(),
-            read: None,
-            lost: false,
-            given: Some(given),
-        };
+        let row = given_row(turn_id, entry_id, given);
         if let Err(error) = note(deps, session_id, row).await {
             tracing::warn!(session_id, entry_id, %error, "could not note a message the agent may have");
         }
+    })
+}
+
+/// The agent has read a message nobody knew that of ([`may_have`]). Fails when that can't be
+/// written down: the worker says it again then. The caller holds the session lock.
+pub(crate) fn confirmed<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+    entry_id: &'a str,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let row = Row {
+            entry_id: entry_id.into(),
+            turn_id: turn_id.into(),
+            read: Some(true),
+            lost: false,
+            given: None,
+        };
+        note(deps, session_id, row).await?;
+        ring(deps, session_id, entry_id).await;
+        Ok(())
     })
 }
 
@@ -237,11 +311,13 @@ pub(crate) fn given<'a>(
 
 /// What the worker says of messages it took: the agent has read them, or never got them. Their
 /// turn may be over by then: an agent that was stopped can still read what was typed for it.
-/// Ids that were not sent into a turn of this session are passed over. The caller holds the
-/// session lock.
+/// Ids that were not sent into a turn of this session are passed over. That `turn_id` never
+/// got one says nothing of a later turn it was sent into again. The caller holds the session
+/// lock.
 pub(crate) fn told<'a>(
     deps: &'a Deps,
     session_id: &'a str,
+    turn_id: &'a str,
     read: &'a [String],
     lost: &'a [String],
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
@@ -250,9 +326,10 @@ pub(crate) fn told<'a>(
             return Ok(());
         }
         let mut rows = rows(deps, session_id).await?;
+        let never_got = |row: &Row| row.turn_id == turn_id && lost.contains(&row.entry_id);
         // The agent never got it, so nothing is open about what waits in the queue.
         let noted = rows.len();
-        rows.retain(|row| row.given.is_none() || !lost.contains(&row.entry_id));
+        rows.retain(|row| row.given.is_none() || !never_got(row));
         if rows.len() < noted {
             store(deps, session_id, &rows).await?;
         }
@@ -261,7 +338,7 @@ pub(crate) fn told<'a>(
             let was = (row.read, row.lost);
             if read.contains(&row.entry_id) {
                 row.read = Some(true);
-            } else if row.read != Some(true) && lost.contains(&row.entry_id) {
+            } else if row.read != Some(true) && never_got(row) {
                 row.lost = true;
             }
             if was != (row.read, row.lost) {

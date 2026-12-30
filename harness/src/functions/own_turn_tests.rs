@@ -439,10 +439,16 @@ async fn a_policy_that_asks_stays_with_a_waiting_message() {
 
 /// The person opens the message `key` to edit it (`true`), or is done (`false`).
 async fn editing(stack: &Stack, key: &str, held: bool) -> bool {
+    editing_in(stack, key, held, None).await
+}
+
+/// The same from one of several places in which it is open.
+async fn editing_in(stack: &Stack, key: &str, held: bool, editor: Option<&str>) -> bool {
     let req = HoldQueuedRequest {
         session_id: "s".into(),
         entry_id: format!("e_idem_{key}"),
         held,
+        editor: editor.map(str::to_string),
     };
     let answer = Box::pin(hold_queued::handle(&stack.deps, req)).await;
     answer.unwrap().held
@@ -467,6 +473,50 @@ async fn one_that_is_edited_waits_at_its_place() {
     let said = stack.data.lock().unwrap().messages["s"].last().cloned();
     assert!(said.unwrap().to_string().contains("a, better"));
     assert!(!editing(&stack, "a", true).await, "it has left the queue");
+}
+
+// Prevents: a message that goes out half-written, because the person closed it in another
+// tab, where it was open too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_open_in_two_places_waits_for_both() {
+    let stack = waiting(&[("a", "a")]).await;
+    assert!(editing_in(&stack, "a", true, Some("tab-1")).await);
+    assert!(editing_in(&stack, "a", true, Some("tab-2")).await);
+    assert!(editing_in(&stack, "a", false, Some("tab-1")).await);
+    // Said twice, it is the same place.
+    assert!(editing_in(&stack, "a", false, Some("tab-1")).await);
+    next_step(&stack).await;
+    assert_eq!(queue(&stack).await, ["[a]"]);
+    assert!(!editing_in(&stack, "a", false, Some("tab-2")).await);
+    next_step(&stack).await;
+    assert_eq!(transcript(&stack), ["old", "a"]);
+
+    // A place that is gone keeps nobody waiting: whoever takes over lets go for all.
+    let stack = waiting(&[("a", "a")]).await;
+    assert!(editing_in(&stack, "a", true, Some("gone")).await);
+    assert!(editing_in(&stack, "a", true, Some("tab-2")).await);
+    assert!(!editing(&stack, "a", false).await);
+}
+
+// Prevents: a message moved to another place than it was asked for, because one of the
+// others was edited in that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_beside_an_edit_ends_where_it_was_asked_for() {
+    for round in 0..20 {
+        let stack = waiting(&[("a", "a"), ("b", "b"), ("c", "c")]).await;
+        let moves =
+            json!({ "session_id": "s", "entry_id": "e_idem_c", "before_entry_id": "e_idem_a" });
+        let moves = serde_json::from_value(moves).unwrap();
+        let edit = json!({ "session_id": "s", "entry_id": "e_idem_a", "message": "a, better" });
+        let edit = serde_json::from_value(edit).unwrap();
+        let (moved, edited) = tokio::join!(
+            crate::functions::send::move_queued(&stack.deps, moves),
+            edit_queued(&stack.deps, edit),
+        );
+        assert!(edited.unwrap().updated, "{round}");
+        assert!(moved.unwrap().moved, "{round}");
+        assert_eq!(queue(&stack).await, ["c", "a", "b"], "{round}");
+    }
 }
 
 // Prevents: a message nobody starts because its turn ended while it was open, and the

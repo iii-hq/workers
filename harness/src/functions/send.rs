@@ -1019,6 +1019,7 @@ async fn queue_command(
         alone: Some(command),
         after_turn: false,
         picks: command.compact.then(|| summariser(req)).flatten(),
+        editors: Vec::new(),
         queued_at: AgentMessage::now_ms(),
     };
     {
@@ -2203,18 +2204,44 @@ fn reorder_queued(
 /// The rewrites are one swap per row, not one transaction. The moved row is
 /// written last, and when a write fails the rows already rewritten are put
 /// back, so a failure leaves the queue in its old order and the call
-/// reports the error rather than a half-done move.
+/// reports the error rather than a half-done move. When a row changed since
+/// it was read, an edit say, the order is worked out again from what is there.
 pub async fn move_queued(
     deps: &Deps,
     req: MoveQueuedRequest,
 ) -> Result<MoveQueuedResponse, HarnessError> {
+    for _ in 1..MOVE_TRIES {
+        let (moved, whole) = move_once(deps, &req).await?;
+        if whole {
+            return Ok(MoveQueuedResponse { moved });
+        }
+    }
+    let (moved, whole) = move_once(deps, &req).await?;
+    if whole || !moved {
+        return Ok(MoveQueuedResponse { moved });
+    }
+    // Those around it kept changing: it counts as moved only where it was asked for.
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
+    let at = rows.iter().position(|row| row.entry_id == req.entry_id);
+    let behind = at.and_then(|at| rows.get(at + 1));
+    let moved = at.is_some() && behind.map(|row| &row.entry_id) == req.before_entry_id.as_ref();
+    Ok(MoveQueuedResponse { moved })
+}
+
+/// How often [`move_queued`] works the order out before it leaves it at that.
+const MOVE_TRIES: usize = 3;
+
+/// Whether the message stands where it was asked for, and whether each row that had to
+/// change was still as it was read.
+async fn move_once(deps: &Deps, req: &MoveQueuedRequest) -> Result<(bool, bool), HarnessError> {
     let cfg = deps.cfg().await;
     let timeout = cfg.session_timeout_ms;
     let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
     let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
         rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
     let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
-        return Ok(MoveQueuedResponse { moved: false });
+        return Ok((false, true));
     };
     // The rows whose stamp changed, the moved row last.
     let mut changes: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = next
@@ -2230,6 +2257,7 @@ pub async fn move_queued(
     // delivered meanwhile fails the swap and is never written back.
     let mut applied: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = Vec::new();
     let mut moved = target_in_place;
+    let wanted = changes.len();
     for (old, row) in changes {
         match crate::state::swap_queued(&deps.iii, old, Some(row), timeout).await {
             Ok(swapped) => {
@@ -2255,7 +2283,7 @@ pub async fn move_queued(
             }
         }
     }
-    Ok(MoveQueuedResponse { moved })
+    Ok((moved, applied.len() == wanted))
 }
 
 /// The queue path: while a turn step is `Running` a stream may be in flight,
@@ -2358,6 +2386,7 @@ async fn try_enqueue(
         // Said below, after the wait for the lock.
         held: false,
         held_for: None,
+        editors: Vec::new(),
         queued_at: place.unwrap_or_else(AgentMessage::now_ms),
     };
     let topology = deps.topology.lock().await;
@@ -2419,7 +2448,16 @@ async fn try_enqueue(
         return Ok(Some((stays(existing.turn_id), entry_id)));
     }
     if d.after_turn {
-        // The turn may have ended, and read the queue, before the row was there.
+        // Its turn may have hit the usage limit, and held the queue, before the row was
+        // there: it waits with the rest.
+        let hit_the_limit = existing.status == TurnStatus::Running
+            && crate::limit_wait::queue::waits_since(deps, session_id, &existing.turn_id)
+                .await
+                .unwrap_or(false);
+        if hit_the_limit {
+            crate::limit_wait::queue::hold(deps, session_id).await;
+        }
+        // It may have ended, and read the queue, before the row was there.
         crate::stands_alone::go_on_later(deps, session_id, false);
         return Ok(Some((stays(existing.turn_id), entry_id)));
     }
@@ -2904,6 +2942,7 @@ fn queue_behind_held<'a>(
             hold_on_restart: d.hold_on_restart || after_turn,
             held: false,
             held_for: None,
+            editors: Vec::new(),
             alone: None,
             after_turn,
             picks: after_turn.then(|| crate::stands_alone::Picks::of(options)),
@@ -5203,6 +5242,7 @@ mod tests {
                 hold_on_restart: false,
                 held: false,
                 held_for: None,
+                editors: Vec::new(),
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -5231,6 +5271,7 @@ mod tests {
                 hold_on_restart: false,
                 held: false,
                 held_for: None,
+                editors: Vec::new(),
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -5280,6 +5321,7 @@ mod tests {
             hold_on_restart: false,
             held: false,
             held_for: None,
+            editors: Vec::new(),
         };
         let before = (
             row.id.clone(),

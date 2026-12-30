@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { LexicalEditor } from 'lexical'
-import { act, type ComponentProps } from 'react'
+import { act, type ComponentProps, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -491,6 +491,44 @@ describe('an Enter while the chat cannot send yet', () => {
       'mine',
       'two',
     ])
+  })
+
+  // Prevents: a page's text in the chat before the message whose files still upload.
+  it('the next one waits while the chat gets the one before it ready', async () => {
+    const sent: string[] = []
+    let setBusy: (busy: boolean) => void = () => {}
+    const nothing = () => {}
+    function Chat() {
+      const [busy, set] = useState(true)
+      setBusy = set
+      return (
+        <Composer
+          model="anthropic::claude-sonnet-5-5"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={nothing}
+          onThinkingLevelChange={nothing}
+          onPermissionModeChange={nothing}
+          onSubmit={({ text }) => {
+            sent.push(text)
+            // As the chat does while the files of a message upload.
+            set(true)
+          }}
+          initialText={PROMPT}
+          submitBlocked={busy}
+          holdSubmit={busy}
+          insertsWait={busy}
+        />
+      )
+    }
+    await act(async () => root?.render(<Chat />))
+    await pressEnter()
+    await act(async () => insertIntoComposer('two', { submit: true }))
+    await act(async () => setBusy(false))
+    expect(sent).toEqual([PROMPT])
+    await act(async () => setBusy(false))
+    expect(sent).toEqual([PROMPT, 'two'])
   })
 
   it('an insert that sends itself goes when the chat has loaded', async () => {

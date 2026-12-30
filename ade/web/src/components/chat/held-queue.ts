@@ -125,6 +125,25 @@ export function orderAfterRead(
 }
 
 /**
+ * The order the person arranged here, once the queue was read again: the harness's, which
+ * another tab or device may have changed since. What stands in the strip and not in the
+ * harness's queue keeps its place.
+ */
+export function orderAfterMove(
+  order: readonly string[],
+  read: readonly Pick<QueuedMessagePreview, 'id'>[],
+  strip: readonly string[],
+): readonly string[] {
+  if (order.length === 0) return order
+  const next = read.map((row) => row.id)
+  const known = new Set(next)
+  for (const [index, id] of order.entries()) {
+    if (!known.has(id) && strip.includes(id)) next.splice(index, 0, id)
+  }
+  return next
+}
+
+/**
  * Whether "Send now" does something for `row`. Without a turn it starts one. In
  * iii's own loop it joins the running turn, as a message that doesn't wait does
  * by itself. Another harness takes it only when it `steers`, then also one that

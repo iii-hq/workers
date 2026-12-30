@@ -253,3 +253,42 @@ async fn a_read_only_chat_sends_none_of_what_waits() {
     assert!(refused.unwrap_err().to_string().contains("read-only"));
     assert_eq!(keys(&stack).await, before);
 }
+
+// Prevents: a message in the agent's hands twice, because "Send now" was pressed in two tabs
+// and its worker did not answer the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_press_meanwhile_sends_nothing_again() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!("error");
+
+    let sent = tokio::join!(send_now(&stack, "k1"), send_now(&stack, "k1"));
+
+    assert_eq!(sent, (Sent::Unconfirmed, Sent::Unconfirmed));
+    assert_eq!(stack.calls(STEER).len(), 1);
+    // Who sees what became of it can send it again.
+    stack.data.lock().unwrap().steer = Value::Null;
+    assert_eq!(send_now(&stack, "k1").await, Sent::Joined);
+}
+
+// Prevents: a message handed over although the person had pressed Stop by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_waits_behind_it_comes_first() {
+    let stack = running().await;
+    let turn = stack.deps.locks.guard("s1").await;
+    let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    let stop = async {
+        wait(50).await;
+        crate::functions::stop::handle(&stack.deps, stop_req(None)).await
+    };
+    let goes_on = async {
+        wait(100).await;
+        drop(turn);
+    };
+
+    let (sent, stopped, ()) = tokio::join!(send_now(&stack, "k1"), stop, goes_on);
+
+    assert!(stopped.unwrap().stopping);
+    assert_eq!(sent, Sent::Held);
+    assert!(stack.calls(STEER).is_empty());
+    assert!(queued(&stack).await.iter().all(|row| row.held));
+}

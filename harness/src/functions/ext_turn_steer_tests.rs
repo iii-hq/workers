@@ -201,6 +201,125 @@ async fn a_message_the_agent_may_have_waits_for_the_person() {
     }
 }
 
+// Prevents: a message in the agent's hands twice, because the harness died right after its
+// worker got it, and the client, which heard nothing, sent it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_repeated_after_a_crash_in_the_hand_over_waits_for_the_person() {
+    for ended in [false, true] {
+        let stack = steering_harness().await;
+        let turn = send_from_the_console(&stack, "read the files", "k1")
+            .await
+            .turn_id;
+        // As far as it had come: noted, and the worker has it.
+        let given = crate::steered::Given {
+            message: AgentMessage::user_text("end with BANANA"),
+            origin: None,
+        };
+        crate::steered::offered(&stack.deps, "s1", &turn, "e_idem_k2", given)
+            .await
+            .unwrap();
+        if ended {
+            reports(&stack, &turn, json!({ "kind": "completed" })).await;
+        }
+
+        let again = send_from_the_console(&stack, "end with BANANA", "k2").await;
+
+        assert_eq!((again.queued, again.merged), (Some(true), None), "{ended}");
+        let rows = queued(&stack).await;
+        assert_eq!(rows.len(), 1, "{ended}");
+        assert_eq!(
+            (rows[0].entry_id.as_str(), rows[0].held_for),
+            ("e_idem_k2", Some(crate::held_queue::HeldFor::Unconfirmed)),
+            "{ended}"
+        );
+        assert!(stack.calls(STEER).is_empty(), "{ended}");
+        assert_eq!(stack.calls(TURN).len(), 1, "{ended}");
+
+        reports(&stack, &turn, json!({ "read": ["e_idem_k2"] })).await;
+        assert!(queued(&stack).await.is_empty(), "{ended}");
+        assert_eq!(stack.appended("s1").len(), 2, "{ended}");
+    }
+}
+
+// Prevents: a message the agent gets although nothing would tell so after a crash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_cannot_be_noted_waits_for_the_end_of_the_turn() {
+    let stack = steering_harness().await;
+    send_from_the_console(&stack, "read the files", "k1").await;
+    stack.data.lock().unwrap().fail_steered_set = true;
+
+    let sent = send_from_the_console(&stack, "end with BANANA", "k2").await;
+
+    assert_eq!((sent.queued, sent.merged), (Some(true), None));
+    assert!(stack.calls(STEER).is_empty());
+    assert!(!queued(&stack).await[0].held);
+}
+
+// Prevents: a message that counts as one the agent may have, although its worker said no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_the_worker_turned_away_is_an_ordinary_one() {
+    let stack = steering_harness().await;
+    send_from_the_console(&stack, "read the files", "k1").await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    send_from_the_console(&stack, "end with BANANA", "k2").await;
+    let id = ["e_idem_k2".to_string()];
+    let given = crate::steered::given(&stack.deps, "s1", &id).await;
+    assert!(given.unwrap().is_empty());
+    assert!(!queued(&stack).await[0].held);
+}
+
+// Prevents: a message that waits for good although the agent has read it, because an earlier
+// turn it was sent into says only now that it never got it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn that_an_earlier_turn_never_got_it_says_nothing_of_this_one() {
+    let stack = steering_harness().await;
+    let first = send_from_the_console(&stack, "read the files", "k1")
+        .await
+        .turn_id;
+    stack.data.lock().unwrap().steer = json!("error");
+    send_from_the_console(&stack, "end with BANANA", "k2").await;
+    reports(&stack, &first, json!({ "kind": "completed" })).await;
+    let second = send_from_the_console(&stack, "and the tests", "k3")
+        .await
+        .turn_id;
+    assert_ne!(first, second);
+    let now = json!({ "session_id": "s1", "entry_id": "e_idem_k2" });
+    let now = serde_json::from_value(now).unwrap();
+    crate::functions::send_queued::handle(&stack.deps, now)
+        .await
+        .unwrap();
+    assert_eq!(stack.calls(STEER).len(), 2);
+
+    reports(&stack, &first, json!({ "lost": ["e_idem_k2"] })).await;
+    assert_eq!(queued(&stack).await.len(), 1);
+    reports(&stack, &second, json!({ "read": ["e_idem_k2"] })).await;
+    assert!(queued(&stack).await.is_empty());
+}
+
+// Prevents: the words of a message the agent may have forgotten, because many others joined
+// a turn after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_the_agent_may_have_outlasts_the_marks_of_a_hundred_others() {
+    let stack = steering_harness().await;
+    let given = crate::steered::Given {
+        message: AgentMessage::user_text("end with BANANA"),
+        origin: None,
+    };
+    crate::steered::offered(&stack.deps, "s1", "t1", "e_open", given)
+        .await
+        .unwrap();
+    for at in 0..101 {
+        let id = format!("e_{at}");
+        crate::steered::taken(&stack.deps, "s1", "t1", &id, false).await;
+    }
+    let id = ["e_open".to_string()];
+    let given = crate::steered::given(&stack.deps, "s1", &id).await;
+    assert_eq!(given.unwrap().len(), 1);
+    let marks = crate::steered::list(&stack.deps, "s1", None).await;
+    assert_eq!(marks.len(), 99);
+    assert_eq!(marks[0].entry_id, "e_2");
+}
+
 // Prevents: the message out again although the news that it was read came in time, and words
 // the person wrote into it shown as read by an agent that never got them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

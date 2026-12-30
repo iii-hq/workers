@@ -21,6 +21,10 @@ pub struct HoldQueuedRequest {
     pub entry_id: String,
     /// `true` when the person opens it, `false` when they are done.
     pub held: bool,
+    /// The place it is open in, by an id of the client's own. The message goes on once each
+    /// place that opened it is done. Without it `held: false` lets it go for all of them.
+    #[serde(default)]
+    pub editor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -38,6 +42,7 @@ pub async fn handle(
     // Before anything is awaited, as a send's: a stop that comes later is about it.
     let asked_at = deps.cancels.tick(None);
     let (session_id, entry_id) = (req.session_id.as_str(), req.entry_id.as_str());
+    let editor = req.editor.as_deref();
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     // Nobody edits in a chat nobody may write in; what was held before can go on.
     if req.held
@@ -46,17 +51,30 @@ pub async fn handle(
         super::send::ensure_writable(&stored.metadata, session_id)?;
     }
     let held = match req.held {
-        true => hold(deps, session_id, entry_id).await?,
+        true => hold(deps, session_id, entry_id, editor).await?,
+        false if leave(deps, session_id, entry_id, editor).await? => true,
         false => let_go(deps, session_id, entry_id, asked_at).await?,
     };
     Ok(HoldQueuedResponse { held })
 }
 
-async fn hold(deps: &Deps, session_id: &str, entry_id: &str) -> Result<bool, HarnessError> {
+async fn hold(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    editor: Option<&str>,
+) -> Result<bool, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, guard)) = claim(deps, session_id, entry_id, false).await? else {
+    let Some((mut row, guard)) = claim(deps, session_id, entry_id, false).await? else {
         return Ok(false);
     };
+    if row.held && row.held_for == Some(HeldFor::Edit) {
+        if let Some(editor) = editor.filter(|id| !row.editors.iter().any(|open| open == id)) {
+            row.editors.push(editor.into());
+            enqueue_message(&deps.iii, &row, timeout).await?;
+        }
+        return Ok(true);
+    }
     // A limit that ends would send it from under the person's hands.
     if row.held && row.held_for != Some(HeldFor::Limit) {
         return Ok(true);
@@ -68,12 +86,37 @@ async fn hold(deps: &Deps, session_id: &str, entry_id: &str) -> Result<bool, Har
     let held = QueuedMessage {
         held: true,
         held_for: Some(HeldFor::Edit),
+        editors: editor.map(str::to_string).into_iter().collect(),
         ..row
     };
     enqueue_message(&deps.iii, &held, timeout).await?;
     drop(guard);
     held_queue::announce(deps, &[held]).await;
     Ok(true)
+}
+
+/// `editor` is done with the message, or whoever had it open. Whether another place still
+/// has it open: then it stays held.
+async fn leave(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    editor: Option<&str>,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((mut row, _guard)) = claim(deps, session_id, entry_id, false).await? else {
+        return Ok(false);
+    };
+    if !row.held || row.held_for != Some(HeldFor::Edit) {
+        return Ok(false);
+    }
+    let open = row.editors.len();
+    row.editors
+        .retain(|id| editor.is_some_and(|gone| id != gone));
+    if row.editors.len() != open {
+        enqueue_message(&deps.iii, &row, timeout).await?;
+    }
+    Ok(!row.editors.is_empty())
 }
 
 async fn let_go(

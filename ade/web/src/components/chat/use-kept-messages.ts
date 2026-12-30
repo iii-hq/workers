@@ -62,7 +62,8 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
     const bringBack = async () => {
       const { isThere } = latest.current
       const left = await takeOverMessages(conversationId, isNew, isThere)
-      for (const message of left) {
+      // The last one first: each goes before what the draft has by then.
+      for (const message of left.reverse()) {
         await settle(latest.current, conversationId, message)
       }
     }
@@ -89,6 +90,19 @@ function isStoredAs(
     const stem = `${had.slice(0, had.length - end.length)}-`
     if (!name.startsWith(stem) || !name.endsWith(end)) return false
     return /^\d+$/.test(name.slice(stem.length, name.length - end.length))
+  })
+}
+
+/** Those of `files` that none of `stored` can be. Each of those stands for one. */
+function notStored(
+  files: readonly LostFile[],
+  stored: readonly Attachment[],
+): LostFile[] {
+  const free = [...stored]
+  return files.filter((file) => {
+    const at = free.findIndex((a) => isStoredAs(a, file))
+    if (at >= 0) free.splice(at, 1)
+    return at < 0
   })
 }
 
@@ -147,24 +161,25 @@ async function settle(
   if (arrived) {
     // The saved draft can lag behind the send.
     const own = new Set(attachments.map((a) => a.id))
+    const free = [...lost]
+    const isLost = (a: Attachment) => {
+      const at = free.findIndex((file) => isStoredAs(a, file))
+      if (at >= 0) free.splice(at, 1)
+      return at >= 0
+    }
     const isOld =
       now.text.trim() === text.trim() &&
-      now.attachments.every(
-        (a) => own.has(storedId(a)) || lost.some((file) => isStoredAs(a, file)),
-      )
+      now.attachments.every((a) => own.has(storedId(a)) || isLost(a))
     if (isOld) clearDraft(conversationId)
-    await saveDraft(conversationId)
-    await message.done()
+    // Not before that is saved, or the next reload finds the old draft again.
+    void cameBack(conversationId, message, () => saveDraft(conversationId))
     return
   }
   const copy = { id, text, attachments }
   const missing = missingFromDraft(copy, now, message.wordsSaved)
   if (missing) putBack(conversationId, missing)
   // The saved draft can have one that was stored with it.
-  const gone = lost.filter(
-    (file) => !now.attachments.some((a) => isStoredAs(a, file)),
-  )
-  const names = gone.map((file) => file.name)
+  const names = notStored(lost, now.attachments).map((file) => file.name)
   tell(conversationId, copy, arrived === undefined, names)
   void cameBack(conversationId, message, (onWords) =>
     saveDraft(conversationId, onWords),
@@ -179,8 +194,9 @@ export interface KeptEditOptions {
   removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /** The queued messages that can be opened for an edit now. */
   editable: readonly { id: string }[]
-  /** Keeps it as this page's edit first: what was left behind goes then. */
-  open: (id: string, edit: QueuedEditPayload) => void
+  /** Keeps it as this page's edit first: what was left behind goes then. `editor`: where it
+   *  was open before. */
+  open: (id: string, edit: QueuedEditPayload, editor?: string) => void
   /** `unsure`: its message may still wait in the queue as it was. */
   keepAsDraft: (
     conversationId: string,
@@ -291,7 +307,7 @@ export function useKeptEdit(options: KeptEditOptions): void {
     if (!waiting || waitingRef.current !== waiting) return
     if (!editable.some((row) => row.id === waiting.id)) return
     waitingRef.current = null
-    latest.current.open(waiting.id, waiting.edit)
+    latest.current.open(waiting.id, waiting.edit, waiting.left.editor)
     void waiting.left.done().catch(() => {})
   }, [waiting, editable])
 }

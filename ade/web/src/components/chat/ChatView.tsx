@@ -182,7 +182,14 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
-import { forgetEdit, type Kept, keepEdit, keepMessage } from '@/lib/outbox'
+import {
+  forgetEdit,
+  type Kept,
+  keepEdit,
+  keepMessage,
+  lastingTab,
+  noteEdit,
+} from '@/lib/outbox'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
@@ -317,6 +324,7 @@ import {
   canGoNow,
   editableRows,
   editsInPlace,
+  orderAfterMove,
   queuedStripRows,
   sentNowNotice,
 } from './held-queue'
@@ -1431,6 +1439,15 @@ export function ChatView({
   queuedDraftsRef.current = queuedDrafts
   // The send path is defined further down (it needs the turn machinery);
   // queued edits reach it through this ref.
+  // The order the person last arranged (drag, arrows), by id; rows it
+  // does not name keep their place after the ones it does. Until the queue is read again.
+  const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
+  /** Moves the harness has not answered: what is read meanwhile may be from before. */
+  const movesRef = useRef(0)
+  /** What stood behind a message that was taken out for its edit. */
+  const placesRef = useRef(new Map<string, readonly string[]>())
+  /** The whole queue in the order it is shown in, by id. */
+  const stripOrderRef = useRef<readonly string[]>([])
   const sendQueuedEditRef = useRef<
     (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   >(() => {})
@@ -1555,10 +1572,18 @@ export function ChatView({
   // place, and one that was taken out before goes to the draft.
   const idleRef = useRef(true)
   idleRef.current = !isStreaming && !serverWorking
-  const holdQueued = chatCaps.holdQueued ? backend.holdQueued : undefined
   // How a queued message is changed right now, for a page that comes back after a
   // reload: only the editor has it.
-  const reopenedEditsRef = useRef(new Set<string>())
+  // A message can be open in another tab as well.
+  const [editorId] = useState(lastingTab)
+  const backendHold = chatCaps.holdQueued ? backend.holdQueued : undefined
+  const holdQueued = useMemo(
+    () =>
+      backendHold &&
+      ((from: string, id: string, held: boolean) =>
+        backendHold(from, id, held, editorId)),
+    [backendHold, editorId],
+  )
   /** Whether the draft is saved, files and all. */
   const saveDraftWhole = useCallback(
     async (id: string, onWords?: () => void) =>
@@ -1571,12 +1596,13 @@ export function ChatView({
       window.clearTimeout(keepingEditRef.current.timer)
       keepingEditRef.current = null
     }
-    reopenedEditsRef.current.delete(id)
     forgetEdit(id)
   }, [])
   const keepQueuedEdit = useCallback(
     (id: string, edit: QueuedEditPayload) => {
       window.clearTimeout(keepingEditRef.current?.timer)
+      const kept = { ...edit, editor: editorId }
+      noteEdit(conversation.id, id, kept)
       const timer = window.setTimeout(() => {
         const row = queuedDraftsRef.current.find((d) => d.id === id)
         const original = row
@@ -1586,12 +1612,12 @@ export function ChatView({
           edit.text.trim() !== original.text?.trim() ||
           edit.attachments.map((a) => a.id).join() !==
             original.files.map((a) => a.id).join()
-        if (changed) keepEdit(conversation.id, id, edit)
+        if (changed) keepEdit(conversation.id, id, kept)
         else forgetEdit(id)
       }, KEEP_EDIT_AFTER_MS)
       keepingEditRef.current = { id, timer }
     },
-    [conversation.id, storedOriginal],
+    [conversation.id, storedOriginal, editorId],
   )
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
@@ -1600,11 +1626,9 @@ export function ChatView({
         const row = serverQueuedRef.current.find((r) => r.id === id)
         // Held for an edit, it can't go out in the middle of that: not when the
         // limit is over, and not when the question is answered.
+        // One that is open somewhere else as well goes on once both are done.
         if (holdQueued) {
-          // One that a reload held for the edit this page opened again goes on after it.
-          // Any other that is held for an edit is somebody else's to let go.
-          const own = row?.forEdit && reopenedEditsRef.current.has(id)
-          return heldQueue.isHeld(id) && !row?.forLimit && !own
+          return heldQueue.isHeld(id) && !row?.forLimit && !row?.forEdit
         }
         return (
           heldQueue.isHeld(id) || (idleRef.current && row?.afterTurn === true)
@@ -1644,7 +1668,17 @@ export function ChatView({
       },
       [backend, setServerQueued, storedOriginal],
     ),
-    removeQueued: heldQueue.takeOut,
+    removeQueued: useMemo(
+      () =>
+        heldQueue.takeOut &&
+        ((from: string, id: string) => {
+          const order = stripOrderRef.current
+          const at = order.indexOf(id)
+          if (at >= 0) placesRef.current.set(id, order.slice(at + 1))
+          return heldQueue.takeOut?.(from, id) ?? Promise.resolve(false)
+        }),
+      [heldQueue.takeOut],
+    ),
     listQueued: backend.listQueued,
     storedOriginal,
     queuedDraftsRef,
@@ -1765,6 +1799,11 @@ export function ChatView({
           failures = 0
           queueKnownRef.current = true
           heldQueue.onRead(rows)
+          if (movesRef.current === 0) {
+            setQueueOrder((order) =>
+              orderAfterMove(order, rows, stripOrderRef.current),
+            )
+          }
         },
         () => {
           if (mine !== newest) return
@@ -1929,18 +1968,10 @@ export function ChatView({
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
 
-  // The order the person last arranged (drag, arrows), by id; rows it
-  // does not name keep their place after the ones it does.
-  const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
-  const visibleQueued = useMemo(() => {
-    const rows = queuedStrip.filter(
-      (row) =>
-        row.id === browsedQueuedId ||
-        (!heldQueued.has(row.id) && !removingQueued.has(row.id)),
-    )
-    if (queueOrder.length === 0) return rows
+  const orderedQueue = useMemo(() => {
+    if (queueOrder.length === 0) return queuedStrip
     const rank = new Map(queueOrder.map((id, index) => [id, index]))
-    return rows
+    return queuedStrip
       .map((row, index) => ({ row, index }))
       .sort(
         (a, b) =>
@@ -1948,7 +1979,17 @@ export function ChatView({
           (rank.get(b.row.id) ?? queueOrder.length + b.index),
       )
       .map(({ row }) => row)
-  }, [queuedStrip, browsedQueuedId, heldQueued, removingQueued, queueOrder])
+  }, [queuedStrip, queueOrder])
+  stripOrderRef.current = orderedQueue.map((row) => row.id)
+  const visibleQueued = useMemo(
+    () =>
+      orderedQueue.filter(
+        (row) =>
+          row.id === browsedQueuedId ||
+          (!heldQueued.has(row.id) && !removingQueued.has(row.id)),
+      ),
+    [orderedQueue, browsedQueuedId, heldQueued, removingQueued],
+  )
   const visibleQueuedRef = useRef(visibleQueued)
   visibleQueuedRef.current = visibleQueued
   // The strip's drag, arrows and send next: shown in the new order at once, then
@@ -1973,10 +2014,13 @@ export function ChatView({
             serverQueued.some((row) => row.id === rowId),
         )
       let moved = false
+      movesRef.current += 1
       try {
         moved = await moveQueued(conversationId, id, anchor ?? null)
       } catch {
         moved = false
+      } finally {
+        movesRef.current -= 1
       }
       if (!moved) {
         setQueueOrder(previous)
@@ -1996,6 +2040,23 @@ export function ChatView({
       heldQueued,
       serverQueued,
     ],
+  )
+  /** One that was sent anew in place of a waiting one goes back to where that stood. */
+  const keepPlace = useCallback(
+    async (from: string, id: string, behind: readonly string[]) => {
+      for (const next of behind) {
+        const moved = await backend
+          .moveQueued?.(from, id, next)
+          .catch(() => false)
+        if (!moved) continue
+        const others = stripOrderRef.current.filter((other) => other !== id)
+        const at = others.indexOf(next)
+        if (at >= 0)
+          setQueueOrder([...others.slice(0, at), id, ...others.slice(at)])
+        return
+      }
+    },
+    [backend],
   )
   const [cancelEditRequest, setCancelEditRequest] = useState(0)
   const sendKey = useSendKey()
@@ -3469,6 +3530,9 @@ export function ChatView({
           await queued
           kept.done()
           markQuoteSent()
+          if (payload.before) {
+            await keepPlace(conversationId, userMsg.id, payload.before)
+          }
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
             setQueuedDrafts((drafts) =>
@@ -4237,6 +4301,7 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      keepPlace,
     ],
   )
   const submit = useCallback(
@@ -4286,9 +4351,15 @@ export function ChatView({
     // Not into another message that is being changed.
     editable: browsedQueuedId === null ? queuedForEdit : NOTHING_TO_EDIT,
     saveDraft: saveDraftWhole,
-    open: (id, edit) => {
-      reopenedEditsRef.current.add(id)
-      keepEdit(conversation.id, id, edit)
+    open: (id, edit, editor) => {
+      keepEdit(conversation.id, id, { ...edit, editor: editorId })
+      // A tab that was closed had it open, and says no more that it is done: this one
+      // takes its place.
+      if (editor && editor !== editorId && holdQueued && backendHold) {
+        void holdQueued(conversation.id, id, true)
+          .then(() => backendHold(conversation.id, id, false, editor))
+          .catch(() => {})
+      }
       setEditQueuedRequest((last) => ({
         id,
         nonce: (last?.nonce ?? 0) + 1,
@@ -4423,12 +4494,16 @@ export function ChatView({
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
   // Editing a queued message (`useQueuedEdits`) sends through here.
-  sendQueuedEditRef.current = (payload, reason, id) =>
+  sendQueuedEditRef.current = (payload, reason, id) => {
+    const before = placesRef.current.get(id)
+    placesRef.current.delete(id)
     void (reason === 'original' ? resendOriginal : handleSubmit)({
       ...payload,
       // It waits as it did, whatever the setting says by now.
       opposite: afterTurnRef.current.has(id) !== waitsForTurn(followUp),
+      before,
     })
+  }
   // How the side panel hands this chat's agent an instruction: sent now, or
   // put in this chat's draft (the composer remounts to pick it up). The
   // composer buses are global, so neither goes through them.

@@ -158,6 +158,45 @@ it('one whose files the page took with it names those the draft lacks', async ()
   expect(steps[0]).toBe('not sent: plan.pdf')
 })
 
+// Prevents: the second of two equal pictures gone without a word.
+it('a stored file answers for one of those the page took with it', async () => {
+  const lostFiles = [0, 1].map(() => ({ name: 'image.png', size: 3 }))
+  left.messages = [{ ...message('preparing'), lostFiles }]
+  draft = {
+    text: 'And the plums',
+    attachments: [{ ...plan, id: 'stored', name: 'image.png' }],
+  }
+  await open()
+  expect(steps[0]).toBe('not sent: image.png')
+})
+
+it('several come back in the order they were sent', async () => {
+  left.messages = [
+    { ...message('preparing'), text: 'first' },
+    { ...message('preparing'), text: 'second' },
+  ]
+  await open()
+  // Each goes before what is there.
+  expect(steps.filter((step) => step.startsWith('back'))).toEqual([
+    'back: second|',
+    'back: first|',
+  ])
+})
+
+// Prevents: a message that arrived back in the composer after the next reload.
+it('one that arrived is kept until the old draft is cleared for good', async () => {
+  vi.useFakeTimers()
+  hasMessage.mockResolvedValue(true)
+  saves = false
+  draft.text = 'And the plums'
+  left.messages = [message('out')]
+  await open()
+  expect(steps).toEqual(['cleared', 'not saved'])
+  saves = true
+  await act(async () => vi.advanceTimersByTimeAsync(500))
+  expect(steps.slice(2)).toEqual(['saved', 'forgotten'])
+})
+
 // A second `image.png` is `image-2.png` on its chip, and the session numbers it anew.
 it('a picture numbered here and again by the session does not come back twice', async () => {
   const picture = {

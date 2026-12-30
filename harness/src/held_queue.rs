@@ -119,7 +119,10 @@ impl Release<'_> {
         let edited = row.held_for == Some(HeldFor::Edit);
         row.held
             && match self {
-                Self::Edited(entry_id) => edited && row.entry_id == entry_id,
+                // Not while somebody has it open, who may have come only now.
+                Self::Edited(entry_id) => {
+                    edited && row.entry_id == entry_id && row.editors.is_empty()
+                }
                 Self::Message => !for_limit && !unconfirmed && !edited,
                 Self::Resume => true,
                 Self::GoOn => !unconfirmed,
@@ -525,7 +528,7 @@ pub(crate) fn release<'a>(
             };
             let mut changed = false;
             for row in rows {
-                if !by.takes(&row) {
+                if !by.takes(&row) || deps.ext_turns.asked_unknowing(&row, at) {
                     continue;
                 }
                 let written_at = match by {

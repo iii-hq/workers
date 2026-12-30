@@ -110,7 +110,7 @@ interface Hold {
  * it back instead: from then on the composer has the only copy. Submitting sends the edit (`edit`); leaving
  * it unchanged sends the original back (`release`); a composer that goes
  * away mid-edit leaves it in the chat's draft (`abandon`). An edited message
- * that was taken out rejoins the queue at the end. A paused one (`isPaused`)
+ * that was taken out is sent anew, and the host puts it back where it stood. A paused one (`isPaused`)
  * is edited in its place and stays paused.
  *
  * `held` is every message the composer holds: browsed now, or whose edit is

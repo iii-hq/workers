@@ -523,12 +523,14 @@ export interface ChatBackend {
   /**
    * Hold one queued message at its place while the person edits it, or let it go on
    * (`harness::hold_queued`). Resolves to whether it is held now: `false` for `true` when
-   * it has left the queue or can't be held.
+   * it has left the queue or can't be held. `editor`: the place it is open in. It goes on
+   * once each place is done; without one, whoever still has it open.
    */
   holdQueued?(
     sessionId: string,
     entryId: string,
     held: boolean,
+    editor?: string,
   ): Promise<boolean>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),

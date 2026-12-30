@@ -568,6 +568,27 @@ pub struct ExtTurns {
     /// Since when (epoch ms) each namespace's turn function has been out of
     /// the registry.
     pub absent_since: Arc<Mutex<HashMap<String, i64>>>,
+    /// When a worker last left it open whether it took the message, by entry id.
+    unanswered: Arc<Mutex<HashMap<String, i64>>>,
+}
+
+/// How long a press can take to its turn.
+const PRESS_KEPT_MS: i64 = 600_000;
+
+impl ExtTurns {
+    fn note_unanswered(&self, entry_id: &str, at: i64) {
+        let mut unanswered = self.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        unanswered.retain(|_, noted| at - *noted < PRESS_KEPT_MS);
+        unanswered.insert(entry_id.to_string(), at);
+    }
+
+    /// Whether who asked for `row` at `asked_at` could not know yet that the agent may have
+    /// it: a press in a second tab, say, while the first one's was on its way.
+    pub(crate) fn asked_unknowing(&self, row: &QueuedMessage, asked_at: i64) -> bool {
+        let unanswered = self.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        row.held_for == Some(HeldFor::Unconfirmed)
+            && (unanswered.get(&row.entry_id)).is_some_and(|noted| asked_at < *noted)
+    }
 }
 
 /// The [`ExtTurns::stop_timers`] id of a session's Stop deadline.
@@ -870,15 +891,16 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
     }
     // Sent before a Stop that held the queue: it joins it, whether a turn
-    // runs or not. One the Stop did not name joins it only behind a turn, as
+    // runs or not. One the Stop did not name has to have come while the turn ran, as
     // in iii's own loop (`send::try_enqueue`).
+    let ended_at = last.as_ref().and_then(|last| last.ended_at);
+    let ran_then =
+        was_running || ended_at.is_some_and(|ended| written_at.is_some_and(|came| came < ended));
     let own_worker = from_own_worker(&target);
     let expected_held = |session_id: &str| {
         let id = keyed_entry.as_deref().filter(|_| options.hold_on_restart);
         id.is_some_and(|id| deps.expected_held.has(session_id, id))
-            || (was_running
-                && !own_worker
-                && deps.expected_held.came_before(session_id, written_at))
+            || (ran_then && !own_worker && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
     // Only what a person sends may try the limit; a command and an answer to a
@@ -901,8 +923,22 @@ pub async fn send(
         None => false,
     };
     let behind_alone = !own_worker && is_behind_alone(deps, last.as_ref()).await?;
+    let shows_held = written_at.is_some() && voice.is_none() && options.hold_on_restart;
+    // The same send came before, and the harness died while the agent got it.
+    let offered_before = match keyed_entry
+        .as_ref()
+        .filter(|_| shows_held && last.is_some())
+    {
+        Some(id) => {
+            let id = std::slice::from_ref(id);
+            !(crate::steered::given(deps, &session_id, id).await?).is_empty()
+        }
+        None => false,
+    };
     let behind = match &last {
-        Some(record) if arrives_held || at_limit || behind_held || behind_alone => {
+        Some(record)
+            if arrives_held || at_limit || behind_held || behind_alone || offered_before =>
+        {
             Some(record.turn_id.clone())
         }
         _ => wait_behind(deps, &target, &session_id, &mut last).await?,
@@ -919,13 +955,13 @@ pub async fn send(
     }
     // The agent can have it, and nobody knows. It waits for the person then, in a client
     // that shows such a message: sent again by itself, the agent could get it twice.
-    let mut unconfirmed = false;
+    let mut unconfirmed = offered_before;
     // The worker can know it by this: it waits in the queue under the same id.
     let mut offered_as = None;
-    let shows_held = written_at.is_some() && voice.is_none() && options.hold_on_restart;
     let steered = match last.as_ref().filter(|r| {
         was_running
             && !arrives_held
+            && !offered_before
             && !options.after_turn
             && !limits_begin
             && behind.as_ref() == Some(&r.turn_id)
@@ -934,7 +970,10 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            match steer_locked(deps, &target, record, &message, &entry_id, person).await {
+            let offered = steer_locked(
+                deps, &target, record, &message, &entry_id, person, written_at,
+            );
+            match offered.await {
                 Ok(Offer::Taken) => Some(entry_id),
                 Ok(Offer::Unanswered) => {
                     unconfirmed = shows_held;
@@ -1013,6 +1052,7 @@ pub async fn send(
                 } else {
                     held.then_some(HeldFor::Stop)
                 },
+                editors: Vec::new(),
                 queued_at: place.unwrap_or_else(AgentMessage::now_ms),
             };
             let timeout = cfg.session_timeout_ms;
@@ -1387,6 +1427,7 @@ pub(crate) async fn delegate(
             hold_on_restart: false,
             held: false,
             held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
         deps.events
@@ -1449,6 +1490,7 @@ async fn queue_notification(
         hold_on_restart: false,
         held: held_for.is_some(),
         held_for,
+        editors: Vec::new(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     deps.events
@@ -1539,6 +1581,7 @@ async fn steer_locked(
     message: &AgentMessage,
     entry_id: &str,
     person: bool,
+    asked_at: Option<i64>,
 ) -> Result<Offer, Offered> {
     if !takes_messages(record) || from_own_worker(target) {
         return Ok(Offer::Refused);
@@ -1552,7 +1595,7 @@ async fn steer_locked(
         return Ok(Offer::Refused);
     }
     // `offer` fails only once the worker has it.
-    offer(deps, record, message, entry_id, None, person)
+    offer(deps, record, message, entry_id, None, person, asked_at)
         .await
         .map_err(Offered::NotWritten)
 }
@@ -1581,7 +1624,8 @@ pub(crate) enum Offer {
 }
 
 /// Hand `message` to `<namespace>::harness::steer` of the running turn `record`, and
-/// append it once the worker took it. `person`: they wrote it. The caller holds the session
+/// append it once the worker took it. `person`: they wrote it. Not past a Stop since
+/// `asked_at`, which waits for the lock. The caller holds the session
 /// lock and has checked that the turn takes messages ([`takes_messages`]).
 pub(crate) async fn offer(
     deps: &Deps,
@@ -1590,6 +1634,7 @@ pub(crate) async fn offer(
     entry_id: &str,
     origin: Option<&Value>,
     person: bool,
+    asked_at: Option<i64>,
 ) -> Result<Offer, HarnessError> {
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
     let mut payload = json!({
@@ -1603,6 +1648,23 @@ pub(crate) async fn offer(
     let said = crate::said::put(deps, &record.session_id, message, record.said, &mut payload).await;
     if person && record.limits.is_some() {
         payload["person"] = json!(true);
+    }
+    let (session_id, turn_id) = (record.session_id.as_str(), record.turn_id.as_str());
+    let given = crate::steered::Given {
+        message: message.clone(),
+        origin: origin.cloned(),
+    };
+    let before = match crate::steered::offered(deps, session_id, turn_id, entry_id, given).await {
+        Ok(before) => before,
+        // Then nobody would know after a crash that the agent may have it: it waits instead.
+        Err(error) => {
+            tracing::warn!(session_id, entry_id, %error, "a message waits, for it could not be noted that the agent gets it");
+            return Ok(Offer::Refused);
+        }
+    };
+    if deps.cancels.stopped_since(session_id, asked_at).is_some() {
+        crate::steered::refused(deps, session_id, entry_id, before).await;
+        return Ok(Offer::Refused);
     }
     let call = deps.iii.call(CallRequest {
         function_id: function_id.clone(),
@@ -1630,21 +1692,22 @@ pub(crate) async fn offer(
             Offer::Unanswered
         }
     };
-    let may_have = || {
-        let (message, origin) = (message.clone(), origin.cloned());
-        let given = crate::steered::Given { message, origin };
-        crate::steered::may_have(deps, &record.session_id, &record.turn_id, entry_id, given)
+    let left_open = || {
+        let now = deps.cancels.tick(None);
+        deps.ext_turns.note_unanswered(entry_id, now);
     };
     if taken != Offer::Taken {
-        if taken == Offer::Unanswered {
-            may_have().await;
+        if taken == Offer::Refused {
+            crate::steered::refused(deps, session_id, entry_id, before).await;
+        } else {
+            left_open();
         }
         return Ok(taken);
     }
-    // The worker has it: an append that fails now fails the send, and the
-    // message reached the agent without a transcript row.
-    if let Err(error) = append_user(deps, &record.session_id, message, entry_id, origin).await {
-        may_have().await;
+    // The worker has it: an append that fails now fails the send, and the message reached
+    // the agent without a transcript row. That it may have it is noted already.
+    if let Err(error) = append_user(deps, session_id, message, entry_id, origin).await {
+        left_open();
         return Err(error);
     }
     if said {
@@ -2195,7 +2258,7 @@ pub async fn report(
     // costs a turn that.
     let told = async {
         confirmed(deps, session_id, &req.turn_id, &req.read).await?;
-        crate::steered::told(deps, session_id, &req.read, &req.lost).await
+        crate::steered::told(deps, session_id, &req.turn_id, &req.read, &req.lost).await
     };
     if let Err(error) = Box::pin(told).await {
         if matches!(req.kind, ReportKind::Progress) {
@@ -2233,22 +2296,21 @@ pub async fn report(
                 tracing::info!(session_id, turn_id = %req.turn_id, ?kind, "foreign turn reported a failure");
             }
             // The account it ran on goes into the record the end settles.
-            if let Some(next) = ran_on(deps, &record, req.account.as_ref())
-                && !swap_record(deps, Some(&record), Some(&next)).await?
-            {
-                return Err(HarnessError::State(format!(
-                    "the turn record of session {session_id} changed during its report"
-                )));
-            }
-            // Also after a turn that ended as any other because of the person's no.
+            let mut next = ran_on(deps, &record, req.account.as_ref()).unwrap_or(record.clone());
+            // As a Stop in iii, also after a turn that ended as any other because of the
+            // person's no: its end holds the queue, or starts nothing of it.
             if status != TurnStatus::Failed
                 && !record.stopping
                 && matches!(req.stopped_by, Some(StoppedBy::Person | StoppedBy::Other))
             {
                 let now = deps.cancels.tick(None);
-                if let Err(error) = crate::held_queue::hold_all(deps, session_id, now).await {
-                    tracing::warn!(session_id, %error, "could not hold the queue of an agent stopped outside iii");
-                }
+                note_stop(deps, session_id, now);
+                next.unheld_since = Some(now);
+            }
+            if next != record && !swap_record(deps, Some(&record), Some(&next)).await? {
+                return Err(HarnessError::State(format!(
+                    "the turn record of session {session_id} changed during its report"
+                )));
             }
             if req.error_kind == Some(ErrorKind::WorkerRestarted) {
                 hold_after_restart(deps, session_id).await;
@@ -2302,7 +2364,7 @@ async fn confirmed(
                 break;
             }
         }
-        crate::steered::taken(deps, session_id, turn_id, &entry_id, true).await;
+        crate::steered::confirmed(deps, session_id, turn_id, &entry_id).await?;
     }
     Ok(())
 }
@@ -3180,6 +3242,12 @@ pub async fn stop(
     stop_within(deps, req, asked_at, STOP_DEADLINE_MS).await
 }
 
+/// A message from before the stop at `asked_at` that arrives after it waits with the rest.
+fn note_stop(deps: &Deps, session_id: &str, asked_at: i64) {
+    deps.expected_held.note(session_id, &[], asked_at);
+    deps.cancels.note_stop(session_id, asked_at);
+}
+
 /// Mark the running turn stopping, ask its worker to cancel, and end it as
 /// cancelled `deadline_ms` from now unless a report ends it first. What waits then
 /// stays where it is, held ([`crate::held_queue::hold_all`]).
@@ -3197,10 +3265,7 @@ pub(crate) async fn stop_within(
     let Some(live) = get_record(deps, session_id).await? else {
         return Ok(None);
     };
-    let note = || {
-        deps.expected_held.note(session_id, &[], asked_at);
-        deps.cancels.note_stop(session_id, asked_at);
-    };
+    let note = || note_stop(deps, session_id, asked_at);
     // Before the wait for the lock: a send that has it, or gets it first, looks here.
     if stops(&live) {
         note();

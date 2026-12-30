@@ -6,6 +6,7 @@ import {
   editableRows,
   editsInPlace,
   heldRows,
+  orderAfterMove,
   orderAfterRead,
   queuedStripRows,
   sentNowNotice,
@@ -68,6 +69,16 @@ it('a row keeps its place while others are delivered', () => {
   expect(orderAfterRead(order, [server('b', true), server('a', true)])).toEqual(
     ['b', 'a'],
   )
+})
+
+it('an order arranged here gives way to the one the queue has', () => {
+  const read = [server('b'), server('a')]
+  expect(orderAfterMove([], read, ['a', 'b'])).toEqual([])
+  expect(orderAfterMove(['a', 'b'], read, ['a', 'b'])).toEqual(['b', 'a'])
+  // Delivered and not in the chat yet, and one that is gone.
+  expect(
+    orderAfterMove(['x', 'a', 'gone', 'b'], read, ['x', 'a', 'b']),
+  ).toEqual(['x', 'b', 'a'])
 })
 
 it.each([

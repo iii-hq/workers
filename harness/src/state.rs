@@ -1168,6 +1168,10 @@ pub struct QueuedMessage {
     /// that never was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_for: Option<crate::held_queue::HeldFor>,
+    /// Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for
+    /// that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<String>,
     /// It starts a fresh session, so no turn reads past it
     /// ([`crate::stands_alone`]). Absent on an ordinary message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1938,6 +1942,7 @@ mod tests {
                 hold_on_restart: false,
                 held: false,
                 held_for: None,
+                editors: Vec::new(),
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];

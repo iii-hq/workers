@@ -55,6 +55,7 @@ async fn editing(stack: &Stack, entry_id: &str, held: bool) -> bool {
         session_id: "s1".into(),
         entry_id: entry_id.into(),
         held,
+        editor: None,
     };
     hold_queued::handle(&stack.deps, req).await.unwrap().held
 }

@@ -83,6 +83,8 @@ const abortRun = vi.fn()
 const stopAndHold = vi.fn()
 const resumeState = vi.fn()
 const resumeTurn = vi.fn()
+/** What a harness can do that only some tests need. */
+let can: Partial<ChatBackend> = {}
 const noop = () => {}
 
 // Another test's Stop is long ago.
@@ -98,6 +100,7 @@ beforeEach(() => {
   queue = []
   ring = noop
   count += 1
+  can = {}
   listQueued.mockReset().mockImplementation(async () => {
     if (!queue) throw new Error('connection lost')
     return queue
@@ -172,6 +175,7 @@ async function show(
               resumeState,
               resumeTurn,
               onQueuedMessage,
+              ...can,
             } as unknown as ChatBackend
           }
           modelOptions={[{ id: 'openai::gpt-6-astra', label: 'Astra' }]}
@@ -679,6 +683,55 @@ describe('an edit of a paused message', () => {
     expect(mocks.draft).toBe('And the red plums')
     expect(queueMessage).not.toHaveBeenCalled()
   })
+})
+
+// Prevents: a message going out behind the ones it stood before, because its edit has to be
+// sent anew: files, mentions and skills are read while a message is sent.
+it('an edit that is sent anew goes back to its place', async () => {
+  const moveQueued = vi.fn(async () => true)
+  can = { moveQueued }
+  const first = await queueDraft('Plums')
+  const second = await queueDraft('Pears')
+  const third = await queueDraft('Figs')
+  queue = [first, second, third]
+  await act(async () => ring())
+  await pass()
+  // Gone meanwhile: the next one marks the place.
+  moveQueued.mockResolvedValueOnce(false)
+  await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
+  await write('Plums from #file(garden.md)')
+  await enter()
+  expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', first.id)
+  const { messageId } = queueMessage.mock.calls.at(-1)?.[2] ?? {}
+  const anew = `e_idem_${messageId}`
+  expect(moveQueued.mock.calls).toEqual([
+    ['s-1', anew, second.id],
+    ['s-1', anew, third.id],
+  ])
+  expect(rows()[0]).toContain('Pears')
+  expect(rows()[1]).toContain('Plums from')
+  expect(rows()[2]).toContain('Figs')
+})
+
+// Prevents: this tab showing the order it once arranged while the messages go in another.
+it('the order of the queue is the one it has, also after it was arranged here', async () => {
+  can = { moveQueued: vi.fn(async () => true) }
+  const first = await queueDraft('Plums')
+  const second = await queueDraft('Pears')
+  queue = [first, second]
+  await act(async () => ring())
+  await pass()
+  await click(strip()?.querySelector<HTMLElement>('[aria-label="Move down"]'))
+  expect(rows()).toEqual(['Pears', 'Plums'])
+  queue = [second, first]
+  await act(async () => ring())
+  await pass()
+  expect(rows()).toEqual(['Pears', 'Plums'])
+  // Another tab puts them back.
+  queue = [first, second]
+  await act(async () => ring())
+  await pass()
+  expect(rows()).toEqual(['Plums', 'Pears'])
 })
 
 describe('Stop with a harness that holds the queue', () => {

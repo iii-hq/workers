@@ -89,6 +89,26 @@ async fn alone_it_starts_no_turn() {
     assert!(!ended.queue_next && ended.compacting.is_none());
 }
 
+// Prevents: a `/compact` that never runs and says nothing, because the answer to its removal
+// from the queue was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_runs_also_when_nobody_says_that_it_left_the_queue() {
+    let stack = waiting(&[("/compact", "compact")]).await;
+    let lost: Meanwhile = Box::new(|data| {
+        let (_, row) = data.calls.last().unwrap();
+        let key = row["key"].as_str().unwrap().to_string();
+        let scope = crate::state::QUEUE_SCOPE.to_string();
+        data.state.remove(&(scope, key)).unwrap();
+        data.down = Some("state::delete");
+    });
+    stack.data.lock().unwrap().meanwhile = Some(("state::delete", lost));
+
+    end_turn(&stack.deps, "s").await;
+    over(&stack).await;
+
+    assert_eq!(said(&stack), ["old", "compact", "started", "outcome"]);
+}
+
 // Prevents: a chat that goes on, or ends, before it says that its `/compact` came to nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_holds_the_queue_until_its_end_is_in_the_chat() {

@@ -1026,6 +1026,14 @@ async fn generate_step(
         ))
         .await);
     }
+    if answered_before_the_last_message(
+        &entries,
+        &ids::assistant_entry_id(&record.turn_id, payload.step),
+    ) {
+        return Box::pin(advance(deps, &mut record))
+            .await
+            .map(PreparedStep::Finished);
+    }
     record.recall_context = if calls_memory {
         crate::hooks::recall::resolve(deps, &record, &entries).await
     } else {
@@ -3779,6 +3787,22 @@ async fn readable_queue(
     Ok(crate::stands_alone::readable(rows))
 }
 
+/// Whether the reply `own` is finished and a message stands below it: a restart cut the
+/// turn's end after that took the queue into the chat. Written again, the reply would
+/// answer that message from above it, so the next step does.
+fn answered_before_the_last_message(entries: &[LoadedEntry], own: &str) -> bool {
+    let Some(at) = entries.iter().position(|entry| entry.entry_id == own) else {
+        return false;
+    };
+    let finished = matches!(&entries[at].message, Some(AgentMessage::Assistant(reply))
+        if !reply.streaming
+            && !reply.content.iter().any(|block| matches!(block, ContentBlock::FunctionCall { .. })));
+    finished
+        && entries[at + 1..]
+            .iter()
+            .any(|entry| matches!(entry.message, Some(AgentMessage::User(_))))
+}
+
 /// Those of the queued `rows` that this step reads. One that runs again (a restart in the
 /// middle of its reply) writes where the first try began, above what is appended now: the
 /// answer would stand over its question. So it takes only what is in the chat already, its
@@ -3807,8 +3831,9 @@ async fn rows_for_step(
 /// stops at it.
 const DRAIN_TRIES: usize = 3;
 
-/// [`drain_rows`] for `rows` alone, as they were read. One edited since keeps its place:
-/// it is read again, and those behind it wait for the next drain when it does not settle.
+/// [`drain_rows`] for `rows` alone, as they were read. One edited or moved since is read
+/// again, and those left go in the order of now. They wait for the next drain when that
+/// does not settle.
 pub(crate) fn drain_these<'a>(
     deps: &'a Deps,
     session: &'a SessionClient,
@@ -3820,7 +3845,9 @@ pub(crate) fn drain_these<'a>(
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
     Box::pin(async move {
         let cfg = deps.cfg().await;
-        'rows: for mut row in rows {
+        let mut left = std::collections::VecDeque::from(rows);
+        let mut moves = 0;
+        'rows: while let Some(mut row) = left.pop_front() {
             let mut tries = 0;
             let _guard = loop {
                 let claimed =
@@ -3829,11 +3856,21 @@ pub(crate) fn drain_these<'a>(
                     break guard;
                 }
                 let now = crate::state::queued_now(&deps.iii, &row, cfg.session_timeout_ms).await?;
-                // Taken out, held, or moved to another place meanwhile.
-                let Some(now) = now.filter(|now| !now.held && now.queued_at == row.queued_at)
-                else {
+                // Taken out or held meanwhile.
+                let Some(now) = now.filter(|now| !now.held) else {
                     continue 'rows;
                 };
+                if now.queued_at != row.queued_at {
+                    moves += 1;
+                    if moves == DRAIN_TRIES {
+                        return Ok(());
+                    }
+                    left.push_front(now);
+                    let mut fresh = readable_queue(deps, session_id).await?;
+                    fresh.retain(|row| left.iter().any(|was| was.id == row.id));
+                    left = fresh.into();
+                    continue 'rows;
+                }
                 tries += 1;
                 // Edited into one that stands alone: no turn reads past it.
                 if now.alone.is_some() || tries == DRAIN_TRIES {
@@ -9424,6 +9461,7 @@ mod tests {
             hold_on_restart: false,
             held: false,
             held_for: None,
+            editors: Vec::new(),
         }
     }
 

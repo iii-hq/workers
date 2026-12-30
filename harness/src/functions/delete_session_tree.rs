@@ -933,6 +933,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         hold_on_restart: false,
         held: false,
         held_for: None,
+        editors: Vec::new(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);

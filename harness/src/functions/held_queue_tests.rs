@@ -379,6 +379,39 @@ async fn one_edited_while_the_queue_is_written_keeps_its_place() {
     assert!(first.to_string().contains("edited"), "{first}");
 }
 
+// Prevents: the last message first in the chat, because those before it changed places while
+// the queue was written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn those_moved_while_the_queue_is_written_go_in_their_new_order() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    for (text, key) in [("first", "k1"), ("second", "k2"), ("third", "k3")] {
+        write(&stack, text, key).await;
+    }
+    let read_before = rows(&stack).await;
+    let to_the_front = json!({ "session_id": "s", "entry_id": "e_idem_k2",
+        "before_entry_id": "e_idem_k1" });
+    let to_the_front = serde_json::from_value(to_the_front).unwrap();
+    let moved = crate::functions::send::move_queued(&stack.deps, to_the_front).await;
+    assert!(moved.unwrap().moved);
+    let session = stack.deps.session().await;
+    let mut delivered = Vec::new();
+
+    crate::turn_loop::drain_these(
+        &stack.deps,
+        &session,
+        "s",
+        "t-s",
+        None,
+        read_before,
+        &mut delivered,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(transcript(&stack), ["e_idem_k2", "e_idem_k1", "e_idem_k3"]);
+}
+
 // Prevents: a message edited into `/clear` while the queue is written into the chat
 // landing there as words, and what waits behind it read in the old session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1214,6 +1247,38 @@ async fn agent_writes_while(
 // into it, without the message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_meets_the_end_at_the_limit_waits_along() {
+    let (stack, ended) = just_before_the_limit().await;
+
+    let sent = agent_writes_while(&stack, |data| data.state.extend(ended)).await;
+
+    assert_eq!((sent.turn_id.as_str(), sent.queued), ("t-s", Some(true)));
+    assert_eq!(turn(&stack).await.turn_id, "t-s", "nothing started");
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit)]);
+}
+
+// Prevents: one the person wrote for after the turn sent into the limit that turn ended at,
+// ahead of those that wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_for_after_the_turn_that_meets_its_limit_waits_along() {
+    let (stack, ended) = just_before_the_limit().await;
+    let happens: Meanwhile = Box::new(|data| data.state.extend(ended));
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", happens));
+    let mut req = request("s", "later", Some("k9"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+    req.options.as_mut().unwrap().after_turn = true;
+
+    let sent = handle_call(&stack.deps, req).await.unwrap();
+
+    assert_eq!((sent.turn_id.as_str(), sent.queued), ("t-s", Some(true)));
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit)]);
+    // What it left to the background has the lock before this.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    drop(stack.deps.locks.guard("s").await);
+    assert_eq!(turn(&stack).await.turn_id, "t-s", "nothing started");
+}
+
+/// A turn that runs, and what the store says once it has ended at its limit.
+async fn just_before_the_limit() -> (Stack, [((String, String), Value); 2]) {
     let stack = Stack::new().await;
     stack.reset("s", TurnStatus::Running).await;
     ends_at_the_limit(&stack).await;
@@ -1226,12 +1291,7 @@ async fn a_message_that_meets_the_end_at_the_limit_waits_along() {
     };
     // The same turn, just before that.
     stack.reset("s", TurnStatus::Running).await;
-
-    let sent = agent_writes_while(&stack, |data| data.state.extend(ended)).await;
-
-    assert_eq!((sent.turn_id.as_str(), sent.queued), ("t-s", Some(true)));
-    assert_eq!(turn(&stack).await.turn_id, "t-s", "nothing started");
-    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit)]);
+    (stack, ended)
 }
 
 // Prevents: "Don't wait" pressed as an agent's message comes in, and the whole

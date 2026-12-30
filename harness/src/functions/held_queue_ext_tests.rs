@@ -401,6 +401,47 @@ async fn a_turn_that_ended_at_the_persons_no_holds_the_queue() {
     }
 }
 
+// Prevents: the next message going out after the person's no because the queue could not be
+// held just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_whose_queue_cannot_be_held_starts_nothing() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    stack.data.lock().unwrap().fail_queue_set = true;
+
+    ended(
+        &stack,
+        json!({ "status": "completed", "stopped_by": "person" }),
+    )
+    .await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert!(stack.record("s1").await.unheld_since.is_some());
+}
+
+// Prevents: a message from before the person's no that comes after it taking along what
+// the no held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_from_before_the_no_lets_nothing_go() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let before = stack.deps.cancels.tick(None);
+    ended(
+        &stack,
+        json!({ "status": "completed", "stopped_by": "person" }),
+    )
+    .await;
+
+    arrives_late(&stack, "second", "k2", before).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
 // Prevents: an agent whose own work shows no turn any more, because its worker's
 // notice of it was held and nobody knows to release it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

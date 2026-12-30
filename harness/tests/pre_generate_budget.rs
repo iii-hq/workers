@@ -423,3 +423,31 @@ async fn a_step_that_runs_again_leaves_what_waits_to_the_next_one() {
     stack.run().await;
     assert_eq!(stack.said()[..3], ["first", "half a rep", "second"]);
 }
+
+/// A restart while the turn ended: the reply is finished, and what waited stands below it.
+/// Written again, the reply would answer that from above it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_reply_with_a_message_below_it_is_followed_by_another() {
+    let stack = Stack::new().await;
+    stack.send("first").await;
+    let own = format!(
+        "e_{}_0_assistant",
+        stack.turn()["turn_id"].as_str().unwrap()
+    );
+    let reply = json!({
+        "entry_id": own,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "the reply"}],
+            "model": "fake", "provider": "fake", "stop_reason": "end", "timestamp": 1},
+    });
+    let second = json!({
+        "entry_id": "e_second",
+        "message": {"role": "user", "content": [{"type": "text", "text": "second"}], "timestamp": 2},
+    });
+    stack.store.lock().unwrap().messages.extend([reply, second]);
+
+    stack.run().await;
+
+    assert_eq!(stack.said(), ["first", "the reply", "second"]);
+    assert_eq!(stack.turn()["step"], 1);
+    assert_eq!(stack.turn()["status"], "running");
+}

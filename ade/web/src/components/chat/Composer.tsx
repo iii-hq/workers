@@ -262,6 +262,8 @@ export interface ComposerSubmitPayload {
   attachments: Attachment[]
   /** The person asked for the opposite of their follow-up setting. */
   opposite?: boolean
+  /** It takes the place of a waiting message: what stood behind that, in order. */
+  before?: readonly string[]
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -786,6 +788,8 @@ export function Composer({
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // How many of those that waited went, so that the next one is looked at.
+  const [heldSent, setHeldSent] = useState(0)
   // Texts of pages that wait beside the draft.
   const ownHeldSendsRef = useRef<string[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
@@ -995,13 +999,15 @@ export function Composer({
       setAttachments(next.attachments)
       textRef.current = next.text
       setHasText(next.text.trim().length > 0)
-      // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // The shell loads the text when this returns; the chips go in after it, each
+      // where it stood, or at the head.
       const chips = next.attachments
       if (chips.length > 0) {
+        const placed = chips.some((chip) => chip.offset !== undefined)
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (placed) $fillPromptWithChips(next.text, chips)
+            else $insertAttachmentNodes(chips, 'start')
           })
         })
       }
@@ -1011,8 +1017,14 @@ export function Composer({
           // It already went to the agent: the copy here would only be sent a
           // second time. What was typed until the answer came is kept.
           const text = textRef.current.trim()
-          if (changed || text !== next.text.trim()) {
-            const edit = { text, attachments: attachmentsRef.current }
+          const files = attachmentsRef.current
+          const sameFiles =
+            files.length === next.attachments.length &&
+            files.every((file) =>
+              next.attachments.some((other) => other.id === file.id),
+            )
+          if (changed || !sameFiles || text !== next.text.trim()) {
+            const edit = { text, attachments: files }
             onAbandonQueuedRef.current?.(
               target,
               edit,
@@ -1540,6 +1552,7 @@ export function Composer({
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   const droppedRef = useRef(dropHeldSubmit)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: heldSent brings the next one's turn.
   useEffect(() => {
     const waiting = pendingSubmitRef.current
     const folder = waiting?.folder ?? null
@@ -1551,20 +1564,25 @@ export function Composer({
     }
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
-    const held = model ? heldSendsRef.current.splice(0) : []
-    for (const text of held.splice(0, pending?.behind ?? 0)) {
+    const behind = pending?.behind ?? 0
+    const text =
+      model && (pending === null || behind > 0)
+        ? heldSendsRef.current.shift()
+        : undefined
+    if (text !== undefined) {
+      if (pending) setPending({ ...pending, behind: behind - 1 })
       onSubmit({ text, attachments: [] })
-    }
-    // Without a model the person's own goes too: the chat says what is
-    // missing, as for any Enter then.
-    if (pending !== null && (model || pending.own)) {
+    } else if (pending !== null && (model || pending.own)) {
+      // Without a model the person's own goes too: the chat says what is
+      // missing, as for any Enter then.
       setPending(null)
       sendDraft(pending.opposite === true)
-    }
-    for (const text of held) {
-      onSubmit({ text, attachments: [] })
-    }
+    } else return
+    // One at a time: a message with files keeps the chat from sending until they
+    // are ready, and the next one would overtake it.
+    setHeldSent((count) => count + 1)
   }, [
+    heldSent,
     dropHeldSubmit,
     workingDir,
     submitDisabled,

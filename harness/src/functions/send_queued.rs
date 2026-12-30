@@ -132,6 +132,7 @@ async fn release_one(
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
     let left = rows.iter().find(|left| left.entry_id == entry_id);
     Ok(match left {
+        Some(left) if deps.ext_turns.asked_unknowing(left, asked_at) => Sent::Unconfirmed,
         Some(left) if left.held => Sent::Held,
         Some(_) if running && row.alone.is_none() => Sent::Joined,
         Some(_) => Sent::Next,
@@ -154,6 +155,9 @@ async fn into_running(
     let Some((row, claimed)) = claim(deps, session_id, entry_id, true).await? else {
         return Ok(Sent::Gone);
     };
+    if deps.ext_turns.asked_unknowing(&row, asked_at) {
+        return Ok(Sent::Unconfirmed);
+    }
     let command = text_of(&row).starts_with(crate::delegation::COMMAND_PREFIXES);
     let takes = ext_turn::takes_messages(record)
         && !command
@@ -183,6 +187,7 @@ async fn into_running(
             entry_id,
             row.origin.as_ref(),
             row.turn_opts.as_ref().is_some_and(|opts| opts.person),
+            Some(asked_at),
         )
         .await;
         match offered {

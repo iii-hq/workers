@@ -5,6 +5,7 @@ import {
   type KeptMessage,
   keepEdit,
   keepMessage,
+  noteEdit,
   type OutboxStore,
   setOutboxStoreForTests,
   takeOverEdits,
@@ -232,5 +233,35 @@ it('keeps the words written at once until the database knows how far it came', a
   waiting.shift()?.()
   await settled()
   expect(rows.get('e_1')?.state).toBe('out')
+  expect(quick.size).toBe(0)
+})
+
+// Prevents: "not sent" said of a message that may have gone out, because the database had
+// it already and hung when that was to be noted.
+it('that it goes out is written at once, also when the database had it', async () => {
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  setOutboxStoreForTests({ ...store, patch: () => new Promise(() => {}) })
+  const kept = keepMessage({ ...plums, attachments: [plan] })
+  await settled()
+  expect(quick.size).toBe(0)
+  void kept.out()
+  expect([...quick.values()].join()).toContain('"state":"out"')
+})
+
+// Prevents: what was typed right before a reload gone from the edit of a queued message.
+it('has the words of an edit as they are typed', async () => {
+  keepEdit('s-1', 'e_9', { text: 'And the pl', attachments: [] })
+  await settled()
+  expect(quick.size).toBe(0)
+  noteEdit('s-1', 'e_9', { text: 'And the plums', attachments: [] })
+  // The page went away.
+  for (const [id, row] of rows) rows.set(id, { ...row, tab: 'gone' })
+  for (const [key, words] of quick)
+    quick.set(key, words.replace(/"tab":"[^"]*"/, '"tab":"gone"'))
+  const [edit] = await takeOverEdits('s-1')
+  expect(edit).toMatchObject({ editOf: 'e_9', text: 'And the plums' })
+  expect(quick.size).toBe(0)
+  noteEdit('s-1', 'e_9', { text: 'And', attachments: [] })
+  forgetEdit('e_9')
   expect(quick.size).toBe(0)
 })

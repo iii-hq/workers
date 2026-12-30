@@ -70,6 +70,8 @@
   its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
   from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
   the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
+  has to be sent anew, for a file or a mention, goes back to its place.
 - **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
   Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
   opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
@@ -166,6 +168,8 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
+  the chat could send, and then went at the same moment.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

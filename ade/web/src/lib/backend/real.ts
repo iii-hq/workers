@@ -911,11 +911,17 @@ async function realHoldQueued(
   sessionId: string,
   entryId: string,
   held: boolean,
+  editor?: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
   const res = await client.call<{ held?: boolean } | null>(
     'harness::hold_queued',
-    { session_id: sessionId, entry_id: entryId, held },
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      held,
+      ...(editor ? { editor } : {}),
+    },
     { timeoutMs: 30_000 },
   )
   return res?.held === true

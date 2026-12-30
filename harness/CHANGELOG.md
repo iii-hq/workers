@@ -40,13 +40,13 @@
   leaves the rest of the queue as it is. When the agent doesn't confirm that it took
   the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
 - **A message the agent may already have isn't sent twice.** When another agent's worker
-  doesn't confirm a message sent into its turn, or the chat can't write it down, the message
-  is held as `unconfirmed`. Before, it went out again after the turn, or came back to the
-  person as not sent.
+  doesn't confirm a message sent into its turn, the chat can't write it down, or the harness
+  dies while the worker gets it, the message is held as `unconfirmed`. Before, it went out
+  again after the turn, or came back to the person as not sent.
 - **A queued message can stay in the queue while it is edited.** `harness::hold_queued
-  { session_id, entry_id, held }`, internal, holds it at its place (`held_for: "edit"`)
-  until the person is done, so nothing reads it half-written and a client that goes away
-  doesn't lose it.
+  { session_id, entry_id, held, editor? }`, internal, holds it at its place (`held_for:
+  "edit"`) until the person is done, in every tab in which it is open (`editor`), so
+  nothing reads it half-written and a client that goes away doesn't lose it.
 - **What a person queued doesn't start by itself after a worker's restart.** When
   the worker of another harness restarts or stays away in the middle of a turn,
   messages sent with `options.hold_on_restart` are held, as when the harness
@@ -220,7 +220,11 @@
   (`compose_validate_file_not_read`) and says the file was not read.
 - **What waits is held after the person's no.** Some agents end their turn as completed when the
   person refuses what they asked for. When the worker reports `stopped_by: "person"` then, the
-  next waiting message no longer goes out right after the no.
+  next waiting message no longer goes out right after the no, also when the queue can't be held
+  just then, and a message from before the no that arrives after it lets nothing go.
+- **A queued message moved while another one is edited ends where it was asked for.**
+  `harness::move_queued` could answer `moved: true` with the message one place off. And one moved
+  while the queue is written into the chat no longer lets those behind it go first.
 - **After a restart in the middle of a reply, the answer to a waiting message stands below it.**
   The interrupted step runs again and writes where its half-finished reply stood. It took the
   messages that waited along, so its answer to them stood above them and the chat looked
