@@ -87,6 +87,7 @@ fn photos(iii: &IIIClient) -> Arc<Mutex<Vec<(String, Value, Value)>>> {
         "photos::on-progress",
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description("The photos moved")
+            .metadata(json!({ "tells_only": true }))
             .args_format::<Album>()
             .private(),
     );

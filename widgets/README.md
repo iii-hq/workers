@@ -67,14 +67,15 @@ The guide's three examples are in `native-ui/examples/`.
 | | |
 |---|---|
 | Read | Any function of its `calls` that [only reads](#for-who-writes-a-worker), without a touch: 8 at once, then one a second |
-| Observe | The event functions of its `observes`, while somebody looks at it |
+| Observe | The event functions of its `observes` that [only tell](#for-who-writes-a-worker), while somebody looks at it. It hears what this conversation may, and nothing of what another one was answered |
 | Change something | A function of its `calls`, within 5 seconds of a touch of the person on the widget |
 | Never | `session`, `harness`, `approval`, `secrets`, `configuration`, `compose`, `widgets`, `widget`, what changes the engine, and functions that call others (`fp::pipe`, `queue::enqueue`, `code-runner::run`). No network, clipboard, microphone, files or other conversation |
 
 Each call is judged by the harness as the agent's own would be, with the lists,
 the approval gate and the hooks of the conversation. What the agent would be
 asked about, the person is asked about, in a question that the app draws. In a
-conversation with every permission a touch runs at once.
+conversation with every permission a touch runs at once. Nobody is asked about
+observing: where the agent would be, the widget is refused.
 
 In a conversation of another harness (Claude Code, for example) and in a side
 chat, a widget may only be a drawing: `widgets::write` refuses `calls` and
@@ -94,8 +95,24 @@ RegisterFunction::new_async(progress).metadata(json!({ "read_only": true }))
 
 A widget then calls it without a touch, and `widgets::write` tells the person
 that it reads. Say it only of what has no effect at all, whatever it is given: a
-query that takes any SQL has one. The functions of iii's own workers that only
-read are in `crates/read-functions`, and everything else needs the finger.
+query that takes any SQL has one, and so has a list that marks what it lists as
+read. The functions of iii's own workers that only read are in
+`crates/read-functions`, and everything else needs the finger.
+
+An event function says `"tells_only": true` when observing it does nothing but
+hear of its calls:
+
+```rust
+RegisterFunction::new(|event: Moved| Ok::<_, Error>(event))
+    .metadata(json!({ "tells_only": true }))
+    .private()
+```
+
+Don't say it when observing makes something (`http::on-request` makes a route,
+`queue::on-message` takes a place in a queue, `database::on-row-changed` puts a
+trigger on a table) or when an event waits for what its observers answer. A widget
+that observes one that nobody says this of is refused as it is written. Those of
+iii's own workers that only tell are in the same table.
 
 ## Functions
 
@@ -146,6 +163,7 @@ widget's catalogue, its `warnings` say so.
 | `title`, `text` | 60 and 400 characters |
 | `calls`, `observes` | 24 and 8 |
 | Widgets of a conversation | 40: one more is refused |
+| All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused |
 | Versions of a widget | The last 3 |
 | A widget nobody writes or opens | 90 days, unless it is kept |
 | Calls | Reads: 8, then one a second. Changes: 8 for one touch. 8 without an answer at once |
@@ -182,6 +200,10 @@ holds its script, from the outside in:
    change, isn't it too often.
 3. **The harness.** The rules of the conversation, asked for each call as it
    runs, never copied. When the harness or the gate doesn't answer, nothing runs.
+   It also observes in the widget's place (`harness::outside::feed`), by the rules
+   of the agent's own `harness::observe`: every call an agent makes, in any
+   conversation, comes from the harness, and only there is it known whose each was.
+   While events come it asks the rules again, every 3 seconds at most.
 
 **The compiler is no wall.** It reads the names in the source and says what is
 wrong, for the author. A name put together as the widget runs, it can't read;
@@ -197,6 +219,13 @@ app.
 name of a question and no more. The app reads the question from the harness,
 shows it, and answers the harness. An answer is good for that very call, once,
 for five minutes, and this worker can't give it.
+
+**Whose widget it is** is the harness's word for its own agents. An agent of
+another harness says its `session_id` itself, as it does to `canvas`: it calls
+`iii call widgets::write` from its shell, as a command of its own, which its rules
+judge as the call that it is. There a widget only draws, so what the word is worth
+is a drawing. Inside another call (`queue::enqueue`, `fp::pipe`, `code-runner`) no
+agent calls `widgets::*`.
 
 A trace says who called: the conversation, and `widget:<widget_id>@<version>`.
 
@@ -323,13 +352,18 @@ with the same `tap`: it runs once, and both get the same answer.
 The script observes `widget::feed` with `args: { fn, args?, filters? }`. The host
 puts `pass` in `args` and nothing else, and observes it on the engine with
 `capture: ["output"]`. Each event is `{ event }`, which goes to the script as it
-is. Refusals are the codes above, with `too_often` for a ninth observer.
+is. Refusals are the codes above, with `too_often` for a ninth observer. A refusal
+may also come later, to an observer that was taken: it ends in `error` with
+`not_allowed` when the rules were made tighter, `archived` or `no_conversation`,
+within a few seconds of the next event. That one is over: don't observe again by
+yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
 - An observer ends by itself when the widget is written again, is removed, or
   this worker starts again: open the widget, and observe with the new pass.
 - Events come as they happened, at most 20 a second; past 64 that wait, some are
-  dropped. A widget reads once as it opens.
+  dropped. A widget reads once as it opens. While the gate doesn't answer none
+  comes, and the observer stays.
 
 ### When it changes, fails or is kept
 

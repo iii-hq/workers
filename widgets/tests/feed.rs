@@ -1,0 +1,211 @@
+//! `widget::feed`, and who brings it its events.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::{IIIClient, InitOptions, register_worker};
+use iii_widgets::compiler::child::Compiler;
+use iii_widgets::error::codes;
+use iii_widgets::worker::Writing;
+use iii_widgets::{boot, feed};
+use serde_json::{Value, json};
+use support::mini::{Mini, observed};
+use support::{Bench, TALK, bench, ids, source, writing};
+
+/// What only tells, by the table that iii's workers share.
+const TELLS: &str = "kanban::on-change";
+const HARNESS: &str = "harness::outside::feed";
+/// The app's observer, and the worker's for it.
+const THEIRS: &str = "app-1";
+const OURS: &str = "widget-feed-app-1";
+const ON_EVENT: &str = "widgets::on-event";
+
+fn observing(ids_: &[&str]) -> Writing {
+    Writing {
+        source: source(&[]),
+        calls: None,
+        observes: ids(ids_),
+        ..writing(&[])
+    }
+}
+
+struct Drawn {
+    mini: Mini,
+    bench: Bench,
+    widget_id: String,
+    _iii: Arc<IIIClient>,
+}
+
+/// A widget that observes [`TELLS`], drawn in an app that observes for it.
+async fn drawn(more: Value) -> Drawn {
+    let bench = bench();
+    let written = bench.worker.write(observing(&[TELLS])).await;
+    let widget_id = written
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .widget
+        .id;
+    let opened = bench.worker.open(widget_id.clone()).await;
+    let pass = opened.unwrap_or_else(|refusal| panic!("{refusal}")).pass;
+    let mini = Mini::start().await;
+    let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
+    feed::register(&iii, &bench.worker);
+    let is_feed = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == feed::FEED;
+    mini.wait("widget::feed", is_feed).await;
+    let mut args = json!({ "pass": pass, "fn": TELLS });
+    args.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    mini.say(
+        json!({ "type": "observeradded", "function_id": feed::FEED, "namespace": "default",
+        "revision": 2, "observer": { "id": THEIRS, "args": args, "filters": {},
+            "target": "app::on-feed", "capture": ["output"] } }),
+    );
+    let drawn = Drawn {
+        mini,
+        bench,
+        widget_id,
+        _iii: iii,
+    };
+    assert_eq!(drawn.answered().await, Value::Null);
+    drawn
+}
+
+impl Drawn {
+    /// The code the app's observer was refused with last, null for none.
+    async fn answered(&self) -> Value {
+        let is_ack = |frame: &Value| frame["type"] == "observerack" && frame["id"] == THEIRS;
+        let ack = self.mini.wait("an answer to the app", is_ack).await;
+        ack["error"]["code"].clone()
+    }
+
+    async fn refused(&self) -> Value {
+        for _ in 0..100 {
+            let code = self.answered().await;
+            if !code.is_null() {
+                return code;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Value::Null
+    }
+
+    fn happens(&self, event: Value) {
+        let told = observed(OURS, HARNESS, json!({}), json!({ "event": event }));
+        self.mini.deliver(ON_EVENT, OURS, told);
+    }
+
+    async fn passed_on(&self) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let fed = self
+            .mini
+            .all(|frame| frame["type"] == "invokefunction" && frame["function_id"] == feed::FEED);
+        fed.iter().map(|fed| fed["data"]["event"].clone()).collect()
+    }
+}
+
+/// Every call that the harness makes for any conversation leaves on one
+/// connection: only the harness knows whose each was, so it observes the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_observes_the_source_for_the_widgets_conversation() {
+    let filters = json!({ "input.board": { "$eq": "local" } });
+    let drawn = drawn(json!({ "args": { "ticket_id": "KAN-1" }, "filters": filters })).await;
+    let of_ours = drawn.mini.all(|frame| frame["type"] == "observe");
+    assert_eq!(of_ours.len(), 1, "{of_ours:?}");
+    assert_eq!(of_ours[0]["source"]["function_id"], HARNESS);
+    let by = format!("widget:{}@1", drawn.widget_id);
+    let asked = json!({ "session_id": TALK, "by": by, "function_id": TELLS,
+        "args": { "ticket_id": "KAN-1" }, "filters": filters });
+    assert_eq!(of_ours[0]["source"]["args"], asked);
+
+    drawn.happens(json!({ "ticket": "KAN-1" }));
+    assert_eq!(drawn.passed_on().await, [json!({ "ticket": "KAN-1" })]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_of_the_harness_later_on_ends_it() {
+    let drawn = drawn(json!({})).await;
+    drawn.mini.say(
+        json!({ "type": "observerstatechanged", "id": OURS, "state": "error", "fires": 3,
+        "reason": { "code": "not_allowed", "message": "the rules say no by now" } }),
+    );
+    assert_eq!(drawn.refused().await, "not_allowed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_conversation_hears_nothing_more() {
+    let drawn = drawn(json!({})).await;
+    drawn.happens(json!("before"));
+    assert_eq!(drawn.passed_on().await, [json!("before")]);
+    drawn.bench.fake.talk(false, true);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    drawn.happens(json!("after"));
+    assert_eq!(drawn.refused().await, "archived");
+    assert_eq!(drawn.passed_on().await, [json!("before")]);
+}
+
+/// Without a touch and unasked, a route, a trigger on a table and a place in a
+/// queue's group would be made as the widget is drawn.
+#[tokio::test]
+async fn what_does_something_as_it_is_observed_is_in_no_widget() {
+    let bench = bench();
+    for id in [
+        "http::on-request",
+        "database::on-row-changed",
+        "queue::on-message",
+        "cron::on-tick",
+        "github::pr::on-event",
+        "storage::on-object-created",
+        "shell::exec",
+        "shell::on-job-finished",
+        "state::set",
+        "photos::on-new",
+        // Its worker says that it only reads, which is another thing.
+        "orders::by-day",
+    ] {
+        let refused = bench.worker.write(observing(&[id])).await.err();
+        let refused = refused.unwrap_or_else(|| panic!("{id} was written"));
+        assert_eq!(refused.code, codes::BAD_REQUEST, "{id}");
+        assert!(refused.message.contains(id), "{refused}");
+    }
+    // One whose own worker says that it only tells.
+    let written = bench.worker.write(observing(&["orders::on-new"])).await;
+    written.unwrap_or_else(|refusal| panic!("{refusal}"));
+}
+
+/// Anybody may observe a function of their own with this one as the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_session_manager_says_that_a_conversation_is_gone() {
+    const HEARS: &str = "widgets::on-conversation-deleted";
+    let bench = bench();
+    let written = bench.worker.write(writing(&[])).await;
+    let id = written
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .widget
+        .id;
+    let mini = Mini::start().await;
+    let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
+    let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
+    let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
+    let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let is_hears = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == HEARS;
+    mini.wait(HEARS, is_hears).await;
+    let there = || async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let id = id.clone();
+        worker.shelf(move |shelf| shelf.get(&id)).await.is_ok()
+    };
+    let gone = json!({ "session_id": TALK });
+    let from = |observer: &str, function_id: &str| {
+        observed(observer, function_id, gone.clone(), Value::Null)
+    };
+    // Its own function, observed with this one as the target.
+    mini.deliver(HEARS, "mine", from("mine", "orders::on-new"));
+    // The same, with what iii would say of the right one.
+    mini.deliver(HEARS, "mine", from(HEARS, "session::on-deleted"));
+    mini.deliver(HEARS, HEARS, from(HEARS, "orders::on-new"));
+    assert!(there().await);
+    mini.deliver(HEARS, HEARS, from(HEARS, "session::on-deleted"));
+    assert!(!there().await);
+}

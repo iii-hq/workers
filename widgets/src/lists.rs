@@ -1,6 +1,8 @@
 //! Which functions a widget may have in its lists, and which of them run
 //! without a touch. The rules of its conversation come after these.
 
+use iii_read_functions::{READ, TELLS};
+
 use crate::others::Function;
 
 /// Whole families that no widget calls or observes, whatever its conversation
@@ -48,9 +50,8 @@ pub fn never(function_id: &str, observes: bool) -> Option<String> {
     if CARRIERS.iter().find(own).is_some() {
         return Some("it calls other functions, and a widget lists each one it calls".to_string());
     }
-    let of_the_engine = function_id.starts_with("engine::");
-    let tells = observes && function_id.starts_with("engine::on-");
-    if of_the_engine && !tells && !iii_read_functions::READ.contains(&function_id) {
+    let harmless = if observes { TELLS } else { READ };
+    if function_id.starts_with("engine::") && !harmless.contains(&function_id) {
         return Some("a widget doesn't change the engine".to_string());
     }
     None
@@ -59,7 +60,22 @@ pub fn never(function_id: &str, observes: bool) -> Option<String> {
 /// Whether it runs by itself: the table that iii's workers share says that it
 /// only reads, or its own worker does. The agent's word is not asked.
 pub fn only_reads(function_id: &str, known: Option<&Function>) -> bool {
-    iii_read_functions::READ.contains(&function_id) || known.is_some_and(|known| known.read_only)
+    READ.contains(&function_id) || known.is_some_and(|known| known.read_only)
+}
+
+/// Why no widget observes `function_id`, unless it is known to only tell of what
+/// happened, by the same two. Observing another one may make a route, a trigger or a
+/// place in a queue, and nobody touched anything.
+pub fn not_told(function_id: &str, known: Option<&Function>) -> Option<String> {
+    let tells = TELLS.contains(&function_id) || known.is_some_and(|known| known.tells_only);
+    (!tells).then(|| {
+        format!(
+            "nothing says that observing '{function_id}' does no more than hear of it, and a widget observes nothing \
+             else. Read what it is about with a function of `calls`, when the widget opens and at a touch. If it is \
+             of a worker you write, and observing it changes nothing, register it with the metadata {{ \
+             \"tells_only\": true }}"
+        )
+    })
 }
 
 /// A function's id, as the engine takes one.
@@ -119,6 +135,7 @@ mod tests {
         let says = |read_only| Function {
             title: Some("List and get".to_string()),
             read_only,
+            tells_only: !read_only,
         };
         assert!(only_reads("state::get", None));
         assert!(only_reads("orders::list", Some(&says(true))));
@@ -126,6 +143,32 @@ mod tests {
         assert!(!only_reads("orders::list", Some(&says(false))));
         assert!(!only_reads("orders::get", None));
         assert!(!only_reads("laptop::state::get", None));
+        // Reading it leaves something behind.
+        assert!(!only_reads("canvas::notes::read", None));
+    }
+
+    #[test]
+    fn a_widget_observes_what_is_known_to_only_tell() {
+        let says = |tells_only: bool| Function {
+            read_only: !tells_only,
+            tells_only,
+            ..Function::default()
+        };
+        assert_eq!(not_told("kanban::on-change", None), None);
+        assert_eq!(not_told("orders::on-new", Some(&says(true))), None);
+        for (id, known) in [
+            ("orders::on-new", None),
+            ("orders::on-new", Some(&says(false))),
+            ("http::on-request", None),
+            ("queue::on-message", None),
+            ("laptop::kanban::on-change", None),
+            ("state::get", None),
+        ] {
+            assert!(
+                not_told(id, known).is_some_and(|why| why.contains(id)),
+                "{id}"
+            );
+        }
     }
 
     #[test]

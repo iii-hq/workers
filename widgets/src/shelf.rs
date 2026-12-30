@@ -28,6 +28,10 @@ const VERSIONS: usize = 3;
 pub const EACH: usize = 40;
 /// How long a widget stays after somebody last looked at it, unless it was kept.
 const DAYS: i64 = 90;
+/// What all the widgets are together, in bytes. Past it, the ones that nobody kept
+/// and nobody looked at for [`QUIET`] days go first, the oldest first.
+const WHOLE: usize = 512 << 20;
+const QUIET: i64 = 7;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Places one widget is kept in.
 const KEEPERS: usize = 32;
@@ -60,6 +64,8 @@ pub struct Version {
     /// sha256 of the bundle, the SDK in front of it included.
     pub hash: String,
     pub size: usize,
+    /// What its two files take on the disk.
+    on_disk: usize,
     /// sha256 of that SDK.
     sdk: String,
     pub written_ms: i64,
@@ -103,6 +109,15 @@ impl Widget {
         self.now().version
     }
 
+    /// By what name its calls are made: this version of it.
+    pub fn name(&self) -> String {
+        format!("widget:{}@{}", self.id, self.version())
+    }
+
+    fn on_disk(&self) -> usize {
+        self.versions.iter().map(|version| version.on_disk).sum()
+    }
+
     fn has(&self, version: u32) -> Res<&Version> {
         let mut all = self.versions.iter();
         all.find(|one| one.version == version).ok_or_else(|| {
@@ -137,6 +152,8 @@ pub struct Shelf {
     widgets: Mutex<HashMap<String, Widget>>,
     /// The SDK of this binary.
     sdk: String,
+    /// [`WHOLE`], but in a test.
+    whole: usize,
 }
 
 pub fn now_ms() -> i64 {
@@ -179,6 +196,7 @@ impl Shelf {
             root,
             widgets: Mutex::new(widgets),
             sdk: sha256(&[sdk::SCRIPT]),
+            whole: WHOLE,
         };
         shelf.sweep(now_ms())?;
         Ok(shelf)
@@ -280,6 +298,7 @@ impl Shelf {
             version,
             hash: sha256(&[sdk::SCRIPT, &draft.code]),
             size,
+            on_disk: draft.source.len() + draft.code.len(),
             sdk: self.sdk.clone(),
             written_ms: now,
         });
@@ -433,6 +452,35 @@ impl Shelf {
             }
         }
         Ok(gone)
+    }
+
+    /// Makes room for `more` bytes. The ones that went for it.
+    pub fn make_room(&self, more: usize, now: i64) -> Res<Vec<Widget>> {
+        let all = self.list(None);
+        let mut over: usize = all.iter().map(Widget::on_disk).sum::<usize>() + more;
+        let quiet =
+            |widget: &Widget| widget.kept.is_empty() && now - widget.looked_ms > QUIET * DAY;
+        let mut old: Vec<_> = all.into_iter().filter(quiet).collect();
+        old.sort_by_key(|widget| widget.looked_ms);
+        let goes = |widget: &Widget| {
+            let goes = over > self.whole;
+            if goes {
+                over -= widget.on_disk();
+            }
+            goes
+        };
+        let gone = self.drop_all(old.into_iter().take_while(goes));
+        match self.all().values().map(Widget::on_disk).sum::<usize>() + more > self.whole {
+            false => Ok(gone),
+            true => Err(refuse(
+                codes::TOO_BIG,
+                format!(
+                    "the widgets of this engine have all the {} MB they may: remove the ones of this conversation \
+                     that nobody needs, with widgets::remove",
+                    self.whole >> 20
+                ),
+            )),
+        }
     }
 
     fn drop_all(&self, some: impl Iterator<Item = Widget>) -> Vec<Widget> {

@@ -32,7 +32,7 @@ async fn the_person_is_told_what_it_can_do() {
         here,
     };
     let expected = [
-        can("orders::on-new", None, Does::Observes, false),
+        can("orders::on-new", None, Does::Observes, true),
         can(
             "orders::by-day",
             Some("Read the orders of each day"),

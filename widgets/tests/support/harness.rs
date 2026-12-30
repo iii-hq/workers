@@ -6,7 +6,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::protocol::Capture;
+use iii_sdk::{
+    CallAction, CallRequest, IIIClient, Match, ObserveRejection, Observed, Observer,
+    ObserverHandle, ObserverOptions, RegisterFunction, Source,
+};
 use serde_json::{Value, json};
 
 use super::TALK;
@@ -40,6 +44,8 @@ pub fn stand_in(iii: &Arc<IIIClient>) {
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event)).private(),
     );
 
+    feed(iii);
+
     let asks = Arc::new(Asks::default());
     let (of_call, of_answer) = (asks.clone(), asks.clone());
     iii.register_function(
@@ -67,6 +73,65 @@ pub fn stand_in(iii: &Arc<IIIClient>) {
             let (iii, asks) = (engine.clone(), of_call.clone());
             async move { Ok::<_, Error>(make(&iii, &asks, &asked).await) }
         }),
+    );
+}
+
+const FEED: &str = "harness::outside::feed";
+const ON_EVENT: &str = "harness::outside::on-event";
+const OURS: &str = "outside-feed-";
+
+/// `harness::outside::feed`, which observes in the place of who observes it. The
+/// real one asks the rules, and passes on only what is the conversation's.
+fn feed(iii: &Arc<IIIClient>) {
+    let open: Arc<Mutex<HashMap<String, ObserverHandle>>> = Arc::default();
+    let engine = iii.clone();
+    let on_event = move |observed: Observed| {
+        let engine = engine.clone();
+        async move {
+            let observer = observed.observer_id.strip_prefix(OURS);
+            let feeding = json!({ "observer": observer, "event": observed.output });
+            let call = CallRequest {
+                action: Some(CallAction::Void),
+                ..CallRequest::new(FEED, feeding)
+            };
+            engine.call(call).await.map(|_| Value::Null)
+        }
+    };
+    iii.register_function(ON_EVENT, RegisterFunction::new_async(on_event));
+    let (engine, opened) = (iii.clone(), open.clone());
+    iii.on_observer_added_for(FEED, move |observer: Observer| {
+        let (engine, open) = (engine.clone(), opened.clone());
+        async move {
+            let args = observer.args_value();
+            assert_eq!(args["session_id"], TALK);
+            assert!(args["by"].as_str().unwrap().starts_with("widget:w_"));
+            let source = Source::function(args["function_id"].as_str().unwrap());
+            let source = source.capture([Capture::Output]);
+            let options = ObserverOptions::default().id(format!("{OURS}{}", observer.id()));
+            let handle = engine.observe_with(source, ON_EVENT, options);
+            open.lock()
+                .unwrap()
+                .insert(observer.id().to_string(), handle.clone());
+            handle.ready().await.map_err(ObserveRejection::from)
+        }
+    });
+    iii.on_observer_removed_for(FEED, move |observer: Observer| {
+        let handle = open.lock().unwrap().remove(observer.id());
+        async move {
+            if let Some(handle) = handle {
+                let _ = handle.dispose().await;
+            }
+        }
+    });
+    let mine = |observer: &Observer, call: &iii_sdk::Call| call.input["observer"] == observer.id();
+    iii.on_observation_match_for(FEED, Match::predicate(mine));
+    iii.register_function(
+        FEED,
+        RegisterFunction::new(|feeding: Value| {
+            Ok::<_, Error>(json!({ "event": feeding["event"] }))
+        })
+        .args_format::<Value>()
+        .private(),
     );
 }
 

@@ -1,34 +1,40 @@
 //! `widget::feed`: the calls a widget observes. The app observes this function
-//! for the widget's script, with the pass and the function the script named; the
-//! worker observes that one for as long as the app does, and passes on what each
-//! call of it gave back.
+//! for the widget's script, with the pass and the function the script named; for as
+//! long as it does, the worker observes that one through the harness
+//! (`harness::outside::feed`), and passes on what each call of it gave back.
+//!
+//! The harness observes the source and not this worker, because only there is it
+//! known whose each call was: what another conversation's agent was answered is a
+//! call of the source too. It also asks the rules of the conversation, at first and
+//! as the events come. This worker says what a widget may ask for at all.
 //!
 //! The function is private and has a match: an event is one call of it, made for
 //! one observer.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::Capture;
 use iii_sdk::{
     AddedHook, CallAction, CallRequest, IIIClient, Match, ObserveRejection, Observed, Observer,
-    ObserverHandle, ObserverOptions, RegisterFunction, RemovedHook, Source,
+    ObserverHandle, ObserverOptions, ObserverState, RegisterFunction, RemovedHook, Source,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::broker::codes;
+use crate::broker::{No, codes, not_put_away};
 use crate::functions::{About, Spec};
-use crate::lists::never;
-use crate::others::Decision;
+use crate::lists::{never, not_told};
 use crate::shelf::Widget;
 use crate::worker::Worker;
 
 pub const FEED: &str = "widget::feed";
+/// The harness, observing for a conversation while none of its turns does.
+const HARNESS: &str = "harness::outside::feed";
 /// Where what is observed for a widget comes in.
 const ON_EVENT: &str = "widgets::on-event";
 /// In front of the id of the app's observer, the id of ours.
@@ -41,10 +47,11 @@ const ALL: usize = 500;
 const WAITING: usize = 64;
 /// At most 20 a second.
 const APART: Duration = Duration::from_millis(50);
-/// In bytes. A larger one is dropped: the widget reads it when it needs it.
-const LARGEST: usize = 64 << 10;
-/// How long a function that isn't there yet holds the answer back.
-const SOON: Duration = Duration::from_secs(5);
+/// How long a harness that doesn't answer holds the app's answer back, and that of
+/// every other observer that comes meanwhile. A no that comes later ends it.
+const SOON: Duration = Duration::from_secs(2);
+/// How long a conversation that is there and not archived counts as that.
+const KNOWN: Duration = Duration::from_secs(3);
 
 const FEED_ABOUT: About = About {
     id: FEED,
@@ -100,6 +107,13 @@ pub fn specs() -> [Spec; 2] {
         Spec::new::<Feeding, Fed>(FEED_ABOUT),
         Spec::new::<Observed, Taken>(ON_EVENT_ABOUT),
     ]
+}
+
+/// The conversation of a widget, and when it was last known to be there and not
+/// archived.
+struct Talk {
+    session_id: String,
+    known: Instant,
 }
 
 struct Feed {
@@ -164,6 +178,10 @@ fn no(code: &str, message: impl Into<String>) -> ObserveRejection {
     ObserveRejection::new(code, message)
 }
 
+fn rejection(refused: No) -> ObserveRejection {
+    no(refused.code, refused.why)
+}
+
 impl Feeds {
     fn open(&self) -> MutexGuard<'_, HashMap<String, Feed>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
@@ -173,31 +191,31 @@ impl Feeds {
     async fn allowed(&self, args: &FeedArgs) -> Result<Widget, ObserveRejection> {
         let away = |refusal: crate::error::Refusal| no(codes::GATE_AWAY, refusal.message);
         let widget = self.worker.behind(&args.pass).await.map_err(away)?;
-        let widget = widget.map_err(|refused| no(refused.code, refused.why))?;
+        let widget = widget.map_err(rejection)?;
         let id = &args.r#fn;
         if !widget.observes.contains(id) {
             let why = format!("'{id}' isn't in the widget's `observes`.");
             return Err(no(codes::NOT_LISTED, why));
         }
-        if let Some(why) = never(id, true) {
+        // Also what was listed by a worker that knew less.
+        let others = self.worker.others();
+        let ids = std::slice::from_ref(id);
+        let why = match never(id, true) {
+            Some(why) => Some(why),
+            None => not_told(id, others.functions(ids).await.map_err(away)?.get(id)),
+        };
+        if let Some(why) = why {
             return Err(no("not_allowed", format!("'{id}' was refused: {why}.")));
         }
-        let judged = self.worker.others().judge(&widget.session_id, id, true);
-        let judged = judged.await.map_err(away)?;
-        match judged.decision {
-            Decision::Allow => Ok(widget),
-            // Nobody is asked about observing.
-            Decision::Ask | Decision::Deny => Err(no(
-                &judged.code.unwrap_or("not_allowed".to_string()),
-                judged.reason.unwrap_or_default(),
-            )),
-        }
+        let there = not_put_away(others.as_ref(), &widget.session_id).await;
+        there.map_err(rejection).map(|()| widget)
     }
 
-    async fn begin(&self, observer: &str, args: FeedArgs) -> Result<(), ObserveRejection> {
+    async fn begin(&self, observer: &Observer, args: FeedArgs) -> Result<(), ObserveRejection> {
+        let known = Instant::now();
         let widget = self.allowed(&args).await?;
         // The engine asks again after it was away.
-        self.end(observer).await;
+        self.end(observer.id()).await;
         {
             let open = self.open();
             let of_pass = open.values().filter(|feed| feed.pass == args.pass).count();
@@ -208,30 +226,48 @@ impl Feeds {
                 ));
             }
         }
-        let mut source = Source::function(&args.r#fn).capture([Capture::Output]);
-        if let Some(args) = args.args {
-            source = source.args(args);
+        let mut asked = json!({
+            "session_id": widget.session_id, "by": widget.name(), "function_id": args.r#fn,
+        });
+        for (name, given) in [("args", args.args), ("filters", args.filters)] {
+            if let Some(given) = given {
+                asked[name] = given;
+            }
         }
-        if let Some(filters) = args.filters {
-            source = source.filters(filters);
-        }
-        let options = ObserverOptions::default().id(format!("{OURS}{observer}"));
+        let source = Source::function(HARNESS)
+            .args(asked)
+            .capture([Capture::Output]);
+        let options = ObserverOptions::default().id(format!("{OURS}{}", observer.id()));
         let handle = self.iii.observe_with(source, ON_EVENT, options);
         let (events, waiting) = mpsc::channel(WAITING);
-        tokio::spawn(pass_on(self.iii.clone(), observer.to_string(), waiting));
+        let talk = Talk {
+            session_id: widget.session_id,
+            known,
+        };
+        tokio::spawn(self.clone().pass_on(observer.clone(), talk, waiting));
         let feed = Feed {
             widget_id: widget.id,
             pass: args.pass,
             source: handle.clone(),
             events,
         };
-        self.open().insert(observer.to_string(), feed);
-        // A function that isn't here now may come: the widget waits for it.
+        self.open().insert(observer.id().to_string(), feed);
+        // The rules of the conversation may say no later on as well.
+        let told = observer.clone();
+        handle.on_state_change(move |state, reason| {
+            if let (ObserverState::Error, Some(reason)) = (state, reason) {
+                told.reject(reason.code.as_str(), reason.message.as_str());
+            }
+        });
+        // A harness that isn't here now may come: the widget waits for it.
         match tokio::time::timeout(SOON, handle.ready()).await {
             Ok(Ok(())) | Err(_) => Ok(()),
             Ok(Err(error)) => {
-                self.end(observer).await;
-                Err(ObserveRejection::from(error))
+                self.end(observer.id()).await;
+                Err(match error {
+                    Error::Remote { code, message, .. } => no(&code, message),
+                    other => ObserveRejection::from(other),
+                })
             }
         }
     }
@@ -265,39 +301,52 @@ impl Feeds {
         let Some(observer) = observed.observer_id.strip_prefix(OURS) else {
             return false;
         };
-        let event = observed.output.unwrap_or_default();
-        if event.to_string().len() > LARGEST {
-            tracing::warn!(function_id = %observed.function_id, "an event too large for a widget was dropped");
+        let Some(event) = observed.output.and_then(|mut told| {
+            let told = told.as_object_mut()?;
+            told.remove("event")
+        }) else {
             return false;
-        }
+        };
         let open = self.open();
         let feed = open.get(observer);
         feed.is_some_and(|feed| feed.events.try_send(event).is_ok())
     }
-}
 
-/// The events of one observer, in their order and not too close together.
-async fn pass_on(iii: Arc<IIIClient>, observer: String, mut events: mpsc::Receiver<Value>) {
-    while let Some(event) = events.recv().await {
-        let feeding = Feeding {
-            observer: observer.clone(),
-            event,
-        };
-        let call = CallRequest {
-            action: Some(CallAction::Void),
-            ..CallRequest::new(FEED, json!(feeding))
-        };
-        if let Err(error) = iii.call(call).await {
-            tracing::warn!(%error, "an event wasn't passed on to a widget");
+    /// The events of one observer, in their order and not too close together.
+    async fn pass_on(self, observer: Observer, mut talk: Talk, mut events: mpsc::Receiver<Value>) {
+        while let Some(event) = events.recv().await {
+            if talk.known.elapsed() >= KNOWN {
+                let asked = Instant::now();
+                match not_put_away(self.worker.others().as_ref(), &talk.session_id).await {
+                    Ok(()) => talk.known = asked,
+                    // It may be back for the next one.
+                    Err(refused) if refused.code == codes::GATE_AWAY => continue,
+                    Err(refused) => {
+                        observer.reject(refused.code, refused.why);
+                        return;
+                    }
+                }
+            }
+            let feeding = Feeding {
+                observer: observer.id().to_string(),
+                event,
+            };
+            let call = CallRequest {
+                action: Some(CallAction::Void),
+                ..CallRequest::new(FEED, json!(feeding))
+            };
+            if let Err(error) = self.iii.call(call).await {
+                tracing::warn!(%error, "an event wasn't passed on to a widget");
+            }
+            tokio::time::sleep(APART).await;
         }
-        tokio::time::sleep(APART).await;
     }
 }
 
 impl AddedHook for Feeds {
     async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
         let args: FeedArgs = observer.args()?;
-        self.begin(observer.id(), args).await
+        self.begin(&observer, args).await
     }
 }
 

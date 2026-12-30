@@ -13,7 +13,7 @@ use crate::compiler::child::{Broken, Compiler};
 use crate::compiler::{Built, Diag, Options};
 use crate::error::{Res, bad, codes, not_found, refuse};
 use crate::events::Changed;
-use crate::lists::{is_an_id, never, only_reads};
+use crate::lists::{is_an_id, never, not_told, only_reads};
 use crate::others::{Called, Decision, Others};
 use crate::sdk::TABLE;
 use crate::shelf::{Draft, Place, Shelf, Widget, now_ms};
@@ -174,11 +174,14 @@ the `text` of the widget until one is: say in your answer what they need to know
             Broken::Source(wrong) => refuse(codes::WONT_COMPILE, say_all(&wrong, &draft.source)),
             Broken::Compiler(why) => refuse(codes::OFFLINE, why),
         })?;
-        let mut warnings: Vec<String> = warnings.iter().map(|one| one.say(&draft.source)).collect();
-        warnings.truncate(MISTAKES);
+        let warnings = warnings.iter().take(MISTAKES);
+        let mut warnings: Vec<String> = warnings.map(|one| one.say(&draft.source)).collect();
         warnings.extend(self.heard(&draft).await?);
         warnings.extend(self.unseen());
         let draft = Draft { code, ..draft };
+        let room = draft.source.len() + draft.code.len();
+        let gone = self.shelf(move |shelf| shelf.make_room(room, now_ms()));
+        self.went(&gone.await?);
         let widget = self.shelf(move |shelf| shelf.write(draft)).await?;
         self.tell_change(&widget, false);
         Ok(Written {
@@ -195,6 +198,10 @@ the `text` of the widget until one is: say in your answer what they need to know
         let session_id = &draft.session_id;
         let talk = self.others.talk(session_id).await?;
         talk.ok_or_else(|| not_found("there is no such conversation, or not any more"))?;
+        let known = match draft.observes.is_empty() {
+            true => HashMap::new(),
+            false => self.others.functions(&draft.observes).await?,
+        };
         let mut warnings = Vec::new();
         let listed = |observe| {
             let ids = if observe {
@@ -209,6 +216,12 @@ the `text` of the widget until one is: say in your answer what they need to know
             let reason = judged.reason.unwrap_or_default();
             match (judged.decision, judged.code.as_deref()) {
                 (Decision::Allow, _) => {}
+                (Decision::Ask, _) if observe => {
+                    warnings.push(format!(
+                        "the person has to allow observing {id} here, and nobody asks them for a widget: it hears \
+                         nothing of it."
+                    ));
+                }
                 (Decision::Ask, _) => {
                     warnings.push(format!("the person is asked each time before {id} runs."));
                 }
@@ -227,6 +240,9 @@ the `text` of the widget until one is: say in your answer what they need to know
                     let does = if observe { "observe" } else { "call" };
                     warnings.push(format!("this conversation may not {does} {id}: {reason}"));
                 }
+            }
+            if let Some(why) = not_told(id, known.get(id)).filter(|_| observe) {
+                return Err(bad(format!("`observes`: {why}")));
             }
         }
         Ok(warnings)

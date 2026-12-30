@@ -108,6 +108,8 @@ pub struct Function {
     pub title: Option<String>,
     /// Its worker says that it changes nothing.
     pub read_only: bool,
+    /// Its worker says that observing it does nothing but hear of its calls.
+    pub tells_only: bool,
 }
 
 /// A conversation.
@@ -229,12 +231,14 @@ impl Others for Engine {
     }
 
     async fn judge(&self, session_id: &str, function_id: &str, observe: bool) -> Res<Judged> {
-        let ask = json!({
+        let mut ask = json!({
             "session_id": session_id,
             "function_id": function_id,
-            "arguments": {},
             "observe": observe,
         });
+        if !observe {
+            ask["arguments"] = json!({});
+        }
         self.read("harness::outside::judge", ask, ASK_MS).await
     }
 
@@ -296,8 +300,13 @@ impl Others for Engine {
             let function = Function {
                 title: text(&row["metadata"]["title"]),
                 read_only: iii_read_functions::says_it_reads(&row["metadata"]),
+                tells_only: iii_read_functions::says_it_tells(&row["metadata"]),
             };
-            known.insert(id.to_string(), (Instant::now(), function.clone()));
+            // One that says neither may be about to: an agent that was refused for it
+            // registers its function again.
+            if function.read_only || function.tells_only {
+                known.insert(id.to_string(), (Instant::now(), function.clone()));
+            }
             found.insert(id.to_string(), function);
         }
         Ok(found)

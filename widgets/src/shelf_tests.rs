@@ -137,6 +137,44 @@ fn what_nobody_looks_at_goes_with_its_sdk() {
 }
 
 #[test]
+fn all_of_them_have_so_much_room_and_the_quiet_ones_make_it() {
+    let (_folder, mut shelf) = shelf();
+    let write = |shelf: &Shelf, session_id: &str| shelf.write(draft(session_id, "one()")).unwrap();
+    let [oldest, old, kept, fresh] = ["s1", "s2", "s3", "s4"].map(|session| write(&shelf, session));
+    shelf.keep(&kept.id, "dashboard", true).unwrap();
+    let ago = |widget: &Widget, days: i64| {
+        let change = |widget: &mut Widget| {
+            widget.looked_ms -= days * DAY;
+            Ok(())
+        };
+        shelf.change(&widget.id, change).unwrap();
+    };
+    ago(&oldest, 30);
+    ago(&old, 8);
+    ago(&kept, 60);
+    ago(&fresh, 6);
+    let each = "// one()".len() + "one()".len();
+    assert_eq!(fresh.on_disk(), each);
+    let ids = |gone: Res<Vec<Widget>>| -> Vec<String> {
+        gone.unwrap().into_iter().map(|widget| widget.id).collect()
+    };
+
+    shelf.whole = 5 * each;
+    assert!(ids(shelf.make_room(each, now_ms())).is_empty());
+    // One goes, the one that nobody looked at for longest.
+    shelf.whole = 4 * each;
+    let gone = ids(shelf.make_room(each, now_ms()));
+    assert_eq!(gone.as_slice(), std::slice::from_ref(&oldest.id));
+    assert!(!shelf.of(&oldest.id).exists());
+    // Then the next. What somebody keeps, or looked at this week, stays.
+    shelf.whole = 3 * each;
+    assert_eq!(ids(shelf.make_room(each, now_ms())), [old.id]);
+    shelf.whole = 2 * each;
+    assert_eq!(code(shelf.make_room(each, now_ms())), codes::TOO_BIG);
+    assert_eq!(shelf.list(None).len(), 2);
+}
+
+#[test]
 fn a_widget_of_an_older_worker_keeps_the_sdk_it_came_with() {
     let (_folder, mut shelf) = shelf();
     // What the binary before this one wrote.

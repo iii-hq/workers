@@ -70,8 +70,12 @@ fn hear_deletions(iii: &Arc<IIIClient>, worker: &Arc<Worker>) {
     let hear = move |observed: Observed| {
         let worker = worker.clone();
         async move {
-            // Anybody can call a function; only iii delivers an activation.
-            let told = iii_sdk::current_invocation().is_some_and(|call| call.activation.is_some());
+            // Anybody can call a function, and observe one of their own with this as
+            // its target. Only iii says through which observer it comes, and what it
+            // observed is ours to say.
+            let activation = iii_sdk::current_invocation().and_then(|call| call.activation);
+            let ours = activation.is_some_and(|from| from.observer_id == ON_CONVERSATION_DELETED);
+            let told = ours && observed.function_id == ON_DELETED;
             let session_id = observed.input.as_ref().map(|input| &input["session_id"]);
             let session_id = session_id.and_then(Value::as_str).filter(|_| told);
             let Some(session_id) = session_id else {

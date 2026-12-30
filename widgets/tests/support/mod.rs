@@ -5,6 +5,7 @@
 pub mod app;
 pub mod engine;
 pub mod harness;
+pub mod mini;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -53,12 +54,24 @@ impl Fake {
         ];
         let functions = functions.map(|(id, title, read_only)| {
             let title = Some(title.to_string());
-            (id.to_string(), Function { title, read_only })
+            let function = Function {
+                title,
+                read_only,
+                ..Function::default()
+            };
+            (id.to_string(), function)
         });
+        let tells = Function {
+            tells_only: true,
+            ..Function::default()
+        };
+        let functions = functions
+            .into_iter()
+            .chain([("orders::on-new".to_string(), tells)]);
         Arc::new(Self {
             said: Mutex::new(Said {
                 talks: Some(HashMap::from([(TALK.to_string(), talk)])),
-                functions: HashMap::from(functions),
+                functions: functions.collect(),
                 ..Said::default()
             }),
             gate: Semaphore::new(Semaphore::MAX_PERMITS),
@@ -159,6 +172,10 @@ pub struct Bench {
 }
 
 impl Bench {
+    pub fn folder(&self) -> &std::path::Path {
+        self.folder.path()
+    }
+
     /// The file that says what a widget is.
     pub fn about(&self, id: &str) -> std::path::PathBuf {
         self.folder

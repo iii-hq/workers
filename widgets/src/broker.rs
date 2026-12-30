@@ -153,6 +153,20 @@ impl From<No> for Called {
     }
 }
 
+/// Nothing is changed for a conversation that was put away, and nothing told.
+pub async fn not_put_away(others: &dyn Others, session_id: &str) -> Result<(), No> {
+    let gone = "The conversation of this widget is not here any more.";
+    match others.talk(session_id).await {
+        Ok(Some(talk)) if !talk.archived => Ok(()),
+        Ok(Some(_)) => Err(no(
+            codes::ARCHIVED,
+            "The conversation of this widget is archived.",
+        )),
+        Ok(None) => Err(no("no_conversation", gone)),
+        Err(refusal) => Err(no(codes::GATE_AWAY, refusal.message)),
+    }
+}
+
 impl Broker {
     pub fn new(others: Arc<dyn Others>) -> Self {
         Self {
@@ -231,7 +245,7 @@ impl Broker {
         let known = known.as_ref().ok().and_then(|known| known.get(function_id));
         let made = Made {
             session_id: widget.session_id.clone(),
-            by: format!("widget:{}@{}", widget.id, widget.version()),
+            by: widget.name(),
             function_id: asked.function_id.clone(),
             arguments: asked.payload,
             may_ask: asked.tap.is_some(),
@@ -300,7 +314,7 @@ impl Broker {
         let ran = started
             .get_or_try_init(async || {
                 let _running = self.change_begins(pass, &key)?;
-                self.not_put_away(&made.session_id).await?;
+                not_put_away(self.others.as_ref(), &made.session_id).await?;
                 let called = self.make(&made).await;
                 match called.outcome {
                     Outcome::Done | Outcome::Failed => Ok(called),
@@ -395,20 +409,6 @@ impl Broker {
                 )
             };
             *cell = Arc::new(OnceCell::new_with(Some(short)));
-        }
-    }
-
-    /// Nothing is changed for a conversation that was put away.
-    async fn not_put_away(&self, session_id: &str) -> Result<(), No> {
-        let gone = "The conversation of this widget is not here any more.";
-        match self.others.talk(session_id).await {
-            Ok(Some(talk)) if !talk.archived => Ok(()),
-            Ok(Some(_)) => Err(no(
-                codes::ARCHIVED,
-                "The conversation of this widget is archived.",
-            )),
-            Ok(None) => Err(no("no_conversation", gone)),
-            Err(refusal) => Err(no(codes::GATE_AWAY, refusal.message)),
         }
     }
 
