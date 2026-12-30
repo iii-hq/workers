@@ -35,9 +35,7 @@ describe('the note after undoing a turn', () => {
 
   it('names three and counts the rest', () => {
     const many = ['a', 'b', 'c', 'd', 'e'].map((name) => left(`/w/${name}.md`))
-    expect(note(many)).toBe(
-      'reverted 0, 5 could not be reverted (a.md, b.md, c.md, 2 more): nothing was kept',
-    )
+    expect(note(many)).toBe('reverted 0, 5 could not be reverted (a.md, b.md, c.md, 2 more): nothing was kept')
   })
 
   it('says it short when everything went back', () => {
@@ -54,9 +52,7 @@ describe('the note after undoing a turn', () => {
       'reverted 1 file. New files that stay, as they can be the only copies: new.md, src/b.md',
     )
     const only = { ...result, results: results.slice(1), reverted: 0, left }
-    expect(describeRevert(only, short)).toBe(
-      'New files that stay, as they can be the only copies: new.md, src/b.md',
-    )
+    expect(describeRevert(only, short)).toBe('New files that stay, as they can be the only copies: new.md, src/b.md')
     const many = Array.from({ length: 22 }, (_, n) => `/w/${n}`)
     expect(describeRevert({ ...result, left: many }, short)).toMatch(/: 0, 1, .*, 19, 2 more$/)
   })
