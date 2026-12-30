@@ -1618,7 +1618,7 @@ in it. This is plumbing for the live view: an agent fills a form with
 | Function | Input | Output |
 |---|---|---|
 | `browser::field::get` | `{ session_id, viewer_id? }` | the state |
-| `browser::field::edit` | `{ session_id, viewer_id, field, edits }` | the state after them |
+| `browser::field::edit` | `{ session_id, viewer_id, field, secret_edits }` | the state after them |
 | `browser::field::step` | `{ session_id, viewer_id?, field?, step }` (`1` next, `-1` previous, `0` leaves the field) | the state after it |
 
 The state is `{ session_id, rev, field, ack, refused? }`, and
@@ -1652,8 +1652,8 @@ watches, an `agent` or the `page` gave it the focus.
   the site had shown before anybody watched is known by its `autocomplete`
   (`current-password`, `new-password`) alone.
 - **Traces.** With tracing on, the SDK keeps what functions take and answer,
-  but no value whose name has `secret` in it: the native page sends the edits
-  as `secret_edits`, and so should any other app. What goes over the video is
+  but no value whose name has `secret` in it: hence `secret_edits`, whatever
+  the field, as a person writes passwords too. What goes over the video is
   in no trace. The answers are: the text of a field that is no password too.
 - **Frames and shadow roots** count, those of other sites too (payment forms).
   A closed shadow root is known once it had the focus.
