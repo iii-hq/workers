@@ -16,7 +16,7 @@ export function Skeleton({ className, ...props }: SkeletonProps) {
     <span
       aria-hidden
       data-slot="skeleton"
-{...part('skeleton')}
+      {...part('skeleton')}
       className={cn(
         'inline-block animate-pulse rounded-md bg-muted align-middle',
         className,

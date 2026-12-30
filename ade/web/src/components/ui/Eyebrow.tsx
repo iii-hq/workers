@@ -36,7 +36,7 @@ export function Eyebrow({
 }: EyebrowProps) {
   return (
     <Tag
-{...part('eyebrow')}
+      {...part('eyebrow')}
       className={cn(
         size === 'lg' ? eyebrowLgClassName : eyebrowClassName,
         className,

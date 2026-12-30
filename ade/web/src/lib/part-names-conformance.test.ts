@@ -29,7 +29,9 @@ const written = (pattern: RegExp) =>
 
 describe('names of shared parts', () => {
   it('are all in the list, and every name in the list is written somewhere', () => {
-    expect(written(/(?:\bpart\(\s*'|data-iii-part=")([^'"]+)/g)).toEqual([...partNames].sort())
+    expect(written(/(?:\bpart\(\s*'|data-iii-part=")([^'"]+)/g)).toEqual(
+      [...partNames].sort(),
+    )
     const marks = written(/data-iii-must-show="([^"]+)"/g)
     expect(marks).not.toHaveLength(0)
     for (const what of marks) expect(mustShowNames).toContain(what)
@@ -46,7 +48,7 @@ describe('names of shared parts', () => {
   it('leave a trigger drawn as another part to that part', () => {
     expect(part('menu.trigger')).toEqual({ 'data-iii-part': 'menu.trigger' })
     expect(part('menu.trigger', createElement(Button))).toBeUndefined()
-    expect(part('menu.trigger', createElement('button'))).toBeDefined()
+    expect(part('menu.trigger', createElement('span'))).toBeDefined()
     expect(part('menu.trigger', createElement(Pressable))).toBeDefined()
   })
 })

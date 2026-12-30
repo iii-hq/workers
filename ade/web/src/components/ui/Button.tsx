@@ -102,11 +102,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       render,
       props: mergeProps<'button'>(
         {
- className: cn(buttonVariants({ variant, size }), className),
- ...part('button'),
- 'data-variant': VARIANT[variant ?? 'primary'],
- 'data-size': SIZE[size ?? 'md'],
-} as React.ComponentProps<'button'>,
+          className: cn(buttonVariants({ variant, size }), className),
+          ...part('button'),
+          'data-variant': VARIANT[variant ?? 'primary'],
+          'data-size': SIZE[size ?? 'md'],
+        } as React.ComponentProps<'button'>,
         props,
         {
           ...(render ? {} : { children }),

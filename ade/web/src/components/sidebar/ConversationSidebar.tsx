@@ -1135,7 +1135,7 @@ export function ConversationSidebar({
                 onClick={onCreate}
                 title={hoverTitle('New chat', 'chat.new')}
                 data-iii-part="nav.item"
-className={cn(
+                className={cn(
                   NAV_ROW,
                   'min-w-0 flex-1',
                   narrow ? 'h-12 text-base' : 'h-row-md text-sm',
@@ -1167,7 +1167,10 @@ className={cn(
           <Pressable
             onClick={onNewProject}
             data-iii-part="nav.item"
-className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-row-md text-sm')}
+            className={cn(
+              NAV_ROW,
+              narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+            )}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">New project</span>
@@ -1180,7 +1183,10 @@ className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-row-md text-sm')}
             onClick={onAddProject}
             title={hoverTitle('Add folder', 'project.add')}
             data-iii-part="nav.item"
-className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-row-md text-sm')}
+            className={cn(
+              NAV_ROW,
+              narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+            )}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Add folder</span>
@@ -1194,7 +1200,10 @@ className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-row-md text-sm')}
           aria-label="Search and commands"
           title={hoverTitle('Search and commands', 'palette.toggle')}
           data-iii-part="nav.item"
-className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-row-md text-sm')}
+          className={cn(
+            NAV_ROW,
+            narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+          )}
         >
           <Search className="size-4 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1 truncate">Search</span>

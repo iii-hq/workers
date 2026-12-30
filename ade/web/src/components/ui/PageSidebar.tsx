@@ -610,7 +610,7 @@ export function PageSidebar({
     return (
       <aside
         ref={asideRef}
-data-iii-part="page.sidebar"
+        data-iii-part="page.sidebar"
         style={{
           width: effectiveNarrow ? '100%' : (controlledWidth ?? defaultWidth),
           ...style,
@@ -646,7 +646,7 @@ data-iii-part="page.sidebar"
   return (
     <aside
       ref={asideRef}
-data-iii-part="page.sidebar"
+      data-iii-part="page.sidebar"
       aria-label={rest['aria-label'] ?? label}
       data-collapsed={effectiveCollapsed ? '' : undefined}
       data-resizing={isResizing ? '' : undefined}

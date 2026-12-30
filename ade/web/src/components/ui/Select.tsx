@@ -260,7 +260,7 @@ export function Select<T extends string>({
     const trigger = (
       <button
         ref={triggerRef}
-{...part('select.trigger')}
+        {...part('select.trigger')}
         id={id}
         type="button"
         data-field={dataField}
@@ -384,7 +384,7 @@ export function Select<T extends string>({
         disabled={disabled}
       >
         <SelectPrimitive.Trigger
-{...part('select.trigger')}
+          {...part('select.trigger')}
           ref={triggerRef}
           id={id}
           data-field={dataField}
@@ -450,7 +450,10 @@ export function Select<T extends string>({
                   {renderGroupHeader ? (
                     renderGroupHeader(g)
                   ) : (
-                    <SelectPrimitive.GroupLabel {...part('select.label')} className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
+                    <SelectPrimitive.GroupLabel
+                      {...part('select.label')}
+                      className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint"
+                    >
                       {g.label}
                     </SelectPrimitive.GroupLabel>
                   )}
@@ -607,7 +610,7 @@ function SelectItem({
 }: SelectItemProps) {
   return (
     <SelectPrimitive.Item
-{...part('select.item')}
+      {...part('select.item')}
       value={value}
       title={title}
       disabled={disabled}
@@ -624,7 +627,10 @@ function SelectItem({
     >
       <SelectPrimitive.ItemIndicator
         render={
-          <span {...part('select.tick')} className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick,inherit)]" />
+          <span
+            {...part('select.tick')}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick,inherit)]"
+          />
         }
       >
         <Check size={16} aria-hidden />

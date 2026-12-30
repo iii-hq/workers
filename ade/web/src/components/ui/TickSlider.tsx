@@ -64,7 +64,10 @@ export function TickSlider({
       className={cn('w-full', className)}
     >
       <SliderPrimitive.Control className="relative flex h-6 w-full touch-none items-center select-none data-disabled:opacity-50">
-        <SliderPrimitive.Track {...part('slider.track')} className="relative h-1 w-full grow rounded-full bg-muted select-none">
+        <SliderPrimitive.Track
+          {...part('slider.track')}
+          className="relative h-1 w-full grow rounded-full bg-muted select-none"
+        >
           <SliderPrimitive.Indicator className="rounded-full bg-primary select-none data-horizontal:h-full" />
           {shown.map((tick) => (
             <span

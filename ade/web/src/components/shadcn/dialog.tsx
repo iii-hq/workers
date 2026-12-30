@@ -8,8 +8,8 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { PortalScope } from '@/lib/ui-scope'
 import { part } from '@/lib/parts'
+import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
@@ -17,7 +17,13 @@ function Dialog({ ...props }: DialogPrimitive.Root.Props) {
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
-  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...part('dialog.trigger', props.render)} {...props} />
+  return (
+    <DialogPrimitive.Trigger
+      data-slot="dialog-trigger"
+      {...part('dialog.trigger', props.render)}
+      {...props}
+    />
+  )
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
@@ -25,7 +31,13 @@ function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
 }
 
 function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...part('dialog.close', props.render)} {...props} />
+  return (
+    <DialogPrimitive.Close
+      data-slot="dialog-close"
+      {...part('dialog.close', props.render)}
+      {...props}
+    />
+  )
 }
 
 function DialogOverlay({

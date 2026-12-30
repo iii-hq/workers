@@ -13,8 +13,8 @@
  */
 
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
-import { PortalScope } from '@/lib/ui-scope'
 import { part } from '@/lib/parts'
+import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function TooltipProvider({
@@ -35,7 +35,13 @@ function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
 }
 
 function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...part('tooltip.trigger', props.render)} {...props} />
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-trigger"
+      {...part('tooltip.trigger', props.render)}
+      {...props}
+    />
+  )
 }
 
 function TooltipContent({

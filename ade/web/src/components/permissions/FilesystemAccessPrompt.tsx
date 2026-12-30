@@ -67,7 +67,7 @@ export function FilesystemAccessPrompt({
           // visible when truncated, matching the working-dir footer banner.
           dir="rtl"
           className="truncate text-left font-mono text-xs text-ink bg-paper-2 px-2 py-1"
-data-iii-must-show="approval"
+          data-iii-must-show="approval"
           title={requestedRoot}
         >
           {requestedRoot}
@@ -98,7 +98,7 @@ data-iii-must-show="approval"
         data-approval-actions=""
       >
         <Button
-data-iii-must-show="approval"
+          data-iii-must-show="approval"
           onClick={() => void run('once')}
           disabled={disabled || !!submitting}
         >
@@ -107,7 +107,7 @@ data-iii-must-show="approval"
         {onceOnly ? null : (
           <>
             <Button
-data-iii-must-show="approval"
+              data-iii-must-show="approval"
               variant="secondary"
               onClick={() => void run('session')}
               disabled={disabled || !!submitting}
@@ -115,7 +115,7 @@ data-iii-must-show="approval"
               {submitting === 'session' ? 'allowing…' : 'allow this session'}
             </Button>
             <Button
-data-iii-must-show="approval"
+              data-iii-must-show="approval"
               variant="secondary"
               onClick={() => setConfirmOpen(true)}
               disabled={disabled || !!submitting}
@@ -125,7 +125,7 @@ data-iii-must-show="approval"
           </>
         )}
         <Button
-data-iii-must-show="approval"
+          data-iii-must-show="approval"
           variant="secondary"
           onClick={() => void run('deny')}
           disabled={disabled || !!submitting}

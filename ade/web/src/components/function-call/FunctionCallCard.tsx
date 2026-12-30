@@ -1217,7 +1217,10 @@ export function FunctionCallCard({
         />
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
-          <p data-iii-must-show="approval" className="font-inter text-body text-ink-faint">
+          <p
+            data-iii-must-show="approval"
+            className="font-inter text-body text-ink-faint"
+          >
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
@@ -1239,7 +1242,7 @@ export function FunctionCallCard({
             data-approval-actions=""
           >
             <Button
-data-iii-must-show="approval"
+              data-iii-must-show="approval"
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
               disabled={!onApprove || !!submitting}
@@ -1248,7 +1251,7 @@ data-iii-must-show="approval"
             </Button>
             <Button
               variant="secondary"
-data-iii-must-show="approval"
+              data-iii-must-show="approval"
               data-message-action="deny"
               onClick={() => void runResolve('deny')}
               disabled={!onDeny || !!submitting}

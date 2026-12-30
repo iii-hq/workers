@@ -113,7 +113,7 @@ export function EngineList({
                   if (!current) onSwitch(choice)
                 }}
                 data-iii-part="nav.item"
-className={cn(
+                className={cn(
                   navRowVariants({ size: 'auto' }),
                   'gap-2.5 py-2 text-ink',
                   touch ? 'min-h-11' : 'min-h-10',
@@ -183,7 +183,7 @@ className={cn(
         data-engine-add
         onClick={onAdd}
         data-iii-part="nav.item"
-className={cn(
+        className={cn(
           navRowVariants({ size: 'auto' }),
           'mt-1 gap-2.5',
           touch ? 'min-h-11' : 'min-h-9',

@@ -85,7 +85,7 @@ export const List = React.forwardRef<
       ref={setRef}
       data-list-root=""
       {...part('list')}
-className={cn(uiClasses.list, className)}
+      className={cn(uiClasses.list, className)}
       onKeyDown={(event) => {
         onKeyDown?.(event)
         if (!event.defaultPrevented) onListKeyDown(event)
@@ -108,8 +108,12 @@ export const ListGroup = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} {...part('list.group')}
-className={cn(uiClasses.listGroup, className)} {...props} />
+  <div
+    ref={ref}
+    {...part('list.group')}
+    className={cn(uiClasses.listGroup, className)}
+    {...props}
+  />
 ))
 ListGroup.displayName = 'ListGroup'
 
@@ -120,7 +124,7 @@ export const ListGroupLabel = React.forwardRef<
   <div
     ref={ref}
     {...part('list.label')}
-className={cn(uiClasses.listGroupLabel, className)}
+    className={cn(uiClasses.listGroupLabel, className)}
     {...props}
   />
 ))
@@ -179,26 +183,37 @@ export const ListItem = React.forwardRef<HTMLButtonElement, ListItemProps>(
         as === 'div' ? (props['aria-selected'] ?? selected) : undefined
       }
       {...part('list.item')}
-className={cn(uiClasses.listItem, className)}
+      className={cn(uiClasses.listItem, className)}
       {...props}
     >
       {leading ? (
-        <span {...part('list.icon')} className={uiClasses.listItemIcon}>{leading}</span>
+        <span {...part('list.icon')} className={uiClasses.listItemIcon}>
+          {leading}
+        </span>
       ) : null}
       {label !== undefined || description !== undefined ? (
         <span className={uiClasses.listItemContent}>
           {label !== undefined ? (
-            <span {...part('list.title')} className={uiClasses.listItemTitle}>{label}</span>
+            <span {...part('list.title')} className={uiClasses.listItemTitle}>
+              {label}
+            </span>
           ) : null}
           {description !== undefined ? (
-            <span {...part('list.description')} className={uiClasses.listItemDescription}>{description}</span>
+            <span
+              {...part('list.description')}
+              className={uiClasses.listItemDescription}
+            >
+              {description}
+            </span>
           ) : null}
         </span>
       ) : (
         children
       )}
       {trailing ? (
-        <span {...part('list.meta')} className={uiClasses.listItemMeta}>{trailing}</span>
+        <span {...part('list.meta')} className={uiClasses.listItemMeta}>
+          {trailing}
+        </span>
       ) : null}
     </ListItemTag>
   ),

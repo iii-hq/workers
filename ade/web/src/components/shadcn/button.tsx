@@ -97,8 +97,8 @@ function Button({
     <ButtonPrimitive
       data-slot="button"
       {...part('button')}
-data-variant={variant ?? undefined}
-data-size={size ?? undefined}
+      data-variant={variant ?? undefined}
+      data-size={size ?? undefined}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
     />

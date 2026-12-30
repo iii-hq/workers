@@ -495,7 +495,7 @@ function NavItem({
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
         data-iii-part="nav.item"
-className={cn(ROW_BASE, 'h-row-lg text-sm pointer-coarse:h-11')}
+        className={cn(ROW_BASE, 'h-row-lg text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -567,7 +567,7 @@ function ResultRow({
       }}
       data-active={selected || undefined}
       data-iii-part="nav.item"
-className={cn(
+      className={cn(
         ROW_BASE,
         'cursor-default',
         field

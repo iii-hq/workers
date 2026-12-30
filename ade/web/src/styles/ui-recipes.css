@@ -71,21 +71,22 @@ a.iii-ui-list-item,
 .iii-ui-list-item[aria-selected="true"],
 .iii-ui-list-item[aria-current="true"] {
   border-color: var(--color-selected-edge);
-  background: linear-gradient(var(--color-selected-line) 0 0) 0 50% /
-    var(--selected-bar) 100% no-repeat var(--color-selected);
+  background:
+    linear-gradient(var(--color-selected-line) 0 0) 0 50% / var(--selected-bar)
+    100% no-repeat var(--color-selected);
   color: var(--selected-ink, var(--color-ink));
 }
 
 /* The weight of a chosen one counts no more than the part's own class, here
    and below, so a page's own class that sets a weight keeps it. */
 :where(
-  .iii-ui-list-item:is(
-    [data-selected="true"],
-    [aria-selected="true"],
-    [aria-current="true"]
+    .iii-ui-list-item:is(
+      [data-selected="true"],
+      [aria-selected="true"],
+      [aria-current="true"]
+    )
   )
-)
-.iii-ui-list-item__title {
+  .iii-ui-list-item__title {
   font-weight: var(--selected-weight, inherit);
 }
 
@@ -243,8 +244,9 @@ a.iii-ui-tree-item {
 .iii-ui-tree-item[aria-selected="true"],
 .iii-ui-tree-item[aria-current="true"],
 .iii-ui-tree-item[aria-current="page"] {
-  background: linear-gradient(var(--color-selected-line) 0 0) 0 50% /
-    var(--selected-bar) 100% no-repeat var(--color-selected);
+  background:
+    linear-gradient(var(--color-selected-line) 0 0) 0 50% / var(--selected-bar)
+    100% no-repeat var(--color-selected);
   color: var(--selected-ink, var(--color-ink));
 }
 
@@ -885,9 +887,7 @@ a.iii-ui-tree-item {
   color: var(--selected-ink, var(--color-ink));
 }
 
-.iii-ui-chip:where(
-  [data-selected="true"]
-) {
+.iii-ui-chip:where([data-selected="true"]) {
   font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 

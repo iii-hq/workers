@@ -2,8 +2,8 @@ import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { PortalScope } from '@/lib/ui-scope'
 import { part } from '@/lib/parts'
+import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
@@ -15,7 +15,13 @@ function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
 }
 
 function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
-  return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...part('menu.trigger', props.render)} {...props} />
+  return (
+    <MenuPrimitive.Trigger
+      data-slot="dropdown-menu-trigger"
+      {...part('menu.trigger', props.render)}
+      {...props}
+    />
+  )
 }
 
 function DropdownMenuContent({
@@ -67,7 +73,13 @@ function DropdownMenuContent({
 }
 
 function DropdownMenuGroup({ ...props }: MenuPrimitive.Group.Props) {
-  return <MenuPrimitive.Group data-slot="dropdown-menu-group" {...part('menu.group')} {...props} />
+  return (
+    <MenuPrimitive.Group
+      data-slot="dropdown-menu-group"
+      {...part('menu.group')}
+      {...props}
+    />
+  )
 }
 
 function DropdownMenuLabel({
@@ -258,7 +270,10 @@ function DropdownMenuSeparator({
     <MenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
       {...part('menu.separator')}
-      className={cn('-mx-1 my-(--spacing-group-gap) h-px bg-row-line', className)}
+      className={cn(
+        '-mx-1 my-(--spacing-group-gap) h-px bg-row-line',
+        className,
+      )}
       {...props}
     />
   )

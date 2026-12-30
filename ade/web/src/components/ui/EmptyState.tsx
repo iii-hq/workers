@@ -67,7 +67,7 @@ export function EmptyState({
   if (compact) {
     return (
       <div
-{...part('empty')}
+        {...part('empty')}
         className={cn(
           // No fill: an empty state is a note in its place, not one more
           // surface beside the cards around it.
@@ -82,8 +82,18 @@ export function EmptyState({
           />
         ) : null}
         <div className="min-w-0 flex-1">
-          <p {...part('empty.title')} className="text-body font-medium text-foreground">{title}</p>
-          <p {...part('empty.description')} className="text-xs text-muted-foreground">{description}</p>
+          <p
+            {...part('empty.title')}
+            className="text-body font-medium text-foreground"
+          >
+            {title}
+          </p>
+          <p
+            {...part('empty.description')}
+            className="text-xs text-muted-foreground"
+          >
+            {description}
+          </p>
           {buttons}
         </div>
       </div>

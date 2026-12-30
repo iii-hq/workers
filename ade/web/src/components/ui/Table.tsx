@@ -44,7 +44,7 @@ export const TableFrame = React.forwardRef<
   <div
     ref={ref}
     data-slot="table-frame"
-{...part('table.frame')}
+    {...part('table.frame')}
     className={cn('overflow-hidden rounded-lg border border-border', className)}
     {...props}
   />
@@ -84,7 +84,7 @@ export const Table = React.forwardRef<HTMLTableElement, TableProps>(
     <table
       ref={ref}
       data-slot="table"
-{...part('table')}
+      {...part('table')}
       data-density={density}
       data-inset={inset || undefined}
       data-variant={variant}

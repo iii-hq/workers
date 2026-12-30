@@ -120,7 +120,7 @@ export function PageHeader({
     // actions clip from their far side (the ones beside ✕ stay), and the
     // title truncates last.
     <header
-{...part('page.header')}
+      {...part('page.header')}
       className={cn(
         'flex h-14 min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap px-3 sm:h-11',
         'bg-panel-raised border-b border-edge',
@@ -215,7 +215,7 @@ export interface PageBodyProps extends React.HTMLAttributes<HTMLDivElement> {
 export function PageBody({ side = 'left', className, ...rest }: PageBodyProps) {
   return (
     <div
-{...part('page.body')}
+      {...part('page.body')}
       className={cn(
         'flex-1 min-h-0 min-w-0 flex gap-px bg-edge',
         side === 'right' && 'flex-row-reverse',
@@ -233,7 +233,7 @@ export function PageMain({
 }: React.HTMLAttributes<HTMLElement>) {
   return (
     <main
-{...part('page.main')}
+      {...part('page.main')}
       className={cn(
         'flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-panel',
         className,

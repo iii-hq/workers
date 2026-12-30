@@ -2,8 +2,8 @@ import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
-import { PortalScope } from '@/lib/ui-scope'
 import { part } from '@/lib/parts'
+import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -330,7 +330,7 @@ export function Selector<T extends string>({
           render={
             <button
               id={id}
-{...part('select.trigger')}
+              {...part('select.trigger')}
               type="button"
               data-field={dataField}
               disabled={disabled}
@@ -379,7 +379,7 @@ export function Selector<T extends string>({
               className="isolate z-50"
             >
               <PopoverPrimitive.Popup
-{...part('select')}
+                {...part('select')}
                 // The filter field, not the list, takes focus as the list opens.
                 initialFocus={() => inputRef.current}
                 className={cn(
@@ -430,7 +430,7 @@ export function Selector<T extends string>({
                       data-selected={value === undefined ? true : undefined}
                       data-highlighted={activeIndex === -1 || undefined}
                       {...part('select.item')}
-className={cn(uiClasses.listItem, 'cursor-pointer')}
+                      className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-1)}
                       onKeyDown={(event) => {
@@ -450,7 +450,11 @@ className={cn(uiClasses.listItem, 'cursor-pointer')}
                         </span>
                       </span>
                       {value === undefined ? (
-                        <Check {...part('select.tick')} className="size-4 text-ink [visibility:var(--selected-tick,inherit)]" aria-hidden />
+                        <Check
+                          {...part('select.tick')}
+                          className="size-4 text-ink [visibility:var(--selected-tick,inherit)]"
+                          aria-hidden
+                        />
                       ) : null}
                     </div>
                   ) : null}
@@ -462,10 +466,13 @@ className={cn(uiClasses.listItem, 'cursor-pointer')}
                       role="group"
                       aria-label={group.label}
                       {...part('select.group')}
-className={uiClasses.listGroup}
+                      className={uiClasses.listGroup}
                     >
                       {group.label ? (
-                        <div {...part('select.label')} className={uiClasses.listGroupLabel}>
+                        <div
+                          {...part('select.label')}
+                          className={uiClasses.listGroupLabel}
+                        >
                           {group.label}
                         </div>
                       ) : null}
@@ -483,7 +490,7 @@ className={uiClasses.listGroup}
                             data-selected={optionSelected || undefined}
                             data-highlighted={highlighted || undefined}
                             {...part('select.item')}
-className={cn(
+                            className={cn(
                               uiClasses.listItem,
                               !option.disabled && 'cursor-pointer',
                             )}
@@ -511,7 +518,7 @@ className={cn(
                             </span>
                             {optionSelected ? (
                               <Check
-{...part('select.tick')}
+                                {...part('select.tick')}
                                 className="size-4 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
                                 aria-hidden
                               />
@@ -530,7 +537,7 @@ className={cn(
                       aria-selected="false"
                       data-highlighted={activeIndex === -2 || undefined}
                       {...part('select.item')}
-className={cn(uiClasses.listItem, 'cursor-pointer')}
+                      className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-2)}
                       onKeyDown={(event) => {

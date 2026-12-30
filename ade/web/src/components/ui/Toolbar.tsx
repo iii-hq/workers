@@ -26,7 +26,7 @@ export function Toolbar({
     <Tag
       role={role}
       aria-orientation={role === 'toolbar' && vertical ? 'vertical' : undefined}
-{...part('toolbar')}
+      {...part('toolbar')}
       className={cn(
         'flex shrink-0 items-center gap-1.5 bg-panel-raised',
         vertical ? 'h-full w-9 flex-col py-2' : 'h-9 px-2',
@@ -60,7 +60,7 @@ export function StatusBar({
 }: ToolbarProps) {
   return (
     <Tag
-{...part('status-bar')}
+      {...part('status-bar')}
       className={cn(
         'flex h-7 shrink-0 items-center gap-2 px-2 font-sans text-meta text-ink-faint tabular-nums',
         className,

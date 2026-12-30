@@ -2901,7 +2901,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
         title={title}
         aria-label={ariaLabel}
         data-iii-part="tree.item"
-className={cn(uiClasses.treeItem, className)}
+        className={cn(uiClasses.treeItem, className)}
         style={description ? { ...TWO_LINE_ROW, ...style } : style}
         onClick={activate}
         {...rest}
@@ -2918,7 +2918,7 @@ className={cn(uiClasses.treeItem, className)}
   return (
     <div
       data-iii-part="tree.item"
-className={cn(uiClasses.treeItem, className)}
+      className={cn(uiClasses.treeItem, className)}
       style={description ? { ...TWO_LINE_ROW, ...style } : style}
     >
       <Pressable
@@ -3044,7 +3044,7 @@ function ShowMore({
   return (
     <Pressable
       data-iii-part="tree.item"
-className={uiClasses.treeItem}
+      className={uiClasses.treeItem}
       aria-expanded={expanded}
       onClick={onToggle}
     >

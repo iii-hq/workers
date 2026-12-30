@@ -38,8 +38,8 @@ export function StatusDot({
   return (
     <span
       aria-hidden
-{...part('status-dot')}
-{...toneOf(tone)}
+      {...part('status-dot')}
+      {...toneOf(tone)}
       className={cn(
         'inline-block size-1.5 rounded-full shrink-0',
         dotTone[tone],

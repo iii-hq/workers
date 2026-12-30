@@ -2,8 +2,8 @@ import { Select as SelectPrimitive } from '@base-ui/react/select'
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { PortalScope } from '@/lib/ui-scope'
 import { part } from '@/lib/parts'
+import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 const Select = SelectPrimitive.Root
@@ -151,7 +151,10 @@ function SelectItem({
       </SelectPrimitive.ItemText>
       <SelectPrimitive.ItemIndicator
         render={
-          <span {...part('select.tick')} className="pointer-events-none absolute right-3 flex size-4 items-center justify-center [visibility:var(--selected-tick,inherit)]" />
+          <span
+            {...part('select.tick')}
+            className="pointer-events-none absolute right-3 flex size-4 items-center justify-center [visibility:var(--selected-tick,inherit)]"
+          />
         }
       >
         <CheckIcon className="pointer-events-none" />
@@ -168,7 +171,10 @@ function SelectSeparator({
     <SelectPrimitive.Separator
       data-slot="select-separator"
       {...part('select.separator')}
-      className={cn('pointer-events-none -mx-1 my-(--spacing-group-gap) h-px bg-row-line', className)}
+      className={cn(
+        'pointer-events-none -mx-1 my-(--spacing-group-gap) h-px bg-row-line',
+        className,
+      )}
       {...props}
     />
   )

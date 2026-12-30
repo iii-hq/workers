@@ -53,14 +53,18 @@ export const SettingsSection = React.forwardRef<
           ariaDescribedBy ?? (hasDescription ? descriptionId : undefined)
         }
         {...part('settings.section')}
-className={cn(uiClasses.settingsSection, className)}
+        className={cn(uiClasses.settingsSection, className)}
         {...props}
       >
         {hasHeader ? (
           <div className={uiClasses.settingsSectionHeader}>
             <div className={uiClasses.settingsSectionCopy}>
               {hasTitle ? (
-                <h2 id={titleId} {...part('settings.section-title')} className={uiClasses.settingsSectionTitle}>
+                <h2
+                  id={titleId}
+                  {...part('settings.section-title')}
+                  className={uiClasses.settingsSectionTitle}
+                >
                   {title}
                 </h2>
               ) : null}
@@ -68,7 +72,7 @@ className={cn(uiClasses.settingsSection, className)}
                 <p
                   id={descriptionId}
                   {...part('settings.section-description')}
-className={uiClasses.settingsSectionDescription}
+                  className={uiClasses.settingsSectionDescription}
                 >
                   {description}
                 </p>
@@ -94,7 +98,7 @@ export const SettingsList = React.forwardRef<
     ref={ref}
     role={role}
     {...part('settings.list')}
-className={cn(uiClasses.settingsList, className)}
+    className={cn(uiClasses.settingsList, className)}
     {...props}
   />
 ))
@@ -142,14 +146,22 @@ export const SettingsRow = React.forwardRef<HTMLDivElement, SettingsRowProps>(
         data-layout={layout}
         data-has-trailing={hasTrailing || undefined}
         {...part('settings.row')}
-className={cn(uiClasses.settingsRow, className)}
+        className={cn(uiClasses.settingsRow, className)}
         {...props}
       >
         <div className={uiClasses.settingsRowInner}>
           <div className={uiClasses.settingsRowCopy}>
-            <div {...part('settings.label')} className={uiClasses.settingsRowLabel}>{label}</div>
+            <div
+              {...part('settings.label')}
+              className={uiClasses.settingsRowLabel}
+            >
+              {label}
+            </div>
             {hasContent(description) ? (
-              <div {...part('settings.description')} className={uiClasses.settingsRowDescription}>
+              <div
+                {...part('settings.description')}
+                className={uiClasses.settingsRowDescription}
+              >
                 {description}
               </div>
             ) : null}
@@ -158,7 +170,10 @@ className={cn(uiClasses.settingsRow, className)}
             ) : null}
           </div>
           {hasTrailing ? (
-            <div {...part('settings.control')} className={uiClasses.settingsRowControl}>
+            <div
+              {...part('settings.control')}
+              className={uiClasses.settingsRowControl}
+            >
               {hasControl ? control : null}
               {hasAction ? action : null}
             </div>
