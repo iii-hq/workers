@@ -88,9 +88,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   asks more often; on Full it is as it started. fx asks on Manual, and on Auto keeps
   `ask` or `code` (its automatic review), whichever it started in. **If nobody
   watches such a Kiro chat, it can wait at a card.** An agent of any other
-  name with a switch like Autopilot follows the chat with it as well. Later
-  versions of fx keep their own mode: they save each one they are given for all
-  new sessions.
+  name with a switch like Autopilot follows the chat with it as well. fx from
+  0.0.14 on starts in the mode the chat needs, `ask` on Manual, and keeps its own
+  on Auto unless that is `full-access`. Nothing of it is saved in fx.
 - **Codex can run without its adapter.** The new setting `codex_app_server`
   (default `false`) runs a chat's turns through the installed Codex itself.
   See "Codex without the adapter" in the README for what is different and
@@ -100,9 +100,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   session with the earlier messages as text. Codex finds a session by its id,
   so the chat now goes on in it. When the adapter refuses it, the chat still
   gets a new session, and says so.
-  name with a switch like Autopilot follows the chat with it as well. fx from
-  0.0.14 on starts in the mode the chat needs, `ask` on Manual, and keeps its own
-  on Auto unless that is `full-access`. Nothing of it is saved in fx.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
