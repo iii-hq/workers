@@ -820,6 +820,7 @@ version = "0.2.22"
 dependencies = [
  "aho-corasick",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures-util",
@@ -831,6 +832,7 @@ dependencies = [
  "memchr",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "schemars",
  "serde",
  "serde_json",

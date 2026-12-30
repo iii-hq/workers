@@ -611,10 +611,10 @@ mod tests {
         }
     }
 
-    // Prevents: a command with files that Claude Code takes for words, as it
-    // does one paste of many lines or characters.
+    // Prevents: a command that Claude Code takes for words, as it does one
+    // paste of many lines or characters: with files, and with a long text.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_command_with_files_is_typed_apart_from_its_arguments() {
+    async fn a_command_is_typed_apart_from_its_arguments() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let typed = root.join("typed");
@@ -638,8 +638,11 @@ esac
         );
         for (n, (words, files)) in [
             ("/run one\ntwo\nthree\nfour\nfive", true),
+            ("/run one\ntwo\nthree\nfour\nfive", false),
             ("/run one", false),
+            ("/run", false),
             ("see one", true),
+            ("one\ntwo\nthree\nfour\n/run five", false),
         ]
         .into_iter()
         .enumerate()
@@ -672,7 +675,15 @@ esac
                     assert!(text.starts_with(&start), "{text:?}");
                     assert!(text.ends_with("-a.md\u{1b}[201~\r"), "{text:?}");
                 }
-                1 => assert_eq!(text, "\u{1b}[200~/run one\u{1b}[201~\r"),
+                1 => assert_eq!(
+                    text,
+                    "\u{1b}[200~/run \u{1b}[201~\u{1b}[200~one\ntwo\nthree\nfour\nfive\u{1b}[201~\r"
+                ),
+                2 => assert_eq!(
+                    text,
+                    "\u{1b}[200~/run \u{1b}[201~\u{1b}[200~one\u{1b}[201~\r"
+                ),
+                3 => assert_eq!(text, "\u{1b}[200~/run\n\u{1b}[201~\r"),
                 _ => assert_eq!(text.matches("\u{1b}[200~").count(), 1),
             }
             w.end_turn("c1", "completed", json!({}), false).await;

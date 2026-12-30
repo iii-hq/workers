@@ -605,7 +605,9 @@ async fn summarise(
     )
     .candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
+    let notice_indices = crate::window::notice_indices(&entries, &candidate[..settled]);
+    let one_exchange = || last_exchange_start(&candidate[..settled], &notice_indices).is_none();
+    if settled == 0 || (req.force && one_exchange()) {
         return Summarised::Empty;
     }
     let messages = candidate[..settled]
@@ -627,6 +629,7 @@ async fn summarise(
             // keeps the last exchange whole and summarises the rest.
             preserve_recent_tokens: req.force.then_some(0),
             tail_turns: req.force.then_some(1),
+            notice_indices,
         })
         .await;
     match response {
@@ -1018,16 +1021,20 @@ pub fn command_data(
 
 /// Where the last exchange of `settled` opens, as context-manager cuts a
 /// forced tail (one turn, no token budget): the last user message above
-/// index 0 that carries no function results. `None`: one exchange or none,
-/// so even a forced compaction has nothing to summarise.
-fn last_exchange_start(settled: &[(String, AgentMessage)]) -> Option<usize> {
+/// index 0 that carries no function results and is none of the `notices`.
+/// `None`: one exchange or none, so even a forced compaction has nothing to
+/// summarise.
+fn last_exchange_start(settled: &[(String, AgentMessage)], notices: &[usize]) -> Option<usize> {
     (1..settled.len())
         .rev()
         .find(|&index| match &settled[index].1 {
-            AgentMessage::User(user) => !user
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
+            AgentMessage::User(user) => {
+                !notices.contains(&index)
+                    && !user
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::FunctionResult { .. }))
+            }
             _ => false,
         })
 }
@@ -1737,10 +1744,13 @@ mod tests {
             ("r1", result("c1")),
             ("a3", reply("two")),
         ]);
-        assert_eq!(last_exchange_start(&rows), Some(2));
-        assert_eq!(last_exchange_start(&rows[..2]), None, "one exchange");
-        assert_eq!(last_exchange_start(&rows[..0]), None);
+        assert_eq!(last_exchange_start(&rows, &[]), Some(2));
+        assert_eq!(last_exchange_start(&rows[..2], &[]), None, "one exchange");
+        assert_eq!(last_exchange_start(&rows[..0], &[]), None);
         // A window a compaction opened mid-turn: no user message above 0.
-        assert_eq!(last_exchange_start(&rows[3..]), None);
+        assert_eq!(last_exchange_start(&rows[3..], &[]), None);
+        // Nobody sent the last one: the exchange before it is the last.
+        assert_eq!(last_exchange_start(&rows, &[2]), None);
+        assert_eq!(last_exchange_start(&rows, &[0]), Some(2));
     }
 }

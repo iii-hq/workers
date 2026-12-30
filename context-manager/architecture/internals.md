@@ -313,11 +313,18 @@ it is pure and the most invariant-sensitive code in the worker.
 
 - **Turns** partition the history: a turn starts at each `user` message and
   runs to the next one. Messages before the first user message belong to no
-  turn and are always head material.
-- **`select(messages, budget, tail_turns, estimator)`** keeps up to the last
+  turn and are always head material. A caller's own user messages
+  (`options.notice_indices`) begin no turn: each belongs to the turn it is in,
+  so the tail keeps the question that a notice came after.
+- **`select(messages, sizes, budget, tail_turns, notices, ceiling)`** keeps up to the last
   `tail_turns` whole turns that fit `budget`, newest-first; when a whole turn
   won't fit, it falls back to a **safe partial cut** inside that turn via
   `split_turn`. Everything before the kept tail is the head to summarise.
+  When no part of the last turn fits (a forced compaction's budget is 0), the
+  turn stays whole. With notices in the history, a tail over `ceiling` is
+  selected again as without `notice_indices`: half the input budget for
+  `context::compact`, half of what the prompt, the tools and the overhead
+  leave for an inline compaction.
 - **The safe-cut invariant** is the whole point. A `function_call` and its
   `function_result` must land on the same side of the boundary, or providers
   reject the orphaned result. So the tail may only *start* at:

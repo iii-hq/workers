@@ -220,6 +220,19 @@
               "null"
             ]
           },
+          "notice_indices": {
+            "default": null,
+            "description": "Indices into `messages` of the user messages that nobody sent: what the caller tells the model on its own (a notice, a reminder). None of them begins a turn, so the tail keeps the question they came after.",
+            "items": {
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "preserve_recent_tokens": {
             "default": null,
             "description": "Override the adaptive verbatim-tail token budget.",

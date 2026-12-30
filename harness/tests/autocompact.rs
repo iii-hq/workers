@@ -1440,6 +1440,40 @@ async fn around_a_compaction(inline: bool) -> [Vec<Value>; 3] {
     [compacted, next.pop().unwrap(), old]
 }
 
+/// Prevents: a compaction, inside a turn or at its end, that takes what the
+/// harness told the model for the start of an exchange.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_manager_is_told_which_messages_nobody_sent() {
+    let mut store = generate_world(compacted_assembly(Some(json!(180_000))));
+    store.compact_reply = ok_compact();
+    let nudge = json!({ "entry_id": "x1", "origin": { "turn_id": "t", "validation": true },
+        "message": { "role": "user", "timestamp": 1,
+            "content": [{ "type": "text", "text": "Your previous result was not accepted." }] } });
+    let notice = json!({ "entry_id": "x2", "custom": { "custom_type": "model_notice",
+        "data": { "kind": "registry-changed", "text": "[harness] registry changed" } } });
+    let log = store.messages.get_mut(S).unwrap();
+    log.insert(1, nudge);
+    log.insert(4, notice);
+    let stack = Stack::new(store, projects(), global(None)).await;
+    let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+    harness::functions::compact::handle(&stack.deps, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let compact = stack.store().sent("context::compact").pop().unwrap();
+    assert_eq!(compact["options"]["notice_indices"], json!([1, 4]));
+
+    // The record it left keeps the messages from the question on.
+    stack.run(S, 0).await;
+    let assemble = stack.store().sent("context::assemble").pop().unwrap();
+    let sent = assemble["messages"].as_array().unwrap();
+    let told = assemble["options"]["notice_indices"].as_array().unwrap();
+    assert!(!told.is_empty(), "{assemble}");
+    for index in told {
+        let text = &sent[index.as_u64().unwrap() as usize]["content"][0]["text"];
+        assert_eq!(text, "[harness] registry changed");
+    }
+}
+
 /// The step after a compaction sends the messages it kept as the request it
 /// compacted had them: the file named before the tail keeps its name, and the
 /// id that tells the other one apart from it.

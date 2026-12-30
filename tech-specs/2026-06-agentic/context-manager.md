@@ -179,6 +179,7 @@ type AssembleRequest = {
     reserved_tokens?: number;      // override the default reserve
     request_overhead_tokens?: number; // response format/provider fields not represented above
     tail_turns?: number;           // user+assistant pairs always kept verbatim (default 2)
+    notice_indices?: number[];     // user messages that nobody sent (indices into `messages`): no turn begins at one
     allow_compaction?: boolean;    // default true
     allow_prune?: boolean;         // default true
     max_result_tokens?: number;    // per-call cap override; null = config default (20000), 0 disables the cap pass
@@ -284,6 +285,7 @@ type CompactRequest = {
   model: ModelInput;
   options?: {
     tail_turns?: number;             // default 2
+    notice_indices?: number[];       // user messages that nobody sent (indices into `messages`): no turn begins at one
     previous_summary?: string;       // anchor so summaries converge instead of growing
     preserve_recent_tokens?: number; // override adaptive tail budget
     lease_key?: string;              // mutual-exclusion key; default: hash of the message set

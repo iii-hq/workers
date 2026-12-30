@@ -143,6 +143,7 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     response_format?: unknown;        // the turn's router::chat format, for the provider count
     lease_key?: string;            // compaction mutual-exclusion key (e.g. a session id)
     previous_summary?: string;     // persisted summary from a prior compaction (round trip)
+    notice_indices?: number[];     // user messages (indices into `messages`) that nobody sent; see `context::compact`
     compaction_budget?: number;    // soft threshold: prune + compact past min(usable, it); 1.3.0
     compaction_instructions?: string; // guidance for an inline summary, as compact's `instructions`; 1.3.0
     provider_options?: Record<string, unknown>; // forwarded to every summariser router::chat; 1.3.0
@@ -265,6 +266,7 @@ this directly — `assemble` applies compaction inline.
     tail_turns?: number;             // default 2
     previous_summary?: string;       // anchor so summaries converge instead of growing
     preserve_recent_tokens?: number; // override the adaptive verbatim-tail budget
+    notice_indices?: number[];       // user messages (indices into `messages`) that nobody sent: no turn begins at one
     lease_key?: string;              // mutual-exclusion key; default: hash of the message set
     instructions?: string;           // one-shot guidance: what to keep, drop, or emphasise
     provider_options?: Record<string, unknown>; // forwarded to every summariser router::chat; 1.3.0

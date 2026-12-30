@@ -216,6 +216,7 @@ impl Worker {
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
+            s.shell = saved.shell;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
@@ -234,6 +235,7 @@ impl Worker {
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
                 self.steers_taken_while_away(&id, end);
+                self.shell_over_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
@@ -428,6 +430,7 @@ impl Worker {
                 held: s.held.clone(),
                 let_through: s.let_through.clone(),
                 prompt: s.prompt.clone(),
+                shell: s.shell.clone(),
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),

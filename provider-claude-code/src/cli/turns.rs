@@ -44,7 +44,7 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
-const CANCEL_GRACE_MS: u64 = 8_000;
+const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -1781,7 +1781,6 @@ impl Worker {
             return;
         }
         let mut prompt = text.clone();
-        let files = crate::cli::attachments::attaches(message);
         let trimmed = text.trim();
         if trimmed.starts_with('/')
             && trimmed
@@ -1804,11 +1803,18 @@ impl Worker {
         }
         let typed = match self.pane(id) {
             Some(pane) => {
+                // Known before the Enter: a short command is over at once.
+                let shell = crate::cli::shell::typed(&prompt);
+                let before = self.with(id, |s| std::mem::replace(&mut s.shell, shell));
+                // `erase_stopped_command`, with no Stop's wait to do it.
+                if let Some(command) = before.flatten() {
+                    pane.leave(command);
+                }
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let entered = match files {
-                    true => pane.paste_command_and_enter(&prompt, stopped).await,
-                    false => pane.paste_and_enter(&prompt, stopped).await,
-                };
+                let entered = pane.paste_command_and_enter(&prompt, stopped).await;
+                if !matches!(entered, Ok(true)) {
+                    self.with(id, |s| s.shell = None);
+                }
                 entered.map_err(|e| e.to_string())
             }
             None => Err("no terminal attached".to_string()),
@@ -2854,6 +2860,9 @@ impl Worker {
         tokio::spawn(async move {
             sleep_ms(CANCEL_GRACE_MS).await;
             if me.turn_is(&id, &turn_id) {
+                if pressed {
+                    me.erase_stopped_command(&id, &turn_id);
+                }
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }
         });

@@ -837,6 +837,18 @@ workers:
       binary: http
       targets: *id001
     publish: true
+  identity:
+    source:
+      path: identity
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: identity
+      targets: *id001
+    publish: true
   iii-cloud:
     source:
       path: iii-cloud

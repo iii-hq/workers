@@ -81,6 +81,14 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # identity: who comes into a team and who goes is the person's to say, and an
+  # invite or a token opens the team to whoever reads it. The two reads name
+  # people and servers, no token and no code.
+  - identity::team::get
+  - identity::servers::list
+  - '!identity::*'
+  - '!identity-*::token'
+  - '!identity-*::verify'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -1137,4 +1145,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'

@@ -293,6 +293,19 @@
               "null"
             ]
           },
+          "notice_indices": {
+            "default": null,
+            "description": "Indices into `messages` of the user messages that nobody sent, as `context::compact`'s `notice_indices`: an inline compaction begins no turn at them.",
+            "items": {
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "preview_only": {
             "default": false,
             "description": "Read-only model-switch preview: apply normal media/cap/prune rules and return the pre-compaction estimate, even when over budget. Never invokes the summarizer, acquires a lease, or performs emergency reduction.",

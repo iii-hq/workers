@@ -173,7 +173,8 @@ fp::batch { calls: [
   fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
-  metadata reads `list`/`get`/`status`/`detect` (credentials),
+  metadata reads `list`/`get`/`status`/`detect` (credentials), `identity::*`
+  except `team::get` and `servers::list` (who is on a team is a person's to say),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn

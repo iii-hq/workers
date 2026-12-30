@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -88,6 +93,22 @@
 
 ### Fixed
 
+- **A compaction keeps the last question when the harness wrote after it.** A notice to
+  the model (the session context changed, a skills update, what a hook adds, a rejected
+  result, a reply that was cut) is a user message, so a compaction took the newest one for
+  the start of the last exchange, and a forced `/compact` summarised the question it came
+  after. The harness now tells context-manager which messages nobody sent
+  (`options.notice_indices`), in a compaction of any kind. A message of the person's, a
+  steer, another agent's message, a sub-agent's report and an observer's notification still
+  begin an exchange. A last exchange too large to keep whole is cut as before. A forced
+  `/compact` of a conversation with one exchange answers that there is nothing to compact,
+  notices or not. An older context-manager ignores the list and cuts as before.
+- **`compose::validate` no longer answers about another file than the one
+  named.** Every `compose::*` call of a turn is pinned to the project's compose
+  file, so a `compose::validate` that named a file the agent had written got the
+  project's file checked and a clean answer, and the agent delivered a file that
+  starts nothing. A call that names another file is refused
+  (`compose_validate_file_not_read`) and says the file was not read.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
