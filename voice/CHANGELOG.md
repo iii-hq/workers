@@ -169,9 +169,6 @@
 
 ### Fixed
 
-- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
-  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
-  later one that was started with the mouse.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when
@@ -186,17 +183,29 @@
   also when another page or a dialog covers its chat.
 - **Finish and Discard of a recording no longer lose a tap.** They cancelled the press,
   and WebKit then sends no click.
+- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
+  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
+  later one that was started with the mouse.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
 - **A model that will not answer leaves the dictation as it was said.** The router
   tells a refusal as an end like any other, and its apology, or a piece cut by a
   filter, could be taken for the clean-up.
+- **Dictating leaves the computer's microphone volume as it is.** Chrome turned the
+  system's own input volume down for a loud voice, and it stayed down in every other
+  app. Voice lifts a quiet voice by itself, only in the sound that it listens to.
 - **A question that nobody waits for is taken back.** Past the time of the clean-up
   llm-router went on with it, and its provider charged for an answer that nobody
   read.
 - `voice::choices::set` refuses `${` in `model` and `voice`: it stood for a variable
   of the engine.
+- **What went wrong names only a service that there is.** llm-router hands on what
+  a provider says as it is. One that wrote the router's own refusal around other
+  words, such as what the person had said, got them into the `problem` and the log
+  as the name of the service. Now that name has to be a provider that llm-router,
+  the engine, its project or Voice knows. Otherwise the one in the settings is
+  named, or none.
 - **A call that takes the place of another doesn't have its last sentence written
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.
@@ -212,10 +221,15 @@
   start and again at its end. Such a caller is a client without an SDK. Now it
   starts within a quarter of a second, and only a text that would go to a service
   waits at the end.
+- **The end of a dictation is kept when the page is busy as it stops.** The last
+  sound already waited in the browser, and was dropped after 300 ms.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
   and reads the settings again.
+- **Two quick changes to the settings end with the newer one.** The answer to the
+  first read could come last, and Voice then worked with the older settings until
+  the next change.
 - **A cleaned dictation keeps its numbers.** "Um vírgula cinco por cento" could
   come back as "15%", and half an hour, May, two weeks, the day after tomorrow or
   next month as another time or date. What can't be told goes as it was said.
