@@ -113,12 +113,15 @@ export function forgetDeliveredContexts(): void {
  * `event`, unless the pane had it before its page was last taken off screen.
  * `source` is whose events the pane gets: one chat's, or every chat's
  * (`null`). A shared page gets the latest again when it mounts, as it always
- * did. When the source changes under a page, what was sent before is old.
+ * did. When the source changes under a page, what was sent before is old, also
+ * for the page that comes back later. `ready` is false while no page is there
+ * to take it.
  */
 export function useFreshContext(
   paneId: string,
   event: PanelContextEvent<JsonValue> | undefined,
   source: string | null = null,
+  ready = true,
 ): PanelContextEvent<JsonValue> | undefined {
   const [seen, setSeen] = useState(() => ({
     source,
@@ -127,9 +130,11 @@ export function useFreshContext(
   if (seen.source !== source) setSeen({ source, upTo: nextEventId - 1 })
   const id = event?.id ?? 0
   const fresh = seen.source === source && id > seen.upTo
+  const given = fresh && ready ? id : seen.source === null ? 0 : seen.upTo
   useEffect(() => {
-    if (paneId && fresh) deliveredToPane.set(paneId, id)
-  }, [paneId, fresh, id])
+    if (paneId && given > (deliveredToPane.get(paneId) ?? 0))
+      deliveredToPane.set(paneId, given)
+  }, [paneId, given])
   return fresh ? event : undefined
 }
 
