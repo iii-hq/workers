@@ -544,7 +544,7 @@ class WorkflowTests(unittest.TestCase):
 
 
 class ControllerTests(unittest.TestCase):
-    """The order and limits of the grant (design §3); text only, nothing runs."""
+    """The order and limits of the grant; text only, nothing runs."""
 
     def test_controller_order_puts_the_root_step_between_snapshots_and_controls(self):
         driver = DRIVER.read_text()

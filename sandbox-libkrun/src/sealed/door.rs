@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 /// when the door gets a security fix the adapter needs: hosts with an older
 /// door are asked for the root step again.
 pub(crate) const MIN_DOOR_REV: u32 = 1;
-/// How long a passed check is trusted (Readiness).
+/// How long a passed check is trusted.
 pub(crate) const READY_TTL: Duration = Duration::from_secs(60);
 /// How long a failed check is kept before the next try (as `jail::usable`).
 pub(crate) const UNREADY_TTL: Duration = Duration::from_secs(10);
@@ -882,7 +882,7 @@ fn run_check(
 }
 
 /// The process state every door child starts from, the check and the real
-/// starts alike (Readiness): no inheritable or ambient
+/// starts alike: no inheritable or ambient
 /// capability, `no_new_privs`, `PDEATHSIG` = SIGKILL, every descriptor >= 3
 /// close-on-exec but `keep` (the payload and signature descriptors).
 /// `PDEATHSIG` fires when the spawning thread exits; the caller checks

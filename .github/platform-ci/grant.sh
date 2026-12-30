@@ -9,7 +9,7 @@
 # The product's root step, per job (pt_kind, set by qualify.sh in both
 # roles): `v1` runs `<adapter folder>/iii-jail install` (launcher copies);
 # `door` runs `<adapter folder>/iii-door install --trust-key <the job's key>`
-# (the signed door, design section 12).
+# (the signed door).
 #
 # Reviewed constants: the profile names, files and texts that one root step
 # may add. A v1 reference expects what the base product installs
@@ -243,7 +243,7 @@ pt_door_key() {
   chmod 0644 -- "$d/key.pub" "$d/key.id"
 }
 
-# One signature file of the door (design section 12) for <payload>, by the
+# One signature file of the door for <payload>, by the
 # job's key, with stock openssl: the signed message is "iii-door/v1\0" role
 # "\0" arch "\0" epoch (u32 big-endian) sha256(payload).
 # usage: pt_door_sign <key folder> <payload> <vmm|jail> <x86_64|aarch64> <epoch> <signature file>

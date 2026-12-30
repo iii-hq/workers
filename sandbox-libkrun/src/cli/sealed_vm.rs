@@ -79,8 +79,8 @@ pub(crate) fn unavailable() -> Option<String> {
     {
         linux::door_unavailable()
     }
-    // macOS: two start checks: both Seatbelt profiles compile, and
-    // (the adapter state folder rules).
+    // macOS has two start checks: both Seatbelt profiles compile, and the
+    // adapter state folders pass their rules.
     #[cfg(sealed_hvf)]
     {
         macos::start_checks()

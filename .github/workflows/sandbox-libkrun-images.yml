@@ -1,6 +1,6 @@
 name: Sandbox libkrun images
 
-# Manual only until P3 deletes iii's docker-worker-images.yml, so the two never push the same tags.
+# Manual only until iii's docker-worker-images.yml is deleted, so the two never push the same tags.
 on:
   workflow_dispatch:
 

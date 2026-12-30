@@ -22,7 +22,7 @@
 //!
 //! After a successful exec the process is the payload, so its exit codes are
 //! the payload's: the adapter learns a start refusal's reason by running
-//! `check` from the same state (Readiness).
+//! `check` from the same state.
 
 use std::fmt;
 

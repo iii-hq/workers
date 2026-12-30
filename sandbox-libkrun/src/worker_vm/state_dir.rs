@@ -306,7 +306,7 @@ fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
 /// folder above it, `$HOME` among them, for the image cache, the sealed
 /// image cache and `~/.iii/lib`. The error text names no path.
 ///
-/// Decision 3: on these paths `$HOME` (the folder that holds `.iii`) and
+/// On these paths `$HOME` (the folder that holds `.iii`) and
 /// `~/.iii` also take `group_rule`. The state folder's walk does not come
 /// here: it calls `host_walk` itself.
 ///
@@ -360,7 +360,7 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
 const HOLDER: &str = "a folder that holds `~/.iii` or a link to it";
 const HOLDER_FIX: &str = "run `chmod g-w` on that folder (the warning log names it)";
 
-/// Decision 3: `dir` (`$HOME`, `~/.iii` or a `HOLDER`, at `path`), when
+/// `dir` (`$HOME`, `~/.iii` or a `HOLDER`, at `path`), when
 /// its group can write it, must have this user's private group
 /// (`private_group`, the one rule for a private group), or another user of that group
 /// could swap what is in it. Any failed lookup is not private; on macOS no

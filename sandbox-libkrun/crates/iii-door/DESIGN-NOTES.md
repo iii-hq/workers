@@ -63,7 +63,7 @@ Test vectors (`tests/vectors/`, TEST ONLY key, never trusted anywhere): `test-on
 10. **Owner of the `vmm` memfd.** The long-lived adapter daemon makes one sealed memfd of `/proc/self/exe` at first need and passes it by descriptor to every `__sealed-boot` owner; boot owners never make their own (`sealed::door::vmm_image`). `jail`: one memfd per process; the door copies it anyway.
 11. **Embedded `DOOR_BYTES` differ from the installed door.** Nothing to say: the adapter never compares bytes. It accepts an installed door that passes `check_root_path`, shows `abi 1`, `rev ≥ MIN_DOOR_REV` and `epoch-min ≥ EPOCH_MIN`, and passes `check`. The embedded bytes serve only `install`.
 12. **Whose dev key.** `install --trust-dev-key` uses only `SUDO_USER` and its passwd entry. No `SUDO_USER`, or `SUDO_USER=root`: refused (`no-sudo-user`, use `--trust-key`). `sudo -u <user>` gives euid ≠ 0: refused (`not-root`). `$HOME` and `$XDG_*` never choose a path. The adapter uses `III_DEV_SIGNING_KEY` when set (no fallback), else its own uid's passwd home. Only `install --trust-dev-key` creates a key, in the child dropped to `SUDO_USER`.
-13. **Pins and rebuilds.** every rebuild needs `sudo … install --trust-build` again. Documented; dev mode is the default for developers.
+13. **Pins and rebuilds.** Every rebuild needs `sudo … install --trust-build` again. Documented; dev mode is the default for developers.
 
 ## 4. Other choices
 

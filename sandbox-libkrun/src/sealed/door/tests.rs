@@ -561,8 +561,7 @@ fn only_a_regular_bounded_signature_file_is_read() {
 }
 
 /// Every door child starts with no_new_privs and only its kept
-/// descriptors (Readiness: the check's state is the
-/// start's).
+/// descriptors: the check's state is the start's.
 #[test]
 fn a_door_child_keeps_only_its_descriptors() {
     let kept = sealed_memfd(c"kept", false, |f| f.write_all(b"k")).unwrap();

@@ -100,7 +100,7 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
     }
 }
 
-/// Decision 3: on the lib and cache paths (`home_folders`), a `$HOME` or
+/// On the lib and cache paths (`home_folders`), a `$HOME` or
 /// `~/.iii` that its group can write passes only when `private_group` (the
 /// private group rule) says that group is private. Any other group, and a group the
 /// real lookup does not hold private, is refused with the remedy and no
