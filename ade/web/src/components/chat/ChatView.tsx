@@ -4472,12 +4472,15 @@ export function ChatView({
   // The row last clicked or focused, waiting or not: the only one the approve,
   // deny and always commands answer, wherever the focus went since. The click
   // counts by itself, since Safari does not focus a button on one.
-  const usedRowRef = useRef<string | undefined>(undefined)
+  const usedRowRef = useRef<string | null | undefined>(undefined)
   const rememberUsedRow = (event: { target: EventTarget }) => {
     const row = (event.target as Element).closest<HTMLElement>(
       '[data-message-row]',
     )
-    if (row) usedRowRef.current = row.dataset.messageRow
+    if (!row) return
+    // A group has the key of its first row, and is itself no call: null.
+    const group = row.querySelector(':scope > [data-function-call-group]')
+    usedRowRef.current = group ? null : row.dataset.messageRow
   }
   useEffect(() => {
     if (!commands) return
@@ -4499,12 +4502,15 @@ export function ChatView({
     // the only waiting call. Two are a choice the keyboard must not make.
     const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
       const used = usedRowRef.current
-      const scope =
-        used === undefined
-          ? viewRef.current
-          : messageNodes().find((node) => node.dataset.messageRow === used)
-      const waiting = scope?.querySelectorAll('[data-approval-actions]')
-      return waiting?.length === 1
+      const waiting = Array.from(
+        viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
+      ).filter(
+        (actions) =>
+          used === undefined ||
+          actions.closest<HTMLElement>('[data-message-row]')?.dataset
+            .messageRow === used,
+      )
+      return waiting.length === 1
         ? waiting[0].querySelector<HTMLButtonElement>(
             `[data-message-action="${action}"]`,
           )

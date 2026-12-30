@@ -109,9 +109,9 @@
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
   confirmation closes when another request takes its place.
 - The approve, deny and always commands answer the row of the chat you last clicked or focused, also
-  when it is in a group of calls. While that row waits for no answer, because it is a message or was
-  answered, they are off: click or focus the waiting call first. When you used no row yet, they answer
-  the only waiting call.
+  when it is in a group of calls. While that row waits for no answer, because it is a message, a
+  group's header or an answered call, they are off: click or focus the waiting call first. When you
+  used no row yet, they answer the only waiting call.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

@@ -4,19 +4,26 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import type { FunctionCallMessage, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 
 /** The approve, deny and always commands answer the card last used. */
 
-const mocks = vi.hoisted(() => ({ answered: [] as string[] }))
+const mocks = vi.hoisted(() => ({ answered: [] as string[], realList: false }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
 }))
-vi.mock('./MessageList', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  MessageList: () => <div data-message-list="" />,
-}))
+vi.mock('./MessageList', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./MessageList')>()
+  const MessageList: typeof original.MessageList = (props) =>
+    mocks.realList ? (
+      <original.MessageList {...props} />
+    ) : (
+      <div data-message-list="" />
+    )
+  return { ...original, MessageList }
+})
 
 import { ChatView } from './ChatView'
 
@@ -71,13 +78,8 @@ const button = (id: string, action = 'approve') =>
 const press = (node: HTMLElement) =>
   node.dispatchEvent(new Event('pointerdown', { bubbles: true }))
 
-beforeEach(async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  mocks.answered = []
-  commands = []
-  host = document.body.appendChild(document.createElement('div'))
-  root = createRoot(host)
-  await act(async () =>
+const show = (messages: Message[]) =>
+  act(async () =>
     root.render(
       <TooltipProvider>
         <ChatView
@@ -88,9 +90,7 @@ beforeEach(async () => {
             started: true,
             hydrated: true,
             status: 'idle',
-            messages: [
-              { id: 'u', role: 'user', content: 'Hello', createdAt: 1 },
-            ],
+            messages,
             createdAt: 1,
             updatedAt: 2,
           }}
@@ -108,6 +108,16 @@ beforeEach(async () => {
       </TooltipProvider>,
     ),
   )
+const said: Message = { id: 'u', role: 'user', content: 'Hello', createdAt: 1 }
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  mocks.answered = []
+  mocks.realList = false
+  commands = []
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  await show([said])
 })
 
 afterEach(async () => {
@@ -174,7 +184,8 @@ describe('the approve command', () => {
   })
 
   it('answers the focused call of a group, not its first', () => {
-    draw(`<div data-message-row="group">${waiting('a')}${waiting('b')}</div>`)
+    // The row of a group has the key of its first call.
+    draw(`<div data-message-row="a">${waiting('a')}${waiting('b')}</div>`)
     button('b', 'deny').focus()
     expect(run('approve')).toBe(true)
     expect(mocks.answered).toEqual(['approve b'])
@@ -185,5 +196,56 @@ describe('the approve command', () => {
       '<div data-message-row="a"><div data-approval-actions><button>allow once</button></div></div>',
     )
     expect(run('approve')).toBe(false)
+  })
+})
+
+/** The rows as the message list draws them: every call is in a group. */
+describe('the approve command in a group of calls', () => {
+  const call = (id: string, pendingApproval: boolean): FunctionCallMessage => ({
+    id,
+    role: 'function-call',
+    functionId: 'notes::add',
+    input: {},
+    ...(pendingApproval ? { pendingApproval } : { output: 'ok' }),
+    functionCallId: `fc-${id}`,
+    sessionId: 's-1',
+    createdAt: 2,
+  })
+  const event: Message = {
+    id: 'e_obsfired_sub_1_1',
+    role: 'system',
+    kind: 'observer-fired',
+    content: 'a file changed',
+    observer: {
+      observer_id: 'sub_1',
+      target: 'harness::send',
+      once: false,
+      retired: false,
+      fired_at: 1,
+    },
+    createdAt: 1,
+  }
+  const inGroup = '[data-message-row] [data-message-row'
+  beforeEach(() => {
+    mocks.realList = true
+    Element.prototype.scrollTo ??= () => {}
+  })
+
+  it('is off when the row used is the event before the waiting call', async () => {
+    await show([said, event, call('b', true)])
+    press(at(`${inGroup}="${event.id}"]`))
+    expect(command('approve').enabled?.()).toBe(false)
+    press(at(`${inGroup}="b"]`))
+    expect(command('approve').enabled?.()).toBe(true)
+  })
+
+  it.each([
+    ['its first call waits', true, false],
+    ['its last call waits', false, true],
+    ['two calls wait', true, true],
+  ])('is off when its header was used and %s', async (_, first, last) => {
+    await show([said, call('a', first), call('b', last)])
+    press(at('.chat-tool-group__head'))
+    expect(command('approve').enabled?.()).toBe(false)
   })
 })
