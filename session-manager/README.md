@@ -237,17 +237,42 @@ root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed), as a whole
-word, a word's start, or a typo away (one edit from four letters, two from
-eight, first letter fixed). Hits rank title matches first, then a message
+(function calls, their results and thinking are not indexed, but for the pull
+request a `github::pr::create` made, see below), as a whole word, a word's
+start, or a typo away (one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
-longer is `session/invalid_request`. The per-session text is cached and
+leaves sub-agents out. A word of digits only never matches with a typo. A
+query is at most 256 characters and 16 words; longer is
+`session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
+
+A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
+link, finds first the chats that created it with `github::pr::create`, then
+the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
+the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
+`created` or `mentioned`) and, when a message links it, a snippet of the
+newest one that does. A fork or a side chat did not create what its source did:
+it mentions it. Chats that write the pull request another way follow as
+ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
+title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
+repository. So does a chat whose pull request the person dismissed from the
+context pane, when its text names it. A bare `12` is a word like any other.
+With `origin`, only the words of the messages in scope count.
+
+A chat is also found by the branch its folder was on at its last turn, in any
+case, by the whole name or from the start of any word in it (`feat/login`,
+`login-fix`): a query of one word (`main`, `fix`) finds chats by branch only
+below every title and message hit; one of several words joined as in `login-fix`
+puts the whole name first, and a start or part of a name below the messages that
+hold the query as it stands. Such a hit has `matched_in: "branch"` and the
+`branch`. The harness keeps the branch in the session's metadata as
+`git: { folder, branch, … }`; it counts only while `folder` is the session's
+`fs_scope.root`, is read at each search, and is left out under an `origin`
+filter. A query that reads as a pull request is never looked for as a branch.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
@@ -527,13 +552,14 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
-925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
-64 MB and 1.3-1.6 s at 16 MB.
+`session::search` keeps per session: its list of words, and the text of its
+user and assistant messages, compressed. Past the cap the texts of the
+sessions that changed longest ago are dropped. Their lists of words stay, so a
+search reads only those of them again that hold every word it looks for; whole
+sessions are dropped last. A lowered cap applies on the next search. On a
+1,263-session data dir (111 MB of text) warm searches of every session took
+1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
+after a start reads the transcripts, four at a time.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

@@ -297,6 +297,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -402,6 +403,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_ID,
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
     );
     register(
         iii,
@@ -1028,6 +1050,7 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -1099,6 +1122,10 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
@@ -1115,6 +1142,9 @@ mod tests {
             "harness::accounts::resolve",
             "harness::accounts::on-changed",
             "harness::accounts::on-tmux-changed",
+            crate::chat_key::REGISTER_ID,
+            crate::chat_key::REVOKE_ID,
+            crate::chat_key::CHECK_ID,
         ] {
             assert_eq!(
                 seen.get(id),
