@@ -20,15 +20,17 @@ const OPENS: &str = "<!doctype html><title>First</title><meta name=viewport cont
     <button id=many onclick=\"for (let i = 0; i < 50; i++) window.open('NEXT?' + i)\">Many</button>\
     <a id=file href='NEXTfile' target=_blank>File</a>\
     <button id=report onclick=\"w = window.open(''); w.location = 'NEXTfile'\">Report</button>\
-    <script>n = 0; (f = () => { n++; requestAnimationFrame(f) })();\
+    <button id=asks onclick=\"w = window.open('NEXTasks')\">Asks</button><b id=tick></b>\
+    <script>n = 0; (f = () => { tick.textContent = ++n; requestAnimationFrame(f) })();\
       told = []; onmessage = ({ data }) => told.push(data)</script>";
 
 const NEXT: &str = "<!doctype html><title>Next</title><meta name=viewport content='width=device-width'>\
-    <link rel=icon href='data:image/png;base64,AAAA'><body style='background:#cfc'>next\
-    <script>n = 0; (f = () => { n++; requestAnimationFrame(f) })();\
+    <link rel=icon href='data:image/png;base64,AAAA'><body style='background:#cfc'>next <b id=tick></b>\
+    <script>n = 0; (f = () => { tick.textContent = ++n; requestAnimationFrame(f) })();\
       opener?.postMessage('here', '*'); alone = !opener</script>";
 
-/// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms.
+/// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms, and
+/// `/asks`, which asks before it is a page.
 fn serve_next(wait: u64) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
@@ -38,11 +40,16 @@ fn serve_next(wait: u64) -> String {
             std::thread::spawn(move || {
                 let mut asked = [0u8; 4096];
                 let got = stream.read(&mut asked).unwrap_or_default();
-                let file = asked[..got].starts_with(b"GET /file");
+                let asked = &asked[..got];
+                let file = asked.starts_with(b"GET /file");
                 let (kind, body) = match file {
                     true => (
                         "application/octet-stream\r\nContent-Disposition: attachment; filename=report.bin",
                         "0123456789",
+                    ),
+                    false if asked.starts_with(b"GET /asks") => (
+                        "text/html",
+                        "<title>Asks</title><script>said = confirm('Go on?')</script>asked",
                     ),
                     false => ("text/html", NEXT),
                 };
@@ -465,5 +472,77 @@ async fn a_window_of_a_forbidden_site_closes_and_is_told() {
     evaluate(&on.client, &on.id, &format!("w.location = '{far}'")).await;
     sleep(Duration::from_millis(700)).await;
     assert_ne!(evaluate(&on.client, &id, "document.title").await, "Next");
+    on.client.shutdown_async().await;
+}
+
+/// A finger over the video opens one. The phone goes on with it by video, and
+/// the capture of the tab it came from goes on as well, for whoever watches.
+#[tokio::test]
+async fn a_window_has_video_beside_the_tab_that_opened_it() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    let first = open(&on.client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": on.id, "viewer_id": "phone", "scale": 1 });
+    watch(&on.client, &first, &viewer).await;
+    wait_for(&on.client, &first, "window.ch?.readyState === 'open'").await;
+    let second = open(&on.client, &serve_html(STATIC_PAGE)).await;
+    for _ in 0..2 {
+        on.starts().await;
+    }
+    for button in ["link", "small"] {
+        let at = on.at(button).await;
+        let tap = format!(
+            "send('s', [[1, {}, {}]], 0); await wait(40); send('e', [], 40)",
+            at[0], at[1]
+        );
+        move_fingers(&on.client, &first, &tap).await;
+        let tab = on.starts().await;
+        assert_eq!(tab["by"], "person", "{button}: {tab}");
+        let id = tab["session_id"].as_str().unwrap().to_string();
+        let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+        evaluate(
+            &on.client,
+            &second,
+            "window.pc?.close(); window.frames = 0; true",
+        )
+        .await;
+        watch(&on.client, &second, &viewer).await;
+        for watcher in [&first, &second] {
+            evaluate(&on.client, watcher, "window.frames = 0; true").await;
+            wait_for(&on.client, watcher, "window.frames > 5").await;
+        }
+        wait_for(&on.client, &second, "window.wide === 412").await;
+        for tab in [&on.id, &id] {
+            let shot = json!({ "session_id": tab, "ghost_cursor": false });
+            let shot = call(&on.client, "browser::screenshot", shot).await;
+            assert!(shot.to_string().len() > 1000, "{button}");
+        }
+        on.stop(&id).await;
+        evaluate(&on.client, &first, "window.frames = 0; true").await;
+        wait_for(&on.client, &first, "window.frames > 5").await;
+    }
+    on.client.shutdown_async().await;
+}
+
+/// A window whose page asks before it is one is a tab all the same: nobody can
+/// be there yet, so it hears what a page with nobody there does.
+#[tokio::test]
+async fn a_window_that_asks_at_once_is_a_tab_all_the_same() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    for _ in 0..5 {
+        on.tap("asks").await;
+        let tab = on.starts().await;
+        let id = tab["session_id"].as_str().unwrap().to_string();
+        wait_for(&on.client, &id, "document.readyState === 'complete'").await;
+        assert_eq!(evaluate(&on.client, &id, "said").await, false);
+        on.stop(&id).await;
+    }
     on.client.shutdown_async().await;
 }

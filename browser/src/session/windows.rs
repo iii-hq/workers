@@ -172,6 +172,29 @@ impl Session {
     }
 }
 
+/// Nobody can be at a window before it is a tab, and a page that asks stands
+/// still, with all that the worker does to make it one: an `alert` is accepted
+/// and the rest refused, until this is dropped.
+async fn answer_for_nobody(page: &Page) -> Option<AbortOnDrop> {
+    let asks = page.event_listener::<cdp_page::EventJavascriptDialogOpening>();
+    let (mut asks, page) = (asks.await.ok()?, page.clone());
+    Some(AbortOnDrop(tokio::spawn(async move {
+        while let Some(ask) = asks.next().await {
+            let accept = ask.r#type == cdp_page::DialogType::Alert;
+            let answer = cdp_page::HandleJavaScriptDialogParams::new(accept);
+            let _ = page.execute(answer).await;
+        }
+    })))
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl Sessions {
     /// Take the windows that sites open in `shared` from now on.
     pub(super) async fn follow_windows(self: &Arc<Self>, shared: &Arc<SharedBrowser>) {
@@ -357,6 +380,7 @@ impl Sessions {
                 Err(error) => return Err(format!("its page did not open: {error}")),
             }
         };
+        let _answers = answer_for_nobody(&page).await;
         // The two are in one window of the browser's, which draws the tab in
         // front alone: a page that believes it has the focus is drawn as well.
         // The new one hears nothing until its site has answered. Then it has a
