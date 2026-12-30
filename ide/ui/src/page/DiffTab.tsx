@@ -47,6 +47,7 @@ import { diffLines, diffTotals } from './diff'
 import type { DiffContents, DiffNote } from './diff-load'
 import { type DiffSource, diffSourceLabel, diffSourceSides } from './diff-source'
 import { imageMimeFromPath } from './file-kinds'
+import { type KeptPlaces, keepPlace } from './kept-place'
 import { firstChangedLine, gutterLineFromPath, resolveEditorLine } from './open-line'
 import { PaneNotice } from './PaneNotice'
 import { type WholeFileChange, wholeFileChange, wholeFileLabel } from './review-split'
@@ -100,6 +101,9 @@ interface DiffTabProps {
   actions: DiffTabActions
   compareRefs?: CompareRefs
   busy?: boolean
+  /** Where this tab was scrolled to, by `placeId`: it comes back there. */
+  places?: KeptPlaces
+  placeId?: string
 }
 
 function normalizedForWhitespace(text: string): string {
@@ -122,6 +126,8 @@ export function DiffTab({
   actions,
   compareRefs,
   busy = false,
+  places,
+  placeId,
 }: DiffTabProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -147,12 +153,16 @@ export function DiffTab({
   const sides = diffSourceSides(source, sourceTitle)
   const label = diffSourceLabel(source, sourceTitle)
 
-  // A fresh pair scrolls back to the top; a reload of the same pair stays.
+  // A fresh pair starts at the top, or where its tab was left; a reload of
+  // the same pair stays.
   const scrollKey = `${path} ${label}`
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key is the pair identity
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 })
-  }, [scrollKey])
+    const body = bodyRef.current
+    if (body === null) return
+    if (places !== undefined && placeId !== undefined) return keepPlace(body, places, placeId)
+    body.scrollTo({ top: 0 })
+  }, [scrollKey, places, placeId])
 
   const openFromGutter = (event: React.MouseEvent<HTMLElement>) => {
     if (!actions.openFile || !ops) return

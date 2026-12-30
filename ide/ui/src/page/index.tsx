@@ -94,6 +94,7 @@ import { entryFile, type ScaffoldResult } from './new-worker'
 import { type GitChange, type GitState, gitChanges } from './git'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
+import type { KeptPlaces } from './kept-place'
 import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { watchGit } from './git-watch'
 import { inTurn } from './in-turn'
@@ -448,6 +449,7 @@ export function ShellExplorerPage({
     return () => registry.releaseAll()
   }, [])
   const diffCacheRef = useRef(new Map<string, DiffCacheEntry>())
+  const diffPlacesRef = useRef<KeptPlaces>(new Map())
   // What revision tabs read, by tab id (`RevisionPane`).
   const revisionCacheRef = useRef(new Map<string, string>())
   const [diffVersion, setDiffVersion] = useState(0)
@@ -1442,6 +1444,9 @@ export function ShellExplorerPage({
     for (const id of diffCacheRef.current.keys()) {
       if (!openIds.has(id)) diffCacheRef.current.delete(id)
     }
+    for (const id of diffPlacesRef.current.keys()) {
+      if (!openIds.has(id)) diffPlacesRef.current.delete(id)
+    }
     for (const id of revisionCacheRef.current.keys()) {
       if (!openIds.has(id)) revisionCacheRef.current.delete(id)
     }
@@ -1552,6 +1557,7 @@ export function ShellExplorerPage({
         objectUrlsRef.current.releaseAll()
         cacheRef.current.clear()
         diffCacheRef.current.clear()
+        diffPlacesRef.current.clear()
         revisionCacheRef.current.clear()
         setRevealLineRequest(null)
         setPreviewFileRequest(null)
@@ -3006,6 +3012,8 @@ export function ShellExplorerPage({
                 actions={diffActions}
                 compareRefs={activeDiff.source.type === 'compare' ? compareRefs : undefined}
                 busy={scm.busy || reverting !== null}
+                places={diffPlacesRef.current}
+                placeId={activeDiffId ?? undefined}
               />
             ) : activeCompare !== null && root !== null ? (
               <GitCompareTab
