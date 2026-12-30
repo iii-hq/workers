@@ -3,7 +3,9 @@ import { startCapture } from './capture'
 
 /** The page's end of the line to the recorder. What the recorder sends waits until the test delivers it. */
 const port = { onmessage: null as ((event: { data: unknown }) => void) | null, postMessage: vi.fn() }
-const track = { stop: vi.fn() }
+const listens = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
+/** One that hears: nothing is said about it. */
+const track = { stop: vi.fn(), muted: false, readyState: 'live', ...listens }
 const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
 
 beforeEach(() => {
@@ -17,11 +19,13 @@ beforeEach(() => {
     audioWorklet = { addModule: async () => {} }
     createMediaStreamSource = node
     createAnalyser = node
+    addEventListener = listens.addEventListener
+    removeEventListener = listens.removeEventListener
     close = async () => {}
   }
   const worklet = class { port = port; disconnect = vi.fn() }
   vi.stubGlobal('window', { isSecureContext: true, AudioContext: Context, setTimeout, clearTimeout })
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } })
   vi.stubGlobal('AudioWorkletNode', worklet)
 })
 afterEach(() => {
