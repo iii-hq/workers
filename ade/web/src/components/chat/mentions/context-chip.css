@@ -1,0 +1,140 @@
+/* A thing named in a message or in the message box: a symbol and a name in the
+   colour of its kind, set in the line's own words. No box around it. The look
+   is T3 Code's (https://github.com/pingdotgg/t3code, commit 58e43c72f1f):
+   Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE. */
+.context-chip {
+  --chip-ink: currentColor;
+  display: inline-block;
+  max-width: min(100%, 24rem);
+  overflow-x: clip;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-inter);
+  font-weight: var(--font-weight-medium);
+  line-height: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chip-ink);
+  vertical-align: baseline;
+}
+
+/* In the line down to the symbol and the name: a box in between would put line
+   breaks into what is copied, and end a triple click. */
+.context-chip svg {
+  display: inline-block;
+  vertical-align: -0.2em;
+}
+
+.context-chip > * + * {
+  margin-inline-start: 0.25em;
+}
+
+.context-chip__label {
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color var(--motion-duration-control)
+    var(--motion-ease-standard);
+}
+
+/* The folders in front of a file's short name: not drawn, but read out, found
+   and copied with it. */
+.context-chip__path {
+  font-size: 0;
+}
+
+.context-chip[data-selected] {
+  background: var(--color-surface-selected);
+  box-shadow: 0 0 0 2px var(--color-surface-selected);
+}
+
+.context-chip:is(button, a),
+:is(button, a) .context-chip {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .context-chip:is(button, a):hover > .context-chip__label,
+  :is(button, a):hover > .context-chip > .context-chip__label {
+    text-decoration-color: currentColor;
+  }
+}
+
+.context-chip[data-kind="file"] {
+  --chip-ink: var(--color-chip-file);
+}
+.context-chip[data-kind="skill"] {
+  --chip-ink: var(--color-chip-skill);
+}
+.context-chip[data-kind="function"] {
+  --chip-ink: var(--color-chip-amber);
+}
+.context-chip[data-kind="blue"] {
+  --chip-ink: var(--color-chip-blue);
+}
+.context-chip[data-kind="purple"] {
+  --chip-ink: var(--color-chip-purple);
+}
+.context-chip[data-kind="teal"] {
+  --chip-ink: var(--color-chip-teal);
+}
+.context-chip[data-kind="green"] {
+  --chip-ink: var(--color-chip-green);
+}
+.context-chip[data-kind="amber"] {
+  --chip-ink: var(--color-chip-amber);
+}
+.context-chip[data-kind="rose"] {
+  --chip-ink: var(--color-chip-rose);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-chip__label {
+    transition: none;
+  }
+}
+
+/* A link: its colour says so, also of code or bold words in it. Outside a chat,
+   where a page may give links the colour of its text, it keeps its line. */
+.chat-prose-link,
+.chat-inline-code-link {
+  color: var(--color-accent-ink);
+}
+
+.chat-prose-link {
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+}
+
+.chat-prose .chat-prose-link {
+  text-decoration: none;
+}
+
+.chat-prose-link :is(code, strong, em, b),
+.chat-inline-code-link code {
+  color: inherit;
+}
+
+.chat-prose .chat-prose-link:focus-visible {
+  background:
+    radial-gradient(circle, currentColor 0.75px, transparent 1px) left bottom /
+    4px 2px repeat-x;
+}
+
+@media (hover: hover) {
+  .chat-prose .chat-prose-link:hover {
+    background:
+      radial-gradient(circle, currentColor 0.75px, transparent 1px) left bottom
+      / 4px 2px repeat-x;
+  }
+}
+
+/* The globe in front of a web link: out of the line's flow, so no line ends between it and the link's first word. */
+.chat-link-mark {
+  position: relative;
+  /* The symbol and a gap. */
+  padding-inline-start: calc(1rem + 3px);
+}
+.chat-link-mark > svg {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 0;
+}

@@ -8,7 +8,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
-import { MentionGlyph, mentionColor, mentionIcon } from './appearance'
+import { mentionColor, mentionIcon } from './appearance'
+import { ContextChipLabel, contextChip } from './ContextChip'
 import { MentionPreviewCard } from './MentionPreviewCard'
 import { useOpenMention } from './open-mention'
 
@@ -51,7 +52,7 @@ export function WorkerMentionPill({
   const provider = useMentionProviders().byName.get(name)
   const open = useOpenMention()
   const view = state.status === 'ready' ? state.view : null
-  const icon = mentionIcon(view?.icon, provider?.icon)
+  const Icon = mentionIcon(view?.icon, provider?.icon)
   const color = mentionColor(view?.color, provider?.color)
   const missing =
     state.status === 'missing' || state.status === 'unknown-provider'
@@ -67,20 +68,22 @@ export function WorkerMentionPill({
           ? `@${name}: ${state.message}`
           : undefined
 
+  const chip = contextChip(view ? color : 'neutral', selected)
   const pillClass = cn(
-    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-5 -mt-0.5 rounded-xs align-middle text-body text-ink select-none transition-colors',
-    selected ? 'bg-surface-selected' : 'bg-surface',
+    chip.className,
+    'min-w-0 max-w-[24rem] select-none',
     (pillRef || clickable) && 'cursor-pointer',
-    clickable && 'hover:bg-surface-active',
   )
   const pillData = {
+    'data-kind': chip['data-kind'],
+    'data-selected': chip['data-selected'],
     'data-worker-mention': name,
     'data-mention-id': id,
     'data-mention-state': state.status,
   }
   const content = (
     <>
-      <MentionGlyph icon={icon} color={color} className="size-4" />
+      <Icon aria-hidden className="size-4 shrink-0" />
       {view ? (
         <>
           {view.hint ? (
@@ -88,9 +91,7 @@ export function WorkerMentionPill({
               {view.hint}
             </span>
           ) : null}
-          <span className="min-w-0 truncate font-sans font-medium leading-none">
-            {view.label}
-          </span>
+          <ContextChipLabel>{view.label}</ContextChipLabel>
         </>
       ) : (
         <span

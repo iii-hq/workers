@@ -17,6 +17,17 @@
   arrives or older messages load. New text is followed again once you come back down to the end.
 - **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
   it, click to go there, arrows for the next and the one before. The lines in view are brighter.
+- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
+  spaces, and what belongs together stands together. Text follows the size set in the browser.
+- **Code wraps** instead of running out of the block, with a button per block to switch it off.
+  The language and the buttons stay in view while a long block scrolls by.
+- **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **The time, the copy and the changed files stand once per turn,** under its last reply, when the
+  agent is done. Every reply on the way had a line of its own.
+- **What a message names stands out as in T3 Code.** Files, folders, skills, functions and chats are
+  coloured names with their symbol instead of grey boxes; a file is called by its short name, with
+  its path in the tooltip. Links are blue. Inline code, quotes, tables and the colours in code
+  blocks take T3 Code's values.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -62,15 +73,28 @@
 
 ### Added
 
+- GitHub's notes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and
+  `[!CAUTION]`) are drawn as notes with their name and a colour, where a reply or
+  a Markdown file showed a quote that starts with the marker.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
+  symbol over the code, and a click opens the file, at the lines it names (`src/app.ts:12-20`).
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Line breaks, raised numbers and parts that fold in a reply.** A reply that uses `<br>` in a
+  table, `<sup>`, `<sub>`, `<kbd>`, `<mark>`, `<b>`, `<i>`, `<u>`, `<code>` or `<details>` shows
+  them drawn; until now the tags stood there as text. Only these, never with an attribute: every
+  other tag stays text.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -100,6 +124,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- A Markdown block in a reply (a README, a prompt, the text of a pull request) has an eye in its head
+  that shows it as the finished text.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -133,6 +159,7 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
   keeps waiting. A call of the open chat was approved once and announced as approved always.
+- An empty line in a code block is drawn again; the lines around it stood together.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -156,6 +183,8 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- A link in a reply that leads nowhere (`[Note](obsidian://…)`, `[Note]()`) is text. It looked like
+  a link, and a click opened the console a second time in a new tab.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
@@ -174,6 +203,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- A footnote's number in a reply leads to the note and back again, and a link to
+  a heading leads to the heading. Each of them opened a second console in a new
+  tab.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

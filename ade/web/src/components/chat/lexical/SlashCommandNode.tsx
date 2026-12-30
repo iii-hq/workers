@@ -1,3 +1,4 @@
+import { Package } from '@iii-workers/icons'
 import {
   DecoratorNode,
   type DOMConversion,
@@ -11,8 +12,9 @@ import {
   type Spread,
 } from 'lexical'
 import type { JSX, RefObject } from 'react'
-import { slashCommandLabel } from '@/lib/slash-commands'
+import { SKILL_PREFIX, slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
+import { ContextChip, ContextChipLabel } from '../mentions/ContextChip'
 import { usePillSelection } from './use-pill-selection'
 
 export type SerializedSlashCommandNode = Spread<
@@ -133,31 +135,29 @@ interface PillProps {
 }
 
 /**
- * The inserted-token visual. Same anatomy as `FunctionMentionPill`: `/`
- * glyph in accent, slug in ink, on a surface — rectilinear, monospace,
- * tight inline-block sizing so it flows with text. The glyph alone tells a
- * command apart from a mention, the way `ƒ` marks a function. The slug
- * drops the `/` and the `skill:` namespace (`coder/index`), the way the
- * function pill drops `@fn(`. When `selected` the surface lifts one step —
- * same footprint, no layout shift.
+ * A skill or a command as a chip, without the `/` and the `skill:` in its name
+ * (`coder/index`). No click handler of its own; the message box drives
+ * selection.
  */
 export function SlashCommandPill({ command, selected, pillRef }: PillProps) {
   return (
-    <span
+    <ContextChip
       ref={pillRef}
+      kind="skill"
+      selected={selected}
       contentEditable={false}
       data-slash-command={command}
-      className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-      )}
+      className={cn('select-none', pillRef && 'cursor-pointer')}
     >
-      <span aria-hidden className="text-accent-ink font-semibold leading-none">
-        /
-      </span>
-      <span className="leading-none">{slashCommandLabel(command)}</span>
-    </span>
+      {command.startsWith(SKILL_PREFIX) ? (
+        <Package aria-hidden className="size-4" />
+      ) : (
+        <span aria-hidden className="font-semibold">
+          /
+        </span>
+      )}
+      <ContextChipLabel>{slashCommandLabel(command)}</ContextChipLabel>
+    </ContextChip>
   )
 }
 

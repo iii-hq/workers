@@ -4295,9 +4295,10 @@ export function ChatView({
   const isDock = density === 'dock'
   const compact = isDock || onBack !== undefined
   const headerPad = compact ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
-  const footerPad = compact
+  // The list's own sides (`MessageList`): the composer lines up with it.
+  const footerPad = side
     ? 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
-    : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
+    : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-12 @2xl:pb-4'
 
   // Model-switch progress belongs to the composer column, like every other
   // footer notice; outside it, the panel spanned the whole pane.
@@ -5300,7 +5301,7 @@ export function ChatView({
         {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
@@ -5319,12 +5320,12 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-190 break-words text-xs text-alert"
+                className="mx-auto max-w-(--chat-column) break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips

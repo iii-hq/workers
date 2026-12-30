@@ -74,6 +74,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { FoldedText } from './FoldedText'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -161,6 +162,8 @@ interface MessageProps {
   turnDurationMs?: number | null
   /** Files the turn's calls wrote, for the reply footer's chips. */
   changedFiles?: ChangedFile[]
+  /** Whether the line with the time and the copy stands under a reply. */
+  showLine?: boolean
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
@@ -204,6 +207,7 @@ function MessageBody({
   showHeader,
   revealOnMount,
   turnDurationMs,
+  showLine,
   changedFiles,
 }: MessageProps) {
   switch (message.role) {
@@ -234,6 +238,7 @@ function MessageBody({
           revealOnMount={revealOnMount}
           turnDurationMs={turnDurationMs}
           changedFiles={changedFiles}
+          showLine={showLine}
         />
       )
     case 'thought':
@@ -588,7 +593,8 @@ function useComposerHandoff(
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     // The words sit inside the bubble's padding: match the draft's first
     // line to the bubble's first line, not box to box.
-    const words = bubble.firstElementChild?.firstElementChild ?? bubble
+    const words =
+      bubble.querySelector('.chat-user-fold')?.firstElementChild ?? bubble
     const to = words.getBoundingClientRect()
     const dx = from.left - to.left
     const dy = from.top - to.top
@@ -742,9 +748,9 @@ function UserMessage({
               ) : null}
               {prose.trim() ? (
                 <PlacedChipsContext.Provider value={placedChips}>
-                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                    {prose}
-                  </Markdown>
+                  <FoldedText>
+                    <Markdown>{prose}</Markdown>
+                  </FoldedText>
                 </PlacedChipsContext.Provider>
               ) : null}
             </div>
@@ -816,6 +822,7 @@ function AssistantMessage({
   revealOnMount = false,
   turnDurationMs = null,
   changedFiles,
+  showLine = true,
 }: {
   message: AssistantMessageType
   sessionId?: string
@@ -825,6 +832,7 @@ function AssistantMessage({
   revealOnMount?: boolean
   turnDurationMs?: number | null
   changedFiles?: ChangedFile[]
+  showLine?: boolean
 }) {
   const generating = !!message.streaming
   const pictures = message.pictures ?? []
@@ -916,7 +924,7 @@ function AssistantMessage({
       {pictures.length ? (
         <ReplyPictures pictures={pictures} sessionId={sessionId} />
       ) : null}
-      {!message.streaming && !(revealing && message.content) ? (
+      {showLine && !message.streaming && !(revealing && message.content) ? (
         // A footer under a reply this list watched being written arrives
         // once the last word has landed; one under a reply from the
         // transcript was always there.
@@ -1393,12 +1401,7 @@ function StreamingMarkdown({
       data-assistant-stream-surface=""
       data-streaming={live || undefined}
     >
-      <Markdown
-        streaming={live}
-        className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
-      >
-        {shown}
-      </Markdown>
+      <Markdown streaming={live}>{shown}</Markdown>
     </div>
   )
 }

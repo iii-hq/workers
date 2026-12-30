@@ -20,15 +20,16 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type RefObject, useContext, useEffect, useRef } from 'react'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import {
   formatFileMention,
   formatFileMentionInner,
-  formatLineRange,
   type LineRange,
-  mentionDisplayPath,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
+import { inlineFileIcon } from '@/lib/inline-code-kind'
 import { cn } from '@/lib/utils'
+import { ContextChip, FileName } from '../mentions/ContextChip'
 import { ComposerMentionContext } from './mention-context'
 
 export type SerializedFileMentionNode = Spread<
@@ -179,6 +180,12 @@ interface PillProps {
   openable?: boolean
 }
 
+/** The symbol in a chip: a folder, or the file's language as the IDE shows it. */
+export function PathMark({ path }: { path: string }) {
+  const icon = path.endsWith('/') ? undefined : inlineFileIcon(path)
+  return icon ? <InlineFileMark icon={icon} /> : <PathGlyph path={path} />
+}
+
 /**
  * Glyph for a mention path: Lucide `FolderOpen` when the path ends in `/`,
  * Lucide `File` otherwise. Shared by the pill and the typeahead menus; 16 px
@@ -190,14 +197,9 @@ export function PathGlyph({ path }: { path: string }) {
 }
 
 /**
- * The inserted-token visual. File or folder glyph in accent, relative path
- * in ink, the line window (when there is one) in faint ink after it, on a
- * panel background. Rectilinear; no rounded corners; monospace; tight
- * inline-block sizing so it flows with text. When `selected` is true the
- * surface lifts one step — same 1px footprint, no layout shift. No
- * DOM-level click handler lives here; the Lexical wrapper drives selection
- * and opening via `CLICK_COMMAND` so the pill stays a static, accessible
- * inline element in both editor and markdown.
+ * A file or a folder as a chip: its symbol and its short name in the colour of
+ * files, the whole path in the tooltip. No click handler of its own; the
+ * message box drives selection and opening.
  */
 export function FileMentionPill({
   path,
@@ -207,30 +209,18 @@ export function FileMentionPill({
   openable,
 }: PillProps) {
   return (
-    <span
+    <ContextChip
       ref={pillRef}
+      kind="file"
+      selected={selected}
       contentEditable={false}
       data-file-path={formatFileMentionInner({ path, range })}
       title={openable ? `open ${path} in the IDE` : path}
-      className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-        openable && 'hover:bg-surface-active',
-      )}
+      className={cn('select-none', pillRef && 'cursor-pointer')}
     >
-      <span aria-hidden className="text-accent-ink leading-none shrink-0">
-        <PathGlyph path={path} />
-      </span>
-      <span className="leading-none truncate max-w-70">
-        {mentionDisplayPath(path)}
-      </span>
-      {range ? (
-        <span className="leading-none text-ink-faint tabular-nums shrink-0">
-          :{formatLineRange(range)}
-        </span>
-      ) : null}
-    </span>
+      <PathMark path={path} />
+      <FileName path={formatFileMentionInner({ path, range })} />
+    </ContextChip>
   )
 }
 
