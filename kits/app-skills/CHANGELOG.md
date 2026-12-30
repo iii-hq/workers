@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- **`native-ui`** and **`iii-native-ui`** settle where the person opens the screen before writing it. The ADE doesn't draw a
+  native screen and the iii app doesn't show an ADE page, and neither skill said so: a person in the ADE got a screen they
+  couldn't see there. `native-ui` reads where the conversation comes from (`session::get`, `metadata.surface`): in the iii
+  app it goes on and says where the screen opens, and in the ADE it lets the person choose between it and an ADE page.
+  Claude Code can't tell where its user is, so it asks when they didn't say.
+
 ## 0.4.0
 
 - The kit brings the **`ui-simulator`** worker, which shows and uses a worker's screen on a phone, a tablet and a computer,
