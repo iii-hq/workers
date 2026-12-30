@@ -146,7 +146,7 @@ impl Asking {
     }
 
     async fn piece(&self, ask: &Value, file: Value) -> Result<Value, String> {
-        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "file": file });
+        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_file": file });
         try_call(&self.client, "browser::ask::file", file).await
     }
 

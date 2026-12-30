@@ -4396,6 +4396,8 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
             }
         })
+        // Observers get a copy of a call: none for what is a person's own.
+        .observable(false)
         .description(ASK_GET_DESC),
     );
     let sx = sessions.clone();
@@ -4415,6 +4417,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map_err(handler_err)
             }
         })
+        .observable(false)
         .description(ASK_ANSWER_DESC),
     );
     let sx = sessions.clone();
@@ -4433,6 +4436,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map_err(handler_err)
             }
         })
+        .observable(false)
         .description(ASK_FILE_DESC)
         .metadata(json!({ "internal": true })),
     );

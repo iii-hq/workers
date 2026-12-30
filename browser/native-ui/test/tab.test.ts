@@ -68,11 +68,11 @@ const WIRE = {
     read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
     answer: {
       fn: 'browser::ask::answer',
-      args: { session_id: '$session', ask_id: '$ask', answer: '$answer' },
+      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
     },
     file: {
       fn: 'browser::ask::file',
-      args: { session_id: '$session', ask_id: '$ask', file: '$file' },
+      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
     },
   },
   input: {

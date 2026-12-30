@@ -1,5 +1,9 @@
 //! `browser::ask::get` / `answer` / `file`: what a page asks of whoever
 //! watches its tab (`crate::field::ask`).
+//!
+//! The SDK keeps what a call is given in the engine's traces, but for what has
+//! `secret` in its name. The live view of the app says `secret_answer` and
+//! `secret_file`: a prompt may ask for a password, and files are the person's.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -24,7 +28,7 @@ pub struct AskAnswerInput {
     pub session_id: String,
     /// The `id` of the question.
     pub ask_id: String,
-    #[serde(deserialize_with = "answer")]
+    #[serde(alias = "secret_answer", deserialize_with = "answer")]
     #[schemars(with = "Answer")]
     pub answer: Answer,
 }
@@ -100,6 +104,7 @@ pub struct AskFileInput {
     pub session_id: String,
     /// The `id` of the question, one of kind `file`.
     pub ask_id: String,
+    #[serde(alias = "secret_file")]
     pub file: Piece,
 }
 
@@ -137,5 +142,32 @@ impl Piece {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The names that the traces leave out are the same thing.
+    #[test]
+    fn what_is_a_persons_own_has_a_name_the_traces_leave_out() {
+        let piece = json!({ "n": 0, "name": "a.txt", "size": 1, "at": 0, "data": "YQ==" });
+        for (answer, file) in [("answer", "file"), ("secret_answer", "secret_file")] {
+            let mut input = json!({ "session_id": "b1", "ask_id": "a1" });
+            input[answer] = json!({ "ok": true, "value": "hunter2" });
+            let input: AskAnswerInput = serde_json::from_value(input).expect(answer);
+            assert_eq!(input.answer.value.as_deref(), Some("hunter2"));
+            let mut input = json!({ "session_id": "b1", "ask_id": "a1" });
+            input[file] = piece.clone();
+            let input: AskFileInput = serde_json::from_value(input).expect(file);
+            assert_eq!(input.file.data, "YQ==");
+        }
+        let wrong = json!({ "session_id": "b1", "ask_id": "a1", "secret_answer": "hunter2" });
+        let error = serde_json::from_value::<AskAnswerInput>(wrong)
+            .err()
+            .unwrap();
+        assert!(!error.to_string().contains("hunter2"), "{error}");
     }
 }

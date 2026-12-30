@@ -51,7 +51,8 @@ export function forSession(session: string): ObserveSource {
  * is the page's field that has the focus, for the phone's keyboard: what is
  * written goes as edits, over the video too (`t: 'e'`). `ask` is what the page
  * asks and its picture does not show: an alert, or what the browser opens to
- * choose from a list, a date, a colour or files.
+ * choose from a list, a date, a colour or files. What a person answers goes
+ * under a name with `secret` in it, which the traces leave out.
  */
 export const WIRE = {
   stream: {
@@ -117,11 +118,11 @@ export const WIRE = {
     read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
     answer: {
       fn: 'browser::ask::answer',
-      args: { session_id: '$session', ask_id: '$ask', answer: '$answer' },
+      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
     },
     file: {
       fn: 'browser::ask::file',
-      args: { session_id: '$session', ask_id: '$ask', file: '$file' },
+      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
     },
   },
   input: {

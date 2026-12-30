@@ -1688,6 +1688,12 @@ secure?, by, rect? }` and, by its `kind`:
 
 `{ ok: false }` closes any of them with nothing chosen.
 
+`answer` and `file` are also taken as `secret_answer` and `secret_file`. The SDK
+keeps what a call is given in the engine's traces, whole files too, except under
+a name with `secret` in it: use these for what a person answers, as the app
+does. None of the three can be observed. A date or a colour that counts as a
+password ([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
+
 - **Who is asked.** A question waits ten minutes for those who watch: whoever
   observes `browser::on-ask-event` (also for ten seconds after they went, a
   phone may be between two networks), or called `browser::ask::get` in the
