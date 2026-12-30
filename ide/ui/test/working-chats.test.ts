@@ -32,13 +32,16 @@ let working: Record<string, string>
 let broken: Error | null
 /** So many questions for the chats are answered, the later ones aren't. */
 let breakAfter: number
+/** The folder that can't be looked up. */
+let unanswered: string | null
 let lists: number
 /** Where the page is. */
 let at: string
 
 const host = {
   iii: {
-    call: async (fn: string, payload: { status?: string; cursor?: string; limit?: number }) => {
+    call: async (fn: string, payload: { status?: string; cursor?: string; limit?: number; path?: string }) => {
+      if (fn === 'shell::workspace::validate' && payload.path === unanswered) throw new Error('timed out')
       if (fn !== 'session::list') return gitHost.iii.call(fn, payload)
       if (broken !== null) throw broken
       lists += 1
@@ -100,6 +103,7 @@ beforeEach(() => {
   working = {}
   broken = null
   breakAfter = Number.POSITIVE_INFINITY
+  unanswered = null
   lists = 0
   at = repo
   view = mount(() => useWorktreeOps(host, repo, page()), {})
@@ -163,6 +167,17 @@ describe('a chat that is not beside the page', () => {
     symlinkSync(repo, join(dir, 'link'))
     working = { 'Fix the login': join(dir, 'link', 'api') }
     expect(await ask((ops) => ops.checkout('side'))).toContain('“Fix the login” is working')
+    expect(branch()).toBe('main')
+  })
+
+  it('keeps the checkout when nobody can say where its folder leads', async () => {
+    symlinkSync(repo, join(dir, 'link'))
+    const folder = join(dir, 'link', 'api')
+    working = { 'Fix the login': folder }
+    unanswered = folder
+    expect(await ask((ops) => ops.checkout('side'))).toBe(
+      `checkout failed: could not see where “Fix the login” is working (${folder}): timed out`,
+    )
     expect(branch()).toBe('main')
   })
 

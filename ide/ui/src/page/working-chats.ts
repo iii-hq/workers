@@ -3,6 +3,7 @@
    an agent that is writing there. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { workspaceValidate } from './coder'
 import { basename } from './paths'
 import { isInside, readWorktrees, type Worktree, worktreeAt } from './worktrees'
@@ -31,6 +32,22 @@ const isMissing = (error: unknown) =>
   /function_not_found|function not found/i.test(
     `${(error as { code?: unknown } | null)?.code ?? ''} ${error instanceof Error ? error.message : ''}`,
   )
+
+/** The worker looked and found no folder there: gone, not readable, or a file.
+    Anything else, such as a timeout, says nothing about where it leads. */
+const isNoFolder = (error: unknown) =>
+  /\bS21[12]\b/.test(`${(error as { code?: unknown } | null)?.code ?? ''} ${errorMessage(error)}`)
+
+/** Where the folder of `chat` really is. One that is no longer there counts by
+    its name. */
+async function realFolder(host: Host, { title, folder }: WorkingChat): Promise<string> {
+  try {
+    return (await workspaceValidate(host, folder)).path
+  } catch (error: unknown) {
+    if (isNoFolder(error)) return folder
+    throw new Error(`could not see where “${title}” is working (${folder}): ${errorMessage(error)}`)
+  }
+}
 
 /** Every chat that is working and has a folder. None where no chats are kept;
     any other failure throws, since half a list would name nobody. */
@@ -71,9 +88,8 @@ export async function workingIn(host: Host, target: Pick<Worktree, 'path'>): Pro
   const chats = await workingChats(host)
   const real = new Map<string, string>()
   await Promise.all(
-    [...new Set(chats.map((chat) => chat.folder))].map(async (folder) => {
-      const found = await workspaceValidate(host, folder).catch(() => null)
-      real.set(folder, found?.path ?? folder)
+    [...new Map(chats.map((chat) => [chat.folder, chat])).values()].map(async (chat) => {
+      real.set(chat.folder, await realFolder(host, chat))
     }),
   )
   const folderOf = (chat: WorkingChat) => real.get(chat.folder) ?? chat.folder
