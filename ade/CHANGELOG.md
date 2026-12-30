@@ -50,6 +50,12 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file link in a chat can open in a window over the chat.** Settings › Chat › "Open file links in"
+  offers "Panel beside the chat", as before and still the default, and "Window over the chat". The
+  window leaves the panel beside the chat as it is. Its "Open in panel" button moves the file it
+  shows there; Escape, a click outside, "Add to Chat" or leaving the chat closes it, and unsaved work
+  asks first. A phone always uses the panel. A page in such a window gets `transient` in its
+  `PageRenderProps`, and `reportShown` to say what it shows.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file

@@ -1,4 +1,5 @@
 import type { JsonValue } from '@iii-dev/console-ui'
+import { joinPath } from './coder'
 import { expandHome } from './paths'
 
 export type ShellPanelContext =
@@ -104,4 +105,10 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
     }
   }
   return null
+}
+
+/** The file a tab shows, as the context that opens it. `path` is relative to
+    `root`, except for a file outside it. */
+export function shownFileContext(root: string, path: string): JsonValue {
+  return { type: 'file', path: path.startsWith('/') ? path : joinPath(root, path) }
 }

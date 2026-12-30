@@ -108,8 +108,8 @@ import {
   pushLocation,
   recentPaths,
 } from './nav-history'
-import { paneScopeToken, paneStateKey } from './pane-scope'
-import { contextFilePath, parseShellPanelContext } from './panel-context'
+import { paneScopeToken, paneStateKey, paneStoreKey } from './pane-scope'
+import { contextFilePath, parseShellPanelContext, shownFileContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
@@ -233,11 +233,17 @@ export function ShellExplorerPage({
   conversationId,
   commands,
   setDirty,
+  transient,
+  reportShown,
 }: { host: Host; terminalRouter: TerminalOutputRouter } & PageRenderProps) {
   const theme = host.useTheme()
   // Everything this instance keeps for itself is keyed by the pane.
   const paneKey = paneStateKey(tabId, paneId)
   const paneScope = paneScopeToken(paneKey)
+  const storeKey = paneStoreKey(paneKey, transient)
+  // A shell outlives its page, for the page to come back to. A transient one
+  // never does, and its shells would run on with no way to them.
+  const offersTerminal = !transient
   const harnessTurn = useHarnessTurn(host, conversationId, paneScope)
 
   // ── root ──
@@ -505,6 +511,12 @@ export function ShellExplorerPage({
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirtyPaths])
 
+  // ── what is on screen, for the window around a transient page ──
+  const shownPath = activeTab?.target.path
+  useEffect(() => {
+    if (root !== null && shownPath) reportShown?.(shownFileContext(root, shownPath))
+  }, [root, shownPath, reportShown])
+
   // Read at call time: a root change requested by an async action (a
   // worktree merge) must see the edits made while it ran.
   const dirtyPathsRef = useRef(dirtyPaths)
@@ -532,7 +544,7 @@ export function ShellExplorerPage({
       .catch((err: unknown) => {
         if (!cancelled) setInfoError(errorMessage(err))
       })
-    loadTabUiState(host, paneKey, tabId)
+    loadTabUiState(host, storeKey, tabId)
       .then((state) => {
         if (!cancelled) setRestored(state)
       })
@@ -542,7 +554,7 @@ export function ShellExplorerPage({
     return () => {
       cancelled = true
     }
-  }, [host, paneKey, tabId])
+  }, [host, storeKey, tabId])
 
   // Root resolution waits for BOTH. A folder the user picked in this pane
   // outranks the chat's current one (the chat's next move still re-roots
@@ -1090,7 +1102,7 @@ export function ShellExplorerPage({
         afterDiskChange()
         openFileTab(to, { pin: true })
       },
-      openTerminal: openTerminalAt,
+      openTerminal: offersTerminal ? openTerminalAt : undefined,
       copyPath: (rel, absolute) => {
         const currentRoot = rootRef.current
         void copyText(absolute && currentRoot ? joinPath(currentRoot, rel) : rel)
@@ -1113,6 +1125,7 @@ export function ShellExplorerPage({
       afterDiskChange,
       openFileTab,
       openTerminalAt,
+      offersTerminal,
       compareFile,
       findInFolder,
       refreshTree,
@@ -1428,7 +1441,7 @@ export function ShellExplorerPage({
   )
 
   // ── persistence: any state change after boot writes (debounced) ──
-  const saver = useMemo(() => createTabUiStateSaver(host, paneKey), [host, paneKey])
+  const saver = useMemo(() => createTabUiStateSaver(host, storeKey), [host, storeKey])
   useEffect(() => () => saver.dispose(), [saver])
   const bootedRef = useRef(false)
   useEffect(() => {
@@ -1970,6 +1983,7 @@ export function ShellExplorerPage({
       // it wants. An existing terminal keeps the directory it was opened in,
       // so this opens a NEW tab rooted where the run worked.
       appliedContextRef.current = panelContext.id
+      if (!offersTerminal) return
       changeRoot(context.cwd)
       const stamp = `${Date.now().toString(36)}`
       dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId: `pane-agent-${stamp}`, root: context.cwd })
@@ -2006,7 +2020,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, home, host, openContextFile, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
+  }, [panelContext, home, host, openContextFile, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl, offersTerminal])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2235,6 +2249,7 @@ export function ShellExplorerPage({
           // terminal itself, so one key opens it and hides it again.
           shortcut: { mac: ['Mod+J', 'Ctrl+`'], other: ['Ctrl+`'] },
           firesWhileTyping: true,
+          enabled: () => offersTerminal,
           run: () => verbsRef.current.toggleTerminal(),
         },
         {
@@ -2359,7 +2374,7 @@ export function ShellExplorerPage({
           },
         },
       ]),
-    [commands, host],
+    [commands, host, offersTerminal],
   )
 
   // ── header ──
@@ -2391,14 +2406,18 @@ export function ShellExplorerPage({
       menu={
         info && root
           ? [
-              {
-                id: 'terminal',
-                label: 'Terminal',
-                icon: <Terminal aria-hidden />,
-                shortcut: '⌘J',
-                checked: terminalOpen,
-                onSelect: toggleTerminal,
-              },
+              ...(offersTerminal
+                ? [
+                    {
+                      id: 'terminal',
+                      label: 'Terminal',
+                      icon: <Terminal aria-hidden />,
+                      shortcut: '⌘J',
+                      checked: terminalOpen,
+                      onSelect: toggleTerminal,
+                    },
+                  ]
+                : []),
               {
                 id: 'git',
                 label: 'Git',
@@ -2815,7 +2834,7 @@ export function ShellExplorerPage({
                     onCompare={compareFile}
                     onShowHistory={showHistory}
                     onDeleteFile={(rel) => explorerActions.remove(rel, false)}
-                    onRunInTerminal={runInTerminal}
+                    onRunInTerminal={offersTerminal ? runInTerminal : undefined}
                     onChanged={afterDiskChange}
                     worktree={worktreeHead ? { top: worktreeHead.worktree, dirty: worktreeHead.dirty } : null}
                   />
@@ -3113,10 +3132,14 @@ export function ShellExplorerPage({
                   setSideTab('timeline')
                   setCollapsed(false)
                 }}
-                onOpenTerminal={() => {
-                  setTerminalOpen(true)
-                  setTerminalActive(true)
-                }}
+                onOpenTerminal={
+                  offersTerminal
+                    ? () => {
+                        setTerminalOpen(true)
+                        setTerminalActive(true)
+                      }
+                    : undefined
+                }
                 // Browse opens the workspace browser in this pane and shows
                 // the sidebar tree beside it.
                 onOpenFiles={() => {
