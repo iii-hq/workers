@@ -1550,6 +1550,40 @@ async fn the_rule_costs_no_reads_without_waits() {
     assert_eq!(stack.data.lock().unwrap().calls.len(), before);
 }
 
+// Prevents: a wait that ends because the rule switched between the look at the chat and the
+// first step of its turn, or the start of another harness's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_after_the_look_takes_the_starting_chat_along() {
+    let (stack, _dir) = rule_chat().await;
+    let account = |id: &str| -> Option<crate::accounts::TurnAccount> {
+        Some(serde_json::from_value(json!({ "id": id, "source": "global" })).unwrap())
+    };
+    let mut turn = failed_at_limit("s1", "t1");
+    turn.options.provider = Some("claude-code".into());
+    turn.account = account("main");
+    put_turn(&stack, &turn).await;
+    turn_ended(&stack.deps, &turn).await;
+    came(&stack, "s1", 0).await;
+    starting(&stack.deps, "s1", Trier::Harness).await.unwrap();
+    turn.turn_id = "t2".into();
+    turn.status = TurnStatus::Running;
+    turn.account = account("work");
+    put_turn(&stack, &turn).await;
+    // By hand it is another account, and by the rule its own.
+    for (automatic, expected) in [(false, TryAccount::Another), (true, TryAccount::Same)] {
+        stack.data.lock().unwrap().tmux = rule_accounts("work", automatic, "limit");
+        let checked = try_account(&stack.deps, &turn).await.unwrap();
+        assert_eq!(checked, expected);
+    }
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.picked.as_deref(), Some("work"));
+    assert_eq!(wait.shown.state, WaitState::Waiting);
+    // Also for a harness that is about to get the turn.
+    crate::limit_wait::may_start_on(&stack.deps, "s1", turn.account.as_ref())
+        .await
+        .unwrap();
+}
+
 // Prevents: iii's first step bypassing a changed rule or repeating the notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn iiis_first_step_follows_only_the_rule_it_still_finds() {

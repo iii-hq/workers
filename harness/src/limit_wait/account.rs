@@ -90,9 +90,14 @@ fn compare(wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
     }
 }
 
-/// [`compare`], where the rule may have switched since the chat was looked at: its next look
-/// takes it along.
-async fn compare_now(deps: &Deps, wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
+/// [`compare`], where the rule may have switched since the chat was looked at: then it goes
+/// along here. Its new turn already names the new account, so no later look could tell that
+/// it came from the old one.
+async fn compare_now(
+    deps: &Deps,
+    wait: &Wait,
+    account: Option<&TurnAccount>,
+) -> Result<TryAccount, HarnessError> {
     let compared = compare(wait, account);
     if compared == TryAccount::Another
         && let Some(account) = account.filter(|account| account.source == AccountSource::Global)
@@ -101,9 +106,10 @@ async fn compare_now(deps: &Deps, wait: &Wait, account: Option<&TurnAccount>) ->
             .iter()
             .any(|family| family == account.family())
     {
-        return TryAccount::Gone;
+        move_to(deps, wait, &account.id).await?;
+        return Ok(TryAccount::Same);
     }
-    compared
+    Ok(compared)
 }
 
 /// The families whose default account the person's automatic rule switched last, to the one
@@ -340,7 +346,7 @@ pub(crate) async fn may_start_on(
     let Some(wait) = store::get(deps, session_id).await? else {
         return Ok(());
     };
-    match compare_now(deps, &wait, account).await {
+    match compare_now(deps, &wait, account).await? {
         TryAccount::Same => Ok(()),
         TryAccount::Gone => Err(HarnessError::Dependency(GONE.into())),
         TryAccount::Another => Err(HarnessError::rejected(
@@ -363,7 +369,7 @@ pub(crate) async fn try_account(
     let wait = store::get(deps, &record.session_id).await?;
     let own = wait.filter(|wait| wait.shown.trying == Some(Trier::Harness));
     match own {
-        Some(wait) => Ok(compare_now(deps, &wait, record.account.as_ref()).await),
+        Some(wait) => compare_now(deps, &wait, record.account.as_ref()).await,
         None => Ok(TryAccount::Same),
     }
 }
