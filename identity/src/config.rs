@@ -15,7 +15,8 @@ pub struct IdentityConfig {
     /// Relative paths resolve from the Compose project directory.
     pub data_path: String,
     /// Where people of this team may also come from, besides invites: the accounts that a worker of this engine
-    /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only.
+    /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only. This machine joins the
+    /// teams of others with the same account; when empty, with the only one whose worker is here.
     pub provider: String,
     /// Where people with an invite come in, when an invite is to be a link to click: the `https://` address of an
     /// rbac-proxy in front of this engine that shows a browser `identity::invite-page` (its `page_function_id`), or

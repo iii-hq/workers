@@ -141,7 +141,7 @@ address for those a provider vouches for. They can be two doors.
 ## Configuration
 
 ```yaml
-provider: ""            # iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
+provider: ""            # on the team's engine: iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
 invite_door: ""         # https://… or tunnel:<target>: makes invites links; empty: they are pasted
 member_functions:       # what a member may call through the proxy: ids, or <worker>::*
   - kanban::team::hello
@@ -218,8 +218,10 @@ you, so keep that in mind where an agent has one.
 ## Add a provider
 
 A provider is two functions that a worker registers, and `provider` in the
-configuration names it on both machines. A member then joins with the server's
-address instead of an invite: `identity::join url=wss://…`.
+configuration of the team's engine names it. A member then joins with the
+server's address instead of an invite: `identity::join url=wss://…`. Their
+machine takes the one provider whose worker is there; with several, `provider`
+says which. `accounts` in `identity::team::get` tells which one a team takes.
 
 | Function | Runs on | Input | Output |
 |---|---|---|---|
