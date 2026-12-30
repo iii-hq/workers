@@ -96,6 +96,7 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
  rather than two segments swapping. */}
       <span
         aria-hidden
+        data-keeps-moving=""
         className="absolute top-0.75 left-1.5 size-6 translate-x-(--thumb-x) rounded-full bg-card shadow-sm transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) dark:bg-surface-hover"
         style={{ '--thumb-x': `${index * SEGMENT}px` } as CSSProperties}
       />

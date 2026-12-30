@@ -1617,6 +1617,14 @@
   animation: pulse-dot 1.6s ease-out infinite;
 }
 
+/* While the theme or the contrast changes (`lib/at-once.ts`). */
+:root[data-colors-at-once],
+:root[data-colors-at-once] *:not([data-keeps-moving]),
+:root[data-colors-at-once] *::before,
+:root[data-colors-at-once] *::after {
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-duration-fast: 0ms;

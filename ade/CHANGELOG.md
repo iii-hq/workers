@@ -131,6 +131,9 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
   keeps waiting. A call of the open chat was approved once and announced as approved always.
+- **Light and dark change in one frame.** Buttons, fields, chosen rows and an open menu kept the old
+  colours and faded for a moment on a page that had changed already. The same for the contrast, and
+  when the device changes by itself.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
