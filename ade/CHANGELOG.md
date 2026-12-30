@@ -96,6 +96,8 @@
   counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
   and "Show older chats" does where the list is too short to scroll. A project whose chats are all
   older says "No recent conversations" until they are read.
+- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
+  places, and the list was empty though the chats were there. The two are read apart now.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness

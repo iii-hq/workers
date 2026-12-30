@@ -45,6 +45,9 @@ const call = vi.fn(async (fn: string, input: Record<string, unknown>) => {
       ? { meta: meta(input.session_id as string) }
       : null
   if (fn !== 'session::list') return null
+  // The runs beside them.
+  if (!(input.kinds as string[]).includes('user'))
+    return { sessions: [], next_cursor: null }
   const from = Number(input.cursor ?? 0)
   const sessions = engine.slice(from, from + 2).map(meta)
   const end = from + 2 < engine.length ? String(from + 2) : null
