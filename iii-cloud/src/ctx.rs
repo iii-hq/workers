@@ -352,6 +352,10 @@ impl Ctx {
             s.connection = Some(connection.clone());
             // The last refresh's error was about the connection it ran under.
             s.refresh_error = None;
+            // Whoever signs in next says it again.
+            if connection.status == ConnStatus::SignedOut {
+                s.agents_deploy.clear();
+            }
             if terminal {
                 s.pending_device = None;
             }
