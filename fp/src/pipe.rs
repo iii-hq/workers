@@ -768,6 +768,8 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // What the person picked leads the next palette they open.
+                | "palette::picked"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.
