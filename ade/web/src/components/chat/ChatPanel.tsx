@@ -596,7 +596,7 @@ export function ChatPanel({
   // The servers a chat leaves behind: said when it is archived, asked about
   // when it is deleted.
   const leftServers = useLeftServers(conversations)
-  const { ofDeleted, lookBeforeDelete, atDelete } = leftServers
+  const { endsCommands, ofDeleted, lookBeforeDelete, atDelete } = leftServers
   const pendingRemovalId = pendingRemoval?.id
   useEffect(
     () => lookBeforeDelete(pendingRemovalId),
@@ -888,6 +888,9 @@ export function ChatPanel({
                 : 'This chat will be permanently deleted.'}{' '}
               {pendingRemoval.hasRunningWork
                 ? 'Running work will be stopped first. '
+                : null}
+              {endsCommands
+                ? 'Any commands still running in the background will end too. '
                 : null}
               {pendingRemoval.parentId
                 ? 'The parent will be notified, not stopped or deleted. '

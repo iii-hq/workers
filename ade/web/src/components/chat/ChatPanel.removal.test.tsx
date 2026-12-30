@@ -187,6 +187,9 @@ describe('servers a chat leaves behind', () => {
       .map(([, payload]) => payload)
 
   const kept = () => mocks.remove.mock.lastCall?.[1]?.keepJobs
+  /** The question says of the commands what the deletion does. */
+  const saysTheyEnd = () =>
+    dialog()?.textContent?.includes('in the background will end too')
 
   beforeEach(async () => {
     refuse = false
@@ -227,6 +230,7 @@ describe('servers a chat leaves behind', () => {
     expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
     const tick = () => dialog()?.querySelector('input')
     expect(tick()?.checked).toBe(true)
+    expect(saysTheyEnd()).toBe(true)
     await click('Stop and delete')
     expect(mocks.remove).toHaveBeenCalledOnce()
     expect(kept()).toBe(false)
@@ -236,6 +240,7 @@ describe('servers a chat leaves behind', () => {
     servers = [server(5173, 'child2')]
     await click('Request removal')
     await act(async () => tick()?.click())
+    expect(saysTheyEnd()).toBe(false)
     await click('Stop and delete')
     expect(mocks.remove).toHaveBeenCalledTimes(2)
     expect(kept()).toBe(true)
@@ -323,6 +328,7 @@ describe('servers a chat leaves behind', () => {
     )
     await click('Request removal')
     expect(dialog()?.textContent).not.toContain('still run')
+    expect(saysTheyEnd()).toBe(false)
     await click('Stop and delete')
     await act(async () => answer())
     // Nobody was asked, so nothing is stopped.
@@ -519,6 +525,7 @@ describe('servers a chat leaves behind', () => {
     await click('Request removal')
     expect(dialog()?.textContent).toContain('1 server still runs')
     expect(dialog()?.querySelector('input')).toBeNull()
+    expect(saysTheyEnd()).toBe(false)
     await click('Stop and delete')
     expect(kept()).toBe(true)
     expect(stopped()).toEqual([])
@@ -689,9 +696,8 @@ describe('ChatPanel contextual delete confirmation', () => {
       'This chat and its subagent chats will be permanently deleted.',
     )
     expect(dialog()?.textContent).toContain(
-      'The parent will be notified, not stopped or deleted.',
+      'Any commands still running in the background will end too. The parent will be notified, not stopped or deleted. This cannot be undone.',
     )
-    expect(dialog()?.textContent).toContain('This cannot be undone.')
     // The dialog hands focus to Cancel on its next frame.
     await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
     expect(document.activeElement).toBe(button('Cancel'))
@@ -783,7 +789,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     const description = document.getElementById(descriptionId ?? '')
     expect(description?.textContent).not.toContain(title)
     expect(description?.textContent).toBe(
-      'This chat will be permanently deleted. This cannot be undone.',
+      'This chat will be permanently deleted. Any commands still running in the background will end too. This cannot be undone.',
     )
     await click('Delete')
     const alert = dialog()?.querySelector('[role="alert"]')

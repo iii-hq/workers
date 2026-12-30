@@ -79,6 +79,13 @@ out. The harness classifies this from the structured SDK error (transport,
 timeout, and engine interruption/restart codes), never from result text. A
 subsequent confirmed reply clears its witness and signals the waiter.
 
+Once every member's calls have ended and the parent has been told, and before the
+first session is erased, the runner ends the background jobs the members started
+(`shell::kill-session-jobs`), as `harness::stop` does. `keep_jobs: true` leaves
+them running; the plan retains the choice of the request that began the attempt.
+A shell worker that is missing or fails is no reason not to delete, and one that
+doesn't answer costs up to five seconds.
+
 Admission for session creation, message enqueue/append, binding registration and
 target dispatch checks the selected session **and its durable ancestors** (one
 guard read and one lineage read per level). A negative answer (no tombstone on

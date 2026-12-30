@@ -42,6 +42,8 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- The question before a chat or a side chat is deleted says that commands still running in the
+  background end with it, as `harness::delete-session-tree` now does.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

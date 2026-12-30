@@ -83,6 +83,16 @@ async function serversOf(
 const canStopHere = (server: RunningServer) =>
   server.can_stop && !server.ask_first
 
+/**
+ * Whether a deletion leaves the chat's background commands running, by what the
+ * question said. They end only with a yes to all the servers it named; where
+ * servers can't be listed at all it names none.
+ */
+const keepsJobs = (question: Look | null, stopToo: boolean) =>
+  !question ||
+  Boolean(question.unknown) ||
+  !question.servers.every((server) => stopToo && canStopHere(server))
+
 /** Which of them run now, also those that started again meanwhile. */
 async function stillThere(
   servers: readonly RunningServer[],
@@ -154,6 +164,8 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     keepJobs: boolean
     after: (deleted: boolean) => void
   }
+  /** Whether a deletion confirmed now ends the chat's background commands. */
+  endsCommands: boolean
   /** The part of that question about them. */
   ofDeleted: ReactNode
   notice: ReactNode
@@ -215,17 +227,14 @@ export function useLeftServers(conversations: readonly Conversation[]): {
       look.deleting = true
       setDeleting(true)
       const stops = (server: RunningServer) => stop && canStopHere(server)
-      // By what the question said. Where servers can't be listed at all it names
-      // none, and the jobs end as with any deletion.
-      const keepJobs =
-        !question || Boolean(question.unknown) || !question.servers.every(stops)
+      const keepJobs = keepsJobs(question, stop)
       const tell = (rest: Rest) =>
         say({ chatId, chat, gone: 'deleted', ...rest })
       const after = (deleted: boolean) => {
         if (!deleted) {
           look.deleting = false
           setDeleting(false)
-          if (!keepJobs && question.servers.length > 0)
+          if (!keepJobs && question && question.servers.length > 0)
             setSettled((chats) => new Set(chats).add(chatId))
           void look.found.then((found) => {
             if (looking.current === look && look.chat && !look.deleting)
@@ -250,6 +259,7 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     afterArchive,
     lookBeforeDelete,
     atDelete,
+    endsCommands: !keepsJobs(asked, stopToo),
     ofDeleted: asked ? (
       <OfDeleted
         look={asked}
