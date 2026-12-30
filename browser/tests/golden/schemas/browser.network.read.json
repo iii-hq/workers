@@ -135,7 +135,6 @@
             "format": "int64"
           },
           "url": {
-            "description": "The request's address. The values of known sign-in names in it read REDACTED.",
             "type": "string"
           }
         }
