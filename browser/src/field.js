@@ -82,8 +82,13 @@
     return width > 1 && height > 1
   }
 
-  /** What can be typed in, and the frames where there may be more, in the
-   * order of the Tab key. `also` is one of them wherever it stands. */
+  /** What is chosen and not typed (a list, a date), while somebody can be
+   * asked for it (`ask.js`). */
+  let choosable = null
+
+  /** What can be typed in or chosen from, and the frames where there may be
+   * more, in the order of the Tab key. `also` is one of them wherever it
+   * stands. */
   const stopsWith = (also) => {
     const found = []
     const add = (el) => {
@@ -93,16 +98,17 @@
         return
       }
       const rich = el.hasAttribute('contenteditable')
-      if (!(isFrame(el) || isInput(el) || isArea(el) || rich)) return
+      const isChosen = !!choosable?.is(el)
+      if (!(isFrame(el) || isInput(el) || isArea(el) || rich || isChosen)) return
       // Tab stops at what is edited in place, which says -1.
       if (el.tabIndex < 0 && !(rich && !el.hasAttribute('tabindex'))) return
       // Of what is edited in place, its outermost element.
-      if (!isFrame(el) && !kindOf(el)) return
+      if (!isFrame(el) && !isChosen && !kindOf(el)) return
       if (el.parentElement?.isContentEditable) return
       if (isShown(el)) found.push(el)
     }
     if (document.getElementsByTagName('*').length > NODES) {
-      for (const el of every('input, textarea, iframe, [contenteditable]')) add(el)
+      for (const el of every('input, select, textarea, iframe, [contenteditable]')) add(el)
       if (also && !found.includes(also)) found.push(also)
     } else {
       let seen = 0
@@ -262,11 +268,12 @@
     return [sx, sy, sw]
   }
 
-  const siteOf = () => {
+  const originOf = () => {
     try {
-      return new URL(self.origin).host
+      const { host, protocol } = new URL(self.origin)
+      return { host, secure: protocol === 'https:' }
     } catch {
-      return ''
+      return { host: '', secure: false }
     }
   }
 
@@ -381,7 +388,7 @@
       correct,
       capitalize: capitals[el.autocapitalize] ?? el.autocapitalize,
       rect: restingRect(el),
-      site: siteOf(),
+      site: originOf().host,
       clicks,
     }
   }
@@ -608,7 +615,9 @@
   const enter = (el) => {
     el.focus()
     if (focused() !== el) return false
-    if (isInput(el) || isArea(el)) {
+    if (choosable?.is(el)) {
+      choosable.open(el)
+    } else if (isInput(el) || isArea(el)) {
       const { length } = el.value
       carets.delete(el)
       if (!isWhole(el)) el.setSelectionRange(length, length)
@@ -699,6 +708,11 @@
       watchTypes(root)
       soon()
     },
+    choosing(how) {
+      choosable = how
+      around = null
+    },
+    tools: { clean, isInput, isSecret, labelOf, originOf, rectOf },
   }
   globalThis.iiiField.start()
 })()

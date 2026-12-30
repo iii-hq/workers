@@ -63,6 +63,18 @@ const WIRE = {
       args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
     },
   },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {

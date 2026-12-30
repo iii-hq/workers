@@ -33,10 +33,11 @@ pub const ON_DOWNLOAD_CHANGED_FN: &str = "browser::on-download-changed";
 pub const ON_RECORDING_CHANGED_FN: &str = "browser::on-recording-changed";
 pub const ON_FRAME_EVENT_FN: &str = "browser::on-frame-event";
 pub const ON_FIELD_EVENT_FN: &str = "browser::on-field-event";
+pub const ON_ASK_EVENT_FN: &str = "browser::on-ask-event";
 pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-progress";
 
-/// The key an observer of `browser::on-frame-event` or
-/// `browser::on-field-event` without a `session_id` is filed under: every call
+/// The key an observer of `browser::on-frame-event`, `browser::on-field-event`
+/// or `browser::on-ask-event` without a `session_id` is filed under: every call
 /// of them lists it.
 const ALL_SESSIONS: &str = "*";
 
@@ -55,6 +56,7 @@ pub enum EventKind {
     RecordingChanged,
     FrameEvent,
     FieldEvent,
+    AskEvent,
     ChromiumInstallProgress,
 }
 
@@ -75,11 +77,12 @@ impl EventKind {
             EventKind::RecordingChanged => ON_RECORDING_CHANGED_FN,
             EventKind::FrameEvent => ON_FRAME_EVENT_FN,
             EventKind::FieldEvent => ON_FIELD_EVENT_FN,
+            EventKind::AskEvent => ON_ASK_EVENT_FN,
             EventKind::ChromiumInstallProgress => ON_CHROMIUM_INSTALL_PROGRESS_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 14] {
+    pub fn all() -> [EventKind; 15] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
@@ -94,6 +97,7 @@ impl EventKind {
             EventKind::RecordingChanged,
             EventKind::FrameEvent,
             EventKind::FieldEvent,
+            EventKind::AskEvent,
             EventKind::ChromiumInstallProgress,
         ]
     }
@@ -101,7 +105,10 @@ impl EventKind {
     /// Whether observers choose the event's session with args
     /// (`{ session_id? }`) rather than with a filter.
     pub fn matched_by_session(&self) -> bool {
-        matches!(self, EventKind::FrameEvent | EventKind::FieldEvent)
+        matches!(
+            self,
+            EventKind::FrameEvent | EventKind::FieldEvent | EventKind::AskEvent
+        )
     }
 
     /// The registration description: what happened, and how to observe it.
@@ -179,6 +186,15 @@ impl EventKind {
                  FieldEvent it is called with. Args { session_id? }: an observer with a \
                  session_id receives that tab's only. Private: only the browser worker calls it."
             }
+            EventKind::AskEvent => {
+                "What the page of a tab asks and nobody answered yet, whole, whenever it \
+                 changes: alert, confirm, prompt, leaving a page, a list, a date, a colour, \
+                 files. Answer with browser::ask::answer. Observing it says that somebody is \
+                 there to answer: the page then waits for them, ten minutes at most, where the \
+                 worker would answer by itself in a second. Returns the AskEvent it is called \
+                 with. Args { session_id? }: an observer with a session_id receives that tab's \
+                 only. Private: only the browser worker calls it."
+            }
             EventKind::ChromiumInstallProgress => {
                 "A browser::chromium::install job moved: a new phase (resolving, downloading, \
                  extracting, verifying, done, failed) or about 1% more bytes. Returns the \
@@ -208,6 +224,7 @@ impl EventKind {
                 event_source::<FrameEventPayload>().args_format::<FrameEventArgs>()
             }
             EventKind::FieldEvent => event_source::<FieldEvent>().args_format::<FieldEventArgs>(),
+            EventKind::AskEvent => event_source::<AskEvent>().args_format::<AskEventArgs>(),
             EventKind::ChromiumInstallProgress => event_source::<ChromiumInstallProgressEvent>(),
         };
         source.description(self.description())
@@ -237,6 +254,16 @@ pub struct FieldEventArgs {
     pub session_id: Option<String>,
 }
 
+/// Args of a `browser::on-ask-event` observer, held like [`FrameEventArgs`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskEventArgs {
+    /// Only this tab's questions. Without it, the observer receives every
+    /// tab's, and every tab's page waits for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
 /// The JSON Schema of `T`, built the way iii-sdk builds a typed handler's
 /// formats at registration.
 fn schema_of<T: JsonSchema>() -> Value {
@@ -259,7 +286,7 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
         .private()
 }
 
-/// `browser::on-frame-event` and `browser::on-field-event`: an observer with a
+/// The functions of `matched_by_session`: an observer with a
 /// `session_id` is filed under it, one without under [`ALL_SESSIONS`]; an event
 /// matches both its tab's key and [`ALL_SESSIONS`].
 fn session_match() -> Match {
@@ -456,7 +483,7 @@ use crate::chromium::install::InstallProgress as ChromiumInstallProgressEvent;
 /// [`crate::chromium::install::InstallProgress`]: `{ job_id, phase, version?,
 /// bytes_done, bytes_total?, path?, error?, hint?, timestamp }`. It is not a
 /// session event and carries no `session_id`.
-pub use crate::field::FieldEvent;
+pub use crate::field::{FieldEvent, ask::AskEvent};
 
 /// The element payload inside `browser::on-picked`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -649,17 +676,21 @@ mod tests {
                 "browser::on-recording-changed",
                 "browser::on-frame-event",
                 "browser::on-field-event",
+                "browser::on-ask-event",
                 "browser::on-chromium-install-progress",
             ]
         );
     }
 
     #[test]
-    fn only_the_frame_and_field_functions_take_args() {
+    fn only_the_frame_field_and_ask_functions_take_args() {
         for kind in EventKind::all() {
             assert_eq!(
                 kind.matched_by_session(),
-                matches!(kind, EventKind::FrameEvent | EventKind::FieldEvent),
+                matches!(
+                    kind,
+                    EventKind::FrameEvent | EventKind::FieldEvent | EventKind::AskEvent
+                ),
                 "{kind:?}"
             );
         }

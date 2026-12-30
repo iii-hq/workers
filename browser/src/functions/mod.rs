@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod ask;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -220,7 +221,8 @@ pub const ACT_DESC: &str = "Interact with the page: click (left/right/middle, si
      browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into \
      view first, and a click, type or select on a disabled, hidden or covered element is \
      refused instead of landing on whatever is on top. Typing into an input or textarea by \
-     ref replaces its value. Returns once the page had a moment to react.";
+     ref replaces its value. Returns once the page had a moment to react. `asked` says which \
+     windows the page opened meanwhile (alert, confirm, prompt) and what was answered.";
 pub const RUN_ID: &str = "browser::run";
 pub const RUN_DESC: &str = "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
      step through a wizard): each step reads the visible controls, asks the judge worker which \
@@ -328,6 +330,20 @@ pub const FIELD_EDIT_DESC: &str = "Internal: write in that field as a phone's ke
 pub const FIELD_STEP_ID: &str = "browser::field::step";
 pub const FIELD_STEP_DESC: &str = "Internal: move the focus to the next (1) or previous (-1) field of the page, through its \
      frames, or leave the field (0). Returns the state after it. Not an agent function.";
+pub const ASK_GET_ID: &str = "browser::ask::get";
+pub const ASK_GET_DESC: &str = "What the page of a tab asks and nobody answered yet, as browser::on-ask-event says it: \
+     alert, confirm, prompt, leaving a page, and, while somebody who can answer is there, a \
+     list, a date, a colour or files. Whoever calls it counts as there for a minute: the page \
+     waits for an answer that long.";
+pub const ASK_ANSWER_ID: &str = "browser::ask::answer";
+pub const ASK_ANSWER_DESC: &str = "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in \
+     the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` \
+     for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. \
+     With nobody there an alert is accepted and the others refused after a second.";
+pub const ASK_FILE_ID: &str = "browser::ask::file";
+pub const ASK_FILE_DESC: &str = "Internal: a piece of a file that a person chose for a page's question, before \
+     browser::ask::answer gives it to the page. Agents use browser::upload. Not an agent \
+     function.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
 pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
@@ -507,6 +523,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<field::FieldGetInput, crate::field::FieldEvent>(FIELD_GET_ID, FIELD_GET_DESC),
         spec::<field::FieldEditInput, crate::field::FieldEvent>(FIELD_EDIT_ID, FIELD_EDIT_DESC),
         spec::<field::FieldStepInput, crate::field::FieldEvent>(FIELD_STEP_ID, FIELD_STEP_DESC),
+        spec::<ask::AskGetInput, crate::field::ask::AskEvent>(ASK_GET_ID, ASK_GET_DESC),
+        spec::<ask::AskAnswerInput, ask::AskAnswerOutput>(ASK_ANSWER_ID, ASK_ANSWER_DESC),
+        spec::<ask::AskFileInput, ask::AskAnswerOutput>(ASK_FILE_ID, ASK_FILE_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
             recording::RECORDING_START_ID,
             recording::RECORDING_START_DESC,
@@ -622,6 +641,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_frame(iii, sessions);
     register_stream(iii, sessions);
     register_field(iii, sessions);
+    register_ask(iii, sessions);
     recording::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
@@ -717,7 +737,7 @@ fn ensure_writable(session: &Session, what: &str) -> Result<(), Error> {
 }
 
 #[derive(Clone, Copy)]
-enum OriginPermission {
+pub(crate) enum OriginPermission {
     Access,
     Downloads,
     Uploads,
@@ -745,7 +765,7 @@ impl OriginPermission {
     }
 }
 
-fn check_origin_permission(
+pub(crate) fn check_origin_permission(
     config: &WorkerConfig,
     url: &str,
     permission: OriginPermission,
@@ -1013,6 +1033,15 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// The page's title. A page that asks something once it is loaded (`from`:
+/// since then) says none until it is answered.
+async fn title_of(session: &Session, from: tokio::time::Instant) -> Option<String> {
+    tokio::select! {
+        title = session.page.get_title() => title.ok().flatten(),
+        () = session.asks().until_page_waits(from) => None,
+    }
+}
+
 fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -1030,9 +1059,23 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
-                let navigation = session
-                    .navigate_like_a_browser(&req.url, allow_http, wait)
-                    .await;
+                let from = tokio::time::Instant::now();
+                let navigation = tokio::select! {
+                    navigation = session.navigate_like_a_browser(&req.url, allow_http, wait) => navigation,
+                    // Asked whether to leave the page of now, or by the next
+                    // one: it goes on once a person answered.
+                    () = session.asks().until_page_waits(from) => {
+                        return Ok(navigate::NavigateOutput {
+                            ok: true,
+                            url: session.tab.url(),
+                            title: None,
+                            timed_out: false,
+                            error: None,
+                            download: None,
+                            asked: session.asks().asked(),
+                        });
+                    }
+                };
                 if let Some(policy_error) = session.take_navigation_error() {
                     return Err(handler_err(policy_error));
                 }
@@ -1048,7 +1091,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let title = if timed_out || downloaded {
                     None
                 } else {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
@@ -1067,6 +1110,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     timed_out,
                     error,
                     download: outcome.download,
+                    asked: session.asks().asked(),
                 })
             }
         })
@@ -1657,9 +1701,43 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
-                let detail = perform(&session, &req).await?;
+                // It would come to the page once somebody answered, long after.
+                let from = tokio::time::Instant::now();
+                if session.asks().page_waits(None) {
+                    return Ok(act::ActOutput {
+                        ok: false,
+                        detail: "nothing was done: the page asks something (see `asked`) and \
+                                 waits for the person who watches, or for browser::ask::answer"
+                            .to_string(),
+                        asked: session.asks().asked(),
+                    });
+                }
+                let by_agent = req.ghost_cursor != Some(false);
+                let acted = session.clone();
+                let mut act = tokio::spawn(async move { perform(&acted, &req).await });
+                let detail = tokio::select! {
+                    done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
+                    // The rest of it comes to the page after the answer.
+                    () = session.asks().until_page_waits(from) => {
+                        "the page asks something (see `asked`) and waits for the person who \
+                         watches, or for browser::ask::answer"
+                            .to_string()
+                    }
+                };
                 session.touch();
-                Ok::<_, Error>(act::ActOutput { ok: true, detail })
+                let asked = match by_agent {
+                    true => {
+                        session.asks().until_files_are_asked().await;
+                        session.asks().asked()
+                    }
+                    // Those who watch hear it from browser::on-ask-event.
+                    false => Vec::new(),
+                };
+                Ok::<_, Error>(act::ActOutput {
+                    ok: true,
+                    detail: detail + &act::how_to_answer(&asked),
+                    asked,
+                })
             }
         })
         .description(ACT_DESC),
@@ -3638,13 +3716,18 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
+                let from = tokio::time::Instant::now();
+                // The page asks whether to leave it, or was told to stay.
+                let stays = || session.asks().until_it_stays(from);
+                let mut stayed = false;
+                let mut sent = None;
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
-                        session.leave_document().await;
+                        sent = Some(session.leave_document().await);
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3711,7 +3794,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
-                                session.leave_document().await;
+                                sent = Some(session.leave_document().await);
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3729,7 +3812,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
-                                    session.navigate(&url).await.map_err(handler_err)?;
+                                    // It ends with the load, which a page
+                                    // that asks meanwhile holds up.
+                                    tokio::select! {
+                                        there = session.navigate(&url) => {
+                                            there.map_err(handler_err)?;
+                                        }
+                                        () = stays() => stayed = true,
+                                    }
                                     true
                                 }
                                 None => false,
@@ -3744,26 +3834,40 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 let wait = Duration::from_millis(sx.config.load().default_timeout_ms);
-                match (moved, committed.as_mut()) {
+                match (moved && !stayed, committed.as_mut()) {
                     // A back/forward-cache restore commits the page without a
                     // load event, so `wait_for_navigation` would sit out its
                     // whole timeout: wait for the top frame's commit and a
                     // complete document instead, which both kinds reach.
                     (true, Some((frames, within, main))) => {
-                        let _ = timeout(
-                            wait,
-                            history_committed(&session, frames, within, main.as_ref()),
-                        )
-                        .await;
+                        tokio::select! {
+                            _ = timeout(
+                                wait,
+                                history_committed(&session, frames, within, main.as_ref()),
+                            ) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (true, None) => {
-                        let _ = timeout(wait, session.page.wait_for_navigation()).await;
+                        tokio::select! {
+                            _ = timeout(wait, session.page.wait_for_navigation()) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (false, _) => {}
                 }
+                drop(sent);
+                if stayed {
+                    return Ok(history::HistoryOutput {
+                        ok: true,
+                        url: session.tab.url(),
+                        moved: false,
+                        asked: session.asks().asked(),
+                    });
+                }
                 // The url after the title, as in `browser::navigate`.
                 let title = if moved {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 } else {
                     None
                 };
@@ -3779,6 +3883,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     ok: true,
                     url,
                     moved,
+                    asked: session.asks().asked(),
                 })
             }
         })
@@ -4330,6 +4435,91 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         })
         .description(FIELD_STEP_DESC)
         .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+}
+
+fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    // Whoever observes a tab's questions can answer them: the page's fields are
+    // asked about before the first of them.
+    let sx = sessions.clone();
+    iii.on_observer_added_for(
+        crate::events::ON_ASK_EVENT_FN,
+        move |observer: iii_sdk::Observer| {
+            let sx = sx.clone();
+            async move {
+                let args = observer.args_value();
+                let live = match args.get("session_id").and_then(serde_json::Value::as_str) {
+                    Some(id) => sx.get(id).into_iter().collect(),
+                    None => sx.live_sessions(),
+                };
+                let observed = live
+                    .iter()
+                    .map(|session| session.asks_observed(&sx.emitter));
+                futures::future::join_all(observed).await;
+                Ok::<_, iii_sdk::ObserveRejection>(())
+            }
+        },
+    );
+    // None of them brings a sleeping tab back: its page asks nothing.
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_GET_ID,
+        RegisterFunction::new_async(move |req: ask::AskGetInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                match sx.get(&req.session_id) {
+                    Some(session) => session.read_asks(&sx.emitter).await.map_err(handler_err),
+                    None => Ok(crate::field::ask::AskEvent {
+                        session_id: req.session_id,
+                        asks: Vec::new(),
+                    }),
+                }
+            }
+        })
+        // Observers get a copy of a call: none for what is a person's own.
+        .observable(false)
+        .description(ASK_GET_DESC),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_ANSWER_ID,
+        RegisterFunction::new_async(move |req: ask::AskAnswerInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::answer")?;
+                session.touch();
+                let ok = session.answer_ask(&req.ask_id, req.secret_answer).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .observable(false)
+        .description(ASK_ANSWER_DESC),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_FILE_ID,
+        RegisterFunction::new_async(move |req: ask::AskFileInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::file")?;
+                let ok = session.ask_file(&req.ask_id, req.secret_file).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .observable(false)
+        .description(ASK_FILE_DESC)
         .metadata(json!({ "internal": true })),
     );
 }

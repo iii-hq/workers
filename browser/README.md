@@ -1266,6 +1266,7 @@ with `iii.observe`:
 | `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)) | `{ session_id, rev, field, ack, refused? }` |
+| `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1668,6 +1669,87 @@ watches, an `agent` or the `page` gave it the focus.
 - The script behind it runs in a world the page cannot see, and only while
   somebody watches (or asked in the last minute). A read-only tab says no
   field, and so do the engines other than Chromium.
+
+## What a page asks
+
+`alert`, `confirm`, `prompt` and "leave this page?" are windows of the
+browser's, and so are the ones of a list, a date, a colour and files. No
+picture of the page has them. So whoever watches is asked, and answers with
+what their own device has for it.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::ask::get` | `{ session_id }` | `{ session_id, asks }` |
+| `browser::ask::answer` | `{ session_id, ask_id, secret_answer }` | `{ ok }`: false when nothing waits for it any more |
+| `browser::ask::file` | `{ session_id, ask_id, secret_file }` | `{ ok }` |
+
+`asks` holds every open question whole, the oldest first, and
+`browser::on-ask-event` says it whenever it changes. Each is `{ id, kind, site,
+secure?, by, rect? }` and, by its `kind`:
+
+| `kind` | Says | `secret_answer` |
+|---|---|---|
+| `alert` | `message`, `often?` | `{ ok: true }` |
+| `confirm` | `message`, `often?` | `{ ok }` |
+| `prompt` | `message`, `secret_value`, `often?` | `{ ok: true, value }` |
+| `leave` | `message?` | `{ ok: true }` leaves, `false` stays |
+| `list` | `label`, `multiple`, `options: [{ i, text, group?, disabled?, selected? }]` (at most 5000) | `{ ok: true, picked: [i] }` |
+| `date` | `label`, `type`, `secret_value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
+| `color` | `label`, `secret_value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
+| `file` | `label`, `accept`, `multiple`, `folder`, `capture?` | `{ ok: true }` after the files; `{ holding: true }` keeps it open ten minutes more |
+
+`{ ok: false }` closes any of them with nothing chosen.
+
+An answer may be a password, and files are the person's own. The SDK keeps what
+functions take and answer in the engine's traces, except under a name with
+`secret` in it, hence `secret_value`, `secret_answer` and `secret_file`. The
+page's own words are kept, and which options of a list are selected. None of the
+three functions can be observed. A date or a colour that counts as a password
+([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
+
+- **Who is asked.** A question waits ten minutes for those who watch: whoever
+  observes `browser::on-ask-event` (also for ten seconds after they went, a
+  phone may be between two networks), or called `browser::ask::get` in the
+  last minute. A viewer of the video alone does not count, as it may have no
+  way to show a question.
+- **With nobody there** a page never stands still: after a second an `alert` is
+  accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
+  are left to the browser. A `leave` that `browser::navigate` or
+  `browser::history` brought about is accepted: whoever called it said where to
+  go. An agent that wants to answer calls `browser::ask::get` first, and has a
+  minute. `browser::act`, `browser::history` and `browser::navigate` say in
+  `asked` what the page asked meanwhile and what was answered: `{ kind,
+  message?, answered: { ok } }`. While a person is being asked they return at
+  once, with `answered: null` and the `id` of the question. In a browser window
+  on somebody's screen, only what an agent brought about is answered.
+- **A page that asks too much.** `often` marks the third window of a page in a
+  minute. `{ ok: false, again: false }` answers this one, and the page's next
+  ones at once, until the tab goes to another page. A page that is left is asked
+  to end what it asks first.
+- **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
+  `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
+  1 GB a question. A piece can be sent again, and `at: 0` begins its file
+  again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
+  leaves it is refused. A name that another file of the folder has already
+  (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
+  worker keeps them in a folder of the tab's, which goes with it, or once
+  sixteen newer ones came after the page got its files, as those of
+  `browser::upload` do. Whoever chooses files may be away from the page for it:
+  after `{ holding: true }`, and after each piece, the question stays for ten
+  minutes with nobody watching, and the tab does not sleep.
+- **Sites that may have no files.** Where the document that has the field, in
+  whatever page it is, comes from an origin with `uploads: deny`
+  ([Configuration](#configuration)), nobody is asked and the page hears that
+  nothing was chosen. `browser::act` says so in `asked`, with the rule in
+  `denied`. When the rule comes while files are being chosen,
+  `browser::ask::file` and `browser::ask::answer` fail with it, and the question
+  is over.
+- A list that the page draws itself (`appearance: base-select`, or a widget of
+  its own) is in the picture and is not asked about, nor is one that the page
+  opens with `showPicker()`.
+- **The log** has a line for each question that somebody answered: the tab, the
+  `kind`, yes or no, and how many options or files. What they chose or wrote,
+  and the page's own words, are not in it.
 
 ## Element picking
 

@@ -122,6 +122,24 @@ fn temp_nonce() -> u128 {
         .unwrap_or(0)
 }
 
+/// Whether a process of this machine runs; true where that is not known.
+pub fn is_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 is sent to nobody, it only asks.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
     let path = std::env::temp_dir().join(format!(
         "{prefix}-{}-{owner}-{nonce:032x}",
@@ -234,16 +252,20 @@ const EARLY_ENDS_CAP: usize = 16;
 /// still read their files.
 const UPLOAD_DIRS_CAP: usize = 16;
 
-fn remove_oldest_upload_dir(upload_dirs: &mut Vec<PathBuf>) -> Result<(), String> {
-    let Some(oldest) = upload_dirs.first() else {
+/// But for those `in_use`, whose files are still coming.
+fn remove_oldest_upload_dir(
+    upload_dirs: &mut Vec<PathBuf>,
+    in_use: &[PathBuf],
+) -> Result<(), String> {
+    let Some(oldest) = upload_dirs.iter().position(|dir| !in_use.contains(dir)) else {
         return Ok(());
     };
-    match std::fs::remove_dir_all(oldest) {
+    match std::fs::remove_dir_all(&upload_dirs[oldest]) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("remove oldest upload staging dir failed: {error}")),
     }
-    upload_dirs.remove(0);
+    upload_dirs.remove(oldest);
     Ok(())
 }
 
@@ -668,7 +690,7 @@ impl Tab {
 
     /// The tab's idle deadline may have moved without it being used (a
     /// viewer left, a setting changed): wake its idle timer to re-read it.
-    fn rearm_idle(&self) {
+    pub(crate) fn rearm_idle(&self) {
         self.activity.notify_one();
     }
 
@@ -1249,6 +1271,17 @@ enum Backing {
 /// navigation for a capture that began before it.
 const SWAP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// See `Session::stay`. The page's router doesn't hear of it.
+const STAY: &str = "(() => {
+  for (const type of ['navigate', 'currententrychange']) {
+    globalThis.navigation?.addEventListener(type, (event) => event.stopImmediatePropagation(), {
+      capture: true,
+      once: true,
+    })
+  }
+  history.replaceState(history.state, '')
+})()";
+
 /// A tab's `page_navigation`, held.
 type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
 
@@ -1508,10 +1541,14 @@ impl Session {
     /// its way goes first, and the next waits for the new document
     /// (`document_settled`). A phone's first look at a page is that case: its
     /// `resize` changes the mode, and it reloads the page and starts its
-    /// stream at once.
-    pub async fn leave_document(&self) {
+    /// stream at once. Nor does a page that asks something let the tab go.
+    /// What it gives is kept until the tab is there.
+    pub async fn leave_document(&self) -> crate::field::ask::Sent<'_> {
+        self.end_asks().await;
+        let sent = self.sent_on();
         let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
         self.leaving.send_replace(Some(tokio::time::Instant::now()));
+        sent
     }
 
     /// Back when no navigation of the worker's is between two documents, or
@@ -1523,6 +1560,31 @@ impl Session {
         if let Some(since) = since {
             let arrived = leaving.wait_for(Option::is_none);
             let _ = tokio::time::timeout_at(since + SWAP_PATIENCE, arrived).await;
+        }
+    }
+
+    /// The page asked whether to leave it, and stays. chromiumoxide waits 30 s
+    /// for the document of a navigation that was called off, and no other goes
+    /// out meanwhile. It lets go for a step within the document of a loaded
+    /// page: `STAY` is one that changes nothing, and Chromium, asked for its
+    /// lifecycle events again, says again that the page is loaded.
+    pub async fn stay(&self) {
+        self.leaving.send_replace(None);
+        let stayed = async {
+            if self.page_navigation.try_lock().is_err() {
+                let frame = self.page.target_id().inner().clone();
+                let mut world = cdp_page::CreateIsolatedWorldParams::new(frame);
+                world.world_name = Some("iii-stay".to_string());
+                let world = self.page.execute(world).await?;
+                let mut step = runtime::EvaluateParams::new(STAY);
+                step.context_id = Some(world.result.execution_context_id);
+                self.page.execute(step).await?;
+            }
+            let loaded = cdp_page::SetLifecycleEventsEnabledParams::new(true);
+            self.page.execute(loaded).await
+        };
+        if let Err(error) = stayed.await {
+            tracing::debug!(session_id = %self.id, %error, "a navigation that was called off goes on");
         }
     }
 
@@ -1543,7 +1605,7 @@ impl Session {
         url: &str,
         held: NavigationTurn,
     ) -> Result<Option<String>, CdpError> {
-        self.leave_document().await;
+        let sent = self.leave_document().await;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1573,7 +1635,10 @@ impl Session {
             }
             result
         });
-        let result = navigation.await.map_err(|_| CdpError::NoResponse)??;
+        let result = navigation.await.map_err(|_| CdpError::NoResponse)?;
+        // From here on it is another page, or the page itself, that asks.
+        drop(sent);
+        let result = result?;
         Ok(result.result.error_text.clone())
     }
 
@@ -1660,17 +1725,26 @@ impl Session {
     /// the page the tab stayed on gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
-        self.leave_document().await;
+        let _sent = self.leave_document().await;
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
+        let in_use = self.asks().folders();
         let mut upload_dirs = self
             .upload_dirs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Its folders are deleted once, under this lock.
+        if self.ended.load(Ordering::Relaxed) {
+            return Err("the tab is closed".to_string());
+        }
         if upload_dirs.len() >= UPLOAD_DIRS_CAP {
-            remove_oldest_upload_dir(&mut upload_dirs)?;
+            // Those of questions that came to nothing are deleted already.
+            upload_dirs.retain(|dir| dir.exists());
+        }
+        if upload_dirs.len() >= UPLOAD_DIRS_CAP {
+            remove_oldest_upload_dir(&mut upload_dirs, &in_use)?;
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
@@ -1748,9 +1822,12 @@ impl Session {
     }
 
     /// Someone is watching the tab (a screencast consumer, a recording, or
-    /// a WebRTC live-view stream): it must not be put to sleep.
+    /// a WebRTC live-view stream), or chooses files for its page with the view
+    /// out of sight: it must not be put to sleep.
     pub fn watched(&self) -> bool {
-        self.screencast_on() || self.stream_viewers.load(Ordering::Relaxed) > 0
+        self.screencast_on()
+            || self.stream_viewers.load(Ordering::Relaxed) > 0
+            || self.fields.asks.holds()
     }
 
     /// The tab's streams changed (held lock).
@@ -2917,7 +2994,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
-            fields: Arc::new(crate::field::Fields::new(page.clone())),
+            fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -3474,7 +3551,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
-            fields: Arc::new(crate::field::Fields::new(page.clone())),
+            fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -4840,8 +4917,11 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
-                let fields = sessions.live_sessions();
-                let reaps = fields.iter().map(|session| session.reap_fields());
+                let live = sessions.live_sessions();
+                let reaps = live.iter().map(|session| async {
+                    session.reap_asks(&sessions.emitter).await;
+                    session.reap_fields().await;
+                });
                 futures::future::join_all(reaps).await;
             }
         });
@@ -5856,6 +5936,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
+    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
     // detaches from it back to back: the resume is lost and the worker stays
@@ -7077,11 +7159,18 @@ mod tests {
         }
         let oldest = upload_dirs[0].clone();
 
-        remove_oldest_upload_dir(&mut upload_dirs).unwrap();
+        remove_oldest_upload_dir(&mut upload_dirs, &[]).unwrap();
 
         assert_eq!(upload_dirs.len(), UPLOAD_DIRS_CAP - 1);
         assert!(!oldest.exists());
         assert_eq!(upload_dirs[0], root.join("1"));
+
+        remove_oldest_upload_dir(&mut upload_dirs, &[root.join("1")]).unwrap();
+        assert!(root.join("1").exists() && !root.join("2").exists());
+        assert_eq!(upload_dirs[..2], [root.join("1"), root.join("3")]);
+        let all = upload_dirs.clone();
+        remove_oldest_upload_dir(&mut upload_dirs, &all).unwrap();
+        assert_eq!(upload_dirs, all);
         std::fs::remove_dir_all(root).unwrap();
     }
 

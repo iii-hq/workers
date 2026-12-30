@@ -24,7 +24,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chromiumoxide::Page;
-use chromiumoxide::cdp::browser_protocol::target;
+use chromiumoxide::cdp::browser_protocol::{page as browser_page, target};
 use chromiumoxide::cdp::js_protocol::runtime;
 use futures::StreamExt;
 use schemars::JsonSchema;
@@ -33,9 +33,12 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::config::SharedConfig;
 use crate::events::{Emitter, EventKind};
 use crate::functions::field::Edit;
 use crate::session::{Session, Tab, now_ms};
+
+pub mod ask;
 
 const SCRIPT: &str = include_str!("field.js");
 /// The world the script runs in, and the binding it reports through, which
@@ -338,6 +341,9 @@ struct Watch {
 /// The fields of a live page.
 pub struct Fields {
     page: Page,
+    config: SharedConfig,
+    /// What the page asks of those who watch.
+    pub asks: ask::Asks,
     inner: Mutex<Inner>,
     watch: tokio::sync::Mutex<Watch>,
     watching: AtomicBool,
@@ -375,11 +381,23 @@ impl chromiumoxide::types::Command for Raw {
     type Response = Value;
 }
 
+/// A rect of a frame as it is in the page: `places` are where the viewports of
+/// the frames that lead to it begin and their scales, the outermost first.
+fn through(places: Vec<[f64; 3]>, rect: [f64; 4]) -> [f64; 4] {
+    let place = |[left, top, width, height]: [f64; 4], [x, y, scale]: [f64; 3]| {
+        let [left, top] = [x + left * scale, y + top * scale];
+        [left, top, width * scale, height * scale]
+    };
+    places.into_iter().rev().fold(rect, place)
+}
+
 impl Fields {
-    pub fn new(page: Page) -> Self {
+    pub fn new(page: Page, config: SharedConfig) -> Self {
         let (work, todo) = mpsc::unbounded_channel();
         Self {
             page,
+            config,
+            asks: ask::Asks::default(),
             inner: Mutex::default(),
             watch: tokio::sync::Mutex::default(),
             watching: AtomicBool::new(false),
@@ -468,12 +486,17 @@ impl Fields {
 
     /// `iiiField.<call>` in a document, by value.
     async fn script(&self, doc: &DocKey, call: &str) -> Result<Value, String> {
+        self.evaluate(doc, &format!("globalThis.iiiField.{call}"))
+            .await
+    }
+
+    async fn evaluate(&self, doc: &DocKey, expression: &str) -> Result<Value, String> {
         let mut answer = self
             .command(
                 doc.0.as_deref(),
                 runtime::EvaluateParams::IDENTIFIER,
                 json!({
-                    "expression": format!("globalThis.iiiField.{call}"),
+                    "expression": expression,
                     "contextId": doc.1,
                     "returnByValue": true,
                 }),
@@ -549,6 +572,10 @@ impl Fields {
     /// Nobody watches any more: the page runs nothing of ours.
     async fn uninstall(&self) {
         let mut watch = self.watch.lock().await;
+        // Somebody came for the page's questions, which need it.
+        if self.asks.are_on() {
+            return;
+        }
         let Some(script) = watch.script.take() else {
             return;
         };
@@ -603,6 +630,7 @@ impl Fields {
         if target.is_none() && frame == self.page.target_id().inner() {
             // Another page: the frames of the one before went with it.
             inner.docs.retain(|(of, _), _| of.is_some());
+            self.asks.page_went();
         } else if inner.docs.len() >= MAX_DOCS {
             return;
         }
@@ -672,6 +700,10 @@ impl Fields {
             true => self.follow(key, element).await.map(Some),
             false => self.look_inside(key, element).await.map(|_| None),
         };
+        if is_frame {
+            // The place of what it asks is known from now on.
+            self.asks.changed.notify_one();
+        }
         if let Err(error) = &found {
             tracing::debug!(%error, is_frame, "a page's field was not found");
         }
@@ -703,17 +735,7 @@ impl Fields {
     /// The document in a frame, where the script is brought when it is of
     /// another site.
     async fn doc_in(&self, frame: String) -> Result<DocKey, String> {
-        let attach = {
-            let mut inner = self.lock();
-            let known = inner.doc_of(&frame).is_some()
-                || inner.targets.values().any(|target| *target == frame);
-            !known && inner.targets.len() < MAX_TARGETS && inner.attaching.insert(frame.clone())
-        };
-        if attach {
-            let attached = self.attach(&frame).await;
-            self.lock().attaching.remove(&frame);
-            attached?;
-        }
+        self.attach_once(&frame).await?;
         let until = Instant::now() + Duration::from_millis(500);
         loop {
             let found = {
@@ -772,6 +794,22 @@ impl Fields {
         found.is_ok_and(|found| found.path.last().is_some_and(|(last, _)| last == doc))
     }
 
+    /// Nothing for a frame whose script is known, or on its way there.
+    async fn attach_once(&self, frame: &str) -> Result<(), String> {
+        let attach = {
+            let mut inner = self.lock();
+            let known = inner.doc_of(frame).is_some()
+                || inner.targets.values().any(|target| target == frame);
+            !known && inner.targets.len() < MAX_TARGETS && inner.attaching.insert(frame.to_string())
+        };
+        if !attach {
+            return Ok(());
+        }
+        let attached = self.attach(frame).await;
+        self.lock().attaching.remove(frame);
+        attached
+    }
+
     /// A frame of another site is a target of its own. The page's session
     /// reaches it by messages (`flatten: false`): chromiumoxide follows pages
     /// only.
@@ -784,11 +822,18 @@ impl Fields {
         self.lock()
             .targets
             .insert(session.to_string(), frame.to_string());
-        let installed = self.install_in(Some(session)).await;
+        let installed = async {
+            self.install_in(Some(session)).await?;
+            match self.asks.are_on() {
+                true => self.install_asks(Some(session)).await,
+                false => Ok(()),
+            }
+        };
+        let installed = installed.await;
         if installed.is_err() {
             self.forget_target(session);
         }
-        installed.map(|_| ())
+        installed
     }
 
     /// Hand the script the closed shadow root of an element.
@@ -855,16 +900,7 @@ impl Fields {
                     frame = doc.child.clone().ok_or(None)?;
                 }
                 State::Field(field) => {
-                    let mut rect = field.rect;
-                    for [x, y, scale] in places.into_iter().rev() {
-                        let [left, top, width, height] = rect;
-                        rect = [
-                            x + left * scale,
-                            y + top * scale,
-                            width * scale,
-                            height * scale,
-                        ];
-                    }
+                    let rect = through(places, field.rect);
                     let field = field.as_ref().clone();
                     return Ok(Found {
                         clicks: field.clicks,
@@ -1310,7 +1346,8 @@ impl Session {
         let nobody = || {
             let mut inner = self.fields.lock();
             inner.asked.retain(|_, at| at.elapsed() < ASKED);
-            inner.asked.is_empty() && inner.viewers.is_empty() && inner.streams.is_empty()
+            let asks = self.fields.asks.are_on();
+            !asks && inner.asked.is_empty() && inner.viewers.is_empty() && inner.streams.is_empty()
         };
         if !nobody() {
             return;
@@ -1462,6 +1499,14 @@ async fn listen(
         .event_listener::<target::EventDetachedFromTarget>()
         .await
         .map_err(failed)?;
+    let mut attached = page
+        .event_listener::<target::EventAttachedToTarget>()
+        .await
+        .map_err(failed)?;
+    let mut files = page
+        .event_listener::<browser_page::EventFileChooserOpened>()
+        .await
+        .map_err(failed)?;
 
     let fields = session.fields.clone();
     let follow = tokio::spawn(async move {
@@ -1490,6 +1535,16 @@ async fn listen(
                 Some(event) = detached.next() => {
                     fields.forget_target(event.session_id.inner());
                     fields.changed.notify_one();
+                }
+                Some(event) = attached.next() => {
+                    let info = &event.target_info;
+                    if info.r#type == "iframe" {
+                        fields.follow_frames(Some(info.target_id.inner().clone()));
+                    }
+                }
+                Some(event) = files.next() => {
+                    let wanted = serde_json::to_value(&*event).unwrap_or_default();
+                    fields.files_wanted(&wanted);
                 }
                 else => return,
             }
@@ -1608,6 +1663,13 @@ impl Fields {
 
     /// A document speaks.
     fn heard(self: &Arc<Self>, key: DocKey, payload: &str) {
+        if payload.starts_with("{\"asks\":") {
+            match serde_json::from_str(payload) {
+                Ok(said) => self.heard_asks(key, said),
+                Err(_) => tracing::debug!("what a page asks came in a form that is not known"),
+            }
+            return;
+        }
         match serde_json::from_str::<Said>(payload) {
             Ok(said) => {
                 let has_field = matches!(said.state, Some(State::Field(_)));
@@ -1661,6 +1723,7 @@ impl Fields {
                 self.context_destroyed(unique.unwrap_or_default());
             }
             Some("Runtime.executionContextsCleared") => self.contexts_cleared(Some(session)),
+            Some("Page.fileChooserOpened") => self.files_wanted(&params),
             Some("Runtime.bindingCalled") if params["name"] == BINDING => {
                 let context = params["executionContextId"].as_i64();
                 if let (Some(context), Some(payload)) = (context, params["payload"].as_str()) {

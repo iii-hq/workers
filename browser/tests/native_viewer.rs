@@ -19,6 +19,8 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+#[path = "native_viewer/asking.rs"]
+mod asking;
 #[path = "support/page_ratio.rs"]
 mod page_ratio;
 #[path = "support/private_home.rs"]
@@ -2400,6 +2402,19 @@ async fn a_finger_in_a_frame_of_another_site_holds_and_scrolls() {
         .as_f64()
         .expect("px");
     assert!(end < dragged as f64 + 225.0, "{dragged} -> {end}");
+
+    // A finger that is lifted and put down elsewhere scrolled nothing on its way.
+    evaluate(&client, &id, "scrollTo(0, 0); true").await;
+    sleep(Duration::from_millis(300)).await;
+    let again = "send('s', [[7, 100, 400]], 0); send('s', [[7, 100, 400], [8, 200, 400]], 16);\
+        for (let i = 1; i <= 10; i++) { await wait(16);\
+          send('m', [[7, 100, 400 - i * 6], [8, 200, 400 - i * 6]], 16 + i * 16) }\
+        send('e', [[7, 100, 340]], 200); await wait(50);\
+        send('s', [[7, 100, 340], [8, 200, 140]], 250); await wait(16);\
+        send('m', [[7, 100, 339], [8, 200, 139]], 266); await wait(400); send('c', [], 700)";
+    move_fingers(&client, &watcher, again).await;
+    let far = evaluate(&client, &id, "Math.round(scrollY)").await;
+    assert!((40..=70).contains(&far.as_i64().expect("px")), "{far}");
 
     evaluate(&client, &id, "scrollTo(0, 0); window.heard = []; true").await;
     sleep(Duration::from_millis(300)).await;
