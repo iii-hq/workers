@@ -136,7 +136,6 @@
     "title": "ActOutput",
     "type": "object",
     "required": [
-      "asked",
       "detail",
       "ok"
     ],
@@ -209,6 +208,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "denied": {
+            "description": "Why nobody was asked, or could answer: a rule of the operator's.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "id": {

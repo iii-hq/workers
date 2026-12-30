@@ -737,7 +737,7 @@ fn ensure_writable(session: &Session, what: &str) -> Result<(), Error> {
 }
 
 #[derive(Clone, Copy)]
-enum OriginPermission {
+pub(crate) enum OriginPermission {
     Access,
     Downloads,
     Uploads,
@@ -765,7 +765,7 @@ impl OriginPermission {
     }
 }
 
-fn check_origin_permission(
+pub(crate) fn check_origin_permission(
     config: &WorkerConfig,
     url: &str,
     permission: OriginPermission,
@@ -1033,6 +1033,15 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// The page's title. A page that asks something once it is loaded (`from`:
+/// since then) says none until it is answered.
+async fn title_of(session: &Session, from: tokio::time::Instant) -> Option<String> {
+    tokio::select! {
+        title = session.page.get_title() => title.ok().flatten(),
+        () = session.asks().until_page_waits(from) => None,
+    }
+}
+
 fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -1082,7 +1091,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let title = if timed_out || downloaded {
                     None
                 } else {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
@@ -1717,13 +1726,16 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 session.touch();
                 let asked = match by_agent {
-                    true => session.asks().asked(),
+                    true => {
+                        session.asks().until_files_are_asked().await;
+                        session.asks().asked()
+                    }
                     // Those who watch hear it from browser::on-ask-event.
                     false => Vec::new(),
                 };
                 Ok::<_, Error>(act::ActOutput {
                     ok: true,
-                    detail: detail + act::how_to_answer(&asked),
+                    detail: detail + &act::how_to_answer(&asked),
                     asked,
                 })
             }
@@ -3848,7 +3860,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 // The url after the title, as in `browser::navigate`.
                 let title = if moved {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 } else {
                     None
                 };

@@ -517,7 +517,45 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.nothing().await;
     assert_eq!(on.page("late.value").await, "Green");
 
-    // The page draws a list of its own there.
+    // An option that comes from another list is one of this list's, whatever
+    // its number was there.
+    on.tap("country").await;
+    on.ask("list").await;
+    on.page("country.append(toppings.options[1]), true").await;
+    let more = on
+        .asks("the option that came", |asks| {
+            let options = asks[0]["options"].as_array();
+            let options = options.map_or(&[][..], Vec::as_slice);
+            options.iter().any(|option| option["text"] == "Olives")
+        })
+        .await;
+    let options = more[0]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 5, "{}", more[0]);
+    let came = options.last().unwrap()["i"].clone();
+    let answer = json!({ "ok": true, "picked": [came] });
+    assert!(on.answer(&more[0], answer).await);
+    on.nothing().await;
+    assert_eq!(on.page("country.value").await, "Olives");
+
+    // The page draws a list of its own there, and says so at the field, around
+    // it, or for the whole page.
+    for script in [
+        "late.parentNode.onmousedown = (event) => event.preventDefault()",
+        "late.parentNode.onmousedown = null, onmousedown = (event) => event.preventDefault()",
+    ] {
+        on.page(&format!("{script}, true")).await;
+        on.tap("late").await;
+        let get = json!({ "session_id": on.id });
+        let open = call(&on.client, "browser::ask::get", get).await;
+        assert_eq!(open["asks"], json!([]), "{script}");
+    }
+    // One that only keeps its events to itself has the browser's.
+    on.page("onmousedown = null, late.parentNode.onmousedown = (event) => event.stopPropagation(), true").await;
+    on.tap("late").await;
+    let ask = on.ask("list").await;
+    assert_eq!(ask["options"][2]["text"], "Green", "{ask}");
+    assert!(on.answer(&ask, json!({ "ok": false })).await);
+    on.nothing().await;
     on.tap("own").await;
     // The next field of the page is one to choose from, too.
     on.page("country.focus(), log.splice(0), true").await;
@@ -726,7 +764,11 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     on.piece(&ask, piece(0, "photos/2026/a.txt", b"one", 0, 3))
         .await
         .unwrap();
-    on.piece(&ask, piece(1, "photos/b.txt", b"two", 0, 3))
+    on.piece(&ask, piece(1, "photos/b?.txt", b"two", 0, 3))
+        .await
+        .unwrap();
+    // The same name, once it is one of a file's.
+    on.piece(&ask, piece(2, "photos/b*.txt", b"three", 0, 5))
         .await
         .unwrap();
     assert!(on.answer(&ask, json!({ "ok": true })).await);
@@ -734,7 +776,8 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     wait_for(&on.client, &on.id, "log.length === 1").await;
     let files = json!([
         ["photos/2026/a.txt", "text/plain", 3, "one"],
-        ["photos/b.txt", "text/plain", 3, "two"],
+        ["photos/b_ (1).txt", "text/plain", 5, "three"],
+        ["photos/b_.txt", "text/plain", 3, "two"],
     ]);
     assert_eq!(on.page("log.splice(0)[0]").await, files);
 
@@ -761,6 +804,110 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     assert_eq!(kept(&h), 0);
 }
 
+/// The operator's rules hold for files that a person gives, as they do for an
+/// agent's: those of the document that wants them, whatever page it is in.
+#[tokio::test]
+async fn a_site_that_may_have_no_files_is_given_none() {
+    let rules = "  origin_policies:\n    localhost:\n      uploads: deny\n";
+    let Some(h) = boot(rules).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    const FIELD: &str = "<!doctype html><title>Files</title><meta name=viewport content='width=device-width'>\
+        <style>input,iframe{display:block;margin:0;width:300px;height:60px;border:0}</style>\
+        <input id=proof type=file><script>said = []; proof.oncancel = () => said.push('nothing');\
+        proof.onchange = async () => said.push(await proof.files[0].text());\
+        if (parent !== window) setInterval(() => top.postMessage(said, '*'), 50)</script>";
+    let field = serve_html(FIELD);
+    let far = other_site(&field);
+    let around = format!(
+        "{FIELD}<iframe id=theirs src='{far}'></iframe>\
+         <iframe id=ours sandbox='allow-scripts' src='data:text/html,{}'></iframe>\
+         <script>heard = new Map(); onmessage = ({{ source, data }}) => heard.set(source, data)</script>",
+        FIELD.replace('#', "%23").replace('\'', "&#39;")
+    );
+    let around = serve_html(around.leak());
+
+    // In a page of the site's, by a person and by an agent.
+    let mut on = Asking::on(&h, &far).await;
+    on.tap("proof").await;
+    wait_for(&on.client, &on.id, "said.length === 1").await;
+    // The agent hears of what was asked before, and then of its own.
+    let click = json!({ "session_id": on.id, "action": "click", "x": 150, "y": 30 });
+    let act = call(&on.client, "browser::act", click.clone()).await;
+    assert_eq!(act["asked"].as_array().unwrap().len(), 2, "{act}");
+    let act = call(&on.client, "browser::act", click).await;
+    let detail = act["detail"].as_str().unwrap();
+    let why = "is denied by origin_policies (uploads)";
+    assert!(
+        detail.contains("wanted files") && detail.contains(why),
+        "{act}"
+    );
+    let asked = act["asked"].as_array().unwrap();
+    assert_eq!(asked.len(), 1, "{act}");
+    assert!(asked.iter().all(|asked| {
+        asked["kind"] == "file" && asked["answered"]["ok"] == false && asked["denied"].is_string()
+    }));
+    wait_for(&on.client, &on.id, "said.length === 3").await;
+
+    // In a frame of another page, which itself may have them, as may one that
+    // it made without an address.
+    let to = json!({ "session_id": on.id, "url": around });
+    call(&on.client, "browser::navigate", to).await;
+    wait_for(&on.client, &on.id, "heard.size === 2").await;
+    // The frames are followed a moment later.
+    sleep(Duration::from_millis(500)).await;
+    on.tap("theirs").await;
+    wait_for(
+        &on.client,
+        &on.id,
+        "heard.get(theirs.contentWindow)[0] === 'nothing'",
+    )
+    .await;
+    for field in ["ours", "proof"] {
+        on.tap(field).await;
+        let ask = on.ask("file").await;
+        on.piece(&ask, piece(0, "a.txt", b"Ana", 0, 3))
+            .await
+            .unwrap();
+        assert!(on.answer(&ask, json!({ "ok": true })).await);
+        on.nothing().await;
+    }
+    wait_for(
+        &on.client,
+        &on.id,
+        "said[0] === 'Ana' && heard.get(ours.contentWindow)[0] === 'Ana'",
+    )
+    .await;
+
+    // The rules change while the person chooses.
+    let rule = async |on: &Asking, uploads: &str| {
+        let settings = json!({ "browser": { "default_origin_policy": { "uploads": uploads } } });
+        let settings = json!({ "id": "browser", "value": settings });
+        call(&on.client, "configuration::set", settings).await;
+        call(&on.client, "browser::on-config-change", json!({})).await;
+    };
+    let why = "is denied by default_origin_policy (uploads)";
+    on.page("said.length = 0, true").await;
+    for piece_first in [true, false] {
+        rule(&on, "allow").await;
+        on.tap("proof").await;
+        let ask = on.ask("file").await;
+        let file = piece(0, "a.txt", b"Ana", 0, 3);
+        on.piece(&ask, file.clone()).await.unwrap();
+        rule(&on, "deny").await;
+        let refused = match piece_first {
+            true => on.piece(&ask, file).await,
+            false => on.try_answer(&ask, json!({ "ok": true })).await,
+        };
+        assert!(refused.unwrap_err().contains(why));
+        on.nothing().await;
+        assert!(!on.answer(&ask, json!({ "ok": true })).await);
+    }
+    assert_eq!(on.page("said").await, json!(["nothing", "nothing"]));
+    on.done().await;
+}
+
 /// The camera covers the app, which watches nothing meanwhile.
 #[tokio::test]
 async fn files_are_chosen_with_nobody_watching() {
@@ -782,16 +929,10 @@ async fn files_are_chosen_with_nobody_watching() {
     let ask = on.ask("file").await;
     assert!(on.answer(&ask, json!({ "holding": true })).await);
     on.leave().await;
-    // Other tabs come, and one has to make room. One that just arrived on its
-    // page counts as watched for a moment.
-    let start = json!({ "url": url });
+    // Other tabs come, and one has to make room. They stay on no page: one that
+    // arrives on its page counts as watched for a moment.
     for _ in 0..2 {
-        let since = Instant::now();
-        while let Err(error) = try_call(&on.client, "browser::sessions::start", start.clone()).await
-        {
-            assert!(since.elapsed() < Duration::from_secs(5), "{error}");
-            sleep(Duration::from_millis(200)).await;
-        }
+        call(&on.client, "browser::sessions::start", json!({})).await;
     }
     // Longer than somebody who went counts as watching.
     sleep(Duration::from_secs(13)).await;
@@ -983,5 +1124,44 @@ async fn a_finger_over_the_video_is_asked_and_goes_on() {
         { await wait(16); send('m', [[7, 300, 650 - i * 25]], i * 16) } send('e', [], 208)";
     move_fingers(&on.client, &watcher, swipe).await;
     wait_for(&on.client, &on.id, "scrollY > 250").await;
+    on.done().await;
+}
+
+/// Between the end of a load and the read of the title, the page can ask: the
+/// title waits for the answer, and whoever sent the tab there does not.
+#[tokio::test]
+async fn a_page_that_asks_once_it_is_loaded_holds_no_call() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let asks = serve_html(
+        "<!doctype html><title>Asks</title><script>\
+         onload = () => setTimeout(() => confirm('Stay signed in?'))</script>",
+    );
+    let quiet = serve_html("<!doctype html><title>Quiet</title>");
+    let mut on = Asking::on(&h, &quiet).await;
+    for i in 0..6 {
+        for (function, input) in [
+            (
+                "browser::navigate",
+                json!({ "session_id": on.id, "url": asks }),
+            ),
+            (
+                "browser::history",
+                json!({ "session_id": on.id, "action": "reload" }),
+            ),
+        ] {
+            let start = Instant::now();
+            let there = call(&on.client, function, input).await;
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(5), "{i}: {took:?} {there}");
+            let ask = on.ask("confirm").await;
+            assert!(on.answer(&ask, json!({ "ok": true })).await);
+            on.nothing().await;
+        }
+        let to = json!({ "session_id": on.id, "url": quiet });
+        call(&on.client, "browser::navigate", to).await;
+    }
     on.done().await;
 }

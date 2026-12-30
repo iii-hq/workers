@@ -1730,14 +1730,26 @@ three functions can be observed. A date or a colour that counts as a password
   `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
   1 GB a question. A piece can be sent again, and `at: 0` begins its file
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
-  leaves it is refused. The worker keeps them in a folder of the tab's, which
-  goes with it, or once sixteen newer ones came after the page got its files, as
-  those of `browser::upload` do. Whoever chooses files may be away from the page for it: after
-  `{ holding: true }`, and after each piece, the question stays for ten minutes
-  with nobody watching, and the tab does not sleep.
+  leaves it is refused. A name that another file of the folder has already
+  (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
+  worker keeps them in a folder of the tab's, which goes with it, or once
+  sixteen newer ones came after the page got its files, as those of
+  `browser::upload` do. Whoever chooses files may be away from the page for it:
+  after `{ holding: true }`, and after each piece, the question stays for ten
+  minutes with nobody watching, and the tab does not sleep.
+- **Sites that may have no files.** Where the document that has the field, in
+  whatever page it is, comes from an origin with `uploads: deny`
+  ([Configuration](#configuration)), nobody is asked and the page hears that
+  nothing was chosen. `browser::act` says so in `asked`, with the rule in
+  `denied`. When the rule comes while files are being chosen,
+  `browser::ask::file` and `browser::ask::answer` fail with it, and the question
+  is over.
 - A list that the page draws itself (`appearance: base-select`, or a widget of
   its own) is in the picture and is not asked about, nor is one that the page
-  opens with `showPicker()`. What a person chose or wrote is not in a log.
+  opens with `showPicker()`.
+- **The log** has a line for each question that somebody answered: the tab, the
+  `kind`, yes or no, and how many options or files. What they chose or wrote,
+  and the page's own words, are not in it.
 
 ## Element picking
 

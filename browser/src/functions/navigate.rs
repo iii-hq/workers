@@ -43,6 +43,6 @@ pub struct NavigateOutput {
     pub download: Option<BeganDownload>,
     /// What a page asked meanwhile: `leave` is the page the tab was on, which
     /// has something unsaved, and stays in the tab unless the answer was ok.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
 }
