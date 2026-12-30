@@ -323,7 +323,9 @@ What the Chat gets:
 - **Attachments** are saved where Claude Code reads them without asking (the
   session's scratchpad) and listed in the prompt. A stored one is fetched once a
   message, 8 MiB at a time, straight to the disk, and checked against
-  session-manager's size and SHA-256. One that could not be saved is named in
+  session-manager's size and SHA-256. A picture that Claude Code doesn't open (a
+  phone's HEIC, a TIFF) is saved as the one the app made of it, when the
+  message has one, under its name with that one's extension. One that could not be saved is named in
   the prompt and in a notice in the Chat, with the reason when the disk is full.
   The files of a message are given up once session-manager is silent for a
   minute, and after 15 minutes in all (a file of 200 MiB at the slowest its
@@ -339,7 +341,8 @@ What the Chat gets:
   Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
   one name have their ids behind it. A token inside code, or of a file the
   conversation doesn't have, stays as written. A message without tokens has the
-  list of paths alone.
+  list of paths alone. The description says so with
+  `capabilities.attachment_mentions: true`.
 - **Files in a message that Claude Code runs** (`!…`, `/name …`) are paths, never
   names, and there is no list: the shell would run its lines, and a command would
   take its words for arguments. A file the text mentions has its path in that

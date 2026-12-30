@@ -572,7 +572,7 @@ export function ProjectShell({
   const going = status.deploys.find((d) => d.environment_id === envId && d.outcome === 'running')
   // A new environment's check waits for the person to start it (canvas Ov18), once its deployments are read.
   const feed = feeds[envId]?.data
-  const stand = checkStand(status, envId, servingOf(status, envId, feed?.deployments))
+  const stand = checkStand(status, envId, servingOf(status, envId, feed?.deployments), feed?.deployments)
   const checkWord =
     stand === 'fix'
       ? `${blockingCount(status, envId)} to fix`

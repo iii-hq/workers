@@ -23,10 +23,16 @@ this machine's keys.
 ## Quickstart
 
 Open **Team chat** in the ADE, or in the iii app, and paste the invite that an
-admin gave you. With an account of the team's provider, such as iii cloud (see
-[`identity`](https://github.com/iii-hq/workers/tree/main/identity)), paste the
-team's address instead. Save the recovery code it shows: with your machines
-lost, it is the only way back to your private messages.
+admin gave you. Save the recovery code it shows: with your machines lost, it is
+the only way back to your private messages.
+
+A team may take accounts instead of invites, such as those of iii cloud (see
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity)). Then there
+is one **team link** for everybody: click it on a machine that has this worker,
+and press **Join**. It opens the ADE at `http://localhost:3113`; with yours
+somewhere else, or in the iii app, paste the link where Team chat asks for an
+invite. Anybody on the team copies it under **Team**. It holds the team's address
+and no secret.
 
 Your agents can use the chat, too:
 
@@ -52,7 +58,7 @@ time it connects. A machine that leaves the team by itself is taken off your
 list by your next machine that connects.
 
 Who is on the team with an account gets no invite there: sign in with the same
-account on the other machine and paste the team's address, which the page shows.
+account on the other machine and open the team link.
 
 Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start

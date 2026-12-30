@@ -25,6 +25,8 @@ use crate::store::Refused;
 pub const ME: &str = "user";
 /// The code when something needs the `identity` worker and it is not here.
 pub const NO_IDENTITY: &str = "NO_IDENTITY_WORKER";
+/// The code when that worker is here and older than invites for anybody.
+pub const OLD_IDENTITY: &str = "OLD_IDENTITY_WORKER";
 const ON_TEAM_CHANGE: &str = "kanban::on-team-change";
 const TIMEOUT_MS: u64 = 15_000;
 /// Joining asks the server twice when this machine was on the team before:
@@ -70,6 +72,33 @@ pub async fn identity(iii: &IIIClient, function: &str, payload: Value) -> Result
         }
         _ => error,
     })
+}
+
+/// Refuses where the `identity` worker is older than invite links, which it
+/// would answer with an error that helps nobody. Whoever updates kanban alone
+/// has that one.
+pub async fn knows_links(iii: &IIIClient) -> Result<(), Error> {
+    let page = iii
+        .call(CallRequest {
+            function_id: "engine::functions::info".into(),
+            payload: json!({ "function_id": "identity::invite-page" }),
+            action: None,
+            timeout_ms: Some(TIMEOUT_MS),
+        })
+        .await;
+    match page {
+        Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("not_found") => {
+            // Without any it says so instead.
+            identity(iii, "servers::list", json!({})).await?;
+            Err(Refused::coded(
+                OLD_IDENTITY,
+                "invite links need a newer identity worker on this machine; update it with `iii call compose::add worker=identity`",
+            )
+            .0)
+        }
+        // Whatever else went wrong, the call itself says it.
+        _ => Ok(()),
+    }
 }
 
 /* ── who is calling ───────────────────────────────────────────────────── */
@@ -158,7 +187,13 @@ pub struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Invite {
     pub id: String,
+    /// Empty for one for anybody who has it.
     pub name: String,
+    #[serde(default)]
+    pub anyone: bool,
+    /// How many machines came in with one for anybody.
+    #[serde(default)]
+    pub used: u32,
     #[serde(default)]
     pub admin: bool,
     pub expires_at: String,
@@ -176,6 +211,9 @@ pub struct Roster {
     /// The address the others reach this engine at.
     #[serde(default)]
     pub url: Option<String>,
+    /// Whose accounts come in by that address without an invite.
+    #[serde(default)]
+    pub accounts: Option<String>,
     #[serde(default)]
     pub members: Vec<Member>,
     #[serde(default)]

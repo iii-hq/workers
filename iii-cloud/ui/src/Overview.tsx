@@ -232,6 +232,7 @@ function EnvKpis({
   status,
   envId,
   serving,
+  cloud,
   health,
   machines,
   histogram,
@@ -239,13 +240,14 @@ function EnvKpis({
   status: Status
   envId: string
   serving: Serving | null
+  cloud: DeploymentList['deployments'] | null | undefined
   health: ReturnType<typeof useEnvReads>['health']['data']
   machines: ReturnType<typeof useEnvReads>['machines']
   histogram: ReturnType<typeof useEnvReads>['histogram']
 }) {
   const c = status.check?.environment_id === envId ? status.check : null
   const n = blockingCount(status, envId)
-  const stand = checkStand(status, envId, serving)
+  const stand = checkStand(status, envId, serving, cloud)
   const ws = health?.workers ?? []
   const up = ws.filter((w) => w.ready).length
   const groups = machines?.groups ?? []
@@ -659,6 +661,7 @@ export function EnvHome({
             status={status}
             envId={envId}
             serving={live}
+            cloud={cloud?.deployments}
             health={health ?? null}
             machines={machines ?? null}
             histogram={reads.histogram}

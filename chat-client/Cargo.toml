@@ -35,6 +35,7 @@ serde_yaml_ng = "0.10"
 # Must stay on the same schemars major as iii-sdk so the derived schemas line up.
 schemars = "0.8"
 sha2 = "0.10"
+percent-encoding = "2"
 base64 = "0.22"
 anyhow = "1"
 tracing = "0.1"

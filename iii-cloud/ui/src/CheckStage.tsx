@@ -109,10 +109,12 @@ import {
   recentDeployRange,
   roleOf,
   runTail,
+  runWaits,
   runWords,
   sendingTo,
   sendLabel,
   servingDeploy,
+  servingId,
   servingNamed,
   settingWords,
   sha7,
@@ -352,8 +354,17 @@ const deployed = (s: Status, c: Check): boolean =>
   sameCommit(servingDeploy(s, c.environment_id)?.commit.sha ?? '', c.commit) ||
   (wentUp(s, c) && s.deploys.find((d) => d.environment_id === c.environment_id)?.outcome === 'ready')
 
-/** "3 commits dev doesn't have, 1 by your agent": the check's commits, and whose they are. */
-function commitsWords(s: Status, c: Check | null, env: string): { text: string; agent: number; none?: boolean } {
+/**
+ * "3 commits dev doesn't have, 1 by your agent": the check's commits, and whose they are. `live`: the environment
+ * serves the checked commit now, so the commits the check counted before the deploy are no longer missing there.
+ */
+function commitsWords(
+  s: Status,
+  c: Check | null,
+  env: string,
+  live = false,
+): { text: string; agent: number; none?: boolean } {
+  if (live) return { text: `nothing ${env} doesn't have`, agent: 0, none: true }
   const p = s.project
   const list = c?.commits?.length ? c.commits : p?.checkout.not_served
   const commits = list?.length ?? 0
@@ -393,8 +404,21 @@ function yourCommits(s: Status, c: Check): string[] {
 }
 
 /** What goes: "billing: 2 commits dev doesn't have, 1 by your agent" (the commits link to GitHub). */
-function CodeWords({ s, c, env, replaced }: { s: Status; c: Check | null; env: string; replaced?: boolean }) {
-  const words = replaced ? null : commitsWords(s, c, env)
+function CodeWords({
+  s,
+  c,
+  env,
+  replaced,
+  live,
+}: {
+  s: Status
+  c: Check | null
+  env: string
+  replaced?: boolean
+  live?: boolean
+}) {
+  // What went up from here is said as what it is: "2 commits deployed to dev".
+  const words = replaced ? null : commitsWords(s, c, env, live && !(c && deployed(s, c)))
   const whose = words?.agent ? `${words.agent} by your agent` : null
   const linked = !replaced && !!c && !!s.project?.repository
   // Said plainly: "Nothing on main that dev doesn't have".
@@ -501,6 +525,7 @@ function Facts({
   env,
   onChange,
   checked,
+  live,
 }: {
   host: Host
   s: Status
@@ -508,6 +533,8 @@ function Facts({
   env: string
   onChange?: (trigger: HTMLElement) => void
   checked: ReactNode
+  /** The environment serves the checked commit. */
+  live: boolean
 }) {
   // The message of the commit: the check's own list, else the checkout's, else a deployment of it.
   const subject = (
@@ -542,7 +569,7 @@ function Facts({
             {subject ? ` ${subject}` : ''}
           </cl.Fact>
           <cl.Fact label="Code">
-            <CodeWords s={s} c={c} env={env} />
+            <CodeWords s={s} c={c} env={env} live={live} />
           </cl.Fact>
           <cl.Fact label="Compose file">
             <span className="iii-cloud-cs-factfile">
@@ -1250,7 +1277,8 @@ function DeployFacts({
   const typical = totals.length ? totals[Math.floor(totals.length / 2)] : typicalDeployMs(s, env.id)
   const range = totalsRange(past) ?? recentDeployRange(s, env.id)
   const branch = p.workspace?.source ?? p.checkout.branch
-  const words = commitsWords(s, c, env.name)
+  // (a list whose last read failed is old: the check's own count stays)
+  const words = commitsWords(s, c, env.name, !feed.error && !!serving && sameCommit(serving.sha, c.commit))
   const release = c.run?.stages.find((x) => x.name === 'release' && x.status === 'passed' && x.detail)
   const since = [...(s.checks ?? [])]
     .reverse()
@@ -1322,8 +1350,12 @@ function DeployFacts({
           </li>
         ) : null}
         {way.way === 'assisted' && way.own ? (
-          <li>
-            {`${env.name} moves from ${env.branch} to its own branch, ${way.own}. ${env.branch} is not pushed. After this deploy, a merge into ${env.branch} no longer deploys ${env.name}.`}
+          <li className="iii-cloud-cs-does-warn">
+            <Dot tone="warn" />
+            <span>
+              <b>{`${env.name} moves from ${env.branch} to its own branch, ${way.own}.`}</b>
+              {` ${env.branch} is not pushed. After this deploy, a merge into ${env.branch} no longer deploys ${env.name}.`}
+            </span>
           </li>
         ) : null}
         {env.production && s.pr_error ? <li>{`The pull request can't be read: ${plainMessage(s.pr_error)}`}</li> : null}
@@ -1462,12 +1494,27 @@ export function CheckStage(props: CheckStageProps) {
       pressed: true,
       ...(only ? { problems: only, call: true } : {}),
     })
+  // The values card, where a name this machine lacks is set or skipped: brought into view, its first control in focus
+  // (it may be on screen already, and a press that changes nothing reads as broken).
+  const toValues = () => {
+    const card = document.getElementById('iii-cloud-values')
+    card?.scrollIntoView?.({ block: 'nearest' })
+    card?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true })
+  }
   const canAsk = !!host.chat?.compose && !launching
 
-  // Only a merged pull request asks which deployment is serving (its "merged and live").
-  const feed = useDeployments(host, s, usablePr(s)?.state === 'MERGED' ? envId : null)
+  // Which deployment is serving says whether the checked commit, or a merged pull request, is live already.
+  const feed = useDeployments(host, s, c || usablePr(s)?.state === 'MERGED' ? envId : null)
   const serving = servingOf(s, envId, feed.data?.deployments)
   const values = useValues(host, s, c ? { manifest: c.manifest || null } : null)
+  // Skips these names, then checks: the local run goes with them empty.
+  const runWithout = async (names: string[]) => {
+    const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip: true })
+    if (out !== null) {
+      values.refetch()
+      checkAgain()
+    }
+  }
   // The review editor over these names (the values card's "Set values"); null: closed.
   const [editing, setEditing] = useState<string[] | null>(null)
 
@@ -2097,15 +2144,28 @@ export function CheckStage(props: CheckStageProps) {
   const askedLeft = lockers.filter(wasAsked).length + (runLeft ? 1 : 0)
   const others = lockers.flatMap((l) => (l.id && !wasAsked(l) ? [l.id] : []))
   const sha = c ? sha7(c.commit) : ''
-  // This very commit serves the environment: nothing here waits for the person. Deploying it again stays possible.
-  const up = !running && !itsFix && checkStand(s, envId, serving) === 'live' ? serving : null
+  // This very commit serves the environment: nothing here waits for the person. Deploying it again stays possible (a
+  // value may have changed). By iii cloud's own list alone: this machine's record can be old, and so can a list whose
+  // last read failed.
+  const up =
+    !running &&
+    !itsFix &&
+    !missing.length &&
+    !needsAsk &&
+    !!feed.data &&
+    !feed.error &&
+    !!serving &&
+    serving.id === servingId(s, envId, feed.data.deployments) &&
+    checkStand(s, envId, serving, feed.data.deployments) === 'live'
+      ? serving
+      : null
   // The folder has commits that a check of production does not take: their way there is the page's action.
   const publishes = !!up && production && aheadOf(s, envId)
-  const upWords = up ? `${env} already serves ${sha} (#${up.number})` : ''
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
   const runPending = !!c && !running && c.plan.status === 'clean' && !run && !problemsN && !missing.length && !c.ready
   // Deploy stays open when the local checks could not finish: the page says what was not checked here.
   const unchecked = deployable && !ready && !running && !replaced && !up
+  const waits = c ? runWaits(c) : null
   // Deploy is really open: no lock of any kind (the agent's pull request step is the next one in production).
   const canDeployNow = deployable && !running && !(lock ?? takenLock ?? deployLock)
   // The code failed a step that iii cloud does the same way: the fix is what the page asks for, and Deploy stays open.
@@ -2136,11 +2196,13 @@ export function CheckStage(props: CheckStageProps) {
                 line: 'something found here is still open',
                 dialog: 'something found here is still open',
               }
-            : {
-                title: "the local run hasn't started",
-                line: "the local run hasn't run",
-                dialog: "the local run hasn't run",
-              }
+            : waits
+              ? { title: `the local run waits for ${waits.what}`, line: waits.why, dialog: waits.why }
+              : {
+                  title: "the local run hasn't started",
+                  line: "the local run hasn't run",
+                  dialog: "the local run hasn't run",
+                }
 
   const prWords = pr
     ? { passing: 'passed', failing: 'failed', pending: 'are running', none: 'have not run' }[pr.checks]
@@ -2155,7 +2217,9 @@ export function CheckStage(props: CheckStageProps) {
   ) : itsFix ? (
     itsFix.title
   ) : up ? (
-    upWords
+    <>
+      <Mono>{sha}</Mono> is live in {env} · deployment #{up.number}
+    </>
   ) : ready && !problemsN ? (
     !production && c ? (
       // The board's words: the commit in mono, when it passed, and that it ran the way iii cloud will run it.
@@ -2266,19 +2330,39 @@ export function CheckStage(props: CheckStageProps) {
       {unchecked ? (
         <p className="iii-cloud-cs-sub iii-cloud-cs-warnline">
           <Dot tone="warn" />
-          {there ? `${cap(there.what)}. ${there.why}.` : `Not everything was checked here: ${cause.line}.`}
-          {canDeployNow
-            ? ' You can still deploy.'
-            : !there &&
-                production &&
-                !pr &&
-                !atTip &&
-                !itsFix &&
-                !sent &&
-                deployable &&
-                !(lock ?? takenLock ?? lockBesidesPr)
-              ? ' Your agent opens the pull request next.'
-              : ''}
+          <span>
+            {there ? `${cap(there.what)}. ${there.why}.` : `Not everything was checked here: ${cause.line}.`}
+            {canDeployNow
+              ? ' You can still deploy.'
+              : !there &&
+                  production &&
+                  !pr &&
+                  !atTip &&
+                  !itsFix &&
+                  !sent &&
+                  deployable &&
+                  !(lock ?? takenLock ?? lockBesidesPr)
+                ? ' Your agent opens the pull request next.'
+                : ''}
+            {/* The way to run it, beside the words that say it did not. */}
+            {run || working || there ? null : (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="iii-cloud-linkbtn"
+                  disabled={busy === 'skip'}
+                  onClick={waits?.names.length ? () => void runWithout(waits.names) : waits ? toValues : checkAgain}
+                >
+                  {waits?.names.length
+                    ? `Run without ${waits.names.length > 1 ? 'them' : waits.names[0]}`
+                    : waits
+                      ? 'See the values'
+                      : 'Run it here'}
+                </button>
+              </>
+            )}
+          </span>
         </p>
       ) : null}
     </>
@@ -2337,11 +2421,24 @@ export function CheckStage(props: CheckStageProps) {
     const off = lock ?? takenLock ?? prLock ?? deployLock
     // It is live: deploying it again stays possible, and is nothing the page asks for.
     primary = up ? (
-      off ? null : (
-        <Button variant="ghost" onClick={startDeploy}>
-          Deploy again
-        </Button>
-      )
+      <>
+        {off ? null : (
+          <Button variant="secondary" onClick={startDeploy}>
+            <Rocket aria-hidden />
+            Deploy again
+          </Button>
+        )}
+        <PageAction
+          // Its record, when this machine has one; else the list, where iii cloud's own row is.
+          onClick={() =>
+            go(
+              s.deploys.some((d) => d.id === up.id)
+                ? { at: 'env', env: envId, deploy: up.id }
+                : { at: 'deployments', env: envId },
+            )
+          }
+        >{`See deployment #${up.number}`}</PageAction>
+      </>
     ) : (
       <PageAction quiet={!!there} disabled={!!off || running} onClick={startDeploy}>
         <Rocket aria-hidden />
@@ -2434,8 +2531,9 @@ export function CheckStage(props: CheckStageProps) {
   const floating = !!bar && isFloating(bar.phase)
 
   // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
+  // (Live already: there is no way left to go.)
   const doItForMe =
-    publishes && !agentOn(s) ? null : floating || !agentOn(s) ? <AutoButton host={host} status={s} onCheck /> : null
+    !(up && !agentOn(s)) && (floating || !agentOn(s)) ? <AutoButton host={host} status={s} onCheck /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}
@@ -2529,27 +2627,22 @@ export function CheckStage(props: CheckStageProps) {
   }
   const r = shown?.run ?? null
   // The run is held back by something the check already says: not a failure of the run.
-  // The worker's own gate: any unset value of the person's, the ones the page hides (a database's) included.
-  const valueWait =
-    !!shown &&
-    shown.problems.some(
-      (x) => x.code === 'LOCAL_VARIABLE_UNSET' && x.owner === 'person' && x.severity === 'block' && !x.skipped,
-    )
-  const waitWhy = valueWait ? 'Waits for a value' : null
-  const seeWhy = (
-    <div className="iii-cloud-cs-lfoot">
-      <p>The cause is in the values you set.</p>
-      <Button
-        size="sm"
-        variant="secondary"
-        onClick={() => document.getElementById('iii-cloud-values')?.scrollIntoView?.({ block: 'nearest' })}
-      >
-        See why
-      </Button>
-    </div>
-  )
-  if (shown && !r && waitWhy && !running) {
-    Object.assign(runLine, { mark: 'wait', sub: waitWhy, state: 'waits', foot: seeWhy })
+  if (shown && !r && waits && !running) {
+    Object.assign(runLine, {
+      mark: 'wait',
+      sub: waits.why.replace(/^./, (ch) => ch.toUpperCase()),
+      state: `waits for ${waits.what}`,
+      foot: (
+        <div className="iii-cloud-cs-lfoot">
+          <p>
+            {`Set ${waits.names.length > 1 ? 'them' : 'it'} for this machine, or run without ${waits.names.length > 1 ? 'them' : 'it'}.`}
+          </p>
+          <Button size="sm" variant="secondary" onClick={toValues}>
+            See the values
+          </Button>
+        </div>
+      ),
+    })
   } else if (!shown || !r) {
     runLine.mark = running ? 'work' : 'wait'
     runLine.sub = running
@@ -2651,7 +2744,7 @@ export function CheckStage(props: CheckStageProps) {
     }
   }
   // A replaced run is said by its line alone.
-  if (runStop && runLine.state !== 'waits' && !running)
+  if (runStop && !(waits && !r) && !running)
     runLine.foot = (
       <LineFoot
         stop={runStop}
@@ -2819,7 +2912,7 @@ export function CheckStage(props: CheckStageProps) {
 
   // Deploy's own card: open, or locked with the reason the header gives.
   const deployWords = up
-    ? `${upWords}.`
+    ? `Live as deployment #${up.number}`
     : canDeployNow
       ? unchecked
         ? 'Open · not everything was checked'
@@ -3102,7 +3195,7 @@ export function CheckStage(props: CheckStageProps) {
       id: 'deploy',
       name: `Deploy to ${env}`,
       mark: (up ? 'ok' : 'wait') as Mark,
-      text: up ? `#${up.number} live` : canDeployNow ? 'waits for you' : 'locked',
+      text: up ? `live · #${up.number}` : canDeployNow ? 'waits for you' : 'locked',
       you: canDeployNow && !up,
       detail: deployWords,
       on: sel === 'stage:deploy',
@@ -3212,7 +3305,9 @@ export function CheckStage(props: CheckStageProps) {
         ) : null}
 
         <div className="iii-cloud-cs-side">
-          {facts && c ? <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
+          {facts && c ? (
+            <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} live={!!up} />
+          ) : null}
 
           {!replaced ? (
             <ValuesCard
@@ -3223,6 +3318,7 @@ export function CheckStage(props: CheckStageProps) {
                   : null
               }
               linesShown={tail.length > 0 && run?.status === 'failed'}
+              skipping={busy === 'skip'}
               read={values}
               count={needsYou(s, read).cloud.length}
               onSet={(names) => setEditing(names)}
@@ -3244,13 +3340,7 @@ export function CheckStage(props: CheckStageProps) {
                 const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip })
                 if (out !== null) values.refetch()
               }}
-              onRunWithout={async (names) => {
-                const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip: true })
-                if (out !== null) {
-                  values.refetch()
-                  checkAgain()
-                }
-              }}
+              onRunWithout={runWithout}
               onAll={() => go({ at: 'secrets', env: envId })}
             />
           ) : null}

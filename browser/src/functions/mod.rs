@@ -1474,6 +1474,30 @@ async fn dispatch_tap(session: &Session, x: f64, y: f64, count: i64) -> Result<(
     Ok(())
 }
 
+/// A frame of another site is at (x, y). Chromium turns the place of an
+/// injected touch into such a frame's twice, so the tap would click elsewhere
+/// in it, or nothing: a mouse click lands. (The live view's fingers do the
+/// same, see `seeFrames` in live-view/host.js.)
+async fn over_other_site(session: &Session, x: f64, y: f64) -> bool {
+    let ask = async {
+        let page = &session.page;
+        let metrics = page.execute(cdp_page::GetLayoutMetricsParams {}).await;
+        let view = metrics.ok()?.css_visual_viewport.clone();
+        // The deepest node there, in the page's own frames and shadow roots;
+        // it counts from the top of the document.
+        let found = cdp_dom::GetNodeForLocationParams::new(
+            (view.page_x + x) as i64,
+            (view.page_y + y) as i64,
+        );
+        let found = page.execute(found).await.ok()?.backend_node_id;
+        let node = cdp_dom::DescribeNodeParams::builder().backend_node_id(found);
+        let node = page.execute(node.build()).await.ok()?.node.clone();
+        // An element with a frame, whose document is not in this process.
+        Some(node.frame_id.is_some() && node.content_document.is_none())
+    };
+    ask.await.unwrap_or(false)
+}
+
 async fn dispatch_hover(session: &Session, x: f64, y: f64) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType};
     let moved = DispatchMouseEventParams::builder()
@@ -1627,7 +1651,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             // phone mode (a viewport resize only) keeps the mouse.
             let tap =
                 button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
-            if tap {
+            if tap && !over_other_site(session, x, y).await {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {
                 dispatch_click(session, x, y, button, clicks).await?;

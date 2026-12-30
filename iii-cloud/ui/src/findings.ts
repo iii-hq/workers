@@ -6,6 +6,7 @@ import {
   agentAsks,
   agentOn,
   checklist,
+  composeFile,
   deployableCheck,
   hiddenPerson,
   isDatabaseVar,
@@ -17,7 +18,7 @@ import {
   variableName,
   wayOf,
 } from './model'
-import type { Problem, SecretRequest, Status, Suggestion, ValueItem, Values } from './types'
+import type { CloudDeployment, Problem, SecretRequest, Status, Suggestion, ValueItem, Values } from './types'
 
 export type Item = {
   key: string
@@ -402,16 +403,34 @@ export type CheckStand = 'none' | 'running' | 'live' | 'passed' | 'fix' | 'plan'
 
 /**
  * Where the environment's check stands: the one answer its tab, the Overview and the Check screen give. `live`: the
- * commit it checked is the one that serves, so nothing of it waits for the person. `plan`: iii cloud accepts the commit
- * and the local run hasn't passed: Deploy is open. `live` is what serves the environment (`servingOf`).
+ * commit it checked is the one that serves, with the same compose file, so nothing of it waits for the person. `plan`:
+ * iii cloud accepts the commit and the local run hasn't passed: Deploy is open. `live` is what serves the environment
+ * (`servingOf`), and `cloud` iii cloud's list: the same commit sent again and not served says something did not go live.
+ * ponytail: iii cloud's list names no compose file, so it is the environment's. Compare the deployment's own once it
+ * is there.
  */
-export function checkStand(s: Status, envId: string, live: { sha: string } | null | undefined): CheckStand {
+export function checkStand(
+  s: Status,
+  envId: string,
+  live: { sha: string; number?: number } | null | undefined,
+  cloud?: CloudDeployment[] | null,
+): CheckStand {
   const c = s.check?.environment_id === envId ? s.check : null
   if (!c) return 'none'
   if (c.run?.status === 'running') return 'running'
   const n = blockingCount(s, envId)
   const moved = s.check_stale || s.check_values_changed
-  if ((c.ready || !n) && !moved && live && sameCommit(live.sha, c.commit)) return 'live'
+  const env = s.project?.environment?.id === envId ? s.project.environment : null
+  const sameFile = !c.manifest || !env || c.manifest === composeFile(env.manifest)
+  const sentAgain = cloud?.some(
+    (d) =>
+      live?.number != null &&
+      d.number > live.number &&
+      (d.status === 'failed' || d.status === 'canceled') &&
+      !!d.commit &&
+      sameCommit(d.commit.sha, c.commit),
+  )
+  if ((c.ready || !n) && !moved && sameFile && !sentAgain && live && sameCommit(live.sha, c.commit)) return 'live'
   if (c.ready) return 'passed'
   if (n) return 'fix'
   return deployableCheck(c) ? 'plan' : 'not_ready'
