@@ -223,14 +223,15 @@ export function foreignHost({
   }
 }
 
+export const isFinished = ({ state }: LinkedItem) =>
+  state?.category === 'merged' || state?.category === 'closed'
+
 /** The newest link first, and finished work after everything else. */
 export function newestOpenFirst(items: readonly LinkedItem[]): LinkedItem[] {
-  const finished = ({ state }: LinkedItem) =>
-    state?.category === 'merged' || state?.category === 'closed'
   const newest = [...items].reverse()
   return [
-    ...newest.filter((item) => !finished(item)),
-    ...newest.filter(finished),
+    ...newest.filter((item) => !isFinished(item)),
+    ...newest.filter(isFinished),
   ]
 }
 

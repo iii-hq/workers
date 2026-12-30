@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import type { LinkedItem } from '@/lib/linked-items'
 import { markdownTree } from '@/lib/markdown'
 import { LinkedItemsContext } from './linked-item-look'
@@ -37,9 +38,12 @@ function links(source: string, items: LinkedItem[] = []) {
       title: link.getAttribute('title'),
       text: link.textContent,
       hidden: marks[0]?.getAttribute('aria-hidden'),
+      checks: link.querySelector('.chat-link-checks')?.textContent,
     }
   })
 }
+
+afterEach(resetKnownChecksForTests)
 
 describe('a link in a message', () => {
   it('has the symbol, and the colour and words of an item of the chat', () => {
@@ -53,6 +57,11 @@ describe('a link in a message', () => {
         hidden: 'true',
       },
     ])
+  })
+
+  it('says its own title first', () => {
+    const [link] = links(`[the fix](${PULL} "Read this")`, [item({})])
+    expect(link.title).toBe('Read this, Fix the till, Open')
   })
 
   it.each([
@@ -113,5 +122,30 @@ describe('a link in a message', () => {
       `https://example.com [![CI](https://example.com/ci.svg)](${PULL})`,
     )
     expect(found.map(({ marks }) => marks)).toEqual([0, 0])
+  })
+
+  describe('and the checks of a pull request', () => {
+    const counts = { total: 22, passed: 13, failed: 0, running: 9 }
+    const note = () => noteChecks({ repo: 'acme/shop', number: 482 }, counts)
+
+    it('shows them behind the text and says them, once they were read', () => {
+      expect(links(PULL, [item({})])[0].checks).toBeUndefined()
+      note()
+      for (const source of [`${PULL}/files`, `\`${PULL}\``]) {
+        expect(links(source, [item({})])[0]).toMatchObject({
+          checks: '9/22',
+          title: 'Fix the till, Open, checks: 9 of 22 running',
+        })
+      }
+    })
+
+    it.each<[string, LinkedItem[]]>([
+      ['is not linked to the chat', []],
+      ['is merged', [item({ state: { category: 'merged' } })]],
+      ['is only called one on GitHub', [item({ id: 'pull_request:x#482' })]],
+    ])('shows none when it %s', (_, items) => {
+      note()
+      expect(links(PULL, items)[0].checks).toBeUndefined()
+    })
   })
 })

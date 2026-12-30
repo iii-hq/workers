@@ -4,9 +4,12 @@
  */
 import { Ban, CircleCheck, CircleDot, GitPullRequest } from '@iii-workers/icons'
 import { createContext, type ReactNode, useContext } from 'react'
+import { useChecks } from '@/hooks/use-checks'
 import { readItemAddress } from '@/lib/item-address'
 import {
+  githubPullRequest,
   isDropped,
+  isFinished,
   isPageOf,
   isPullRequest,
   type LinkedItem,
@@ -14,6 +17,7 @@ import {
   linkedItemState,
 } from '@/lib/linked-items'
 import { cn } from '@/lib/utils'
+import { ChecksMark, checksWords } from './ChecksMark'
 
 const STATE_COLOR = {
   open: 'green',
@@ -46,15 +50,19 @@ export const LinkedItemsContext = createContext<readonly LinkedItem[]>([])
 /**
  * What a link to a pull request or an issue shows: its symbol in front, and
  * for one that is linked to the chat the colour of its state, with its title
- * and state in words for whoever points at the link or hears it.
+ * and state in words for whoever points at the link or hears it. Behind an
+ * open pull request of the chat stand its checks, as they were last read.
  */
 export function useItemLink(href: string | undefined): {
   mark: ReactNode
+  checks?: ReactNode
   description?: string
 } {
   const items = useContext(LinkedItemsContext)
+  const item = href ? items.find((linked) => isPageOf(linked, href)) : undefined
+  const pr = item && !isFinished(item) ? githubPullRequest(item) : null
+  const checks = useChecks(pr ? [pr.url] : [])
   if (!href) return { mark: null }
-  const item = items.find((linked) => isPageOf(linked, href))
   const kind = item?.kind ?? readItemAddress(href)?.kind
   if (kind !== 'pull_request' && kind !== 'issue') return { mark: null }
   const { Icon, color } = item
@@ -63,7 +71,11 @@ export function useItemLink(href: string | undefined): {
         Icon: kind === 'pull_request' ? GitPullRequest : CircleDot,
         color: undefined,
       }
-  const words = item && [item.title, linkedItemState(item)].filter(Boolean)
+  const words =
+    item &&
+    [item.title, linkedItemState(item), checks && checksWords(checks)].filter(
+      Boolean,
+    )
   return {
     mark: (
       <span
@@ -74,6 +86,11 @@ export function useItemLink(href: string | undefined): {
         )}
       >
         <Icon className="size-4" />
+      </span>
+    ),
+    checks: checks && (
+      <span className="chat-link-checks">
+        <ChecksMark counts={checks.counts} />
       </span>
     ),
     description: words?.join(', ') || undefined,
