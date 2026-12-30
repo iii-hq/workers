@@ -117,9 +117,19 @@ async fn clipped_full_page(
         height: size[1].max(1.0),
         scale: 1.0,
     };
+    capture_clip(page, clip, true, png, quality).await
+}
+
+async fn capture_clip(
+    page: &chromiumoxide::Page,
+    clip: cdp_page::Viewport,
+    beyond_viewport: bool,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
     let mut params = cdp_page::CaptureScreenshotParams::builder()
         .clip(clip)
-        .capture_beyond_viewport(true);
+        .capture_beyond_viewport(beyond_viewport);
     params = if png {
         params.format(CaptureScreenshotFormat::Png)
     } else {
@@ -134,6 +144,60 @@ async fn clipped_full_page(
     STANDARD
         .decode(String::from(shot.result.data))
         .map_err(|e| format!("screenshot data: {e}"))
+}
+
+/// A screenshot in a browser whose pages all have its own pixel ratio
+/// (`chromium::oopif`), at the size chromiumoxide's has in any other: the view
+/// at the ratio the tab was given, the whole page at 1. The caller holds
+/// `emulation`, and puts the tab's own back after a whole page.
+async fn screenshot_scaled_back(
+    session: &Session,
+    full_page: bool,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
+    let page = &session.page;
+    page.activate().await.map_err(|e| e.to_string())?;
+    let metrics = page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let ratio = session.page_ratio();
+    let clip = if full_page {
+        let size = &metrics.css_content_size;
+        let whole = cdp_emulation::SetDeviceMetricsOverrideParams::new(
+            size.width as i64,
+            size.height as i64,
+            ratio,
+            false,
+        );
+        page.execute(whole).await.map_err(|e| e.to_string())?;
+        cdp_page::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+            scale: 1.0 / ratio,
+        }
+    } else {
+        let view = &metrics.css_visual_viewport;
+        let (width, height) = session.viewport();
+        cdp_page::Viewport {
+            x: view.page_x,
+            y: view.page_y,
+            width: f64::from(width) / view.scale,
+            height: f64::from(height) / view.scale,
+            scale: session.asked_ratio() * view.scale / ratio,
+        }
+    };
+    let shot = capture_clip(page, clip, false, png, quality).await;
+    if full_page {
+        // As chromiumoxide does: a watched page repaints more surely after it.
+        let _ = page
+            .execute(cdp_emulation::ClearDeviceMetricsOverrideParams::default())
+            .await;
+    }
+    shot
 }
 
 pub const SNAPSHOT_DESC: &str = "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
@@ -1129,6 +1193,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let engine = session.engine();
                 let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
+                } else if session.one_ratio().is_some() {
+                    screenshot_scaled_back(&session, full_page, png, cfg.screenshot_quality).await
                 } else {
                     session
                         .page
@@ -1144,6 +1210,9 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
+                if session.one_ratio().is_some() {
+                    session.painted_again().await;
+                }
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
@@ -3183,7 +3252,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = cdp_emulation::SetDeviceMetricsOverrideParams::builder()
                     .width(i64::from(width))
                     .height(i64::from(height))
-                    .device_scale_factor(dpr)
+                    .device_scale_factor(session.one_ratio().unwrap_or(dpr))
                     .mobile(mobile)
                     .build()
                     .map_err(handler_err)?;
