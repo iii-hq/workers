@@ -2175,7 +2175,7 @@ async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
         }});
         store.put("harness_turn", "child1", turn);
     }
-    harness::functions::function_resolve::handle(
+    harness::deferred::resolve(
         &stack.deps,
         serde_json::from_value(json!({
             "session_id": "child1",
