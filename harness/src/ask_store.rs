@@ -617,18 +617,20 @@ pub async fn accept_card(
 
 /// [`accept`] for the turn `record` of iii's own loop: the entry names the
 /// agent that started a sub-agent, as the harness recorded it.
+/// `classed`: the agent named the question's class ([`crate::ask::names_class`]).
 pub(crate) async fn accept_from_turn(
     deps: &Deps,
     record: &crate::types::turn::TurnRecord,
     question_id: &str,
     req: &AskRequest,
+    classed: bool,
 ) -> Result<Entry, HarnessError> {
     let asker = Asking {
         session_id: &record.session_id,
         turn_id: &record.turn_id,
         question_id,
         parent_session_id: crate::child_report::report_parent(record),
-        waits_on: parent::first_asked(deps, record, req).await,
+        waits_on: parent::first_asked(deps, record, req, classed).await,
     };
     let entry = store_card(deps, asker, req, &CardObjects::default(), None).await?;
     if parent::asks_parent(&entry) {

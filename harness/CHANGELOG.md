@@ -25,7 +25,8 @@
   follows from the task, or passes the question to the person. Its answer is
   marked as an agent's (`origin.parent_answer`), so a handoff, memory and search
   don't take it for the person's. Questions about
-  access, publishing, money and data always go to the person. An entry that
+  access, publishing, money and data always go to the person, and so does one that
+  doesn't name its class (`about.class`). An entry that
   waits for the parent carries `waits_on: "agent"`; `harness::on-ask` fires,
   and `expires_in_min` begins, when the person is asked.
 - **Sub-agents can ask.** `harness::ask` no longer refuses a sub-agent. While

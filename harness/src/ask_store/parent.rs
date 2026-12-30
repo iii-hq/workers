@@ -106,13 +106,15 @@ pub(super) fn asks_parent(entry: &Entry) -> bool {
 /// Whom a question of the turn `record` goes to first: the agent that spawned
 /// it from a turn, when it can take a message and may call [`REPLY_ID`].
 /// `None`, the person, in every other case and whenever that cannot be read.
+/// Also for a question whose agent did not say what is at stake (`classed`).
 pub(super) async fn first_asked(
     deps: &Deps,
     record: &TurnRecord,
     req: &AskRequest,
+    classed: bool,
 ) -> Option<WaitsOn> {
     let link = record.parent.as_ref()?;
-    if !req.about.class.is_plain() {
+    if !classed || !req.about.class.is_plain() {
         return None;
     }
     shown_whole(&req.questions, &req.about)?;

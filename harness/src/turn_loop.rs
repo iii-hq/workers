@@ -2776,8 +2776,12 @@ async fn finish_step(
                 // step still refuses a second ask and still ends on the first.
                 let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
                     Ok(req) => {
+                        // As the agent wrote it, not as it was reconciled.
+                        let classed = crate::ask::names_class(&call.arguments);
                         let entry = boxed(|| {
-                            crate::ask_store::accept_from_turn(deps, &record, &call.id, &req)
+                            crate::ask_store::accept_from_turn(
+                                deps, &record, &call.id, &req, classed,
+                            )
                         })
                         .await?;
                         let result = crate::ask::awaiting_result(
