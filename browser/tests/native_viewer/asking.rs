@@ -785,6 +785,27 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
             .unwrap()
     );
 
+    // A choice that stopped halfway, and then another one, of fewer.
+    on.tap("photos").await;
+    let ask = on.ask("file").await;
+    for whole in [&b"one"[..], b"two"] {
+        let n = u32::from(whole == b"two");
+        on.piece(&ask, piece(n, "old.txt", whole, 0, 3))
+            .await
+            .unwrap();
+    }
+    on.piece(&ask, piece(2, "old.bin", &long, 0, half))
+        .await
+        .unwrap();
+    on.piece(&ask, piece(0, "new.txt", b"new", 0, 3))
+        .await
+        .unwrap();
+    assert!(on.answer(&ask, json!({ "ok": true })).await);
+    on.nothing().await;
+    wait_for(&on.client, &on.id, "log.length === 1").await;
+    let files = json!([["new.txt", "text/plain", 3, "new"]]);
+    assert_eq!(on.page("log.splice(0)[0]").await, files);
+
     on.tap("album").await;
     let ask = on.ask("file").await;
     assert_eq!(ask["folder"], true, "{ask}");
@@ -828,10 +849,10 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
         .unwrap();
     let several = on.piece(&ask, piece(1, "photo.jpg", b"jpeg", 0, 4)).await;
     assert!(several.unwrap_err().contains("one file"));
-    assert_eq!(kept(&h), 3);
+    assert_eq!(kept(&h), 4);
     assert!(on.answer(&ask, json!({ "ok": false })).await);
     on.nothing().await;
-    assert_eq!(kept(&h), 2);
+    assert_eq!(kept(&h), 3);
     on.tap("photos").await;
     let ask = on.ask("file").await;
     assert!(on.answer(&ask, json!({ "ok": false })).await);
@@ -850,7 +871,7 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
         );
         assert!(closed);
         on.nothing().await;
-        assert_eq!(kept(&h), 2);
+        assert_eq!(kept(&h), 3);
     }
     on.done().await;
     assert_eq!(kept(&h), 0);

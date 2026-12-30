@@ -36,6 +36,7 @@ pub struct AskAnswerInput {
 
 /// `{ "ok": false }` closes any question with nothing chosen.
 #[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Answer {
     #[serde(default)]
     pub ok: Option<bool>,
@@ -98,7 +99,9 @@ impl Answer {
             return Ok(());
         }
         match (kind, &self.value, &self.picked) {
-            (AskKind::Date | AskKind::Color, None, _) => Err("`value` is missing".to_string()),
+            (AskKind::Prompt | AskKind::Date | AskKind::Color, None, _) => {
+                Err("`value` is missing".to_string())
+            }
             (AskKind::List, _, None) => Err("`picked` is missing".to_string()),
             (AskKind::List, _, Some(picked)) if !several && picked.len() != 1 => {
                 Err("this list takes one option".to_string())
@@ -132,7 +135,7 @@ pub struct AskFileInput {
 /// have arrived is sent again as it was.
 #[derive(Deserialize, JsonSchema)]
 pub struct Piece {
-    /// Which file: 0, 1, 2…
+    /// Which file: 0, 1, 2…, in order.
     pub n: u32,
     /// Its name, which the page sees. For a folder, its path from there
     /// (`photos/2026/a.jpg`).
@@ -142,7 +145,8 @@ pub struct Piece {
     pub mime: Option<String>,
     /// Of the whole file, in bytes: at most 200 MB.
     pub size: u64,
-    /// Where the piece begins. `0` begins the file again.
+    /// Where the piece begins. `0` begins the file again, and that of file 0
+    /// the whole choice: those that came before are dropped.
     pub at: u64,
     /// At most 512 KiB, base64.
     pub data: String,
@@ -187,7 +191,13 @@ mod tests {
         let given = file("secret_file", piece.clone()).ok().unwrap();
         assert_eq!(given.secret_file.data, "YQ==");
 
-        for wrong in [json!("hunter2"), json!({ "ok": "hunter2" }), json!([1])] {
+        let misspelt = json!({ "ok": true, "vaule": "hunter2" });
+        for wrong in [
+            json!("hunter2"),
+            json!({ "ok": "hunter2" }),
+            json!([1]),
+            misspelt,
+        ] {
             let error = answer("secret_answer", wrong).err().unwrap().to_string();
             assert!(
                 error.contains("`ok`") && !error.contains("hunter2"),
