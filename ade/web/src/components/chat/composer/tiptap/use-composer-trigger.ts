@@ -37,8 +37,15 @@ export function useComposerTrigger(
   /** The drafts in which a sign was closed: an undo or redo can bring one back. */
   const closedIn = useRef<Array<{ doc: EditorState['doc']; from: number }>>([])
   const remember = useCallback((doc: EditorState['doc'], signs: number[]) => {
-    const added = signs.map((from) => ({ doc, from }))
-    // As many as the undo history has steps.
+    const added = signs
+      .filter(
+        (from) =>
+          !closedIn.current.some(
+            (known) => known.from === from && known.doc.eq(doc),
+          ),
+      )
+      .map((from) => ({ doc, from }))
+    // The latest are enough: an undo seldom goes back further.
     closedIn.current = [...closedIn.current, ...added].slice(-100)
   }, [])
   /** Where the signs stand that were followed before this edit. */
@@ -129,7 +136,8 @@ export function useComposerTrigger(
       if (all.some(isHistoryTransaction)) {
         for (const known of closedIn.current) {
           const there = known.from === next?.from || known.from === searched
-          if (there && known.doc.eq(doc)) dismissed.current.push(known.from)
+          if (!there || dismissed.current.includes(known.from)) continue
+          if (known.doc.eq(doc)) dismissed.current.push(known.from)
         }
       }
       // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
