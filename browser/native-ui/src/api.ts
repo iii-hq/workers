@@ -30,6 +30,7 @@ export const EVENT = {
   handoffResolved: 'browser::on-handoff-resolved',
   installProgress: 'browser::on-chromium-install-progress',
   step: 'browser::on-step',
+  picked: 'browser::on-picked',
 } as const
 
 /** The tab list re-reads on these: opened, closed, slept/woke/retitled, navigated. */
@@ -155,6 +156,27 @@ export const WIRE = {
   },
 } as const satisfies JsonObject
 
+/** How wide a page is that sees a computer, on a screen that is narrower than one. */
+const COMPUTER = 1280
+
+/**
+ * {@link WIRE} for such a page, `tall` times as tall as it is wide: the screen
+ * shows it smaller, whole. A picture as wide as the page has as many pixels.
+ */
+export function computerWire(tall: number): JsonObject {
+  const { stream, start, resize } = WIRE
+  const at = <T extends { args: object }>(step: T) => ({ ...step, args: { ...step.args, scale: 1 } })
+  return {
+    ...WIRE,
+    stream: { ...stream, start: at(stream.start), renew: at(stream.renew) },
+    start: at(start),
+    resize: {
+      ...resize,
+      args: { ...resize.args, width: COMPUTER, height: Math.round(COMPUTER * tall), device_scale_factor: 1 },
+    },
+  }
+}
+
 /**
  * A tab as a small picture that moves, once a second: it wakes no tab, it is
  * nobody who watches, and nothing of it goes back to the page. The host stops
@@ -246,6 +268,54 @@ export interface SessionInfo {
   holder?: Holder | null
   /** Something here waits for a person: see {@link waitsFor}. */
   waits?: boolean
+  /** How many things went wrong on its page since it was opened. */
+  wrong?: number
+}
+
+/** One thing that went wrong on a page, however often. */
+export interface Wrong {
+  id: number
+  /** A server's 4xx or 5xx, a request without an answer, what a script threw, what the page reported. */
+  kind: 'answered' | 'unreachable' | 'threw' | 'logged'
+  method?: string
+  host?: string
+  path?: string
+  /** What a request was for. */
+  of?: string
+  status?: number
+  /** Chromium's word for why there is no answer. */
+  error?: string
+  line?: number
+  /** The first line of what was thrown or reported. */
+  text?: string
+  /** The last time, in ms. */
+  last: number
+  times: number
+  took_ms?: number
+}
+
+/** One of them in full, as far as it is known. */
+export interface WrongDetail {
+  /** False: the tab shows another page, or the answer is gone. */
+  kept: boolean
+  cut?: boolean
+  method?: string
+  status?: number
+  error?: string
+  took_ms?: number
+  url?: string
+  answer?: string
+  stack?: string
+}
+
+/** A part of a page that somebody held. */
+export interface Picked {
+  tag: string
+  attributes: Record<string, string>
+  html: string
+  text: string
+  /** x, y, width and height in the page's own px, from what is in view. */
+  bounds?: readonly [number, number, number, number]
 }
 
 export interface WaitingHandoff {
@@ -387,11 +457,17 @@ export interface SessionUpdated {
   holder?: unknown
   /** Absent from a worker that says it in its list alone. */
   asks?: unknown
+  wrong?: unknown
 }
 
 export interface StepEvent {
   session_id: string
   step?: unknown
+}
+
+export interface PickedEvent {
+  session_id: string
+  element?: unknown
 }
 
 export interface Navigated {
@@ -422,6 +498,8 @@ export interface HandoffResolved {
 
 /** Every call the app waits on (a list read, a new tab, a find…). */
 export const CALL_TIMEOUT_MS = 30_000
+/** A person holds their finger on the page until it is said what is there. */
+export const PICK_TIMEOUT_MS = 3_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
 
@@ -491,7 +569,7 @@ export const browser = {
       cache: true,
       storage: true,
     }).then((r) => r?.cleared ?? []),
-  click: (session: string, x: number, y: number, button: 'left' | 'right') =>
+  click: (session: string, x: number, y: number, button: 'left' | 'right' | 'middle') =>
     call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
@@ -502,6 +580,13 @@ export const browser = {
     call<{ ok: boolean; holder?: unknown }>('sessions::give_back', { session_id: session }),
   steps: (session: string) =>
     call<{ steps?: unknown }>('steps::read', { session_id: session }).then((r) => stepsOf(r?.steps)),
+  wrong: (session: string) =>
+    call<{ entries?: unknown }>('wrong::read', { session_id: session }).then((r) => wrongsOf(r?.entries)),
+  wrongDetail: (session: string, id: number) =>
+    call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
+  /** Asks what is at a point of the page: {@link EVENT.picked} says it. */
+  pick: (session: string, x: number, y: number) =>
+    call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }, PICK_TIMEOUT_MS),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
   chromiumInstall: () => call<InstallResult>('chromium::install', {}),
 }
@@ -528,6 +613,7 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     if (isNumber(e.last_used_ms)) s.last_used_ms = e.last_used_ms
     s.asks = isNumber(e.asks) ? e.asks : 0
+    s.wrong = isNumber(e.wrong) ? e.wrong : 0
     s.conversation = conversationOf(e.conversation)
     s.holder = holderOf(e.holder)
     s.waits = waitsFor(s)
@@ -611,4 +697,67 @@ export function listen<P>(
     },
   )
   return Object.assign(() => off(), { ready })
+}
+
+const KINDS = ['answered', 'unreachable', 'threw', 'logged']
+const isText = (t: unknown): t is string => typeof t === 'string' && t !== ''
+const text = (t: unknown) => (isText(t) ? t : undefined)
+const number = (n: unknown) => (isNumber(n) ? n : undefined)
+
+/** The rows of `wrong::read` that this app knows. */
+export function wrongsOf(raw: unknown): Wrong[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((e: Record<string, unknown> | null) => {
+    if (!e || !isNumber(e.id) || !KINDS.includes(e.kind as string)) return []
+    return {
+      id: e.id,
+      kind: e.kind as Wrong['kind'],
+      method: text(e.method),
+      host: text(e.host),
+      path: text(e.path),
+      of: text(e.of),
+      status: number(e.status),
+      error: text(e.error),
+      line: number(e.line),
+      text: text(e.secret_text),
+      last: number(e.last) ?? 0,
+      times: number(e.times) ?? 1,
+      took_ms: number(e.took_ms),
+    }
+  })
+}
+
+function detailOf(raw: unknown): WrongDetail {
+  const d = (raw ?? {}) as Record<string, unknown>
+  return {
+    kept: d.kept === true,
+    cut: d.cut === true,
+    method: text(d.method),
+    status: number(d.status),
+    error: text(d.error),
+    took_ms: number(d.took_ms),
+    url: text(d.secret_url),
+    answer: text(d.secret_answer),
+    stack: text(d.secret_stack),
+  }
+}
+
+export function pickedOf(raw: unknown): Picked | null {
+  const e = raw as Record<string, unknown> | null
+  if (!e || typeof e !== 'object' || !isText(e.tag)) return null
+  const all = (e.attributes ?? {}) as Record<string, unknown>
+  const attributes: Record<string, string> = {}
+  for (const name of Object.keys(all)) if (typeof all[name] === 'string') attributes[name] = all[name] as string
+  const b = (e.bounds ?? {}) as Record<string, unknown>
+  const at = [b.x, b.y, b.width, b.height]
+  return {
+    tag: e.tag,
+    attributes,
+    html: text(e.outer_html) ?? '',
+    text: text(e.text) ?? '',
+    bounds:
+      at.every(isNumber) && (at[2] as number) > 0 && (at[3] as number) > 0
+        ? (at as unknown as Picked['bounds'])
+        : undefined,
+  }
 }

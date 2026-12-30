@@ -161,7 +161,7 @@ let news = 0
 const heardAt = new Map<string, number>()
 
 /** What an event says of a tab. */
-type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks'>>
+type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks' | 'wrong'>>
 
 /** An event, or an answer, says how tab `id` is now: no wait for the next read. */
 function heard(id: string, now: Heard): void {
@@ -269,7 +269,14 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
     // Heard after this read began: that is newer.
     const now = (heardAt.get(s.session_id) ?? 0) > began ? unwrap(known)[s.session_id] : undefined
     return now
-      ? joined(s, { url: now.url, title: now.title, active: now.active, holder: now.holder, asks: now.asks })
+      ? joined(s, {
+          url: now.url,
+          title: now.title,
+          active: now.active,
+          holder: now.holder,
+          asks: now.asks,
+          wrong: now.wrong,
+        })
       : s
   })
   const ids = new Set(all.map((s) => s.session_id))
@@ -502,6 +509,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
       now.asks = p.asks
       asksTold = true
     }
+    if (typeof p.wrong === 'number') now.wrong = p.wrong
     heard(id, now)
     if (tab && !tab.closed()) updated(tab, p)
   } else if (fn === EVENT.navigated) {
@@ -634,6 +642,9 @@ export interface OpenTab {
   /** What was asked and is over, or is being answered: the holder may still say it. */
   done: Accessor<readonly string[]>
   setDone: Setter<readonly string[]>
+  /** Whether sites see a phone in it, or a computer. */
+  phone: Accessor<boolean>
+  setPhone: Setter<boolean>
   /** Of one opened asleep: when it was last used, in ms. */
   lastUsed?: number
   /** Its page loads as this app wakes it: nobody did anything there since. */
@@ -668,6 +679,7 @@ export function openTab(id: string): OpenTab {
   const [waking, setWaking] = createSignal(false)
   const [taking, setTaking] = createSignal(false)
   const [done, setDone] = createSignal<readonly string[]>([])
+  const [phone, setPhone] = createSignal(true)
   tab = {
     id,
     url,
@@ -701,6 +713,8 @@ export function openTab(id: string): OpenTab {
     setTaking,
     done,
     setDone,
+    phone,
+    setPhone,
     navigating: 0,
   }
   openTabs.set(id, tab)

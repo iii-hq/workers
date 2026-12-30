@@ -32,15 +32,21 @@ import {
 import { hostOf, isBlank, isSecure, isWebUrl, tabTitle } from '../address'
 import {
   browser,
+  computerWire,
   EVENT,
   forSession,
   type HandoffRequested,
   type HandoffResolved,
   listen,
+  PICK_TIMEOUT_MS,
+  type Picked,
+  type PickedEvent,
+  pickedOf,
   type StepEvent,
   stepOf,
   WIRE,
 } from '../api'
+import { ask, askWords } from '../chat'
 import { readable, stamp } from '../format'
 import {
   answerHandoff,
@@ -62,13 +68,17 @@ import {
   readSteps,
   refresh,
   select,
+  selected,
   sessionOf,
   since,
   starting,
 } from '../state'
 import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
+import { type Held, HeldCard, heldOf, markOf, toChange } from './held'
+import { type Acts, MoreSheet } from './more'
 import { Middle, Picture } from './tabs'
+import { WrongSheet } from './wrong'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
 const CLOSED = new Map<string, string>([
@@ -84,8 +94,13 @@ const FOOT = 64
 
 /** The Dock's width where the page has more. */
 const DOCK = 456
-/** How wide the page's place is, as its last picture said. A wider Dock would push it over the tabs beside it. */
-const [room, setRoom] = createSignal(0)
+/** The page's place on the screen, as the last picture of one as large said. */
+const [room, setRoom] = createSignal<{ width: number; height: number } | null>(null)
+/** From this width on a page sees a computer at its own size; a narrower one shows it smaller. */
+const COMPUTER_ROOM = 900
+
+/** How long a link that was asked for has, to open its tab. */
+const LINK_MS = 2500
 
 export interface TabPageProps {
   id: string
@@ -125,6 +140,10 @@ export function TabPage(props: TabPageProps) {
       listen<StepEvent>(EVENT.step, source, (p) => {
         const step = p.session_id === tab.id && stepOf(p.step)
         if (step) heardSteps(tab, [step])
+      }),
+      listen<PickedEvent>(EVENT.picked, source, (p) => {
+        const part = p.session_id === tab.id && pickedOf(p.element)
+        if (part) picked?.(part)
       }),
     ]
     let bound = true
@@ -258,6 +277,29 @@ export function TabPage(props: TabPageProps) {
   })
   const steps = useSteps(say, tab)
 
+  // ── A part of the page that the person holds ──────────────────────────────
+
+  const [held, setHeld] = createSignal<Held | null>(null)
+  const [mark, setMark] = createSignal<ReturnType<typeof markOf>>(null)
+  /** Takes the next part that the worker tells of. */
+  let picked: ((part: Picked | null) => void) | undefined
+  let holds = 0
+  let frame = { width: 0, height: 0 }
+  const letGo = () => {
+    holds++
+    setHeld(null)
+    setMark(null)
+  }
+  // The mark doesn't follow a page that moves, and a part goes with its page.
+  createEffect(on([tab.url, tab.closed], letGo, { defer: true }))
+  createEffect(
+    on(
+      () => tab.steps()[0],
+      () => setMark(null),
+      { defer: true },
+    ),
+  )
+
   // The Dock goes small as the person reads on, and comes back as they go up, or as another page opens.
   const [reading, setReading] = createSignal(false)
   createEffect(on(tab.url, () => setReading(false), { defer: true }))
@@ -270,7 +312,10 @@ export function TabPage(props: TabPageProps) {
   createEffect(
     on(asked, (now, before) => {
       if (now || before) setReading(now)
-      if (now) steps.close()
+      if (now) {
+        steps.close()
+        letGo()
+      }
     }),
   )
   // A request or a fault stays in view.
@@ -278,19 +323,30 @@ export function TabPage(props: TabPageProps) {
     const s = say()
     return !asked() && s !== null && (s.asks || ['load-error', 'view-error', 'offline'].includes(s.tag))
   }
-  const small = () => reading() && !stays() && !tab.editing() && !tab.find()
+  const small = () => reading() && !stays() && !held() && !tab.editing() && !tab.find()
   const drag = (way: string) => {
+    setMark(null)
     const up = way === 'up' || asked()
     setReading(up)
     if (up) steps.close()
   }
 
+  /** What is at a point of the page, or null: nothing that the worker can tell. */
+  const partAt = (x: number, y: number) =>
+    new Promise<Held | null>((resolve) => {
+      const over = (part: Picked | null) => {
+        clearTimeout(timer)
+        if (picked === over) picked = undefined
+        resolve(part && heldOf(part, x, y))
+      }
+      const timer = setTimeout(() => over(null), PICK_TIMEOUT_MS)
+      picked = over
+      browser.pick(tab.id, x, y).catch(() => over(null))
+    })
+
   const zoom = async (action: 'in' | 'out' | 'reset') => {
-    try {
-      tab.setZoom(await browser.zoom(tab.id, action))
-    } catch (err) {
-      iii.ui.toast(readable(err), 'error')
-    }
+    tab.setZoom(await browser.zoom(tab.id, action))
+    setMark(null)
   }
 
   const screenshot = async () => {
@@ -305,7 +361,7 @@ export function TabPage(props: TabPageProps) {
       filename: `screenshot-${hostOf(tab.url()).replace(/[^a-z0-9.-]+/g, '-') || 'page'}-${stamp(Date.now())}.${mime.includes('jpeg') ? 'jpg' : 'png'}`,
     }
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
-      title: 'Screenshot',
+      title: 'Picture',
       actions: [
         { label: 'Share', icon: 'share-2' },
         { label: 'Save to Downloads', icon: 'download' },
@@ -321,14 +377,14 @@ export function TabPage(props: TabPageProps) {
   const clearSiteData = async () => {
     const host = hostOf(tab.url()) || 'this site'
     const ok = await iii.ui.confirm({
-      title: `Clear data for ${host}?`,
-      message: 'Cookies, cache and storage of this site.',
-      confirm: 'Clear',
+      title: `Forget ${host}?`,
+      message: 'Its cookies, its cache and its storage go, and so does your sign-in there.',
+      confirm: 'Forget',
       destructive: true,
     })
     if (!ok) return
     const cleared = await browser.clearData(tab.id)
-    iii.ui.toast(cleared.length ? `Cleared ${cleared.join(', ')}` : 'Nothing to clear for this site')
+    iii.ui.toast(cleared.length ? `Forgot its ${cleared.join(', ')}` : 'Nothing to forget for this site')
     await history(tab, 'reload')
   }
 
@@ -351,29 +407,58 @@ export function TabPage(props: TabPageProps) {
 
   const kind = !own ? 'classic' : desk() ? 'desk' : 'dock'
 
+  const [more, setMore] = createSignal(false)
+  const [wrong, setWrong] = createSignal(false)
+  const acts: Acts = {
+    forward: () => history(tab, 'forward'),
+    reload: () => history(tab, 'reload'),
+    find: () => tab.setFind(tab.find() ?? { query: '', count: 0, index: 0 }),
+    picture: screenshot,
+    wrong: () => setWrong(true),
+    visits,
+    zoom,
+    phone: (on) => {
+      letGo()
+      tab.setPhone(on)
+    },
+    type: () => tab.setKeyboard(true),
+    copy: copyUrl,
+    share: () => iii.share({ text: tab.url(), title: title() }),
+    outside: openOutside,
+    forget: clearSiteData,
+    close: () => closeTab(tab.id),
+  }
+
+  // On what is touched the three dots open a sheet; a computer has a menu at the pointer for them.
   const menu = async () => {
+    if (kind === 'dock') {
+      setMore(true)
+      return
+    }
+    const wrongs = sessionOf(tab.id)?.wrong
     const items: [MenuAction, () => unknown][] = [
-      // What the bar has no room for.
-      ...(kind === 'dock'
-        ? ([
-            [{ label: 'Forward', icon: 'arrow-right' }, () => history(tab, 'forward')],
-            [{ label: 'Reload', icon: 'refresh-cw' }, () => history(tab, 'reload')],
-            ...(readOnly() ? [] : [[{ label: 'Type into the page', icon: 'keyboard' }, () => tab.setKeyboard(true)]]),
-          ] as [MenuAction, () => unknown][])
-        : []),
-      [{ label: 'Find in page', icon: 'search' }, () => tab.setFind(tab.find() ?? { query: '', count: 0, index: 0 })],
+      [{ label: 'Find in page', icon: 'search' }, acts.find],
       [{ label: 'Zoom in', icon: 'zoom-in' }, () => zoom('in')],
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
-      [{ label: 'Screenshot', icon: 'camera' }, screenshot],
+      [{ label: 'Picture', icon: 'camera' }, screenshot],
+      ...(readOnly()
+        ? []
+        : ([
+            [
+              { label: tab.phone() ? 'Show the site as a computer' : 'Show the site as a phone', icon: 'monitor' },
+              () => acts.phone(!tab.phone()),
+            ],
+          ] as [MenuAction, () => unknown][])),
+      [{ label: 'What went wrong', icon: 'circle-alert', hint: wrongs ? String(wrongs) : undefined }, acts.wrong],
       [{ label: 'Console', icon: 'terminal' }, () => devtools('console')],
       [{ label: 'Network', icon: 'network' }, () => devtools('network')],
-      [{ label: 'History', icon: 'history' }, visits],
-      [{ label: 'Copy URL', icon: 'copy' }, copyUrl],
-      [{ label: 'Share URL', icon: 'share-2' }, () => iii.share({ text: tab.url(), title: title() })],
+      [{ label: 'Where this tab was', icon: 'history' }, visits],
+      [{ label: 'Copy the address', icon: 'copy' }, copyUrl],
+      [{ label: 'Share the address', icon: 'share-2' }, acts.share],
       [{ label: 'Open in browser', icon: 'external-link' }, openOutside],
-      [{ label: 'Clear site data…', icon: 'trash', destructive: true }, clearSiteData],
-      [{ label: 'Close tab', icon: 'x' }, () => closeTab(tab.id)],
+      [{ label: 'Forget this site…', icon: 'trash', destructive: true }, clearSiteData],
+      [{ label: 'Close tab', icon: 'x' }, acts.close],
     ]
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
       title: title(),
@@ -383,27 +468,79 @@ export function TabPage(props: TabPageProps) {
     await run(tab, items[choice]?.[1])
   }
 
+  const copyText = async (text: string, said: string) => {
+    await iii.clipboard.writeText(text)
+    iii.ui.toast(said)
+  }
+
+  /** As a browser does it with the middle button: only the page knows what of it is a link. */
+  const openLink = async (h: Held) => {
+    const before = selected()
+    await browser.click(tab.id, h.x, h.y, 'middle')
+    setTimeout(() => {
+      if (selected() === before && iii.env.visible) iii.ui.toast('There is no link there')
+    }, LINK_MS)
+  }
+
+  const change = async (h: Held, wish: string) => {
+    if (await ask(tab.id, toChange(tab.url(), tab.id, h, wish))) letGo()
+  }
+
+  /** What a press at a point of the page does there, as with a mouse. */
+  const pointActs = (x: number, y: number): [MenuAction, () => unknown][] => [
+    [{ label: 'Right-click here', icon: 'mouse-pointer-click' }, () => browser.click(tab.id, x, y, 'right')],
+    [
+      { label: 'Type here', icon: 'type' },
+      async () => {
+        await browser.click(tab.id, x, y, 'left')
+        tab.setKeyboard(true)
+      },
+    ],
+  ]
+  const addressAct: [MenuAction, () => unknown] = [{ label: 'Copy the address', icon: 'copy' }, copyUrl]
+  const choose = async (items: [MenuAction, () => unknown][], h?: Held) => {
+    const choice = await iii.ui.actionMenu(null, {
+      ...(h ? { title: h.name, subtitle: h.selector } : {}),
+      actions: items.map(([action]) => action),
+    })
+    await run(tab, items[choice]?.[1])
+  }
+
   // A long press on the page, at (x, y) in page coordinates.
   const pageMenu = async (x: unknown, y: unknown) => {
     // Clicks need a point on the page; without one, only the address is offered.
-    const px = typeof x === 'number' && Number.isFinite(x) ? x : null
-    const py = typeof y === 'number' && Number.isFinite(y) ? y : null
-    const items: [MenuAction, () => unknown][] =
-      readOnly() || px === null || py === null
-        ? [[{ label: 'Copy page URL', icon: 'copy' }, copyUrl]]
-        : [
-            [{ label: 'Right-click here', icon: 'mouse-pointer-click' }, () => browser.click(tab.id, px, py, 'right')],
-            [
-              { label: 'Type here', icon: 'type' },
-              async () => {
-                await browser.click(tab.id, px, py, 'left')
-                tab.setKeyboard(true)
-              },
-            ],
-            [{ label: 'Copy page URL', icon: 'copy' }, copyUrl],
-          ]
-    const choice = await iii.ui.actionMenu(null, { actions: items.map(([action]) => action) })
-    await run(tab, items[choice]?.[1])
+    const isPoint = typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
+    if (readOnly() || !isPoint) {
+      await choose([addressAct])
+      return
+    }
+    const px = x as number
+    const py = y as number
+    const hold = ++holds
+    const h = await partAt(px, py)
+    if (hold !== holds || tab.closed()) return
+    if (!h) {
+      await choose([...pointActs(px, py), addressAct])
+      return
+    }
+    setMark(since(9) ? markOf(h, frame.width, frame.height) : null)
+    if (over) {
+      steps.close()
+      setHeld(h)
+      return
+    }
+    await choose(
+      [
+        [{ label: 'Copy', icon: 'copy' }, () => copyText(h.text, 'Copied')],
+        [{ label: 'Open in a new tab', icon: 'square-plus' }, () => openLink(h)],
+        [{ label: 'Copy its code', icon: 'code' }, () => copyText(h.html, 'Its HTML is copied')],
+        [{ label: askWords(tab.id, 'change it'), icon: 'message-circle' }, () => change(h, '')],
+        ...pointActs(px, py),
+        addressAct,
+      ],
+      h,
+    )
+    if (hold === holds) setMark(null)
   }
 
   const title = () => tabTitle(tab.title(), tab.url())
@@ -436,7 +573,66 @@ export function TabPage(props: TabPageProps) {
       )}
     </Show>
   )
+  const holding = () => (
+    <Show when={held()} keyed>
+      {(h: Held) => (
+        <>
+          <HeldCard
+            tab={tab}
+            held={h}
+            onCopy={() => void run(tab, () => copyText(h.text, 'Copied'))}
+            onNewTab={() => void run(tab, () => openLink(h))}
+            onHtml={() => void run(tab, () => copyText(h.html, 'Its HTML is copied'))}
+            onMore={() => void choose([...pointActs(h.x, h.y), addressAct])}
+            onAsk={(wish) => void run(tab, () => change(h, wish))}
+            onClose={letGo}
+          />
+          <Divider />
+        </>
+      )}
+    </Show>
+  )
+  // Each is there from the first time it is opened, to go as it came.
+  const wasMore = createMemo<boolean>((was) => was || more(), false)
+  const wasWrong = createMemo<boolean>((was) => was || wrong(), false)
+  const sheets = (
+    <>
+      <Show when={wasMore()}>
+        <MoreSheet
+          tab={tab}
+          title={title()}
+          open={more() && !tab.closed()}
+          acts={acts}
+          run={(act) => void run(tab, act)}
+          onClose={() => setMore(false)}
+        />
+      </Show>
+      <Show when={wasWrong()}>
+        <WrongSheet
+          tab={tab}
+          open={wrong() && !tab.closed()}
+          onClose={() => setWrong(false)}
+          onAll={(page) => {
+            setWrong(false)
+            void run(tab, () => devtools(page))
+          }}
+        />
+      </Show>
+    </>
+  )
   const loading = <Progress testTag="loading" visible={tab.loading() && !tab.closed()} tone="accent" />
+
+  // A page that sees a computer is as wide as one, also where the screen isn't: it is shown smaller, and can be
+  // enlarged. How tall it is then goes by the place it has, which is asked for first.
+  createEffect(on(wide, () => setRoom(null), { defer: true }))
+  const shrunk = createMemo(() => {
+    const at = room()
+    return !tab.phone() && at && at.width < COMPUTER_ROOM ? at.height / at.width : null
+  })
+  const wire = createMemo(() => {
+    const tall = shrunk()
+    return tall === null ? WIRE : computerWire(tall)
+  })
 
   const view = () => (
     <RemoteScreen
@@ -445,8 +641,8 @@ export function TabPage(props: TabPageProps) {
       width={own ? -1 : undefined}
       height={own ? -1 : undefined}
       session={tab.id}
-      wire={WIRE}
-      mobile
+      wire={wire()}
+      mobile={tab.phone()}
       mode={readOnly() ? 'view' : 'interact'}
       enabled={live()}
       keyboard={tab.keyboard()}
@@ -455,14 +651,18 @@ export function TabPage(props: TabPageProps) {
         tab.setWaking(false)
         setViewError(null)
       }}
-      onFrame={(width: number, _height: number, modeChanged?: unknown) => {
-        // A page that is only looked at keeps a width of its own.
-        if (!readOnly()) setRoom(width)
+      onFrame={(width: number, height: number, modeChanged?: unknown) => {
+        // A page that is only looked at keeps a width of its own, as a computer's does.
+        if (!readOnly() && shrunk() === null) setRoom({ width, height })
+        if (width !== frame.width || height !== frame.height) setMark(null)
+        frame = { width, height }
         framed(tab, width, modeChanged)
       }}
       onError={(message: string) => setViewError(message || 'The page stopped streaming.')}
       onKeyboard={(open: boolean) => tab.setKeyboard(open === true)}
       onLongPress={(x: number, y: number) => void pageMenu(x, y)}
+      {...(since(6) ? { zoom: shrunk() !== null } : {})}
+      {...(since(9) ? { mark: mark() } : {})}
       {...(over ? { foot: FOOT, onDrag: drag } : {})}
     />
   )
@@ -494,11 +694,12 @@ export function TabPage(props: TabPageProps) {
         </Column>
       }
     >
-      <Column testTag="dock" width={wide() && room() > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
+      <Column testTag="dock" width={wide() && (room()?.width ?? 0) > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
         {/* Pressed between its buttons it does what its line does: the page under it hears nothing. */}
         <Card padding={[1, 1]} gap={0} tone={edge()} onPress={steps.toggle}>
-          {line()}
-          <Show when={say()}>
+          {holding()}
+          <Show when={say() && (!held() || stays())}>
+            {line()}
             <Divider />
           </Show>
           {bars}
@@ -568,6 +769,7 @@ export function TabPage(props: TabPageProps) {
         <Show when={!tab.closed()} fallback={closed()}>
           {view()}
         </Show>
+        {sheets}
       </Page>
     )
   }
@@ -589,6 +791,7 @@ export function TabPage(props: TabPageProps) {
           </Box>
           {loading}
         </Box>
+        {sheets}
         <Show when={!over}>
           <Show when={say()}>
             <Divider />
