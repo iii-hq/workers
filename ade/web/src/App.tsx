@@ -247,11 +247,10 @@ export function usePaneCommandsApi(
   return api
 }
 
-/** The column of the chat a pane belongs to; -1 for a pane every chat shares. */
+/** The column of the chat a pane stands beside, its own or a sub-agent's; -1 for
+ *  a pane every chat shares. */
 function chatColumnOf(tab: WorkspaceTab, paneId: string): number {
-  const owner = tab.paneChats?.[paneId]
-  if (owner === undefined) return -1
-  const chat = chatsShownIn(tab).find((shown) => shown.chatId === owner)
+  const chat = chatOfPanel(tab, paneId)
   return chat ? tabPaneIds(tab).indexOf(chat.paneId) : -1
 }
 
@@ -1827,11 +1826,16 @@ export function WorkspacePanes({
         `[data-pane-tab-id="${CSS.escape(paneTabId)}"]:not([role="tab"])`,
       )
       ?.contains(document.activeElement)
-    const chatColumn = inTab ? chatColumnOf(activeTab, paneId) : -1
+    // A pane that fills the workspace stays, and its chat is out of sight.
+    const next = !inTab
+      ? -1
+      : fullPane === paneId
+        ? paneIds.indexOf(paneId)
+        : chatColumnOf(activeTab, paneId)
     workspace.closePaneTab(activeTab.id, paneId, paneTabId)
-    if (chatColumn >= 0)
+    if (next >= 0)
       containerRef.current
-        ?.querySelector<HTMLElement>(`[data-workspace-panel="${chatColumn}"]`)
+        ?.querySelector<HTMLElement>(`[data-workspace-panel="${next}"]`)
         ?.focus({ preventScroll: true })
   }
 
@@ -1843,11 +1847,12 @@ export function WorkspacePanes({
     )?.chatId
     if (pageId === null || !chatId) return
     const column = columnForChat(activeTab, screen, chatId)
-    if (column < 0) {
+    const paneId = paneIds[column]
+    // Out of sight behind a pane that fills the workspace: opening brings it back.
+    if (column < 0 || (fullPane !== null && fullPane !== paneId)) {
       requestPanelOpen({ pageId, conversationId: chatId })
       return
     }
-    const paneId = paneIds[column]
     // In front of other tabs of its pane, only its own tab goes.
     const paneTabs = paneTabsOf(activeTab, paneId)
     const paneTab = paneTabs.find((entry) => entry.screen === screen)
