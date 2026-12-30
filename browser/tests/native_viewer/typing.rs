@@ -334,7 +334,8 @@ async fn what_is_written_lands_in_order_in_a_field_that_changes_it() {
         )
         .await;
     assert_eq!(now(&state), "i\u{307}x", "{state}");
-    on.page("notes.oninput = null; notes.value = ''; true").await;
+    on.page("notes.oninput = null; notes.value = ''; true")
+        .await;
 
     // An email has no selection of its own: the caret is kept for it.
     on.tap("mail").await;
