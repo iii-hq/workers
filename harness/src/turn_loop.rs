@@ -886,7 +886,8 @@ async fn generate_step(
         // validated (live-caught by the validation_chain e2e: a turn that
         // burned its steps mid-loop finalized "completed" with the goal
         // unmet).
-        return (match Box::pin(deps.hooks.run_post_turn(&record, record.step, &text)).await {
+        let validated = deps.hooks.run_post_turn(deps, &record, record.step, &text);
+        return (match Box::pin(validated).await {
             Ok(()) => finalize_completed(deps, &session, &mut record, Some(text)).await,
             Err(deny) => {
                 record.result = Some(text);
@@ -4005,7 +4006,7 @@ async fn complete_validated(
     record: &mut TurnRecord,
     value: Value,
 ) -> Result<TurnStepResult, HarnessError> {
-    match deps.hooks.run_post_turn(record, record.step, &value).await {
+    match Box::pin(deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
         // Both tails contain large async states. Inlining them propagates
         // through the output-contract and dispatch futures, exhausting the
         // SDK thread's debug stack when completion reads or resolves a parent.
@@ -5567,7 +5568,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                     &arguments,
                     &session_id,
                     true, // as inline: only interceptions read it
-                    Some(observe::CallerModel::from_options(&options)),
+                    Some(observe::CallerModel::from_options(&options).calling(&call.id)),
                 )
                 .await
             }

@@ -2,7 +2,7 @@
 
 [package]
 name = "provider-openai-codex"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -40,8 +40,8 @@ uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 # What this worker remembers of its accounts is written whole or not at all.
 tempfile = "3"
-# The times in Codex's rollouts.
-chrono = { version = "0.4", default-features = false }
+# The times in Codex's rollouts, and when a usage limit resets.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # Which processes run on an account's CODEX_HOME.
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # provider::openai-codex::image::generate persists under data/ relative to

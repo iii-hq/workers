@@ -72,6 +72,7 @@ import type {
   Curve,
   DiffKind,
   DotTone,
+  DragWay,
   GaugeKind,
   HoldPhase,
   Hue,
@@ -261,6 +262,8 @@ export interface ImageProps extends CommonProps {
   zoom?: Prop<boolean>
   /** Catalogue 6: which part of the picture stays with fit cover: center, or top: its top edge stays and the bottom is cut (a phone's screen in a small frame). The sides are cut evenly in both. Ignored with contain, and with region or zoom. */
   anchor?: Prop<ImageAnchor>
+  /** Catalogue 9: an outline around a part of the picture, the rest dimmed (media.mark). */
+  mark?: Prop<PictureRegion>
   onPress?: (x: number, y: number) => void
   onRegion?: (x: number, y: number, w: number, h: number) => void
   onError?: (message: string) => void
@@ -1070,12 +1073,17 @@ export interface RemoteScreenProps extends CommonProps {
   region?: Prop<PictureRegion>
   /** Catalogue 6: a pointer on the picture (media.point): where the last press was. */
   point?: Prop<PicturePoint>
+  /** Catalogue 9: the lowest dp of the node aren't the page's, for a bar of the script's that lies there; under it the page goes on with its colours (remoteScreen.foot). */
+  foot?: Prop<number>
+  /** Catalogue 9: an outline around a part of the picture, the rest dimmed (media.mark). */
+  mark?: Prop<PictureRegion>
   onLongPress?: (x: number, y: number) => void
   onFrame?: (width: number, height: number, modeChanged: boolean) => void
   onError?: (message: string) => void
   onKeyboard?: (open: boolean) => void
   onReady?: (item?: any) => void
   onRegion?: (x: number, y: number, w: number, h: number) => void
+  onDrag?: (way: DragWay) => void
 }
 
 /** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it or at asks for a moment: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, whatever at says; nothing is fetched. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */

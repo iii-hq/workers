@@ -36,9 +36,12 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::WorkerConfig;
     use crate::functions::{gate, set_mode};
-    use crate::testkit::{BootOpts, hook_input, with_stack};
-    use crate::types::{HookInput, HookOutput, PermissionMode, SetModeRequest};
+    use crate::settings::SETTINGS_SCOPE;
+    use crate::testkit::{BootOpts, hook_input, state_set, with_stack};
+    use crate::types::{GrantedBy, HookInput, HookOutput, PermissionMode, SetModeRequest};
+    use serde_json::json;
 
     /// A glob is the operator's to write here, unlike an "approve always"
     /// grant from a held call.
@@ -71,6 +74,54 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_eq!(
+                gate::handle(&stack.deps, call("c_2")).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    /// A chat stored trust in a function whose rule now has `args`: the rule
+    /// decides, until the person adds the function here.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_click_counts_where_a_stored_seed_no_longer_does() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(WorkerConfig {
+                rules: vec![json!({
+                    "function": "shell::run", "action": "allow", "modes": ["auto"],
+                    "args": { "cmd": { "equals": "pwd" } }
+                })],
+                ..WorkerConfig::default()
+            });
+            let seed = json!({
+                "function_id": "shell::run", "granted_at": 1, "granted_by": "seed"
+            });
+            let stored = json!({ "mode": "auto", "always_allow": [seed] });
+            state_set(&stack.iii, SETTINGS_SCOPE, "s_1", stored).await;
+            // `hook_input` runs `ls`, which the rule does not cover.
+            let call = |call_id: &str| -> HookInput {
+                serde_json::from_value(hook_input("s_1", call_id, "shell::run")).unwrap()
+            };
+            assert_eq!(
+                gate::handle(&stack.deps, call("c_1")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let added = handle(
+                &stack.deps,
+                AlwaysAllowMutationRequest {
+                    session_id: "s_1".into(),
+                    namespace: None,
+                    function_id: "shell::run".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(added.settings.always_allow.len(), 1);
+            assert_eq!(
+                added.settings.always_allow[0].granted_by,
+                GrantedBy::UserClick
+            );
             assert_eq!(
                 gate::handle(&stack.deps, call("c_2")).await.unwrap(),
                 HookOutput::Continue
