@@ -81,7 +81,12 @@ describe('the direction of a message', () => {
       <PlacedChipsContext.Provider
         value={{
           chips: [
-            { id: 'c1', name: 'plan (1).pdf', size: 5, type: 'application/pdf' },
+            {
+              id: 'c1',
+              name: 'plan (1).pdf',
+              size: 5,
+              type: 'application/pdf',
+            },
           ],
         }}
       >
