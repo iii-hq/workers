@@ -1,0 +1,296 @@
+{
+  "name": "catalog8-time",
+  "description": "Catalogue 8, Timeline (81) with spans and months, and Chart (74) with ahead on a line, cone, marks, endLabels, ticks and yLabels, and bars with highlight and values. select of a track with spans has three arguments: [track, span, null] on a capsule, [track, span, item] on a block, [track, mark, null] on a mark beside the spans, [track, null, null] on the lane; one of a track without spans has two, as ever. A point ahead of a line can be picked: its index goes on after the last one of series. Add an agent moves the day a span lands, its note goes, and ahead changes: three props of two nodes.",
+  "catalog": 8,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog8-time.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":9,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,5,[\"web\",\"signed\",null]]]",
+    "[[2,3,5,[\"web\",\"audit\",\"KAN-36\"]]]",
+    "[[2,3,5,[\"docs\",\"release\",null]]]",
+    "[[2,3,5,[\"web\",null,null]]]",
+    "[[2,3,5,[\"nightly\",\"run\"]]]",
+    "[[2,5,5,[6]]]",
+    "[[2,7,1,[]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":8,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Timeline\"],[1,2,1],[2,2,16,12],[1,3,81],[2,3,16,1796126400000],[2,3,17,1801396800000],[2,3,18,true],[2,3,19,\"America/Sao_Paulo\"],[2,3,20,[{\"id\":\"web\",\"label\":\"Webhooks v2\",\"n\":1,\"hue\":\"teal\",\"end\":\"55%\",\"lead\":\"24 of 44\",\"detail\":\"4 days late\",\"detailIcon\":\"clock-alert\",\"detailTone\":\"attention\",\"asks\":3,\"parts\":[{\"state\":\"done\",\"value\":24},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4}],\"total\":44,\"spans\":[{\"id\":\"signed\",\"label\":\"Signed payloads\",\"from\":1796126400000,\"to\":1797768000000,\"due\":1797768000000,\"detail\":\"7/12\",\"parts\":[{\"state\":\"done\",\"value\":7},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":3}],\"total\":12,\"lands\":1797940800000,\"note\":\"Dec 22, 2 days late\",\"noteTone\":\"attention\",\"who\":[{\"name\":\"Claude\",\"icon\":\"bot\",\"hue\":\"amber\"},{\"name\":\"Ana Prado\"}]},{\"id\":\"audit\",\"label\":\"Security audit\",\"from\":1796644800000,\"to\":1798632000000,\"due\":1798632000000,\"lands\":1798459200000,\"items\":[{\"state\":\"done\",\"id\":\"KAN-31\",\"label\":\"Scope of the audit\"},{\"state\":\"doing\",\"id\":\"KAN-33\",\"live\":true,\"who\":{\"name\":\"Claude\",\"icon\":\"bot\"}},{\"state\":\"todo\",\"id\":\"KAN-36\",\"label\":\"Choose the audit firm\",\"ask\":true},{\"state\":\"todo\"}]}]},{\"id\":\"docs\",\"label\":\"Docs site\",\"spans\":[{\"id\":\"all\",\"open\":true,\"from\":1796299200000,\"note\":\"No milestones yet\"}],\"marks\":[{\"at\":1796904000000,\"id\":\"release\"}]},{\"id\":\"nightly\",\"label\":\"Nightly run\",\"marks\":[{\"at\":1797076800000,\"for\":3600000,\"id\":\"run\",\"state\":\"failed\"}]}]],[2,3,26,true],[2,3,2,32],[2,3,3,\"time\"],[3,2,0,0,3],[1,4,10],[2,4,3,\"said\"],[3,2,0,1,4],[1,5,74],[2,5,17,[[0,4,9,14,24],[0,8,16,24,32]]],[2,5,18,[\"teal\"]],[2,5,23,true],[2,5,27,[null,\"attention\"]],[2,5,31,[[30,37,44],[40,44,44]]],[2,5,33,{\"series\":0,\"low\":[27,32,38],\"high\":[33,42,44]}],[2,5,34,[{\"x\":6.5,\"series\":1,\"kind\":\"due\",\"label\":\"Due Jan 5\"},{\"x\":7,\"kind\":\"lands\",\"tone\":\"attention\",\"label\":\"Lands Jan 9\"}]],[2,5,35,[\"\",\"Plan\"]],[2,5,36,false],[2,5,37,[{\"x\":0,\"label\":\"Nov\"},{\"x\":4,\"label\":\"Dec\"},{\"x\":7,\"label\":\"Jan\"}]],[2,5,2,32],[2,5,3,\"burnup\"],[2,5,4,\"Webhooks v2, tickets done\"],[2,5,7,180],[3,2,0,2,5],[1,6,74],[2,6,16,2],[2,6,17,[3,5,4,8]],[2,6,19,[\"Nov 23\",\"Nov 30\",\"Dec 7\",\"Dec 14\"]],[2,6,38,3],[2,6,39,true],[2,6,3,\"pace\"],[2,6,4,\"Tickets done, week by week\"],[2,6,7,96],[3,2,0,3,6],[1,7,20],[2,7,16,\"Add an agent\"],[2,7,2,2],[2,7,3,\"faster\"],[3,2,0,4,7],[3,1,0,0,2],[7,1,1]]",
+    "[[2,3,22,\"web\"],[2,4,16,\"web signed \"]]",
+    "[[2,4,16,\"web audit KAN-36\"]]",
+    "[[2,3,22,\"docs\"],[2,4,16,\"docs release \"]]",
+    "[[2,3,22,\"web\"],[2,4,16,\"web  \"]]",
+    "[[2,3,22,\"nightly\"],[2,4,16,\"nightly run \"]]",
+    "[[2,3,22,\"6\"],[2,4,16,\"6\"]]",
+    "[[2,3,20,[{\"id\":\"web\",\"label\":\"Webhooks v2\",\"n\":1,\"hue\":\"teal\",\"end\":\"55%\",\"lead\":\"24 of 44\",\"detail\":\"4 days late\",\"detailIcon\":\"clock-alert\",\"detailTone\":\"attention\",\"asks\":3,\"parts\":[{\"state\":\"done\",\"value\":24},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4}],\"total\":44,\"spans\":[{\"id\":\"signed\",\"label\":\"Signed payloads\",\"from\":1796126400000,\"to\":1797768000000,\"due\":1797768000000,\"detail\":\"7/12\",\"parts\":[{\"state\":\"done\",\"value\":7},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":3}],\"total\":12,\"lands\":1797768000000,\"noteTone\":\"attention\",\"who\":[{\"name\":\"Claude\",\"icon\":\"bot\",\"hue\":\"amber\"},{\"name\":\"Ana Prado\"}]},{\"id\":\"audit\",\"label\":\"Security audit\",\"from\":1796644800000,\"to\":1798632000000,\"due\":1798632000000,\"lands\":1798459200000,\"items\":[{\"state\":\"done\",\"id\":\"KAN-31\",\"label\":\"Scope of the audit\"},{\"state\":\"doing\",\"id\":\"KAN-33\",\"live\":true,\"who\":{\"name\":\"Claude\",\"icon\":\"bot\"}},{\"state\":\"todo\",\"id\":\"KAN-36\",\"label\":\"Choose the audit firm\",\"ask\":true},{\"state\":\"todo\"}]}]},{\"id\":\"docs\",\"label\":\"Docs site\",\"spans\":[{\"id\":\"all\",\"open\":true,\"from\":1796299200000,\"note\":\"No milestones yet\"}],\"marks\":[{\"at\":1796904000000,\"id\":\"release\"}]},{\"id\":\"nightly\",\"label\":\"Nightly run\",\"marks\":[{\"at\":1797076800000,\"for\":3600000,\"id\":\"run\",\"state\":\"failed\"}]}]],[2,5,31,[[34,44,44],[40,44,44]]]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Timeline"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "gap": 12
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Timeline",
+                  "id": 3,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "time",
+                    "from": 1796126400000,
+                    "to": 1801396800000,
+                    "now": true,
+                    "zone": "America/Sao_Paulo",
+                    "tracks": [
+                      {
+                        "id": "web",
+                        "label": "Webhooks v2",
+                        "n": 1,
+                        "hue": "teal",
+                        "end": "55%",
+                        "lead": "24 of 44",
+                        "detail": "4 days late",
+                        "detailIcon": "clock-alert",
+                        "detailTone": "attention",
+                        "asks": 3,
+                        "parts": [
+                          {
+                            "state": "done",
+                            "value": 24
+                          },
+                          {
+                            "state": "review",
+                            "value": 3
+                          },
+                          {
+                            "state": "doing",
+                            "value": 4
+                          }
+                        ],
+                        "total": 44,
+                        "spans": [
+                          {
+                            "id": "signed",
+                            "label": "Signed payloads",
+                            "from": 1796126400000,
+                            "to": 1797768000000,
+                            "due": 1797768000000,
+                            "detail": "7/12",
+                            "parts": [
+                              {
+                                "state": "done",
+                                "value": 7
+                              },
+                              {
+                                "state": "review",
+                                "value": 1
+                              },
+                              {
+                                "state": "doing",
+                                "value": 3
+                              }
+                            ],
+                            "total": 12,
+                            "lands": 1797768000000,
+                            "noteTone": "attention",
+                            "who": [
+                              {
+                                "name": "Claude",
+                                "icon": "bot",
+                                "hue": "amber"
+                              },
+                              {
+                                "name": "Ana Prado"
+                              }
+                            ]
+                          },
+                          {
+                            "id": "audit",
+                            "label": "Security audit",
+                            "from": 1796644800000,
+                            "to": 1798632000000,
+                            "due": 1798632000000,
+                            "lands": 1798459200000,
+                            "items": [
+                              {
+                                "state": "done",
+                                "id": "KAN-31",
+                                "label": "Scope of the audit"
+                              },
+                              {
+                                "state": "doing",
+                                "id": "KAN-33",
+                                "live": true,
+                                "who": {
+                                  "name": "Claude",
+                                  "icon": "bot"
+                                }
+                              },
+                              {
+                                "state": "todo",
+                                "id": "KAN-36",
+                                "label": "Choose the audit firm",
+                                "ask": true
+                              },
+                              {
+                                "state": "todo"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "id": "docs",
+                        "label": "Docs site",
+                        "spans": [
+                          {
+                            "id": "all",
+                            "open": true,
+                            "from": 1796299200000,
+                            "note": "No milestones yet"
+                          }
+                        ],
+                        "marks": [
+                          {
+                            "at": 1796904000000,
+                            "id": "release"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "nightly",
+                        "label": "Nightly run",
+                        "marks": [
+                          {
+                            "at": 1797076800000,
+                            "for": 3600000,
+                            "id": "run",
+                            "state": "failed"
+                          }
+                        ]
+                      }
+                    ],
+                    "selected": "6",
+                    "months": true
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 4,
+                  "props": {
+                    "testTag": "said",
+                    "text": "6"
+                  }
+                },
+                {
+                  "type": "Chart",
+                  "id": 5,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "burnup",
+                    "a11yLabel": "Webhooks v2, tickets done",
+                    "height": 180,
+                    "series": [[0, 4, 9, 14, 24], [0, 8, 16, 24, 32]],
+                    "hues": ["teal"],
+                    "axes": true,
+                    "tones": [null, "attention"],
+                    "ahead": [[34, 44, 44], [40, 44, 44]],
+                    "cone": {
+                      "series": 0,
+                      "low": [27, 32, 38],
+                      "high": [33, 42, 44]
+                    },
+                    "marks": [
+                      {
+                        "x": 6.5,
+                        "series": 1,
+                        "kind": "due",
+                        "label": "Due Jan 5"
+                      },
+                      {
+                        "x": 7,
+                        "kind": "lands",
+                        "tone": "attention",
+                        "label": "Lands Jan 9"
+                      }
+                    ],
+                    "endLabels": ["", "Plan"],
+                    "yLabels": false,
+                    "ticks": [
+                      {
+                        "x": 0,
+                        "label": "Nov"
+                      },
+                      {
+                        "x": 4,
+                        "label": "Dec"
+                      },
+                      {
+                        "x": 7,
+                        "label": "Jan"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Chart",
+                  "id": 6,
+                  "props": {
+                    "testTag": "pace",
+                    "a11yLabel": "Tickets done, week by week",
+                    "height": 96,
+                    "kind": "bar",
+                    "series": [3, 5, 4, 8],
+                    "labels": ["Nov 23", "Nov 30", "Dec 7", "Dec 14"],
+                    "highlight": 3,
+                    "values": true
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 7,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "faster",
+                    "text": "Add an agent"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

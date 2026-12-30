@@ -316,6 +316,39 @@ async fn a_running_turn_or_a_working_session_is_turn_running() {
     untouched(&stack);
 }
 
+// Prevents: a conversation's limits left behind with the harness that knew
+// how to hold it to them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_with_limits_does_not_move() {
+    let stack = switch_stack().await;
+    let limits = json!({ "allow": ["home::look"], "ask": ["*"], "unheld": true });
+    let sent = json!({ "session_id": "s1", "message": "hello",
+        "options": { "functions": limits } });
+    crate::functions::send::handle(&stack.deps, request(sent))
+        .await
+        .unwrap();
+    let live = stack.record("s1").await;
+    let ended = ExtTurnRecord {
+        status: TurnStatus::Completed,
+        ..live.clone()
+    };
+    assert!(
+        swap_record(&stack.deps, Some(&live), Some(&ended))
+            .await
+            .unwrap()
+    );
+    let (code, text) = (
+        "not_switchable",
+        "What this chat may do was set where it started",
+    );
+    let refused = format!("{:?}", refusal(&stack, "acp-two").await);
+    assert!(
+        refused.contains(code) && refused.contains(text),
+        "{refused}"
+    );
+    untouched(&stack);
+}
+
 // Prevents: a queued message lost, or run by the wrong agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_messages_refuse_the_switch() {

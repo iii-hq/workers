@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (37 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -168,8 +168,9 @@ date changed between calls, so dedupe by id.
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
 id: the session's tree (itself, its sub-agents and side chats, found by
 walking down from the id, so the cost follows that tree), each log as
-stored (superseded records included) plus every attachment file, which is
-what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
+stored (superseded records included) plus every attachment file (what an
+open upload holds included), which is what `harness::delete-session-tree`
+frees; files a fork shares with its source on disk count in full for each. Sizes come from a `stat`, never
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
 
@@ -194,6 +195,27 @@ removes the `unset` metadata keys as `patch-meta` does (a switch removes
 `model`, `thinking_level` and `speed`), bumps `updated_at`, calls
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
+
+The same write records the harness it replaces in `earlier_harnesses`, so a
+chat list can show a handoff without reading the transcript: `[{ harness,
+message_count }]`, each harness once, in the order they last ran the session
+(oldest first), at most 8 (the oldest is dropped). `message_count` is the
+session's when it left that harness, which is how the next move knows
+whether the current one ran: with no message added since, it is not
+recorded, so neither picking another harness for an empty chat nor passing
+through one is a handoff. A session without a recorded harness records what
+it read as (`metadata.agent`, then `iii`). A session that came back to a
+harness has the current one in the list too; leave it out when you show the
+earlier ones. `session::list`, `session::get`, `session::on-created` and
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
@@ -222,7 +244,7 @@ holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A query is at most 256 characters and 16 words;
+leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
@@ -277,6 +299,41 @@ does not convert comes back with the converter's reason, or the call that
 installs the `document` worker; both with the save call. Agents may call it
 without approval; the two mention functions are denied to them.
 
+### Large files and file names
+
+`session::put-attachment` takes a file in one message, up to
+`max_attachment_bytes`. A larger one, up to `max_upload_bytes` (209715200
+bytes, 200 MiB, by default), goes in parts:
+
+1. `session::upload-start { session_id, name, mime, size, client_key? }`
+   answers `{ upload_id, name, chunk_bytes, received, expires_at }`. Always
+   send a `client_key`, a new UUID for each file picked: a start sent again
+   with it answers the same upload, instead of a second one beside a first
+   that nobody knows of.
+2. `session::upload-chunk { session_id, upload_id, offset, data }` sends at
+   most `chunk_bytes` (8 MiB) as base64 from the `received` last answered. A
+   chunk sent again is answered again; one that starts anywhere else is
+   `session/upload_offset_mismatch`, and the message says how much is held.
+3. `session::upload-finish { session_id, upload_id, sha256? }` answers what
+   `session::put-attachment` does, and may be sent again.
+
+`session::upload-status` says where to go on after a dropped connection, and
+`session::upload-abort` gives an upload up. The parts wait on disk, not in
+memory, so an upload goes on after the worker restarts; one that no byte
+reaches for 24 hours is removed. A client that lost everything but its
+`client_key` starts again with it, goes on from `received`, and finishes: the
+file ends up in the session once, even when the first finish had worked.
+
+No two files of a session have the same name, open uploads included: a second
+`report.pdf` is stored as `report-2.pdf` (`backup-2.tar.gz`, `notes-2`), and
+the answer carries the final name. Names that differ only in case or in how an
+accent is composed are the same. Sessions from before this keep the names they
+have.
+
+`session::get-attachment` answers a whole file up to 47 MiB, what the engine
+carries in one message (a browser or a phone takes less: 12 MiB). A piece of a
+file of any size comes with `offset` and `length` (at most 8 MiB).
+
 ## Event functions
 
 The worker hosts one function per kind of mutation. Each is private (only
@@ -294,11 +351,11 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
@@ -376,7 +433,12 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
   `session::store::get-entries`). A main from before those functions
   answers `function_not_found`, and the bridge falls back to downloading
   the whole transcript (`session::store::list-entries`) once per request.
-  Upgrade the main first to get page-sized reads.
+  Upgrade the main first to get page-sized reads. Attachments move in pieces
+  of 1 MiB; to a main from before uploads in parts they go whole, as they
+  did, and `session::upload-start` is `session/uploads_unavailable`. The main
+  chooses every file's name, so that no two instances give the same one; what
+  an older version on either side leaves possible is in
+  [architecture/integration.md](architecture/integration.md) (§8).
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main
@@ -423,6 +485,8 @@ adapter:
 
 default_list_limit: 50   # page size when list/messages omit `limit`
 max_list_limit: 500      # hard cap on any requested `limit`
+max_attachment_bytes: 52428800   # largest file of session::put-attachment
+max_upload_bytes: 209715200      # largest file of session::upload-start
 search_cache_mb: 64      # heap for session::search's cached text
 ```
 
@@ -463,13 +527,14 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
-925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
-64 MB and 1.3-1.6 s at 16 MB.
+`session::search` keeps per session: its list of words, and the text of its
+user and assistant messages, compressed. Past the cap the texts of the
+sessions that changed longest ago are dropped. Their lists of words stay, so a
+search reads only those of them again that hold every word it looks for; whole
+sessions are dropped last. A lowered cap applies on the next search. On a
+1,263-session data dir (111 MB of text) warm searches of every session took
+1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
+after a start reads the transcripts, four at a time.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

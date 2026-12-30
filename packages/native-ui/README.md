@@ -87,7 +87,8 @@ page per new piece, with the testTags a host's instrumented tests use, and
 `dist/catalog5.js`) and [`examples/catalog6`](examples/catalog6) for
 catalogue 6 (`build:catalog6`, `dist/`, with what its functions answer) and
 [`examples/catalog7`](examples/catalog7) for catalogue 7 (`build:catalog7`,
-the same).
+the same) and [`examples/catalog8`](examples/catalog8) for catalogue 8
+(`build:catalog8`, the same).
 
 ### Pages
 
@@ -121,13 +122,36 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Page.shortcuts`, `iii.chat` and `iii.mic`), `catalog: 7` for catalogue 7
 (`Canvas`, `Compare`, `Blocks`, `Pin`, `HtmlView.page`, `resize`, `fold` and
 `cover`, `iii.clipboard.writeFile`, and a `file` in `iii.share` and
-`iii.saveFile`),
+`iii.saveFile`), `catalog: 8` for catalogue 8 (`Ring`, `Road`, `Tiles`,
+`Spine`, a hue, ids and squares in `Blocks`, `Meter.states`, `spans` and
+`months` in a `Timeline`, `ahead` on a line of a `Chart` with `cone`, `marks`,
+`endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
+`Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
+for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what), except for a file
-given to a request, which fails (`unsupported`); an app that needs none of it
-keeps 1, as the browser does, and runs on older apps too.
+given to a request and a `text` given to `iii.chat.open`, which fail
+(`unsupported`); an app that needs none of it keeps 1, as the browser does,
+and runs on older apps too.
+
+**Or keep running on older apps and ask.** `iii.env.catalog` is the catalogue
+the iii app draws. An app that has another way where a piece is missing goes on
+declaring the lower number, and uses the piece only where it is drawn:
+
+```tsx
+const under = () => iii.env.catalog >= 9
+<RemoteScreen foot={under() ? 72 : null} … />
+<Show when={!under()}><Toolbar /></Show>        {/* no foot to lie on: the bar goes under the screen */}
+```
+
+An app that asks isn't warned where the app draws the piece, and is where it
+uses one that the app doesn't. A host does what a catalogue added for every
+app, whatever it declares, where this README says so: catalogue 9, all of it.
+Read it in a component or a handler: as the bundle loads, the app hasn't said
+it yet and it is 1.
+
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
 own catalogue, so the pages keep running on older apps, and a widget's view
 uses `Stat.chart` and `Chart.curve` without a warning (the SDK can't tell a
@@ -151,7 +175,8 @@ One component per catalogue type, with the catalogue's names: `Column`,
 catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
 `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
 and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
-`Canvas`, `Compare`, `Blocks` and `Pin`.
+`Canvas`, `Compare`, `Blocks` and `Pin`; catalogue 8 adds `Ring`, `Road`,
+`Tiles` and `Spine`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -201,6 +226,25 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
+  Two more keys, for an iii app that knows them (one that doesn't ignores
+  them and observes `frames`, so keep that key too):
+  - `stream`: the screen as video over WebRTC. `start` (`{ fn, args,
+    renewMs }`) returns the offer, `answer`, `renew` and `stop` are
+    `{ fn, args }`, all in the app's namespace. The app starts it as soon as
+    the view is on screen, and shows the pictures while no video arrives.
+    What the person does then goes back on the video's own data channel, not
+    through `input`. Placeholders of its own: `$sdp` (the answer), `$sw` and
+    `$sh` (the largest size the view can take, in dp).
+  - `pull`: `{ fn, args, window }`, the pictures without a queue. The app
+    keeps `window` calls (1 to 4, default 2) waiting and does not observe
+    `frames`: an observer's calls queue in the engine when the network is
+    slow, and the picture falls behind. The function answers a call as soon
+    as it has a picture this viewer was not given, or without `frame` when
+    none comes in time, `{ frame?, width, height, frame_seq, timestamp,
+    active }`; `active: false` starts the lease again.
+
+  Both, message by message: `projects/browser-redesign/live-view.md` in
+  iii-hq/app; a worker that serves them: `browser`.
   From the iii app that draws catalogue 6 on, what the person does reaches the
   functions of `input` in the order it was done: keys and text once everything
   before them was answered, a press, a long press or a scroll once the keys
@@ -1064,6 +1108,342 @@ each side:
 </Show>
 ```
 
+### Catalogue 8: what is made of parts, and when it lands
+
+All of these need `defineApp({ catalog: 8, … })`. They are for things made of
+other things, each done, in review, in progress or to do: a project of its
+milestones, a milestone of its tickets. The rules every host follows are in
+`catalog.json`, `parts`, then in each type's and prop's docs.
+[`examples/catalog8`](examples/catalog8) has five of a kanban's pages, then a
+page per piece.
+
+**Four states, one hue.** `done` is full, `review` lighter, `doing` has
+diagonal lines, `todo` is the empty track; whatever a thing's colour, each
+state looks the same in every piece below. Give one thing one hue everywhere.
+A thing with no colour has the hue `none`, which is the muted tone here; in a
+Chart and a Meter, where an entry `none` is a hue like a missing one, give it
+`tones={['muted']}`. Where a piece takes `parts` they are
+`[{ state, value }]`, in any order: the app draws them in the order above, and
+nothing that is there is ever too small to be seen.
+
+**`Ring`**: how far it is. Inside, the whole; outside, an arc for each of its
+pieces, as long as its share and with parts of its own.
+
+```tsx
+<Ring
+  label="Webhooks v2, 24 of 44 done, 4 days late"
+  size={184}
+  hue="blue"
+  parts={[
+    { state: 'done', value: 24 },
+    { state: 'review', value: 3 },
+    { state: 'doing', value: 4 },
+    { state: 'todo', value: 13 },
+  ]}
+  arcs={milestones().map((m) => ({ id: m.id, label: `${m.name}, ${m.says}`, n: m.n, parts: m.parts }))}
+  numbers
+  text="55"
+  unit="%"
+  detail="24 of 44 done"
+  selected={picked()}
+  onSelect={setPicked}
+/>
+```
+
+- `arcs={[]}` is a dotted circle: there could be some, there is none yet. With
+  no `arcs` there is no outside, and the inside takes the room.
+- `value` is how long an arc is beside the others; for the steps of a plan,
+  which are all as long, give each 1. `tone` draws one solid: the step that
+  waits for the person.
+- `onSelect(id)` is a tap on an arc, `onSelect(null)` one in the middle. What
+  the middle says of the arc picked is yours to set, in `text` and `detail`.
+- In a small Ring `detail` goes first, then the number: `label` has to say it
+  all.
+- `numbers` puts each arc's `n` on it, from 160 dp on.
+
+**`Road`**: where one thing is between its start and its end: a line up to
+now, the diamond on the day it is due, the disc on the day it lands.
+
+```tsx
+<Road
+  label="Due Dec 20, lands Dec 22, 2 days late"
+  hue="blue"
+  from={m.startedAt}
+  due={m.dueAt}
+  lands={m.landsAt}
+  words={{ now: 'Today', due: 'Due Dec 20', lands: 'Lands Dec 22' }}
+/>
+```
+
+The dates are yours to write, as the words on screen are. Landing on a later
+day than it is due is late, on an earlier one early, each in its tone; on the
+same day the diamond stands for both.
+
+**`Tiles`**: a page of a few things of different sizes, which arranges itself
+by its own width.
+
+```tsx
+<Tiles
+  weight={1}
+  ids={['you', ...projects().map((p) => p.id), 'news', 'week']}
+  layouts={[
+    // On a phone: one under another, the projects two by two.
+    { rows: [{ cells: [{ tiles: ['you'] }] }, { each: projects().map((p) => p.id), min: 150 }, { each: ['news', 'week'], min: 280 }] },
+    // From 1000 dp on.
+    {
+      from: 1000,
+      rows: [
+        { cells: [{ w: 2, tiles: ['you'] }, { tiles: ['news', 'week'], grow: 'news' }] },
+        { each: projects().map((p) => p.id), min: 190, grow: true },
+      ],
+    },
+  ]}
+>
+  <Card>…</Card>
+  <For each={projects()}>{(p) => <ProjectTile project={p} />}</For>
+  <Card>…</Card>
+  <Card>…</Card>
+</Tiles>
+```
+
+- `ids` are one per child, in the order of the children; the layouts call them
+  by these. A child that a layout leaves out isn't drawn, and keeps its state.
+- `layouts` go from the narrowest up: the last whose `from` fits holds. It is
+  the Tiles' own width that counts, not the window's, so nothing here asks for
+  `iii.env.windowClass`, and it is the same under a sidebar.
+- A row is `cells`, side by side, each with one tile or several, stacked; or
+  `each`, as many in a line as fit. `w` shares the width, `width` fixes it.
+- With a height (`weight`, `height`) the rows with `grow` share what is left,
+  and it scrolls when there is nothing left. With none it is as tall as its
+  tiles.
+- A tile that another layout moves is the same tile: what is typed in it
+  stays.
+
+**`Spine`**: what comes next, down the page: a date and a mark at the start,
+and beside them whatever the child is. It is the Timeline of a phone.
+
+```tsx
+<Scroll weight={1}>
+  <Spine
+    items={[
+      { mark: 'now', label: 'Today', detail: 'Tuesday' },
+      { mark: 'ask', label: 'For you', detail: '1 of 4', tone: 'attention' },
+      { mark: 'due', label: 'Dec 20', detail: '5 days' },
+    ]}
+  >
+    <Button small onPress={openWork}>7 working</Button>
+    <Question />
+    <MilestoneCard id="signed" />
+  </Spine>
+</Scroll>
+```
+
+**`Blocks` in a hue** is a block per ticket. Each may have an `id`, which
+`onSelect` sends, and a `label`; `ask` draws a line around the one that waits
+for the person, `live` a dot in the one somebody is on.
+
+```tsx
+<Blocks
+  label="Signed payloads, 7 of 12 done"
+  size="square"
+  side={22}
+  hue="blue"
+  items={tickets().map((t) => ({ id: t.key, state: t.state, label: t.title, ask: t.asks, live: t.live }))}
+  selected={ticket()}
+  onSelect={setTicket}
+/>
+```
+
+`size="square"` wraps to as many rows as it needs; `line` shares one row and
+ends in `+N`. A square of one block is a project's colour beside its name.
+Without `hue` a Blocks is catalogue 7's, in the ink.
+
+**A `Meter` with `states`** says the same in one bar; `total` is its `max`.
+
+```tsx
+<Meter values={[24, 3, 4]} max={44} states={['done', 'review', 'doing']} hues={['blue', 'blue', 'blue']} />
+```
+
+**`Timeline` with `spans`**: a track per project, a span per milestone, as a
+capsule with its parts or, with `items`, a block for each ticket.
+
+```tsx
+<Timeline
+  weight={1}
+  from={dayOf(-37)}
+  to={dayOf(54)}
+  zone="America/Sao_Paulo"
+  now
+  nowLabel="Today"
+  months
+  tracks={projects().map((p) => ({
+    id: p.id,
+    label: p.name,
+    hue: p.hue,
+    end: '55%',
+    parts: p.parts,
+    detail: '4 days late',
+    detailTone: 'attention',
+    detailIcon: 'triangle-alert',
+    asks: 3,
+    spans: p.milestones.map((m) => ({
+      id: m.id,
+      from: m.startedAt,
+      to: m.dueAt,
+      due: m.dueAt,
+      lands: m.landsAt,
+      label: m.name,
+      detail: '7/12',
+      parts: m.parts,
+      who: [{ name: 'Backend Engineer', icon: 'bot', hue: 'blue' }],
+    })),
+  }))}
+  selected={project()}
+  onSelect={(track, span, item) => open(track, span, item)}
+/>
+```
+
+- Spans that overlap go on lines of their own, as few as hold them (`line` says
+  which, when it matters), and the lane is as tall as it needs. Give the Timeline no height in a Scroll, or a
+  `weight`, and it scrolls under its axis.
+- `lands` after `due` is a dashed tail in the late tone, up to its disc; `note`
+  says it in words at the end of it. `open: true` is for one with no end yet.
+- In a track with spans `onSelect` has three arguments: the track, the span or
+  the mark, and the block; `null` for what the tap wasn't on.
+- `items` are as a Blocks', with a `who` each. An `id` that `ask`s in two lanes
+  is joined by a line: two milestones that wait for one answer.
+- `months` names the months over the days. Steps of days are counted from the
+  first midnight that isn't before `from`: begin on a Monday and the axis says
+  Mondays.
+
+**`Chart`: the way ahead.** `ahead` now takes a line too, dashed from its last
+point on, and `cone` says how sure it is.
+
+```tsx
+<Chart
+  kind="line"
+  height={200}
+  series={[done(), done().map(() => 44)]}
+  hues={['blue', 'none']}
+  tones={[null, 'secondary']}
+  ahead={[pace().ahead, pace().ahead.map(() => 44)]}
+  cone={{ series: 0, low: pace().low, high: pace().high }}
+  marks={[
+    { x: dueAt(), series: 1, kind: 'due', label: 'Due Jan 5' },
+    { x: landsAt(), series: 1, kind: 'lands', tone: 'attention', label: 'Lands Jan 9' },
+  ]}
+  endLabels={['24 done', '44 in all']}
+  ticks={[{ x: 0, label: 'Nov' }, { x: 8, label: 'Dec' }, { x: 16, label: 'Jan' }]}
+  axes
+  yLabels={false}
+  min={0}
+/>
+```
+
+`x` of a mark and of a tick counts points, through `series` and on into
+`ahead`, and may lie between two. Bars have `highlight`, the first point that
+is in full (the ones before it are paler: last week beside this one), and
+`values`, each bar's number over it.
+
+**`HeatGrid` small**: `cell` draws squares with no words, as many weeks as
+fit; `ink` is for a count of things that have a colour each. `ahead` in a cell
+is a day that hasn't come.
+
+```tsx
+<HeatGrid
+  a11yLabel="Tickets done each day, 16 weeks"
+  rows={WEEKDAYS}
+  columns={weeks().map((w) => `week of ${w.name}`)}
+  cells={days().map((d) => ({ r: d.weekday, c: d.week, level: d.n / 6, label: `${d.n} done`, ahead: d.ahead }))}
+  cell={14}
+  ink
+/>
+```
+
+**A `Sentence` that counts**: `step` puts a minus and a plus around a slot,
+and words may have a `tone`. The number is yours: `onChange(id, by)` says
+which way.
+
+```tsx
+<Sentence
+  parts={[
+    'With',
+    { id: 'agents', text: `${agents()} agents`, step: true, min: agents() <= 1, max: agents() >= 6 },
+    'it lands on',
+    { text: 'Jan 9' },
+    ',',
+    { text: '4 days late', tone: 'attention' },
+    '.',
+  ]}
+  onChange={(id, by) => setAgents((n) => n + by)}
+/>
+```
+
+**`Lanes`** has a mark before each title and folds a lane to a strip, which
+still takes a card that is dropped on it. A tap on the strip is `onSelect`, as
+moving to a lane on a phone is; what folds one is yours, and opening it too.
+
+```tsx
+<Lanes
+  weight={1}
+  titles={['To do', 'In progress', 'Done']}
+  counts={['12', '4', '26']}
+  marks={[{ state: 'todo', hue: 'blue' }, { state: 'doing', hue: 'blue' }, { icon: 'circle-check', tone: 'success' }]}
+  folded={folded()}
+  selected={lane()}
+  onSelect={(i) => {
+    setLane(i)
+    setFolded((all) => all.map((v, at) => v && at !== i))
+  }}
+>
+  …
+</Lanes>
+```
+
+**`Pin`** has a `size`, 16 to 40: a milestone's number beside its name.
+
+**The arithmetic**, `@iii-dev/native-ui/parts`: where every stretch, tile, span
+and mark goes, in plain JS. An app needs it only to know what a piece will do
+at a width (`placeTiles`), or how many lines a track takes (`linesOf`).
+
+### Catalogue 9: a live screen under a bar, in a grid and beside a conversation
+
+For an app of any catalogue: ask `iii.env.catalog >= 9` (above) and keep
+another way for the rest. The rules every host follows are in `catalog.json`:
+`remoteScreen`, `media.mark` and `chatOpen`.
+
+- **`RemoteScreen foot`**, in dp: the lowest part of the node isn't the page's,
+  so a bar can lie there (a `Box align="bottom"` around both). The page is laid
+  out that much shorter, and under it the app goes on with the colours of the
+  picture's lowest row. At most half the node.
+- **`RemoteScreen onDrag(way)`**: a finger scrolls the page, `up` (one reads on)
+  or `down`: once for each gesture, and again when it turns. For a bar that
+  makes room. Not for a mouse, nor for a finger that moves the enlarged picture;
+  a map of the site's own can't be told from its page. It is no touch for
+  `iii.mic`.
+- **`mark`** on a `RemoteScreen` and an `Image`: `[x, y, w, h]` in fractions of
+  the whole picture, as `region`: an outline there, the rest dimmed. It brings
+  nothing into view (`region` does) and has no words: say beside it what it is.
+  It doesn't follow a page that moves: take it away then.
+- **`iii.chat.open(session, { text })`**: the conversation with `text` in its
+  field, never sent, after what the person has there already. False, and
+  nothing moves, where nobody can write (a sub-agent's, an archived one). In an
+  iii app of an older catalogue it is `unsupported` and nothing is sent: offer
+  "Copy" there.
+- **A `RemoteScreen` out of sight stops by itself**, once it is more than 120 dp
+  from what its scrollers show, and starts again as it comes near, with its last
+  picture there meanwhile. A grid of live pages runs the rows in view and one
+  more. Nothing to do for it; `onReady` comes again.
+
+```tsx
+const ask = async (step: number) => {
+  const text = `About step ${step}: `
+  if (iii.env.catalog >= 9 && (await iii.chat.open(session, { text }))) return
+  await iii.clipboard.writeText(text)
+  iii.ui.toast('Copied for the chat')
+}
+```
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -1246,10 +1626,10 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
-| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
@@ -1396,9 +1776,11 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
-above; default `limits.bundleFailBytes`), `watch` (default `false`), `log`
-(default `console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
-and `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
+above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren`,
+`dropUnusedTypes` and `shareStrings` (default `false`), `watch` (default
+`false`), `log` (default `console`).
+esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
+`production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
 `@babel/preset-typescript`. `ns` is compiled in, so `iii.call` knows the
 namespace before the host's `init`. Then:
@@ -1408,7 +1790,36 @@ namespace before the host's `init`. Then:
   really bigger passes its own `failBytes`, at most the 1 MiB the iii app
   takes (`limits.maxBundleBytes`), and each build says how far over the
   usual limit it is. A bigger bundle takes longer to evaluate on a phone
-  each time the app opens: first look for what is there twice;
+  each time the app opens: first look for what is there twice.
+  `dropTestTags: true` leaves out the `testTag` of what only shows something
+  (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
+  the bundle your tests run on without it. `dropTestTags: ['Small']` also
+  takes it off your own `Small`, which only hands it on to a Text. `shortChildren: true` writes
+  what JSX hands a component in fewer bytes, about 14 for its children and 7
+  for each other prop read by a getter. They are the same getters, defined
+  as the component is made: drawing takes a few percent longer, and
+  `Object.keys(props)` gives the plain ones first. Beside a spread they stay
+  as they are, since the order says which one wins. A choice between two
+  values written out (`wide() ? 16 : 8`) loses the memo Solid puts around its
+  condition, and letters outside ASCII are written as themselves: the bundle
+  is UTF-8 then, and its `size` and `hash` are of its bytes, as always.
+  With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
+  in an app with widgets): the smoke run looks at each widget's icon, and
+  the build fails on a name that isn't there, where the app would only log
+  a warning as it starts. `dropUnusedTypes: true` leaves out the
+  catalogue's tables of the components that aren't in the bundle, 3 KiB in
+  an app with most of them and 11 in one with four: what the app's code can come to is in it (JSX, a map of
+  components, `import * as Ui`), and a component that is made by its name
+  alone (`createElement('Video')`, `<video>`) fails the build with that name,
+  since its page would. `shareStrings: true` writes a string that is there
+  many times (`"center"`) once and reads it by a short name, where that
+  saves 100 bytes or more in all: 15 KiB of an app of 640, which compiles 2
+  to 3 % slower the first time a version is opened, and evaluates and draws
+  as before. Keys, directives, templates and regular expressions stay. The
+  build fails if the bundle doesn't read the same, node by node, with its
+  strings back, and where it has a direct `eval` or a `with`. Code that reads
+  a function's own text (`f.toString()`) finds other text there, and the
+  build can't see that: don't use the option with it;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
@@ -1613,6 +2024,31 @@ last 60 s, and catalogue 7 in the host and in the app (`unsupported`). A newer
 copy makes the older one `cancelled`; a page that goes while its `share` waits
 for the file does that too.
 
+The catalogue 8 ones:
+
+```ts
+await host.select('ring', 'signed')                // a Ring's arc, or null: its middle
+await host.select('tickets', 'KAN-58')             // a block of a Blocks that has an id
+await host.select('time', 'wh', 'signed', 'KAN-58') // a track with spans: the span or the mark, then the block: select [track, span, item]
+await host.step('pace', 'agents', 1)               // the plus of a Sentence's slot (-1: the minus): change [slot, by]
+host.tiles('pulse', 390)                           // a Tiles in 390 dp: the tiles drawn there, in order, each { id, x, y, w, h, node }
+host.tiles('pulse', 1320, { heights: { you: 220 }, height: 900 })
+```
+
+A step throws at the slot's `min` and `max`. `tiles` says which layout holds
+and what is in view at a width, which is what a test of a page wants to know;
+heights are 0 but where you say them, since the harness has no sizes. What the
+Tab key goes through is that order too. `lanes()` says which are `folded`.
+
+The catalogue 9 one:
+
+```ts
+await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
+```
+
+An app that asks `iii.env.catalog` is tested on both sides of it:
+`createTestHost({ bundle, catalog: 8 })` is an older iii app.
+
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
 touch of the last 5 s; what asks the person something (`confirm`,
@@ -1675,7 +2111,7 @@ Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the later flows run on the
-SDK's (their `init` says its version, 6, and the `timeZone`). `widget` replays a
+SDK's (their `init` says its version, 9, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -1722,24 +2158,32 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog7-pieces.json` | Catalogue 7: Compare in its three modes, once with a part of both, Blocks and Pin; the same bound to the rows of a List; a widget with a Compare and a Blocks |
 | `catalog7-page.json` | Catalogue 7: an HtmlView at a width of its own, its handle dragged to a stop, page set and taken away; the hinge of a Fold that opens |
 | `catalog7-out.json` | Catalogue 7: files copied (as a picture, as words, one that isn't there, two at once), shared and saved |
+| `catalog8-parts.json` | Catalogue 8: a Ring whose arcs are picked, changed and taken away, a Road, a Blocks whose blocks are picked, Meter, HeatGrid and Pin; the same bound to the rows of a List, and in a widget |
+| `catalog8-tiles.json` | Catalogue 8: a Tiles with a layout per width and a child that comes later, a Spine, Lanes with marks and a folded one that opens, a Sentence that counts up to its end |
+| `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
+| `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
 
-Four more files are vectors, for a host's own tests of rules it writes itself:
+Five more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
 the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
 says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
 region, scale, x, y, view }]`, where a region puts a picture,
 `media.region`; compare within 1e-6), `vectors/chat.json` (`[{ name, text,
 literal }]`, what goes in the Chat's composer for a stranger's words,
-`chatStart`) and `vectors/surface.json` (the arithmetic of `surface`: a list
+`chatStart`), `vectors/surface.json` (the arithmetic of `surface`: a list
 of cases for each of the free area, what is drawn where, `view`, the
 person's moves, the box that changes, a view that holds, taps and what they
 meet first, the arrows, pictures, the bar, an HtmlView's page and handles, and
-a Compare's pictures; compare within 1e-6).
+a Compare's pictures; compare within 1e-6) and `vectors/parts.json` (that of
+`parts`: a stretch shared by its parts, Rings from 72 to 290 dp with their
+arcs, chips and middle, Roads, the lines and the height of a lane, where a span
+and what it is made of go, Tiles at a width; compare within 1e-6 too).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
 host's author may read or import (`@iii-dev/native-ui/surface`): it answers
-what a case that isn't in the file would.
+what a case that isn't in the file would. Parts' is
+[`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way.
 
 ## The wire, as this SDK writes it
 
@@ -1768,9 +2212,9 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
-node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, chatStart or surface
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, chatStart, surface or parts
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
-pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6 and 7 too)
+pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6, 7 and 8 too)
 ```
 
 The generators take `--check` (exit 1 when their output is stale), and a

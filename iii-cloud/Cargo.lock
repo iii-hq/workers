@@ -816,19 +816,23 @@ dependencies = [
 
 [[package]]
 name = "iii-cloud"
-version = "0.2.20"
+version = "0.2.24"
 dependencies = [
  "aho-corasick",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures-util",
  "hex",
  "iii-console-ui",
+ "iii-native-ui",
  "iii-sdk",
  "libc",
+ "memchr",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "schemars",
  "serde",
  "serde_json",
@@ -886,6 +890,19 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-native-ui"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

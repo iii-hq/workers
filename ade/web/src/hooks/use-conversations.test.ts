@@ -5,6 +5,7 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
+import { chatMentionViews } from '@/lib/mentions/live-views'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 import type {
   MetaUpdatedEvent,
@@ -63,6 +64,7 @@ import {
   startingModel,
   unsentDraft,
   visibleConversations,
+  withoutUnsentMessage,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -707,6 +709,43 @@ describe('unordered directory events', () => {
       icon: 'code',
       color: 'blue',
     })
+  })
+
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
   })
 
   it('orders status and metadata independently because their payloads are partial', () => {
@@ -1633,6 +1672,85 @@ describe('completeFailedHydration', () => {
   })
 })
 
+describe('withoutUnsentMessage', () => {
+  const ask = (id: string) => ({
+    id,
+    role: 'user' as const,
+    content: id,
+    createdAt: 1,
+  })
+  const idle = {
+    id: 's-1',
+    title: 'Chat',
+    model: null,
+    messages: [],
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+  } as Conversation
+  const drop = { keepRow: false }
+
+  it('takes the row out and stops waiting for its turn', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next.messages).toEqual([])
+    expect(next.status).toBe('idle')
+  })
+
+  it('gives back what the chat said before, with its reason', () => {
+    const asking = {
+      ...idle,
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    } as Conversation
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(asking, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next).toMatchObject({
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('keeps a row that may have arrived, and stops waiting all the same', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      { keepRow: true },
+    )
+    expect(next.messages.map((m) => m.id)).toEqual(['a'])
+    expect(next.status).toBe('idle')
+  })
+
+  it('leaves a turn the server has reported since', () => {
+    const working = applyConversationStatusEvent(
+      appendMessageToConversation(idle, ask('a')),
+      {
+        session_id: 's-1',
+        status: 'working',
+        previous_status: 'idle',
+        timestamp: 5,
+      } as Parameters<typeof applyConversationStatusEvent>[1],
+    )
+    expect(withoutUnsentMessage(working, 'a', drop).status).toBe('working')
+  })
+
+  it('leaves the turn a later message waits for', () => {
+    const both = appendMessageToConversation(
+      appendMessageToConversation(idle, ask('a')),
+      ask('b'),
+    )
+    const next = withoutUnsentMessage(both, 'a', drop)
+    expect(next.status).toBe('working')
+    expect(withoutUnsentMessage(next, 'b', drop).status).toBe('idle')
+  })
+})
+
 describe('appendMessageToConversation', () => {
   it('marks a session working as soon as the user send is appended', () => {
     const next = appendMessageToConversation(
@@ -2546,6 +2664,17 @@ describe('unsentDraft', () => {
 
   it('prefers the draft in front of you', () => {
     expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {

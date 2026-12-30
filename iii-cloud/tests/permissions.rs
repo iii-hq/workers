@@ -42,6 +42,8 @@ fn registered() -> Vec<String> {
     let mut ids: Vec<String> = catalog().iter().map(|s| s.function_id.into()).collect();
     // `iii-console-ui` registers this one, by the worker's name (src/ui.rs).
     ids.push("iii-cloud::ui-content".into());
+    // And `iii-native-ui` this one (src/native_ui.rs).
+    ids.push("iii-cloud::native-ui".into());
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut dirs = vec![src];
     while let Some(dir) = dirs.pop() {

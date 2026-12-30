@@ -9,6 +9,8 @@
 //!   the shell's hash, so each release installs a new service worker.
 //! - [`icon_handler`] — serves install icons revalidated on every load:
 //!   their names stay fixed while their bytes change between releases.
+//! - [`notice_handler`] — serves the notices of the logos in the bundle
+//!   (`ade/NOTICE`), followed by the Apache License.
 //! - [`asset_handler`] — serves `/assets/<file>` with an
 //!   `immutable` cache header (Vite emits content-hashed filenames).
 //!
@@ -67,6 +69,10 @@ pub async fn service_worker_handler() -> Response {
         );
     }
     response
+}
+
+pub async fn notice_handler() -> Response {
+    serve_embedded("NOTICE.txt", false)
 }
 
 pub async fn icon_handler(Path(path): Path<String>) -> Response {
@@ -169,5 +175,22 @@ mod tests {
             WebDist::get("icons/iii-512.png").is_some(),
             "web/dist/icons/iii-512.png missing from the embed"
         );
+    }
+
+    /// The release archive holds only the binary, so the notices of the
+    /// drawings in the bundle have to be in the bundle too.
+    #[test]
+    fn bundle_has_the_third_party_notices() {
+        let file = WebDist::get("NOTICE.txt").expect("web/dist/NOTICE.txt missing from the embed");
+        let notice = String::from_utf8_lossy(&file.data);
+        for text in [
+            "Copyright (c) 2026 T3 Tools Inc.",
+            "Permission is hereby granted, free of charge",
+            "agentclientprotocol/registry",
+            "Apache License",
+            "END OF TERMS AND CONDITIONS",
+        ] {
+            assert!(notice.contains(text), "NOTICE.txt lacks {text:?}");
+        }
     }
 }

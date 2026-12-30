@@ -842,6 +842,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-worker-paths"
+version = "0.1.0"
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1694,14 +1698,16 @@ dependencies = [
 
 [[package]]
 name = "tailscale"
-version = "0.2.7"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "arc-swap",
  "clap",
+ "futures-util",
  "iii-console-ui",
  "iii-sdk",
  "iii-secrets-manager",
+ "iii-worker-paths",
  "qrcode",
  "reqwest",
  "schemars",
@@ -1710,6 +1716,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",

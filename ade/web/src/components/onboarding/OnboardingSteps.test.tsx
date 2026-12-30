@@ -104,8 +104,8 @@ describe('ModelsStep', () => {
       />,
     )
     // Nine catalog providers plus GitHub Copilot, which signs in from here.
-    expect(html.match(/data-provider-icon="mark"/g)).toHaveLength(10)
-    expect(html).not.toContain('data-provider-icon="initial"')
+    expect(html.match(/data-logo="(?!initial)/g)).toHaveLength(10)
+    expect(html).not.toContain('data-logo="initial"')
   })
 
   it('reports each coding agent with where its sign-in lives, never what is in it', () => {

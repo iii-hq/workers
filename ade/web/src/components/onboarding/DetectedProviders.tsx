@@ -1,5 +1,6 @@
 import { Check, CircleAlert, LoaderCircle } from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
+import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
   type AutoSetup,
   autoConnectPlan,
@@ -7,7 +8,6 @@ import {
 } from '@/lib/onboarding/auto'
 import type { ProviderChoice } from '@/lib/onboarding/plan'
 import { Button } from './controls'
-import { ProviderMark } from './ProviderMark'
 import { Rows, StepHeader, StepLayout } from './parts'
 import type { ActivityEntry, OnboardingController } from './use-onboarding'
 
@@ -123,7 +123,10 @@ export function DetectedProviders({
               data-provider={choice.providerId}
               data-state={state}
             >
-              <ProviderMark id={choice.providerId} label={choice.title} />
+              <ProviderIcon
+                providerId={choice.providerId}
+                label={choice.title}
+              />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate font-sans text-sm font-medium leading-5 text-ink">
                   {choice.title}
