@@ -3,6 +3,7 @@ import { type RefObject, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { ActionField } from './ActionField'
+import { Also } from './Also'
 import { answersOf, findAction } from './allowed-actions'
 import { COMMENT, clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
@@ -18,7 +19,7 @@ export function CommentForm({
   textarea?: RefObject<HTMLTextAreaElement | null>
   onSent?: () => void
 }) {
-  const { answer, drafts, busy, run, ask } = useItemActions()
+  const { answer, drafts, busy, save, ask } = useItemActions()
   const [text, setText] = useDraft(drafts, COMMENT)
   const [values, setValues] = useState<Extra>({})
   // The next one may be for somebody else, also when this one was sent or
@@ -76,7 +77,7 @@ export function CommentForm({
   const send = async () => {
     if (!ready) return
     const extra = { ...values, [field]: text.trim() }
-    await run(comment, () => (isStill() ? extra : null), undefined, sent)
+    await save(comment, () => (isStill() ? extra : null), undefined, sent)
   }
   return (
     <form
@@ -110,11 +111,7 @@ export function CommentForm({
           onChange={(value) => setValues({ ...values, [need.field]: value })}
         />
       ))}
-      {comment.also?.map((sentence) => (
-        <p key={sentence} className="text-xs text-ink-faint">
-          {sentence}
-        </p>
-      ))}
+      <Also action={comment} />
       <div className="flex flex-wrap justify-end gap-2">
         {turn && canTurn ? (
           <Button

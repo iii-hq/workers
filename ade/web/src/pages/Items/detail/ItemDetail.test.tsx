@@ -241,6 +241,56 @@ const changed = () =>
     new Error('invocation_failed: changed: It is not what `was` says.'),
   )
 
+const dialog = () => document.querySelector('[role=dialog] form')?.parentElement
+const inDialog = async (name: string) => {
+  const [found] = [
+    ...(dialog()?.querySelectorAll<HTMLElement>('button') ?? []),
+  ].filter((node) => node.textContent === name)
+  await settle(async () => found.click())
+  await wait()
+}
+
+it('asks before a text is saved, where that does more than save it', async () => {
+  const first = says('It reads the plan.')
+  const [edit] = first.can
+  const can = [{ ...edit, asks: true, also: ['It can start the merge.'] }]
+  await open({ ...first, can })
+  await press('Edit the description')
+  await type('')
+  expect(text()).toContain('It can start the merge.')
+  await press('Save')
+  expect(calls.runAction).not.toHaveBeenCalled()
+  expect(dialog()?.textContent).toContain('It can start the merge.')
+  // It is written already: nothing to fill in a second time.
+  expect(dialog()?.querySelector('input, textarea')).toBeNull()
+
+  // A no leaves it where it was written.
+  await inDialog('Cancel')
+  expect(field()?.value).toBe('')
+  expect(calls.runAction).not.toHaveBeenCalled()
+
+  await press('Save')
+  await inDialog('Save')
+  // An emptied text is a change as well.
+  expect(calls.runAction.mock.calls).toEqual([[can[0], { body: '' }]])
+  expect(dialog()).toBeUndefined()
+  expect(field()).toBeNull()
+})
+
+it('asks before labels are changed, where that does more than that', async () => {
+  const needs = [{ field: 'add', name: 'Add', required: false }]
+  const labels = act('labels', { needs, asks: true, also: ['It tells Quay.'] })
+  others.choices = { choices: [{ id: 'bug', name: 'bug' }] }
+  await open(answerWith({ can: [labels] }))
+  await press('Change labels')
+  expect(text()).toContain('It tells Quay.')
+  await press('bug')
+  await press('Change labels')
+  expect(calls.runAction).not.toHaveBeenCalled()
+  await inDialog('Change labels')
+  expect(calls.runAction.mock.calls).toEqual([[labels, { add: ['bug'] }]])
+})
+
 it('takes the edit that has the field, where a service has two', async () => {
   const one = (field: string, more: object) =>
     act('edit', {

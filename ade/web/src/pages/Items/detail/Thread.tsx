@@ -4,6 +4,7 @@ import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { Hint } from '../list/hint'
 import type { Talk } from '../types'
+import { Also } from './Also'
 import { findAction, whyNotHere } from './allowed-actions'
 import { clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
@@ -36,7 +37,7 @@ export function ResolveButton({ thread }: { thread: Talk }) {
 }
 
 function AnswerForm({ thread }: { thread: Talk }) {
-  const { drafts, busy, run } = useItemActions()
+  const { drafts, busy, save } = useItemActions()
   const [text, setText] = useDraft(drafts, thread.id)
   const [opened, setOpened] = useState(false)
   const answer = findAction(thread.can, 'comment')
@@ -61,7 +62,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
     const extra = { [textField(answer)]: text.trim() }
     const still = () =>
       readDrafts(drafts).answers[thread.id] === text ? extra : null
-    await run(answer, still, thread.id, () => {
+    await save(answer, still, thread.id, () => {
       clearDraft(drafts, thread.id, text)
       setOpened(false)
     })
@@ -89,6 +90,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
           if (!event.repeat) void send()
         }}
       />
+      <Also action={answer} />
       <div className="flex justify-end gap-2">
         <Button
           size="xs"

@@ -33,6 +33,8 @@ export interface Question {
   action: ItemAction
   /** Filled in already, for example with a comment that was begun. */
   filled: Extra
+  /** `filled` is all of it, written in a place of its own: it only asks. */
+  isWhole?: boolean
   /**
    * What goes along from the drafts as they are when it is sent. `null` when
    * another window has sent them while the question stood here.
@@ -76,6 +78,13 @@ export interface ItemActions {
     /** What of it comes from the drafts. */
     from?: Pick<Question, 'comments'> & Partial<Pick<Question, 'filled'>>,
   ) => Promise<Outcome>
+  /** Sends what was written or chosen, and asks before where the action wants that. */
+  save: (
+    action: ItemAction,
+    extra: Extra | (() => Extra | null),
+    about?: string,
+    onDone?: () => void,
+  ) => Promise<Outcome | null>
   /** Opens the dialog. */
   ask: (question: Question) => void
   /** Does it at once, or asks first where the action wants that. */
@@ -274,6 +283,13 @@ export function ItemActionsProvider({
       })),
     ],
     run,
+    save: async (action, extra, about, onDone) => {
+      if (!action.asks) return run(action, extra, about, onDone)
+      const still = typeof extra === 'function' ? extra : () => extra
+      const filled = still()
+      if (filled) ask({ action, filled, isWhole: true, still, about, onDone })
+      return null
+    },
     ask,
     start: (action, about) => {
       if (opensDialog(action)) ask({ action, filled: {}, about })
