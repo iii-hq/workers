@@ -110,7 +110,7 @@ it('keeps the name of a picture that stands in a sentence', async () => {
     </PlacedChipsContext.Provider>,
   )
   mark('Make', 'b.png')
-  expect(marked()).toBe('Make shop_v2.png look like **this**: b.png')
+  expect(marked()?.text).toBe('Make shop_v2.png look like **this**: b.png')
   const { flavors } = copy(find('Make')[0])
   expect(flavors.get('text/html')).toContain('Make shop_v2.png look like')
   expect(flavors.get('text/html')).toContain('b.png')
