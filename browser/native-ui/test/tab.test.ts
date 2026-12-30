@@ -56,7 +56,7 @@ const WIRE = {
     read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
     edit: {
       fn: 'browser::field::edit',
-      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', edits: '$edits' },
+      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
     },
     step: {
       fn: 'browser::field::step',

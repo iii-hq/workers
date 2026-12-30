@@ -33,9 +33,12 @@ use tokio::time::{Instant, sleep, timeout};
 mod required;
 
 /// What carries credentials, or somebody's documents.
-const CLOSED: [&str; 3] = [
+const CLOSED: [&str; 6] = [
     "browser::cookies::list",
     "browser::cookies::set",
+    "browser::field::edit",
+    "browser::field::get",
+    "browser::field::step",
     "browser::render-html",
 ];
 

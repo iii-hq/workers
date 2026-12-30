@@ -62,8 +62,10 @@ const ASKED: Duration = Duration::from_secs(60);
 /// and send again what it does not know arrived.
 const REMEMBERED: Duration = Duration::from_secs(600);
 const MAX_VIEWERS: usize = 64;
-/// Refused edits named for each viewer.
+/// Refused edits still named for each viewer once an event had them, and
+/// before one did.
 const MAX_REFUSED: usize = 64;
+const MAX_UNSAID: usize = 1_000;
 /// Events remembered, for the edits that were made on what they said.
 const MAX_SAID: usize = 64;
 /// Edits that wait for their turn.
@@ -1100,7 +1102,10 @@ impl Fields {
                     taken.refused.retain(|(_, said)| !said);
                 }
                 taken.refused.extend(refused.iter().map(|n| (*n, false)));
-                while taken.refused.len() > MAX_REFUSED {
+                let most = |said: bool| if said { MAX_REFUSED } else { MAX_UNSAID };
+                while let Some((_, said)) = taken.refused.front()
+                    && taken.refused.len() > most(*said)
+                {
                     taken.refused.pop_front();
                 }
             }
@@ -1378,6 +1383,9 @@ impl Session {
         field: String,
         edits: Vec<Edit>,
     ) -> Result<FieldEvent, String> {
+        if !self.has_fields() {
+            return Ok(self.tab.asleep(Some(&viewer), &edits));
+        }
         self.field_asked(Some(&viewer));
         self.watch_fields(emitter).await?;
         self.fields.person_acted();
@@ -1399,6 +1407,9 @@ impl Session {
         field: Option<String>,
         way: i32,
     ) -> Result<FieldEvent, String> {
+        if !self.has_fields() {
+            return Ok(self.tab.no_field());
+        }
         self.field_asked(viewer);
         self.watch_fields(emitter).await?;
         let step = |done| Work::Step { field, way, done };

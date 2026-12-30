@@ -4309,6 +4309,8 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FIELD_GET_DESC)
+        // The answer carries what a person writes.
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
     let sx = sessions.clone();
@@ -4331,6 +4333,8 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FIELD_EDIT_DESC)
+        // The input carries what a person writes, passwords too.
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
     let sx = sessions.clone();
@@ -4353,6 +4357,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FIELD_STEP_DESC)
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
 }

@@ -581,6 +581,14 @@ async fn a_password_never_leaves_its_page() {
         )
         .await;
     assert_eq!(on.page("word.value").await, "openSesame");
+    on.n += 1;
+    let secret = json!([{ "n": on.n, "rev": word["rev"], "from": 10, "to": 10, "text": "" }]);
+    let edit = json!({ "session_id": on.id, "viewer_id": VIEWER_ID, "field": word["field"]["id"], "secret_edits": secret });
+    let taken = call(&on.client, "browser::field::edit", edit).await;
+    assert_eq!(
+        (&taken["ack"], &taken["refused"]),
+        (&on.ack(), &Value::Null)
+    );
     assert_eq!(
         (&state["field"]["value"], &state["field"]["length"]),
         (&Value::Null, &json!(10))
@@ -618,6 +626,42 @@ async fn a_password_never_leaves_its_page() {
             "{field}"
         );
     }
+    on.client.shutdown_async().await;
+}
+
+/// What the page does not take is told by its number, however many and
+/// whatever the page makes of the field meanwhile; an address that is too long
+/// is the one the field holds.
+#[tokio::test]
+async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Typing::on(&h, FORM).await;
+    on.page(
+        "mail.maxLength = 5; card.addEventListener('keydown', () => (card.type = 'date')); true",
+    )
+    .await;
+    on.tap("mail").await;
+    let mail = on.field("Email").await;
+    let write = |field: &Value, text: &str| json!([{ "rev": field["rev"], "from": 0, "to": 0, "text": text }]);
+    let state = on.edit(&mail["field"]["id"], write(&mail, "abcdef")).await;
+    assert_eq!(state["field"]["value"], "abcde");
+    assert_eq!(on.page("mail.value").await, "abcde");
+
+    on.tap("card").await;
+    let card = on.field("Card").await;
+    let state = on.edit(&card["field"]["id"], write(&card, "4")).await;
+    assert_eq!(state["refused"], json!({ VIEWER_ID: [2] }), "{state}");
+    assert_eq!(state["ack"], on.ack());
+
+    let many: Vec<Value> = (0..65).map(|_| json!({ "text": "a" })).collect();
+    let state = on.edit(&card["field"]["id"], json!(many)).await;
+    let refused = state["refused"][VIEWER_ID].as_array().unwrap();
+    // All of these; the one before was told already.
+    assert_eq!((refused.len(), &refused[0]), (65, &json!(3)));
+    assert_eq!(state["ack"], on.ack());
     on.client.shutdown_async().await;
 }
 

@@ -13,7 +13,7 @@
     ],
     "properties": {
       "edits": {
-        "description": "In the order they were made (at most 1000).",
+        "description": "In the order they were made (at most 1000). Also by the name `secret_edits`: the engine's traces keep no value of that name.",
         "type": "array",
         "items": {
           "$ref": "#/definitions/Edit"
