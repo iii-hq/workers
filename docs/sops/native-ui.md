@@ -27,6 +27,7 @@ functions (`<ns>::…`).
 | Catalogue 5 (time and data: `Countdown`, `Timeline`, `ValueView`, `DataGrid`, …), a page per piece | `packages/native-ui/examples/catalog5`; the rules they share: `catalog.json` › `timeAndData` |
 | Catalogue 6 (`Video`, `HtmlView`, pictures by file and region, held buttons, the Chat, the microphone, …), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog6`; the rules they share: `catalog.json` › `media` |
 | Catalogue 7 (`Canvas`, `Compare`, `Blocks`, `Pin`, an `HtmlView` at a width of its own, files to the clipboard and to other apps), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog7`; the rules they share: `catalog.json` › `surface` |
+| Catalogue 8 (`Ring`, `Road`, `Tiles`, `Spine`, a `Timeline` with `spans`, a `Chart` with its way ahead, …), five pages of a kanban, then a page per piece | `packages/native-ui/examples/catalog8`; the rules they share: `catalog.json` › `parts` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -293,9 +294,12 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`;
   catalogue 5: the time and data pieces; catalogue 6: media, held buttons,
   marked rows, `iii.chat`, `iii.mic`; catalogue 7: `Canvas`, `Compare`,
-  `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard); an iii app with
-  an older catalogue then shows "Needs a newer iii app" in the hub
-  (from the descriptor) and on opening (from `ready`).
+  `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard; catalogue 8:
+  `Ring`, `Road`, `Tiles`, `Spine`, `Timeline` spans, `Chart` cone and marks,
+  a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
+  and `onDrag`, `Image.mark`); an iii app with an older catalogue then shows
+  "Needs a newer iii app" in the hub (from the descriptor) and on opening
+  (from `ready`).
 
 ### Workers in TypeScript or Python
 
