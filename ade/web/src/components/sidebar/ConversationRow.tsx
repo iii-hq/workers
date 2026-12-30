@@ -35,6 +35,7 @@ import {
   conversationThread,
 } from './conversation-thread'
 import { RowDetailsDialog } from './RowDetailsDialog'
+import { type RowSettleActions, RowSettleButton } from './RowSettle'
 import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
@@ -101,6 +102,17 @@ export interface ConversationRowProps {
   archivedWith?: string
   /** Putting it to sleep and waking it; absent on an engine without snooze. */
   snooze?: RowSnoozeActions
+  /** Settling it and opening it again; absent on an engine without. Its button
+   *  stands where the archive's would, which is in the menu then. */
+  settle?: RowSettleActions
+  /** Putting it into a group and taking it out, by the menu or by drag. */
+  group?: {
+    grouped: boolean
+    onAsk: () => void
+    onLeave: (keyboard: boolean) => void
+    /** Absent where there is no group to drag it to, or no pointer. */
+    onDragStart?: (event: DragEvent<HTMLDivElement>) => void
+  }
   /** When it wakes, while it is asleep; absent: not by itself. */
   wakesAt?: number
   /** It woke by itself and was not opened since. */
@@ -144,6 +156,8 @@ export function ConversationRow({
   onToggleArchive,
   archivedWith,
   snooze,
+  settle,
+  group,
   wakesAt,
   woke = false,
   unsentText,
@@ -218,7 +232,7 @@ export function ConversationRow({
      line: there archiving is only in the menu. */
   const archiveFits = card || !hasChildren || !snooze
   const archiveShortcut =
-    onToggleArchive && archiveFits ? (
+    onToggleArchive && archiveFits && (!settle || archived) ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -253,6 +267,9 @@ export function ConversationRow({
           open={snoozeOpen}
           onOpenChange={setSnoozeOpen}
         />
+      ) : null}
+      {settle && archiveFits ? (
+        <RowSettleButton {...settle} title={conversation.title} />
       ) : null}
       {archiveShortcut}
       <DropdownMenu
@@ -301,6 +318,8 @@ export function ConversationRow({
             projects={projects}
             onMoveToProject={onMoveToProject}
             snooze={snooze}
+            settle={settle}
+            group={group}
             reorder={reorder}
             archived={archived}
             onToggleArchive={onToggleArchive}
@@ -358,7 +377,9 @@ export function ConversationRow({
         isActive={active}
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
-        isSettled={archived || activity === 'inactive'}
+        isSettled={
+          archived || settle?.state === 'settled' || activity === 'inactive'
+        }
         snooze={sleep}
         hasWoken={woke}
         unsentDraft={unsentText}
@@ -406,6 +427,8 @@ export function ConversationRow({
           'aria-description':
             [
               sleep ? snoozedUntilText(sleep.until) : null,
+              settle?.state === 'settled' ? 'settled' : null,
+              settle?.state === 'soon' ? settle.note : null,
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
@@ -431,8 +454,11 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder ? !renaming : undefined,
-          onDragStart: reorder?.onDragStart,
+          draggable: reorder || group?.onDragStart ? !renaming : undefined,
+          onDragStart: (event) => {
+            group?.onDragStart?.(event)
+            reorder?.onDragStart(event)
+          },
           // Coming in counts as moving: after it a pointer can rest, and let go.
           onDragEnter: reorder?.onDragOver,
           onDragOver: reorder?.onDragOver,

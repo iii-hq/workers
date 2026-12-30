@@ -1,8 +1,8 @@
 /**
- * Where the person put their chats, as the engine keeps it (`session::snooze`):
- * what this client knows of it, the reads that find what stands past the end of
- * the list, and the calls. The conversations carry it as fields
- * (`Conversation.snoozed`), so an event from any device shows at once.
+ * Where the person put their chats, as the engine keeps it (`session::snooze`,
+ * `session::groups`): what this client knows of it, the reads that find what
+ * stands past the end of the list, and the calls. The conversations carry it as
+ * fields (`snoozed`, `chatGroup`), so an event from any device shows at once.
  */
 import {
   useCallback,
@@ -16,7 +16,9 @@ import {
   subscribeWakesSnoozed,
   wakesSnoozed,
 } from '@/lib/backend/needs-you'
+import { createBurst } from '@/lib/burst'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { type ChatSettled, settledIn } from '@/lib/chat-settled'
 import {
   type ChatSnooze,
   endWakes,
@@ -28,7 +30,9 @@ import { joinedCopies } from '@/lib/joined-copies'
 import { createSessionMarks, type MarkResult } from '@/lib/session-marks'
 import {
   getSession,
+  listSettledSessions,
   listSnoozedSessions,
+  setSessionSettled,
   snoozeSession,
   unsnoozeSession,
 } from '@/lib/sessions/api'
@@ -38,7 +42,10 @@ import type {
   StatusChangedEvent,
 } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
+import { groupMarks, useChatGrouping } from './use-chat-grouping'
 import { usePlacedSessions } from './use-placed-sessions'
+
+type Burst = ReturnType<typeof createBurst>
 
 /** Asleep until then, for good (`{}`), or awake (`null`). */
 export type SnoozeWish = { until?: number } | null
@@ -60,8 +67,33 @@ export const NO_SNOOZING: ChatSnoozing = {
   now: () => undefined,
 }
 
-const snoozeMarks = () =>
+export interface ChatSettling {
+  /** The engine keeps which chats are settled. */
+  available: boolean
+  /** Settle a main chat or open it again: shown at once, and taken back with
+   *  the reason in `error` when the engine refuses. */
+  set: (id: string, to: boolean) => Promise<MarkResult>
+  /** Since when it is settled, before the list is drawn with it. */
+  now: (id: string) => ChatSettled | undefined
+}
+
+/** An engine that settles none. */
+export const NO_SETTLING: ChatSettling = {
+  available: false,
+  set: async () => ({}),
+  now: () => undefined,
+}
+
+const settledMarks = (soon: Burst) =>
+  createSessionMarks<ChatSettled>({
+    soon,
+    of: settledIn,
+    same: (a, b) => a.at === b.at,
+  })
+
+const snoozeMarks = (soon: Burst) =>
   createSessionMarks<ChatSnooze>({
+    soon,
     of: snoozeIn,
     same: (a, b) => a.at === b.at && a.until === b.until,
   })
@@ -71,19 +103,36 @@ const snoozeMarks = () =>
  * object for the store's life, so it can be used above the hook below.
  */
 export function createChatPlaces() {
-  const snoozes = snoozeMarks()
+  const soon = createBurst()
+  const settles = settledMarks(soon)
+  const snoozes = snoozeMarks(soon)
+  const groups = groupMarks(soon)
   return {
+    /** Do it together with what the last events changed. */
+    soon,
+    settles,
     snoozes,
+    groups,
     /** A read of sessions begins; what comes back is told with their records. */
     beginRead() {
-      const began = snoozes.begin()
-      return (metas: readonly SessionMeta[]) => snoozes.read(metas, began)
+      const began = [snoozes.begin(), groups.begin(), settles.begin()]
+      return (metas: readonly SessionMeta[]) => {
+        snoozes.read(metas, began[0])
+        groups.read(metas, began[1])
+        settles.read(metas, began[2])
+      }
     },
     /** `false`: the session has to be read, events of one moment disagree. */
-    heard: ({ session_id, metadata, timestamp }: MetaUpdatedEvent) =>
-      snoozes.heard(session_id, metadata, timestamp),
+    heard({ session_id, metadata, timestamp }: MetaUpdatedEvent): boolean {
+      const each = [settles, snoozes, groups].map((marks) =>
+        marks.heard(session_id, metadata, timestamp),
+      )
+      return each.every(Boolean)
+    },
     forget(id: string) {
+      settles.forget(id)
       snoozes.forget(id)
+      groups.forget(id)
     },
   }
 }
@@ -93,8 +142,13 @@ const withSnooze = joinedCopies<ChatSnooze | undefined>((c, snoozed) => ({
   snoozed,
 }))
 
+const withSettled = joinedCopies<ChatSettled | undefined>((c, settled) => ({
+  ...c,
+  settled,
+}))
+
 export function useChatPlacement({
-  places: { snoozes },
+  places: { settles, snoozes, groups },
   enabled,
   listReads,
   isArchived,
@@ -111,7 +165,7 @@ export function useChatPlacement({
   readAgain: (id: string) => void
 }) {
   // A harness that wakes nobody would let one that asks sleep on for good.
-  const { snooze, needsYou } = useKnownChatCapabilities()
+  const { settle, snooze, needsYou } = useKnownChatCapabilities()
   const possible = snooze && needsYou && enabled
   const wakes = useSyncExternalStore(subscribeWakesSnoozed, wakesSnoozed)
   const available = possible && wakes === true
@@ -167,8 +221,61 @@ export function useChatPlacement({
     [snoozes],
   )
 
+  const canSettle = settle && enabled
+  const settledVersion = useSyncExternalStore(
+    settles.subscribe,
+    settles.getSnapshot,
+  )
+  usePlacedSessions({
+    enabled: canSettle,
+    listReads,
+    list: listSettledSessions,
+    marks: settles,
+    holds: (id) => !isArchived(id),
+    beginRead,
+    readAgain,
+  })
+  const setSettled = useCallback(
+    (id: string, to: boolean): Promise<MarkResult> =>
+      settles.ask(
+        id,
+        new Map([[id, to ? { at: Date.now() } : undefined]]),
+        async (began) => {
+          const meta = await setSessionSettled(id, to)
+          const written = settledIn(meta.metadata)
+          if (to && written) settles.heard(id, meta.metadata, written.at)
+          else settles.read([meta], began)
+        },
+        async () => {
+          const began = settles.begin()
+          const meta = await getSession(id)
+          if (!meta) throw new Error('the chat is gone')
+          settles.read([meta], began)
+        },
+        () => (settles.known(id) !== undefined) === to,
+      ),
+    [settles],
+  )
+  const settling = useMemo<ChatSettling>(
+    () => ({
+      available: canSettle,
+      set: setSettled,
+      now: (id) => (canSettle ? settles.get(id) : undefined),
+    }),
+    [canSettle, setSettled, settles],
+  )
+
+  const { grouping, grouped } = useChatGrouping({
+    groups,
+    enabled,
+    listReads,
+    isArchived,
+    beginRead,
+    readAgain,
+  })
+
   /** The same list and rows, each chat with its place where it has one. */
-  const placed = useCallback(
+  const slept = useCallback(
     (list: Conversation[]): Conversation[] => {
       void version
       if (!available) return list
@@ -182,6 +289,25 @@ export function useChatPlacement({
       return changed ? next : list
     },
     [available, snoozes, version],
+  )
+  const done = useCallback(
+    (list: Conversation[]): Conversation[] => {
+      void settledVersion
+      if (!canSettle) return list
+      let changed = false
+      const next = list.map((c) => {
+        const settled = settles.get(c.id)
+        if (settled === c.settled) return c
+        changed = true
+        return withSettled(c, settled)
+      })
+      return changed ? next : list
+    },
+    [canSettle, settles, settledVersion],
+  )
+  const placed = useCallback(
+    (list: Conversation[]) => done(grouped(slept(list))),
+    [done, grouped, slept],
   )
   const now = useCallback(
     (id: string) => (available ? snoozes.get(id) : undefined),
@@ -198,7 +324,7 @@ export function useChatPlacement({
       !endWakes({ status, statusReason: status_reason }),
     [now],
   )
-  return { snoozing, placed, sleepsThrough }
+  return { settling, snoozing, grouping, placed, sleepsThrough }
 }
 
 /** One for as long as the store lives. */

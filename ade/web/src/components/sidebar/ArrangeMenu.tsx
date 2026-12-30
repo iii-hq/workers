@@ -30,8 +30,8 @@ export interface ArrangeActions {
   onToggleArchive?: () => void
   /** Why it can't be archived by itself: shown greyed out, with this. */
   archivedWith?: string
-  /** "project" names the menu items for a project rather than a chat. */
-  noun?: 'project'
+  /** Names the menu items for a project or a group rather than a chat. */
+  noun?: 'project' | 'group'
 }
 
 /** Move up, Move down and Archive / Unarchive, for any row's or header's menu. */

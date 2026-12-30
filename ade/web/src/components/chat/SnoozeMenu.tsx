@@ -6,7 +6,7 @@
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: the console's menu parts, icons and tokens; one set of
- * lines for the row's clock and its menu.
+ * lines for the row's clock, a row's menu and a group's.
  */
 import { Clock } from '@iii-workers/icons'
 import { useState } from 'react'

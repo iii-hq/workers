@@ -9,18 +9,21 @@ import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
+import { SettledLine } from '@/components/sidebar/RowSettle'
 import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import { NO_SNOOZING } from '@/hooks/use-chat-placement'
+import { NO_GROUPING } from '@/hooks/use-chat-grouping'
+import { NO_SETTLING, NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useConversationsWithLinkReadings } from '@/hooks/use-link-readings'
+import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   needsAreKnown,
@@ -45,6 +48,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -55,6 +59,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { type SettleView, settleViews } from '@/lib/chat-settled'
 import { asleepChats } from '@/lib/chat-snooze'
 import {
   attachToChat,
@@ -68,6 +73,7 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { useSeenFailures } from '@/lib/seen-failures'
 import { useWokenChats } from '@/lib/seen-wakes'
 import {
@@ -85,6 +91,9 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
+import { useGroupActions } from './use-group-actions'
+import { useSettleActions } from './use-settle-actions'
+import { useSettleCommands } from './use-settle-commands'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -182,7 +191,10 @@ export function ChatPanel({
     retryConversations,
     olderConversations,
     archivedConversations,
+    settling = NO_SETTLING,
     snoozing = NO_SNOOZING,
+    grouping = NO_GROUPING,
+    draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -708,7 +720,7 @@ export function ChatPanel({
   // Snoozing has to know what waits on the person with the list out of sight too.
   const needs = useNeedsYou(
     backend,
-    showList || (!pinned && snoozing.available),
+    showList || (!pinned && (snoozing.available || settling.available)),
   )
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(
@@ -753,23 +765,65 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
+  const { pinned: pinnedChats } = usePinnedConversations()
+  const settleOf = useMemo(
+    () => settleViews(listedConversations, pinnedChats),
+    [listedConversations, pinnedChats],
+  )
+  const openChat = listedConversations.find((c) => c.id === displayedId) ?? null
+  const openSettle: SettleView = openChat
+    ? settleOf(openChat)
+    : { state: 'open' }
+  const openNext = (next: string | undefined) => {
+    // A phone stays on its list, as after a discarded draft.
+    stayOnListRef.current = narrowView === 'list'
+    showInPane(next ?? createNew())
+    if (next) select(next)
+  }
+  const openBeside = pinned ? null : (displayedId ?? null)
   const snooze = useSnoozeActions({
     snoozing,
     conversations: listedConversations,
-    openId: pinned ? null : (displayedId ?? null),
-    onLeave: (next) => {
-      // A phone stays on its list, as after a discarded draft.
-      stayOnListRef.current = narrowView === 'list'
-      showInPane(next ?? createNew())
-      if (next) select(next)
-    },
+    openId: openBeside,
+    onLeave: openNext,
   })
+  const settle = useSettleActions({
+    settling,
+    snoozing,
+    conversations: listedConversations,
+    openId: openBeside,
+    onLeave: openNext,
+  })
+  const groupedChats = useMemo(
+    () => [...listedConversations, ...archivedChats],
+    [listedConversations, archivedChats],
+  )
+  const groups = useGroupActions(grouping, groupedChats)
+  const joins = displayedConversation?.draft
+    ? draftGroups.of.get(displayedConversation.id)
+    : undefined
+  const handleCreateInGroup = useCallback(
+    (group: ChatGroup, folder?: string) => {
+      const id = createNew()
+      draftGroups.set(id, group)
+      if (folder) setWorkingDir(id, folder)
+      showInPane(id)
+      setNarrowView('chat')
+    },
+    [createNew, draftGroups, setWorkingDir, showInPane],
+  )
   useSnoozeCommands({
     commands: pinned ? undefined : commands,
     snooze,
     // Not one in the archive, which is put aside already.
     chat: listedConversations.find((c) => c.id === displayedId) ?? null,
     asleep: openSnooze !== undefined,
+  })
+  useSettleCommands({
+    commands: pinned ? undefined : commands,
+    settle,
+    chat: openChat,
+    view: openSettle,
   })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const seenFailures = useSeenFailures(
@@ -880,8 +934,11 @@ export function ChatPanel({
               older={olderConversations}
               archive={archive}
               snooze={snooze}
+              settle={settle}
               woken={woken}
               needsKnown={needsAreKnown(needs)}
+              groups={groups}
+              onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}
@@ -964,6 +1021,26 @@ export function ChatPanel({
                         requestComposerFocus(composerForSession(displayedId))
                     }}
                   />
+                ) : (openSettle.state === 'settled' ||
+                    openSettle.state === 'soon') &&
+                  displayedId ? (
+                  <SettledLine
+                    {...openSettle}
+                    onReopen={(keyboard) => {
+                      settle.reopen([displayedId])
+                      if (keyboard)
+                        requestComposerFocus(composerForSession(displayedId))
+                    }}
+                  />
+                ) : joins ? (
+                  <p
+                    data-joins-group=""
+                    className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
+                  >
+                    In group{' '}
+                    {chatGroupsOf(groupedChats).find((g) => g.id === joins.id)
+                      ?.name ?? joins.name}
+                  </p>
                 ) : null}
               </>
             }

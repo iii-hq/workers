@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ChatSnoozing, SnoozeWish } from '@/hooks/use-chat-placement'
 import { isChildSession } from '@/lib/archive-calls'
+import { settledChats } from '@/lib/chat-settled'
 import {
   approvalHolds,
   asksAfter,
@@ -9,7 +10,7 @@ import {
   snoozeBefore,
 } from '@/lib/chat-snooze'
 import { errText } from '@/lib/errors'
-import { tellListFailure } from '@/lib/list-failure'
+import { tellListFailure, tellStayed } from '@/lib/list-failure'
 import { offerUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
 
@@ -120,8 +121,7 @@ export function useSnoozeActions({
               ? 'it needs you now'
               : null
         if (why) {
-          const title = conversations.find((c) => c.id === id)?.title
-          tellListFailure(`“${title}” stays as it is: ${why}.`)
+          tellStayed(conversations.find((c) => c.id === id)?.title ?? '', why)
           return
         }
         wishes.current.set(id, Symbol('undo'))
@@ -185,8 +185,13 @@ export function useSnoozeActions({
       // Woken in the same moment, or it asks by now: it stays open.
       if (!slept.has(id) || !snooze || asksAfter(chats, id, snooze.at)) return
       const asleep = asleepChats(chats, Date.now())
+      const settled = settledChats(chats)
       onLeave(
-        nextAwakeChat(list, slept, (id) => byId.has(id) && !asleep.has(id)),
+        nextAwakeChat(
+          list,
+          slept,
+          (id) => byId.has(id) && !asleep.has(id) && !settled.has(id),
+        ),
       )
     },
     [change, now],

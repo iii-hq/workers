@@ -339,7 +339,10 @@ export function conversationRowView(
   // Compact, every sub-agent and what is filed away is one line whatever the
   // layout says. Every other chat is a card, so that its title never shares a
   // line with its status.
-  const filed = place.group.archived || place.group.shelf === 'snoozed'
+  const filed =
+    place.group.archived ||
+    place.group.shelf === 'snoozed' ||
+    place.group.shelf === 'settled'
   const variant =
     context.rows === 'compact' || place.depth > 0 || (filed && underProject)
       ? 'folder'

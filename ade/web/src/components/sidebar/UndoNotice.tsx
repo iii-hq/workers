@@ -6,6 +6,10 @@ import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { holdUndo, useUndoNotice } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 
+/** Where the keyboard goes on from a dialog that did something to the list. */
+export const undoButton = () =>
+  document.querySelector<HTMLElement>('[data-undo-notice] button')
+
 /**
  * What was just done to the list, and the way back. It floats over the
  * list's foot, so nothing moves when it comes and goes.

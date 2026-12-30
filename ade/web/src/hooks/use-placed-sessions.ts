@@ -39,7 +39,7 @@ export function usePlacedSessions<Mark>({
     if (!enabled || listReads === 0) return
     let over = false
     let retry: ReturnType<typeof setTimeout> | undefined
-    // Another device may have moved many of them meanwhile.
+    // Another device may have taken a big group apart meanwhile.
     const askAbout = (ids: readonly string[]) => {
       for (const id of ids.slice(0, READ_AT_ONCE)) latest.current.readAgain(id)
       const rest = ids.slice(READ_AT_ONCE)

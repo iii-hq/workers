@@ -1,5 +1,6 @@
-import { memo } from 'react'
+import { type DragEvent, memo } from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
+import type { SettleView } from '@/lib/chat-settled'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
@@ -20,6 +21,10 @@ export type ConversationRowActions = {
   toggleArchive: (id: string) => void
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
+  settle: (id: string, to: boolean, keyboard: boolean) => void
+  askGroup: (id: string) => void
+  leaveGroup: (id: string, keyboard: boolean) => void
+  dragStart: (id: string, event: DragEvent) => void
   /** The handlers to rearrange a chat in its section, as it stands now. */
   reorder: (groupKey: string, id: string) => ReorderHandlers | undefined
 }
@@ -30,7 +35,14 @@ interface ListedConversationRowProps {
   /** What this list can do at all. */
   can: Readonly<
     Record<
-      'saveDetails' | 'moveToProject' | 'discardDraft' | 'dropFiles' | 'snooze',
+      | 'saveDetails'
+      | 'moveToProject'
+      | 'discardDraft'
+      | 'dropFiles'
+      | 'snooze'
+      | 'settle'
+      | 'group'
+      | 'dragToGroup',
       boolean
     >
   >
@@ -56,6 +68,12 @@ interface ListedConversationRowProps {
   woke: boolean
   /** Why it can't be snoozed. */
   snoozeHold: string | undefined
+  /** Whether it is settled (`SettleView`). */
+  settleState: SettleView['state']
+  settleNote: string | undefined
+  /** It can go into groups and out of them. */
+  groupable: boolean
+  grouped: boolean
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
   dragging: boolean
@@ -77,6 +95,10 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   canPin,
   asleep,
   snoozeHold,
+  settleState,
+  settleNote,
+  groupable,
+  grouped,
   reorderIn,
   dragging,
   canMoveUp,
@@ -129,6 +151,28 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               onWake: snoozeHold
                 ? undefined
                 : (keyboard) => actions.wake(id, keyboard),
+            }
+          : undefined
+      }
+      settle={
+        can.settle && depth === 0 && !row.archived
+          ? {
+              state: settleState,
+              note: settleNote,
+              onToggle: (keyboard) =>
+                actions.settle(id, settleState === 'open', keyboard),
+            }
+          : undefined
+      }
+      group={
+        can.group && groupable
+          ? {
+              grouped,
+              onAsk: () => actions.askGroup(id),
+              onLeave: (keyboard) => actions.leaveGroup(id, keyboard),
+              onDragStart: can.dragToGroup
+                ? (event) => actions.dragStart(id, event)
+                : undefined,
             }
           : undefined
       }

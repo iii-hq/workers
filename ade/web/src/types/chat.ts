@@ -1,6 +1,8 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { LinkReading } from '@/lib/linked-items'
+import type { ChatGroup } from '@/lib/chat-groups'
+import type { ChatSettled } from '@/lib/chat-settled'
 import type { ChatSnooze } from '@/lib/chat-snooze'
 import type { MemoryNote } from '@/lib/memory-note'
 
@@ -908,6 +910,10 @@ export interface Conversation {
    * come. Joined onto the list; absent on an engine without snooze.
    */
   snoozed?: ChatSnooze
+  /** It was settled (`session::settle`), joined on the same way. */
+  settled?: ChatSettled
+  /** The group the person put it in (`session::groups`), joined on the same way. */
+  chatGroup?: ChatGroup
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

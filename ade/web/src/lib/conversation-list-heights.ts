@@ -24,7 +24,11 @@ const HEADER = {
 
 /** What the height of a list item depends on. */
 export type ListItemShape =
-  | { kind: 'header'; project: boolean; group: { harnessId?: string } }
+  | {
+      kind: 'header'
+      project: boolean
+      group: { harnessId?: string; chatGroup?: object }
+    }
   | { kind: 'more' | 'empty' | 'archive-end' | 'filed-here' }
   | { kind: 'toggle'; stacked: boolean }
   | { kind: 'row'; height: number; stacked: boolean }
@@ -38,11 +42,12 @@ export function listItemSlotPx(
 ): number {
   switch (item.kind) {
     case 'header': {
-      const header = item.project
-        ? HEADER.project
-        : item.group.harnessId
-          ? HEADER.harness
-          : HEADER.label
+      const header =
+        item.project || item.group.chatGroup
+          ? HEADER.project
+          : item.group.harnessId
+            ? HEADER.harness
+            : HEADER.label
       return (
         header[at.narrow ? 'narrow' : 'wide'] +
         (at.first ? 0 : header.above) +

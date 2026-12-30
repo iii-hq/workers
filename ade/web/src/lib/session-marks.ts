@@ -33,9 +33,13 @@ export interface MarkResult {
 export function createSessionMarks<Mark>({
   of,
   same,
+  soon = (run) => run(),
 }: {
   of: (metadata: Metadata) => Mark | undefined
   same: (a: Mark, b: Mark) => boolean
+  /** When to tell of what events changed: together, as one change of a group
+   *  is an event for each member. */
+  soon?: (tell: () => void) => void
 }) {
   const entries = new Map<string, Entry<Mark>>()
   const wishes = new Map<string, { by: symbol; mark: Mark | undefined }[]>()
@@ -122,7 +126,7 @@ export function createSessionMarks<Mark>({
       if (before && at < before.heardAt) return true
       if (before && at === before.heardAt && !alike(before.mark, mark))
         return false
-      if (put(id, mark, at)) tell()
+      if (put(id, mark, at)) soon(tell)
       return true
     },
     forget(id: string): void {
@@ -161,7 +165,9 @@ export function createSessionMarks<Mark>({
             () => true,
             () => false,
           )
-          if (!read || !ids.every(reached)) result.error = error
+          // About no session at hand, nothing here says that it went through.
+          if (!read || ids.length === 0 || !ids.every(reached))
+            result.error = error
         }
         for (const id of ids) {
           const left = wishes.get(id)?.filter((wish) => wish.by !== by) ?? []

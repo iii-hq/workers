@@ -81,6 +81,8 @@ const heard = (id: string, snoozed: object | undefined, timestamp: number) =>
         metadata: snoozed ? { snoozed } : {},
         timestamp,
       })
+    // Events are taken together, a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 40))
   })
 const reconnect = async () => {
   await act(async () => connect('reconnecting'))

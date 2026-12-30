@@ -18,6 +18,7 @@ import type {
   GetAttachmentResponse,
   PutAttachmentResponse,
 } from '@/lib/attachments/store'
+import type { ChatGroup } from '@/lib/chat-groups'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type {
@@ -230,6 +231,18 @@ export function listSnoozedSessions(): Promise<PlacedSessions> {
   return listPlaced({ snoozed: 'only', order: 'snoozed_asc' })
 }
 
+/** The settled ones, the last settled first. Only for an engine with
+ *  `session::settle`, for the same reason. */
+export function listSettledSessions(): Promise<PlacedSessions> {
+  return listPlaced({ settled: 'only', order: 'settled_desc' })
+}
+
+/** The main chats that are in a group. Only for an engine with
+ *  `session::groups`, for the same reason. */
+export function listGroupedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ grouped: true, order: 'updated_desc' })
+}
+
 export interface PlacedSessions {
   sessions: SessionMeta[]
   /** Every one of them is here: what is missing isn't one any more. */
@@ -265,6 +278,21 @@ async function listPlaced(
   return { sessions, complete: false }
 }
 
+/** Settle a main chat, or open it again. Nothing happens to one that is
+ *  settled, or open, already. */
+export async function setSessionSettled(
+  sessionId: string,
+  settled: boolean,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    settled ? 'session::settle' : 'session::reopen',
+    { session_id: sessionId, ...(settled ? { by: 'person' } : {}) },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
 /** Put a main chat to sleep until `until` (epoch ms), or for good without. */
 export async function snoozeSession(
   sessionId: string,
@@ -288,6 +316,62 @@ export async function unsnoozeSession(sessionId: string): Promise<SessionMeta> {
     { timeoutMs: 10_000 },
   )
   return meta
+}
+
+/** A group with its members, archived and snoozed ones too. */
+export type ChatGroupMembers = ChatGroup & { session_ids: string[] }
+
+export async function listChatGroups(): Promise<ChatGroupMembers[]> {
+  const client = await getIiiClient()
+  const resp = await client.call<{ groups?: ChatGroupMembers[] }>(
+    'session::groups::list',
+    {},
+    { timeoutMs: 10_000 },
+  )
+  return resp?.groups ?? []
+}
+
+/**
+ * Make a group or change it, for all its members in one call. `revision` is the
+ * one the change was made on: another is refused (`session/conflict`), so
+ * nobody writes over what they have not seen.
+ */
+export async function saveChatGroup(input: {
+  group_id: string
+  name: string
+  icon?: string
+  color?: string
+  position?: number
+  revision?: number
+  session_ids?: readonly string[]
+}): Promise<{ group: ChatGroup; missing: string[] }> {
+  const client = await getIiiClient()
+  return client.call('session::groups::save', input, { timeoutMs: 10_000 })
+}
+
+/** Move main chats into a group, or out of theirs without one. */
+export async function assignChatGroup(
+  sessionIds: readonly string[],
+  groupId?: string,
+): Promise<{ moved: string[]; missing: string[] }> {
+  const client = await getIiiClient()
+  return client.call(
+    'session::groups::assign',
+    { session_ids: sessionIds, ...(groupId ? { group_id: groupId } : {}) },
+    { timeoutMs: 10_000 },
+  )
+}
+
+/** Take the group off all its members; the chats stay. */
+export async function deleteChatGroup(
+  groupId: string,
+): Promise<{ group: ChatGroup; session_ids: string[] }> {
+  const client = await getIiiClient()
+  return client.call(
+    'session::groups::delete',
+    { group_id: groupId },
+    { timeoutMs: 10_000 },
+  )
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */

@@ -120,13 +120,27 @@
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
+- **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
+  own, whatever its project; a chat is in one group at most, and neither its folder nor its account
+  changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
+  five seconds to undo.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
-- **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
-  five seconds to undo.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -137,9 +151,13 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
-  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
-  The X on its row discards it, with five seconds to undo.
+- **Settle a chat.** The check on its row, its menu or the command palette says that it is done. It goes to
+  "Settled" at the end of the list, folded, the last one on top, on every device; its files and its
+  history stay. Writing in it opens it again. One that still works stands in its place, "Settles when
+  it’s done" with "Keep open", and folds away after its turn. An open one says "Settled · Reopen" above
+  the message; looking at it changes nothing. Undo takes it back. A pinned chat has to be unpinned
+  first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
+  `session::settle`; with an older one nothing changes.
 - **A Working section, if you want one.** "Working section" in the list's view options moves the chats
   at work into a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

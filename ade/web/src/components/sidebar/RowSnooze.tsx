@@ -28,7 +28,7 @@ import {
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { SnoozeMenuItems } from '../chat/SnoozeMenu'
 
-/** What a row can do about sleep. */
+/** What a row, or a group's header, can do about sleep. */
 export interface RowSnoozeActions {
   asleep?: boolean
   /** Why it can't be snoozed: shown greyed out, with this. */
@@ -102,12 +102,14 @@ export function SnoozeMenuEntry({
   hold,
   onSnooze,
   onWake,
-}: RowSnoozeActions) {
+  noun,
+}: RowSnoozeActions & { noun?: 'group' }) {
+  const suffix = noun ? ` ${noun}` : ''
   if (asleep)
     return onWake ? (
       <ChatMenuItem onClick={(event) => onWake(event.detail === 0)}>
         <BellRing aria-hidden />
-        Wake
+        {`Wake${suffix}`}
       </ChatMenuItem>
     ) : null
   if (!onSnooze) return null
@@ -116,7 +118,7 @@ export function SnoozeMenuEntry({
       <ChatMenuItem disabled>
         <Clock aria-hidden />
         <span className="flex flex-col">
-          Snooze
+          {`Snooze${suffix}`}
           <span className="text-xs">{hold}</span>
         </span>
       </ChatMenuItem>
@@ -125,7 +127,7 @@ export function SnoozeMenuEntry({
     <DropdownMenuSub>
       <ChatMenuSubTrigger>
         <Clock aria-hidden />
-        Snooze
+        {`Snooze${suffix}`}
       </ChatMenuSubTrigger>
       <ChatMenuSubContent data-row-menu="" className="min-w-48">
         <SnoozeMenuItems onSnooze={onSnooze} />

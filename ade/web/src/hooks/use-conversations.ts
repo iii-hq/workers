@@ -196,11 +196,14 @@ import {
   type ArchivedConversations,
   useArchivedConversations,
 } from './use-archived-conversations'
+import type { ChatGrouping } from './use-chat-grouping'
 import {
+  type ChatSettling,
   type ChatSnoozing,
   useChatPlacement,
   useChatPlaces,
 } from './use-chat-placement'
+import { type DraftGroups, useDraftGroups } from './use-draft-groups'
 import {
   type OlderConversations,
   useOlderConversations,
@@ -1961,8 +1964,14 @@ export interface ConversationsApi {
   conversationRecords: Conversation[]
   /** The archive the engine keeps, and moving chats in and out of it. */
   archivedConversations: ArchivedConversations
+  /** Settling chats; `Conversation.settled` says which are. */
+  settling: ChatSettling
   /** Putting chats to sleep; `Conversation.snoozed` says which are. */
   snoozing: ChatSnoozing
+  /** Groups of chats; `Conversation.chatGroup` says who is in which. */
+  grouping: ChatGrouping
+  /** The groups that new chats join once they are sent. */
+  draftGroups: DraftGroups
   activeId: string | null
   active: Conversation | null
   /** Current engine connection, used to avoid presenting cached work as live. */
@@ -3570,9 +3579,13 @@ export function useConversations(
             conversationsRef.current = conversationsRef.current.map((c) =>
               c === current ? next : c,
             )
-          patchConversation(event.session_id, (conversation) =>
-            applyConversationMetadataEvent(conversation, event),
-          )
+          const patch = () =>
+            patchConversation(event.session_id, (conversation) =>
+              applyConversationMetadataEvent(conversation, event),
+            )
+          // A group is one event for each member: the list takes them together.
+          if (moved) places.soon(patch)
+          else patch()
           // A harness move re-roots the chat without going through
           // setWorkingDir: that would write the root back and make the
           // agent's worktree the folder for new chats.
@@ -3582,7 +3595,7 @@ export function useConversations(
               keepPath: movedTo,
             })
           // The row's time is the session's updated_at, never this event's
-          // (an archive and a snooze keep it).
+          // (an archive, a snooze and a group keep it).
           if (known && !archiveChanged && !moved)
             readUpdatedAt(event.session_id)
           if (!known) {
@@ -4217,18 +4230,21 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
-  const { snoozing, placed, sleepsThrough } = useChatPlacement({
-    places,
-    enabled: serverEnabled === true,
-    listReads,
-    isArchived: useCallback(
-      (id: string) => archiveRef.current.roots.has(id),
-      [],
-    ),
-    beginRead: beginSessionRead,
-    readAgain: lookupSessionMeta,
-  })
+  const { settling, snoozing, grouping, placed, sleepsThrough } =
+    useChatPlacement({
+      places,
+      enabled: serverEnabled === true,
+      listReads,
+      isArchived: useCallback(
+        (id: string) => archiveRef.current.roots.has(id),
+        [],
+      ),
+      beginRead: beginSessionRead,
+      readAgain: lookupSessionMeta,
+    })
   sleepsThroughRef.current = sleepsThrough
+  const draftGroups = useDraftGroups(conversations, grouping.assign)
+  const { set: setDraftGroup } = draftGroups
   const placedConversations = useMemo(
     () => placed(listedConversations),
     [placed, listedConversations],
@@ -4357,6 +4373,8 @@ export function useConversations(
       // voids that send: it stays as a draft and never goes by itself later.
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
+        // The blank one may have been meant for a group.
+        setDraftGroup(pending.id, undefined)
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -4367,7 +4385,7 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, isWritten],
+    [conversations, activeId, preferredModel, isWritten, setDraftGroup],
   )
 
   const discardDraft = useCallback(
@@ -5668,7 +5686,10 @@ export function useConversations(
     conversations: placedConversations,
     conversationRecords: placedRecords,
     archivedConversations: placedArchive,
+    settling,
     snoozing,
+    grouping,
+    draftGroups,
     activeId,
     active: placedActive,
     connectionState,

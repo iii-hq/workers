@@ -1,4 +1,12 @@
-import { FolderInput, Pencil, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
+import {
+  FolderInput,
+  Layers,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+  X,
+} from '@iii-workers/icons'
 import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenuRadioGroup,
@@ -14,6 +22,7 @@ import {
 import { NO_PROJECT } from '@/lib/backend/projects'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
+import { SettleMenuEntry } from './RowSettle'
 import { SnoozeMenuEntry } from './RowSnooze'
 
 /** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
@@ -25,6 +34,8 @@ export function ConversationRowMenu({
   projects,
   onMoveToProject,
   snooze,
+  settle,
+  group,
   reorder,
   archived = false,
   onToggleArchive,
@@ -41,6 +52,8 @@ export function ConversationRowMenu({
   | 'projects'
   | 'onMoveToProject'
   | 'snooze'
+  | 'settle'
+  | 'group'
   | 'reorder'
   | 'archived'
   | 'onToggleArchive'
@@ -100,6 +113,19 @@ export function ConversationRowMenu({
         {pinned ? 'Unpin' : 'Pin'}
       </ChatMenuItem>
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
+      {settle ? <SettleMenuEntry {...settle} /> : null}
+      {group ? (
+        <ChatMenuItem onClick={group.onAsk}>
+          <Layers aria-hidden />
+          {group.grouped ? 'Move to group…' : 'Add to group…'}
+        </ChatMenuItem>
+      ) : null}
+      {group?.grouped ? (
+        <ChatMenuItem onClick={(event) => group.onLeave(event.detail === 0)}>
+          <X aria-hidden />
+          Remove from group
+        </ChatMenuItem>
+      ) : null}
       <ArrangeMenuItems
         move={reorder}
         archived={archived}
