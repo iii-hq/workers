@@ -1843,6 +1843,44 @@ SDK or a variable piped into a shell does is not in it, nor what an earlier comm
 keeps an agent to its word, and what keeps a hostile command from running is the agent's own
 permission question.
 
+### A call made for a conversation outside its turns
+
+A widget that the agent wrote reads while the person looks at it, and does something when
+they touch a button of it. No turn makes those calls, so the worker that runs the widget
+(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+may do: the lists of its last turn's policy, its limits and what the person always allows
+in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
+
+| Function (internal; never an agent's) | Request | Response |
+|---|---|---|
+| `harness::outside::call` | `{ session_id, by, function_id, arguments, may_ask?, yes? }` | `{ outcome, value?, code?, message?, ask_id?, expires_ms?, duration_ms? }` |
+| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs |
+| `harness::outside::asked` | `{ ask_id }` | `{ waiting, session_id?, by?, expires_ms?, card? }`: `card` is the permission object of a card, as in the conversation |
+| `harness::outside::answer` | `{ ask_id, allow }` | `{ kept }`, or `not_the_person` |
+
+`by` names what makes the call, one version of it (`widget:wg_1@3`). `outcome` is:
+
+- `done`, with the function's answer in `value`;
+- `failed`, with the function's `code` and `message`, `too_big` for an answer over the size
+  the harness passes on, or `held` when a `post_call` hook keeps the answer to itself;
+- `refused`, with `not_allowed` (a list, the gate or a hook says no, or the function is one
+  of the harness's own), `would_ask` (the person has to allow it, and `may_ask` says that
+  nobody is there), `gate_away` (approval-gate is installed and doesn't answer),
+  `yes_gone`, `no_conversation`, `no_turn`, `side_chat` or `another_harness` (its rules are
+  that harness's);
+- `asks`: the person has to allow this very call. Nothing is held and no card waits in the
+  conversation: `ask_id` ends by itself after five minutes.
+
+**The yes is the person's, never the worker's.** Their app reads the question from the
+harness (`asked`), shows it, and gives the answer to the harness (`answer`). The worker
+that asked for the call, a connection the engine doesn't name and an observer are refused
+there. The same call then goes again with `yes: <ask_id>`: it is good once, for the same
+conversation, `by`, function and arguments. The call is judged again as it runs, so a
+`deny` written meanwhile wins.
+
+Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
+never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
 ## Side chats
 
 A side chat is a side conversation forked from a point of a conversation. It

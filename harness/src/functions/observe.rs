@@ -654,6 +654,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What is called for a conversation outside its turns, and the
+            // person's yes to it.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name.
+            "widget::",
             // What the gate asks the person, and how. It refuses these to
             // agents too, but a call typed in a shell doesn't pass there.
             "approval::",
@@ -1176,24 +1181,7 @@ async fn handle(
         let functions = caller.and_then(|caller| caller.functions);
         return observe_post_turn(deps, req, session_id, policy, functions).await;
     }
-    reject_forbidden_source(&req.function_id)?;
-    // An observer reads the calls of its source that other workers make, and
-    // its own session's and descendants': what no agent may call (credential
-    // and private state accessors), no agent observes, and an agent observes
-    // only what its policy allows.
-    if agent_call_forbidden(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not available to agents, including as an observed function",
-            req.function_id
-        )));
-    }
-    if crate::bindings::is_unobservable_source(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not observable: the router relays every session's model call to it",
-            req.function_id
-        )));
-    }
-    authorize_source(policy, explicit_namespace(&req), &req.function_id)?;
+    may_observe(policy, explicit_namespace(&req), &req.function_id)?;
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
@@ -2108,7 +2096,7 @@ pub(crate) async fn approval_allows(
 }
 
 /// What the approval gate would decide, without a pending record.
-enum Verdict {
+pub(crate) enum Verdict {
     /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
@@ -2119,7 +2107,7 @@ enum Verdict {
 
 /// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
 /// no gate; an undetermined verdict is an `Err`, which callers fail closed.
-async fn approval_verdict(
+pub(crate) async fn approval_verdict(
     deps: &Deps,
     target: &str,
     session_id: &str,
@@ -2275,6 +2263,29 @@ impl SourceHost {
             self.unhosted_in.join(", ")
         ))
     }
+}
+
+/// An observer reads the calls of its source that other workers make, and its own
+/// session's and descendants': what no agent may call (credential and private
+/// state accessors), no agent observes, and an agent observes only what its
+/// policy allows.
+pub(crate) fn may_observe(
+    policy: &CompiledPolicy,
+    namespace: Option<&str>,
+    function_id: &str,
+) -> Result<(), HarnessError> {
+    reject_forbidden_source(function_id)?;
+    if agent_call_forbidden(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not available to agents, including as an observed function"
+        )));
+    }
+    if crate::bindings::is_unobservable_source(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not observable: the router relays every session's model call to it"
+        )));
+    }
+    authorize_source(policy, namespace, function_id)
 }
 
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
@@ -3383,6 +3394,12 @@ pub(crate) mod tests {
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
         crate::chat_key::CHECK_ID,
+        crate::functions::outside::CALL_ID,
+        crate::functions::outside::JUDGE_ID,
+        crate::functions::outside::ASKED_ID,
+        crate::functions::outside::ANSWER_ID,
+        "widget::call",
+        "widget::feed",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",

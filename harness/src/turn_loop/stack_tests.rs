@@ -9,6 +9,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod agent_validator;
 mod gate_away;
+mod outside;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
