@@ -1246,6 +1246,105 @@ async fn act_scroll_moves_sideways_with_delta_x() {
     client.shutdown_async().await;
 }
 
+/// Forty rows of 100 px, each with a name; three of them are a frame of the
+/// page's own site with rows of its own, a frame of another site and a field.
+const ROWS_PAGE: &str = "<!doctype html><script>const rows = (doc, name) => doc.write(\
+    '<body style=\"margin:0;width:3000px\">' + Array.from({ length: 40 }, (_, i) =>\
+    `<div id=${name}${i} style='width:300px;height:100px'>${name}${i}</div>`).join(''));\
+    rows(document, 'row'); const size = 'display:block;box-sizing:border-box;border:0;width:300px;height:100px';\
+    row12.outerHTML = `<iframe id=own style='${size}'></iframe>`; rows(own.contentDocument, 'in'); own.contentDocument.close();\
+    row14.outerHTML = `<iframe id=far src='FAR' style='${size}'></iframe>`;\
+    row16.outerHTML = `<input id=field value=typed style='${size}'>`</script>";
+
+/// The element picked is the one under the pointer, and the one the highlight
+/// drew, wherever the page is scrolled to and however it is zoomed. Chromium
+/// looks it up from the top of the document: it gave the one that far above,
+/// or none.
+#[tokio::test]
+async fn a_pick_takes_what_is_under_the_pointer_on_a_scrolled_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (tx, mut picked) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    client.register_function(
+        "iii::browser-test::picked",
+        iii_sdk::RegisterFunction::new_async(move |event: Value| {
+            let _ = tx.send(event["output"]["element"].clone());
+            async move { Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true })) }
+        }),
+    );
+    let picks = client.observe(
+        iii_sdk::Source::function("browser::on-picked").capture([iii_sdk::Capture::Output]),
+        "iii::browser-test::picked",
+    );
+    timeout(Duration::from_secs(10), picks.ready())
+        .await
+        .expect("pick observer active in time")
+        .expect("pick observer accepted");
+    let far = other_site(&serve_html("<!doctype html><p>another site</p>"));
+    let page = serve_html(ROWS_PAGE.replace("FAR", &far).leak());
+    let id = open(&client, &page).await;
+    call(&client, "browser::pick::start", json!({ "session_id": id })).await;
+
+    let at = async |x: f64, y: f64, picked: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        let point = json!({ "session_id": id, "x": x, "y": y });
+        let hint = call(&client, "browser::pick::hint", point.clone()).await;
+        if let Err(e) = try_call(&client, "browser::pick::resolve", point).await {
+            return format!("{e}; the hint: {hint}");
+        }
+        let element = timeout(Duration::from_secs(10), picked.recv())
+            .await
+            .expect("a pick in time")
+            .expect("a pick");
+        let (tag, name) = (&element["tag"], &element["attributes"]["id"]);
+        assert_eq!((&hint["tag"], &hint["id"]), (tag, name), "drawn, picked");
+        let bounds = &element["bounds"];
+        assert_eq!(&hint["bounds"], bounds, "drawn, picked: {name}");
+        let edge = |key: &str| bounds[key].as_f64().expect("px");
+        let (left, top) = (edge("x"), edge("y"));
+        assert!(
+            (left..left + edge("width")).contains(&x) && (top..top + edge("height")).contains(&y),
+            "{name} is not at {x},{y}: {bounds}"
+        );
+        format!("{} {}", tag.as_str().unwrap(), name.as_str().unwrap())
+    };
+    let scroll = async |to: &str| {
+        evaluate(&client, &id, &format!("{to}; true")).await;
+        sleep(Duration::from_millis(200)).await;
+    };
+
+    // Where the page is scrolled to, and what is 250 px down then.
+    for (to, there) in [
+        ("scrollTo(0, 0)", "div row2"),
+        ("scrollTo(0, 200)", "div row4"),
+        ("scrollTo(200, 820)", "div row10"),
+        (
+            "scrollTo(0, 1000); own.contentWindow.scrollTo(0, 1970)",
+            "div in20",
+        ),
+        ("scrollTo(0, 1200)", "iframe far"),
+        ("scrollTo(0, 1400)", "input field"),
+    ] {
+        scroll(to).await;
+        assert_eq!(at(50.0, 250.0, &mut picked).await, there, "{to}");
+    }
+    let zoom = json!({ "session_id": id, "action": "set", "level": 150 });
+    call(&client, "browser::zoom", zoom).await;
+    scroll("scrollTo(0, 900)").await;
+    assert_eq!(at(50.0, 250.0, &mut picked).await, "div row7");
+    let zoom = json!({ "session_id": id, "action": "reset" });
+    call(&client, "browser::zoom", zoom).await;
+    // A phone shows a page not made for one whole, from afar.
+    let phone = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true,
+        "device_scale_factor": 2.5 });
+    call(&client, "browser::resize", phone).await;
+    scroll("scrollTo(0, 820)").await;
+    assert_eq!(at(50.0, 250.0, &mut picked).await, "div row10");
+    client.shutdown_async().await;
+}
+
 /// Sixty 300 px sections, each its own color; the title follows the scroll.
 const LONG_PAGE: &str = "<!doctype html><html><head><meta name=viewport content='width=device-width'>\
     <title>long</title><style>body{margin:0}div{height:300px}</style></head><body><script>\

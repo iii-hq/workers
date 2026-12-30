@@ -6395,30 +6395,39 @@ async fn push_network_and_emit(
         .await;
 }
 
-/// Resolve a pick from viewport coordinates: hit-test the exact point with
-/// `DOM.getNodeForLocation` (piercing shadow roots and iframes), then run the
-/// shared resolution. This is the console's pick path, so the element picked
-/// is exactly the one under the cursor the hover highlight drew, with no
-/// dependency on inspect-mode intercepting a synthesized click (which is
-/// unreliable in headless).
+/// The element at a point of the viewport: the deepest one in the page's own
+/// frames and shadow roots, a control and not the parts the browser draws it
+/// with, and of a frame of another site the frame itself.
+/// `DOM.getNodeForLocation` counts from the top of the document, so where the
+/// viewport is on it is added (the visual one, which moves on its own in a
+/// page zoomed with two fingers).
+pub async fn node_at(page: &Page, x: f64, y: f64) -> Result<dom::BackendNodeId, CdpError> {
+    let metrics = page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await?;
+    let view = &metrics.css_visual_viewport;
+    let at = dom::GetNodeForLocationParams::new(
+        (view.page_x + x).floor() as i64,
+        (view.page_y + y).floor() as i64,
+    );
+    Ok(page.execute(at).await?.backend_node_id)
+}
+
+/// Resolve a pick from viewport coordinates: hit-test the exact point
+/// (`node_at`), then run the shared resolution. This is the console's pick
+/// path, so the element picked is exactly the one under the cursor the hover
+/// highlight drew, with no dependency on inspect-mode intercepting a
+/// synthesized click (which is unreliable in headless).
 pub async fn resolve_pick_at(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
     x: f64,
     y: f64,
 ) -> Result<(), String> {
-    let params = dom::GetNodeForLocationParams::builder()
-        .x(x as i64)
-        .y(y as i64)
-        .include_user_agent_shadow_dom(true)
-        .build()
-        .map_err(|e| format!("GetNodeForLocation params: {e}"))?;
-    let located = session
-        .page
-        .execute(params)
+    let node = node_at(&session.page, x, y)
         .await
         .map_err(|e| format!("DOM.getNodeForLocation: {e}"))?;
-    handle_pick(sessions, session, *located.backend_node_id.inner()).await
+    handle_pick(sessions, session, *node.inner()).await
 }
 
 /// Resolve the picked node into a `PickedElement`, register a ref for it,
