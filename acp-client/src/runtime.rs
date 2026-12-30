@@ -105,6 +105,9 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The folder whose own Codex settings the conversation was told stay out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
     /// For a retry of the last turn. Absent in a row from before retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<LastMessage>,

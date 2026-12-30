@@ -1,6 +1,7 @@
 //! How far an agent may go in an environment, and the one place that answers it: `may`. An agent's words decide
 //! nothing here. Its power is the `reach` the person gave the hand-off, held by the hand-off's own chat, and
-//! everything it rests on is read again right before each write (`Permit::writing`).
+//! everything it rests on is read again right before each write (`Permit::writing`). The one thing an agent does
+//! without a hand-off is `allowed`'s: a deploy where the person lets every agent make them.
 
 use std::sync::{Arc, Mutex};
 
@@ -287,7 +288,7 @@ const ENGINE: &str = "iii-engine";
 /// What is the person's to do, on a screen: no agent's call, and nothing that calls for one. Every function of this
 /// worker is here or in `AGENTS`: one that is in neither is refused to agents, and fails `tests/permissions.rs`. The
 /// lists of `fp`, `code-runner` and both `iii-permissions.yaml` files say the same.
-pub const PERSONS: [&str; 36] = [
+pub const PERSONS: [&str; 37] = [
     // An agent's work, its words and its power.
     "iii-cloud::handoff",
     "iii-cloud::handoff::reach",
@@ -296,6 +297,7 @@ pub const PERSONS: [&str; 36] = [
     "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
+    "iii-cloud::agents::allow",
     // What changes iii cloud.
     "iii-cloud::deploy",
     "iii-cloud::promote",
@@ -863,7 +865,7 @@ pub struct Action {
     pub value: Option<String>,
 }
 
-fn ended() -> CloudError {
+pub(crate) fn ended() -> CloudError {
     CloudError::new(
         "HANDOFF_ENDED",
         "This hand-off has ended (the person stopped it, or it has been quiet too long). The person starts a new one on the page.",
@@ -1265,13 +1267,7 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
         if action.act != Act::Cancel
             && let Some(m) = &now.moving
         {
-            return Err(CloudError::new(
-                "DEPLOY_BUSY",
-                format!(
-                    "{} has a deployment on its way (#{}, {}). Wait for it, or cancel it.",
-                    sel.env.name, m.number, m.deployment_id
-                ),
-            ));
+            return Err(on_its_way(&sel.env, m));
         }
         // A restart and a variable change no version: there is none to go back to.
         if matches!(action.act, Act::Deploy | Act::Rollback | Act::Retry) {
@@ -1341,6 +1337,16 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
         sent: Mutex::new(Sent::Nothing),
         _taken: taken,
     })
+}
+
+pub(crate) fn on_its_way(env: &EnvironmentInfo, m: &Version) -> CloudError {
+    CloudError::new(
+        "DEPLOY_BUSY",
+        format!(
+            "{} has a deployment on its way (#{}, {}). Wait for it, or cancel it.",
+            env.name, m.number, m.deployment_id
+        ),
+    )
 }
 
 fn not_kept() -> CloudError {
@@ -1481,7 +1487,7 @@ impl Permit {
     /// Who made what this permit makes.
     pub fn by(&self) -> DeployBy {
         DeployBy {
-            agent: self.handoff.id.clone(),
+            agent: Some(self.handoff.id.clone()),
         }
     }
 

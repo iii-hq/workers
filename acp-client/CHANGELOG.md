@@ -20,6 +20,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **The agents' descriptions say that a file's name in the sentence is read**
+  (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
@@ -29,6 +32,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in.
+- **Agents link the chats they name.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
@@ -260,6 +266,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **A Codex chat follows your trust in its folder.** Codex uses a folder's own
+  settings (`.codex`) once you trust the folder there. A chat now looks that
+  answer up and gives it to the adapter: in a folder you have not trusted, Codex
+  works without those settings and without the folder's `AGENTS.md`, and the chat
+  says so once when you have not decided yet. The probe, the sign-in, the session
+  list and the copy of a session's earlier messages do the same. Trusted folders,
+  and folders without a `.codex`, are as before. Through `npx` the adapter is now
+  `@agentclientprotocol/codex-acp@2.18.0` (it was 2.13.0), so a conversation on it
+  starts a new agent session with its next message, which gets the earlier
+  messages as text. With an older adapter installed, no session opens in a folder
+  that has a `.codex` and that you have not trusted, and the chat says how to
+  update it.
 - **An answer that failed says which of its texts is the reason.** The reason stays the
   answer's last text, for the person to read, and the message now has it as
   `error_message` too. So whoever hands the conversation on can leave it out without
