@@ -145,6 +145,9 @@
 - **Enter sends a pasted text that ends in `/word`, `@word` or `#word`.** It opened the menu, and Enter
   put its first entry into the text instead. The same for a waiting message taken back to edit. The
   menu opens once you write on.
+- **A diff pasted into the message box is sent as it was pasted.** Its `+ ` lines were read as a
+  list and written back as `- `, so the agent got added lines as removed ones, and other lines lost
+  some of their indent. A list with a `+ ` line in it stays text now, too, sent as written.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

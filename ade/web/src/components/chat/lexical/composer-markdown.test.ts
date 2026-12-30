@@ -85,6 +85,68 @@ describe('composer markdown round trip', () => {
     expect(roundTrip(text)).toBe(text)
   })
 
+  // Prevents: an added line of a diff that reaches the agent as a removed one.
+  it.each([
+    [
+      'a diff',
+      'diff --git a/run.sh b/run.sh\n--- a/run.sh\n+++ b/run.sh\n@@ -1,4 +1,5 @@\n set -e\n-  old step\n+  new step\n+  one more\n   indented context\n done\nWhy?',
+    ],
+    ['one that only removes', '@@ -1,3 +1,2 @@ fn a\n x\n-  gone\n     deep'],
+    ['two hunks', '@@ -1 +1 @@\n- a\n+ b\n@@ -9 +9 @@\n- c\n+ d\n\n- a list'],
+    [
+      'an empty context line without its space',
+      '@@ -1,20 +1,20 @@\n-  a\n+  b\n\n-  c\n     deep\n   e',
+    ],
+    ['a merge', '@@@ -1,2 -1,2 +1,2 @@@\n    - one\n- two\n -three'],
+    [
+      'a fence in a hunk',
+      '@@ -1,9 +1,9 @@\n ```sh\n- ls ``a``\n+ ls -l\n\n c\n ```\nWhy?',
+    ],
+    ['one added line', '+ const a = 1'],
+    [
+      'a piece without its header',
+      '   const a = 1\n-  const b = 2\n   return a\n }\n+function c() {\n+  return 3\n+}\nIs this right?',
+    ],
+    [
+      'a piece with a header and a fence in it',
+      '+- run it\n ```\n- a\n   b\n@@ -9,2 +8,2 @@\n-  c\n   d',
+    ],
+    ['a piece that only removes', ' if (a) {\n-  gone()\n-}\n     deep'],
+    ['a list with a `+` in it', '1. a\n   + b\n2. c\n* d'],
+    ['a sum', '5\n+ 3\n= 8'],
+  ])('keeps %s as it was pasted', (_, text) => {
+    expect(roundTrip(text)).toBe(text)
+  })
+
+  it('reads a diff in a fence as code, and the text around it as before', () => {
+    const editor = headless()
+    const read = (text: string) => {
+      editor.update(() => $fillComposerMarkdown(text), { discrete: true })
+      return editor.getEditorState().read(() =>
+        $getRoot()
+          .getChildren()
+          .map((node) => [node.getType(), node.getTextContent()]),
+      )
+    }
+    const fenced = ['code', '- old\n+ new\n\nmore']
+    const kinds = read(
+      '- a\n- b\n```diff\n- old\n+ new\n\nmore\n```\n- c\nThen test.',
+    )
+    expect(kinds.map(([kind]) => kind)).toEqual([
+      'list',
+      'code',
+      'list',
+      'paragraph',
+    ])
+    expect(kinds[1]).toEqual(fenced)
+    // Prevents: a closing fence read as an opening one, with the rest in it.
+    const indented = read(
+      '1. Apply:\n\n   ```diff\n- old\n+ new\n\nmore\n   ```\n\n2. Test',
+    )
+    expect(indented).toContainEqual(fenced)
+    expect(indented.at(-1)?.[0]).toBe('list')
+  })
+
   it('leaves an unbalanced backtick alone', () => {
     expect(roundTrip('a ` b')).toBe('a ` b')
     expect(roundTrip('a `` b')).toBe('a `` b')
