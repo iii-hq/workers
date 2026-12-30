@@ -66,9 +66,10 @@ use tokio::time::timeout;
 use crate::caller::Caller;
 use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, SessionStartedEvent};
+use crate::field::By;
 use crate::holder::{Deed, How, words};
 use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
-use turn::{ACTS, ALL, GOES, HANDS, LOOKS, PIECES, RESIZES, Told, on_page};
+use turn::{ACTS, ALL, GOES, LOOKS, RESIZES, TYPES, Told, on_page};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
@@ -1025,17 +1026,18 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 /// A person takes a page from the agents, or gives it back.
 fn register_sessions_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
-    let only_persons = |caller: Caller| match caller.person {
+    let only_persons = |by_person: bool| match by_person {
         true => Ok(()),
         false => Err(handler_err(words::ONLY_FOR_PERSONS)),
     };
     let sx = sessions.clone();
     iii.register_function(
         SESSIONS_TAKE_ID,
-        RegisterFunction::new_async(move |req: sessions::TakeInput| {
+        RegisterFunction::new_async(move |call: turn::Call<sessions::TakeInput>| {
             let sx = sx.clone();
             async move {
-                only_persons(Caller::of_call(true, None))?;
+                let (by_person, req) = call.open();
+                only_persons(by_person)?;
                 let tab = get_tab(&sx, &req.session_id)?;
                 sx.take(
                     &tab,
@@ -1051,10 +1053,11 @@ fn register_sessions_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         SESSIONS_GIVE_BACK_ID,
-        RegisterFunction::new_async(move |req: sessions::GiveBackInput| {
+        RegisterFunction::new_async(move |call: turn::Call<sessions::GiveBackInput>| {
             let sx = sx.clone();
             async move {
-                only_persons(Caller::of_call(true, None))?;
+                let (by_person, req) = call.open();
+                only_persons(by_person)?;
                 let tab = get_tab(&sx, &req.session_id)?;
                 sx.give_back(&tab.id);
                 let holder = sx.holder(&tab.id);
@@ -1839,8 +1842,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         opened: Vec::new(),
                     });
                 }
-                let acted = session.clone();
-                let mut act = tokio::spawn(async move { perform(&acted, &req).await });
+                let (acted, by) = (session.clone(), turn::by());
+                let mut act = tokio::spawn(async move { perform(&acted, &req, by).await });
                 let detail = tokio::select! {
                     done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
                     // The rest of it comes to the page after the answer.
@@ -1873,12 +1876,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 /// One `browser::act` action; shared with `browser::run`. Page handles the
 /// action takes are released before it returns.
-async fn perform(session: &Session, req: &act::ActInput) -> Result<String, Error> {
-    // The live view's own acts are of the person who watches.
-    match req.ghost_cursor {
-        Some(false) => session.fields.person_acted(),
-        _ => session.fields.agent_acted(),
-    }
+async fn perform(session: &Session, req: &act::ActInput, by: By) -> Result<String, Error> {
+    session.fields.acted(by);
     let group = object_group();
     let done = perform_in(session, req, &group).await;
     if req.r#ref.is_some() {
@@ -2291,7 +2290,7 @@ async fn drive(
             tokio::time::sleep(Duration::from_millis(150)).await;
             Ok(String::new())
         } else {
-            perform(session, &act).await
+            perform(session, &act, turn::by()).await
         };
         // Read the page only once what the action started has finished: a
         // submit shows "Signing in…" until its request answers, and a DONE
@@ -2344,7 +2343,7 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::evaluate")?;
                 session.touch();
-                session.fields.agent_acted();
+                session.fields.acted(turn::by());
                 let cfg = sx.config.load();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
@@ -2383,7 +2382,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::execute")?;
                 session.touch();
-                session.fields.agent_acted();
+                session.fields.acted(turn::by());
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -4462,7 +4461,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         FIELD_EDIT_ID,
-        on_page(sessions, HANDS, move |req: field::FieldEditInput| {
+        on_page(sessions, TYPES, move |req: field::FieldEditInput| {
             let sx = sx.clone();
             async move {
                 let tab = get_tab(&sx, &req.session_id)?;
@@ -4473,7 +4472,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 ensure_writable(&session, "browser::field::edit")?;
                 session.touch();
                 session
-                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits)
+                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits, turn::by())
                     .await
                     .map_err(handler_err)
             }
@@ -4486,7 +4485,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         FIELD_STEP_ID,
-        on_page(sessions, HANDS, move |req: field::FieldStepInput| {
+        on_page(sessions, TYPES, move |req: field::FieldStepInput| {
             let sx = sx.clone();
             async move {
                 if !field::is_step(req.step) {
@@ -4500,7 +4499,13 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 ensure_writable(&session, "browser::field::step")?;
                 session.touch();
                 session
-                    .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step)
+                    .step_field(
+                        &sx.emitter,
+                        viewer.as_deref(),
+                        req.field,
+                        req.step,
+                        turn::by(),
+                    )
                     .await
                     .map_err(handler_err)
             }
@@ -4592,7 +4597,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         ASK_FILE_ID,
-        on_page(sessions, PIECES, move |req: ask::AskFileInput| {
+        on_page(sessions, ACTS, move |req: ask::AskFileInput| {
             let sx = sx.clone();
             async move {
                 get_tab(&sx, &req.session_id)?;

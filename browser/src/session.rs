@@ -43,6 +43,7 @@ use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
+use crate::field::By;
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
 use crate::holder::{Deed, Kept};
@@ -4461,7 +4462,7 @@ impl Sessions {
         self.person_did(&session.id, deed);
         // Nothing in the page is for a wheel.
         if deed != Deed::Scrolled {
-            session.fields.person_acted();
+            session.fields.acted(By::Person);
         }
         let HostEvent::Edit {
             stream_id,

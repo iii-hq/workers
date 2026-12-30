@@ -1446,7 +1446,7 @@ async fn measure_scroll_to_frame() {
             &client,
             "browser::act",
             json!({ "session_id": id, "action": "scroll", "x": 220,
-            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "ghost_cursor": false }),
+            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "by": "person" }),
         )
         .await;
         acted.push(t0.elapsed().as_millis() as u64);
@@ -3265,8 +3265,7 @@ async fn an_act_waits_for_the_page_a_viewer_woke() {
     let began = Instant::now();
     let viewer = json!({ "session_id": id, "viewer_id": "phone" });
     call(&client, "browser::screencast::start", viewer).await;
-    let tap =
-        json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "ghost_cursor": false });
+    let tap = json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "by": "person" });
     call(&client, "browser::act", tap).await;
     assert!(
         began.elapsed() < takes,

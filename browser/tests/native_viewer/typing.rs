@@ -88,7 +88,8 @@ impl Typing {
     }
 
     async fn tap_at(&self, x: f64, y: f64) {
-        let tap = json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "ghost_cursor": false });
+        let tap =
+            json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "by": "person" });
         call(&self.client, "browser::act", tap).await;
     }
 
@@ -133,13 +134,14 @@ impl Typing {
     }
 
     async fn send(&self, field: &Value, edits: Value) -> Value {
-        let edit = json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field, "secret_edits": edits });
+        let edit = json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field,
+            "secret_edits": edits, "by": "person" });
         call(&self.client, "browser::field::edit", edit).await
     }
 
     async fn step(&self, field: &Value, step: i32) -> Value {
-        let step =
-            json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field, "step": step });
+        let step = json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field,
+            "step": step, "by": "person" });
         call(&self.client, "browser::field::step", step).await
     }
 
@@ -570,7 +572,7 @@ async fn an_edit_lands_once_and_only_where_it_was_made() {
 
     // Another viewer counts for itself, and is told of only while it is there.
     let who = json!({ "session_id": on.id, "viewer_id": "tablet", "field": id,
-        "secret_edits": [{ "n": 1, "from": 2, "to": 2, "text": "c" }] });
+        "secret_edits": [{ "n": 1, "from": 2, "to": 2, "text": "c" }], "by": "person" });
     let state = call(&on.client, "browser::field::edit", who).await;
     assert_eq!(state["ack"], json!({ VIEWER_ID: 7, "tablet": 1 }));
     assert_eq!(state["field"]["secret_value"], "abc");

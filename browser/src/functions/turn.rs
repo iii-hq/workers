@@ -19,6 +19,7 @@ use super::elements::ElementsOutput;
 use super::handler_err;
 use super::run::{RunOutput, RunStatus};
 use crate::caller::Caller;
+use crate::field::By;
 use crate::holder::{Deed, Held, Who, words};
 use crate::session::{Sessions, Tab};
 
@@ -27,8 +28,6 @@ use crate::session::{Sessions, Tab};
 pub(super) enum Does {
     /// An act: not an agent's while a person has the page.
     Acts(Deed),
-    /// What the screens of persons call: theirs without saying so.
-    Hands(Deed),
     /// A look, which an agent may always have.
     Looks,
     /// An act in every page there is.
@@ -40,9 +39,7 @@ pub(super) const GOES: Does = Does::Acts(Deed::Went);
 /// A screen fits the page to itself.
 pub(super) const RESIZES: Does = Does::Acts(Deed::Automatic);
 pub(super) const ALL: Does = Does::ActsInAll;
-pub(super) const HANDS: Does = Does::Hands(Deed::Typed);
-/// A piece of what a hand chose, many to one touch.
-pub(super) const PIECES: Does = Does::Hands(Deed::Other);
+pub(super) const TYPES: Does = Does::Acts(Deed::Typed);
 pub(super) const LOOKS: Does = Does::Looks;
 
 /// The input of a function on a page, and what says who calls. `by` is for the
@@ -69,12 +66,10 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Call<T> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let mut input = Value::deserialize(from)?;
         let by = input.as_object_mut().and_then(|input| input.remove("by"));
-        // The live view's own acts had this before there was a `by`.
-        let hand = input.get("ghost_cursor") == Some(&Value::Bool(false));
         let tab = input.get("session_id").and_then(Value::as_str);
         Ok(Self {
             tab: tab.unwrap_or_default().to_string(),
-            person: hand || by.is_some_and(|by| by == "person"),
+            person: by.is_some_and(|by| by == "person"),
             input: serde_json::from_value(input).map_err(D::Error::custom)?,
         })
     }
@@ -216,7 +211,7 @@ struct Turn {
 impl Turn {
     /// Whether a person took the page since the call came.
     async fn is_stopped(&self) -> bool {
-        if self.person || !matches!(self.does, Does::Acts(_) | Does::Hands(_)) {
+        if self.person || !matches!(self.does, Does::Acts(_)) {
             return false;
         }
         if let Some(held) = self.sessions.held(&self.tab) {
@@ -260,6 +255,13 @@ pub(super) fn is_by_person() -> bool {
     TURN.try_with(|turn| turn.person).unwrap_or_default()
 }
 
+pub(super) fn by() -> By {
+    match is_by_person() {
+        true => By::Person,
+        false => By::Agent,
+    }
+}
+
 /// What a person did with the call that is under way, once that is known.
 pub(super) fn person_did(deed: Deed) {
     let _ = TURN.try_with(|turn| {
@@ -281,8 +283,7 @@ where
     RegisterFunction::new_async(move |call: Call<I>| {
         let (sessions, run) = (sessions.clone(), run.clone());
         async move {
-            let hands = matches!(does, Does::Hands(_));
-            let caller = Caller::of_call(call.person || hands, None);
+            let caller = Caller::of_call(call.person, None);
             let turn = Arc::new(Turn {
                 who: sessions.agent_of(&caller, &call.tab),
                 sessions,
@@ -293,7 +294,7 @@ where
             });
             let run = |input| TURN.scope(turn.clone(), run(input));
             if turn.person {
-                if let Does::Acts(deed) | Does::Hands(deed) = does {
+                if let Does::Acts(deed) = does {
                     turn.sessions.person_did(&turn.tab, deed);
                 }
                 return run(call.input).await.map(Told::plain);
@@ -309,7 +310,7 @@ async fn for_agent<O: Answer>(
 ) -> Result<Told<O>, Error> {
     let (sessions, tab, who) = (&turn.sessions, turn.tab.as_str(), &turn.who);
     let act = match turn.does {
-        Does::Acts(_) | Does::Hands(_) => match sessions.agent_acts(tab, who) {
+        Does::Acts(_) => match sessions.agent_acts(tab, who) {
             Ok(act) => act,
             Err(held) => return turn.refuse(&turn.refusal(&held).await),
         },

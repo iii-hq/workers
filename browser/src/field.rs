@@ -305,11 +305,13 @@ enum Work {
         viewer: String,
         field: String,
         edits: Vec<Edit>,
+        by: By,
         done: Done,
     },
     Step {
         field: Option<String>,
         way: i32,
+        by: By,
         done: Done,
     },
 }
@@ -419,14 +421,14 @@ impl Fields {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Somebody who watches touched the page or pressed a key.
-    pub fn person_acted(&self) {
-        self.person_at.store(now_ms(), Ordering::Relaxed);
-    }
-
-    /// An agent acts on the page.
-    pub fn agent_acted(&self) {
-        self.agent_at.store(now_ms(), Ordering::Relaxed);
+    /// Somebody who watches touched the page or pressed a key, or an agent acts
+    /// on it.
+    pub fn acted(&self, by: By) {
+        match by {
+            By::Person => self.person_at.store(now_ms(), Ordering::Relaxed),
+            By::Agent => self.agent_at.store(now_ms(), Ordering::Relaxed),
+            By::Page => {}
+        }
     }
 
     fn who(&self) -> By {
@@ -1074,11 +1076,12 @@ impl Fields {
         edits: Vec<Edit>,
         applied: Box<dyn FnOnce() + Send>,
     ) {
-        self.person_acted();
+        self.acted(By::Person);
         let work = Work::Edit {
             viewer,
             field,
             edits,
+            by: By::Person,
             done: Done::Host(applied),
         };
         // Without room for it, it is sent again. The host hears nothing then,
@@ -1101,7 +1104,7 @@ impl Fields {
         applied.await.map_err(|_| "the page closed".to_string())
     }
 
-    async fn apply(self: &Arc<Self>, viewer: &str, field: &str, edits: Vec<Edit>) {
+    async fn apply(self: &Arc<Self>, viewer: &str, field: &str, edits: Vec<Edit>, by: By) {
         let edits: Vec<Edit> = {
             let mut inner = self.lock();
             if inner.taken.len() >= MAX_VIEWERS && !inner.taken.contains_key(viewer) {
@@ -1128,7 +1131,7 @@ impl Fields {
         };
         // A key is the browser's to press; what is between two goes at once.
         for run in edits.chunk_by(|a, b| a.is_text() && b.is_text()) {
-            let refused = self.apply_run(viewer, field, run).await;
+            let refused = self.apply_run(viewer, field, run, by).await;
             let mut inner = self.lock();
             if let Some(taken) = inner.taken.get_mut(viewer) {
                 let numbers = run.iter().filter_map(|edit| edit.n);
@@ -1152,7 +1155,13 @@ impl Fields {
     }
 
     /// The numbers of the edits the field did not take.
-    async fn apply_run(self: &Arc<Self>, viewer: &str, field: &str, run: &[Edit]) -> Vec<u64> {
+    async fn apply_run(
+        self: &Arc<Self>,
+        viewer: &str,
+        field: &str,
+        run: &[Edit],
+        by: By,
+    ) -> Vec<u64> {
         let all = || run.iter().filter_map(|edit| edit.n).collect::<Vec<_>>();
         let (doc, edits) = {
             let inner = self.lock();
@@ -1181,7 +1190,7 @@ impl Fields {
             (doc.clone(), edits)
         };
         if let Some(way) = run[0].step {
-            return match self.walk(Some(field), way).await {
+            return match self.walk(Some(field), way, by).await {
                 Ok(()) => Vec::new(),
                 Err(_) => all(),
             };
@@ -1238,7 +1247,7 @@ impl Fields {
 
     /// Move the focus to the next (1) or the previous (-1) field, or take it
     /// away (0).
-    async fn walk(self: &Arc<Self>, field: Option<&str>, way: i32) -> Result<(), String> {
+    async fn walk(self: &Arc<Self>, field: Option<&str>, way: i32, by: By) -> Result<(), String> {
         let path = {
             let inner = self.lock();
             let found = self.find(&inner).ok();
@@ -1255,7 +1264,7 @@ impl Fields {
             found.map(|found| found.path).or_else(root)
         };
         let mut path = path.ok_or("the page has no script yet")?;
-        self.person_acted();
+        self.acted(by);
         if way == 0 {
             for (doc, _) in path.iter().rev() {
                 self.ask(doc, json!({ "way": 0 })).await?;
@@ -1426,17 +1435,19 @@ impl Session {
         viewer: String,
         field: String,
         edits: Vec<Edit>,
+        by: By,
     ) -> Result<FieldEvent, String> {
         if !self.has_fields() {
             return Ok(self.tab.asleep(Some(&viewer), &edits));
         }
         self.field_asked(Some(&viewer));
         self.watch_fields(emitter).await?;
-        self.fields.person_acted();
+        self.fields.acted(by);
         let edit = |done| Work::Edit {
             viewer,
             field,
             edits,
+            by,
             done,
         };
         self.fields.wait_for(edit).await?;
@@ -1450,13 +1461,19 @@ impl Session {
         viewer: Option<&str>,
         field: Option<String>,
         way: i32,
+        by: By,
     ) -> Result<FieldEvent, String> {
         if !self.has_fields() {
             return Ok(self.tab.no_field());
         }
         self.field_asked(viewer);
         self.watch_fields(emitter).await?;
-        let step = |done| Work::Step { field, way, done };
+        let step = |done| Work::Step {
+            field,
+            way,
+            by,
+            done,
+        };
         self.fields.wait_for(step).await?;
         Ok(self.settled_field().await)
     }
@@ -1581,13 +1598,19 @@ async fn listen(
                     viewer,
                     field,
                     edits,
+                    by,
                     done,
                 } => {
-                    fields.apply(&viewer, &field, edits).await;
+                    fields.apply(&viewer, &field, edits, by).await;
                     done.done();
                 }
-                Work::Step { field, way, done } => {
-                    if let Err(error) = fields.walk(field.as_deref(), way).await {
+                Work::Step {
+                    field,
+                    way,
+                    by,
+                    done,
+                } => {
+                    if let Err(error) = fields.walk(field.as_deref(), way, by).await {
                         tracing::debug!(%error, "the focus did not move");
                     }
                     done.done();

@@ -306,8 +306,8 @@ async fn no_agent_acts_in_a_page_that_a_person_has() {
 
     // The page is as the person had it, who acts in it all the same.
     assert_eq!(shop.title().await, "Orders");
-    let act = json!({ "action": "type", "text": "x", "ghost_cursor": false });
-    let typed = shop.shell("browser::act", act).await;
+    let act = json!({ "action": "type", "text": "x" });
+    let typed = shop.person("browser::act", act).await;
     assert_eq!(typed["ok"], true, "{typed}");
     assert!(typed.get("detail").is_some() && typed.get("held").is_none());
 
@@ -1058,6 +1058,48 @@ async fn no_agent_takes_a_page_or_gives_it_back() {
     let edited = agent.try_on(&shop.id, "browser::field::edit", edit).await;
     assert!(edited.unwrap_err().contains("Nothing was done"));
     assert_eq!(shop.row(&shop.id).await["holder"]["viewer_id"], "phone");
+}
+
+/// An agent in a shell brings nothing (`iii call`): only `by` makes a call a
+/// person's, also of what no agent has a reason to call.
+#[tokio::test]
+async fn who_says_nothing_of_itself_is_an_agent() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    shop.take().await;
+    let taken = shop.row(&shop.id).await["holder"].clone();
+    let file = json!({ "n": 0, "name": "a.txt", "size": 1, "at": 0, "data": "YQ==" });
+    for (function, args) in [
+        (
+            "browser::act",
+            json!({ "action": "click", "x": 60, "y": 30, "ghost_cursor": false }),
+        ),
+        (
+            "browser::field::edit",
+            json!({ "viewer_id": "shell", "field": "f1", "secret_edits": [] }),
+        ),
+        ("browser::field::step", json!({ "step": 1 })),
+        (
+            "browser::ask::file",
+            json!({ "ask_id": "a1", "secret_file": file }),
+        ),
+        ("browser::sessions::take", json!({ "viewer_id": "shell" })),
+        ("browser::sessions::give_back", json!({})),
+    ] {
+        let called = try_call(&shop.client, function, shop.on(&shop.id, args)).await;
+        let words = match &called {
+            Ok(held) => {
+                assert_eq!((&held["ok"], &held["held"]), (&json!(false), &json!(true)));
+                held["detail"].as_str().unwrap_or_default()
+            }
+            Err(error) => error,
+        };
+        assert!(words.contains("Nothing was done"), "{function}: {called:?}");
+        assert_eq!(shop.row(&shop.id).await["holder"], taken, "{function}");
+    }
+    assert_eq!(shop.title().await, "Cart");
 }
 
 #[tokio::test]

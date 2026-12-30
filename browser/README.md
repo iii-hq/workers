@@ -1833,8 +1833,8 @@ wrote. To have a page to themselves, a person takes it:
 
 | Function | Input | Output |
 |---|---|---|
-| `browser::sessions::take` | `{ session_id, viewer_id }` | `{ ok, holder }` |
-| `browser::sessions::give_back` | `{ session_id }` | `{ ok, holder }` |
+| `browser::sessions::take` | `{ session_id, viewer_id, by: "person" }` | `{ ok, holder }` |
+| `browser::sessions::give_back` | `{ session_id, by: "person" }` | `{ ok, holder }` |
 
 Only a person's screens call these. `holder`, in `browser::sessions::list` and
 in `browser::on-session-updated`, says who has a page now:
@@ -1866,8 +1866,9 @@ in `browser::on-session-updated`, says who has a page now:
 **Who calls.** A call that carries a conversation (`__harness_session` in its
 metadata, or `iii.session.id` in its baggage, as every call from a turn of the
 harness does) is that conversation's agent. The worker's own screens say
-`by: "person"` in their calls, which any function here takes, and what comes
-over the video is a person's. Anybody else is an agent: of the tab's
+`by: "person"` in their calls, which any function here takes (and
+`browser::sessions::take` and `give_back` ask for), and what comes over the
+video is a person's. Anybody else is an agent: of the tab's
 conversation, which `browser::sessions::start` and `attach` take in
 `conversation_id` (an agent in a shell passes `$III_SESSION_ID`). A row has it,
 with the name of that conversation in `conversation`. All of this decides who
