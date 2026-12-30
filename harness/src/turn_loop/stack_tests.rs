@@ -1543,10 +1543,13 @@ fn called_by(id: Option<&str>, name: &str, activation: bool) -> iii_sdk::Invocat
 }
 
 /// The engine's record of the one connected worker: `conn-gate`, whose
-/// function `test::gate` holds [`held_call`].
+/// function `test::gate` holds [`held_call`]. It registers approval-gate's two
+/// hooks as well.
 fn gate_connected() -> Value {
     json!({"engine::workers::info": {"worker": {"id": "conn-gate"},
-        "functions": [{"function_id": "test::gate"}]}})
+        "functions": [{"function_id": "test::gate"},
+            {"function_id": crate::hooks::APPROVAL_GATE_ID},
+            {"function_id": crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID}]}})
 }
 
 /// Each way to settle `call_hold` over the wire: release it, release it with
@@ -1630,6 +1633,36 @@ async fn only_the_holders_connection_settles_a_held_call() {
         assert_eq!(turn["calls"]["call_hold"]["state"], "done");
         let ran = calls.iter().any(|(f, _)| f == "test::hold");
         assert_eq!(ran, runs, "{calls:?}");
+    }
+}
+
+/// approval-gate sends `fs_scope` only with the answer to a folder request, and
+/// its folder watch holds the calls that wait for one. The call its gate holds
+/// waits for the answer to its own card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_answer_releases_only_a_call_that_waits_for_a_folder() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    let watch = crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID;
+    let [allowed, folder, _] = wire_resolves();
+    let mut unnamed_folder = folder.clone();
+    unnamed_folder.fs_scope = Some(Default::default());
+    for (holder, request, releases) in [
+        (gate, folder.clone(), false),
+        (gate, unnamed_folder, false),
+        (gate, allowed, true),
+        (watch, folder, true),
+    ] {
+        let case = format!("{holder}: {:?}", request.fs_scope);
+        let caller = called_by(Some("conn-gate"), "gate", false);
+        let (result, calls, turn) = resolve_over_the_wire(caller, holder, request).await;
+        assert_eq!(result.unwrap().resolved, releases, "{case}");
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, releases, "{case}: {calls:?}");
+        if !releases {
+            let call = &turn["calls"]["call_hold"];
+            assert_eq!(call["state"], "pending", "{case}");
+            assert_eq!(call["held_by"], holder, "{case}");
+        }
     }
 }
 

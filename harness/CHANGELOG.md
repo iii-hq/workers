@@ -149,6 +149,9 @@
   the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
   keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
   settled by that card. A pending call that no hook holds takes its result from any worker.
+- **An answer about a folder settles only a call that waits for a folder.** `execute` with
+  `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
+  waiting for the answer to its own card. Other holders send `fs_scope` as before.
 - **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.

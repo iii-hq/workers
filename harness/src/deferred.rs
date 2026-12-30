@@ -135,6 +135,11 @@ pub async fn resolve(
             if held_by == crate::limits::HOLDER && !req.by_card {
                 return Ok(not_resolved());
             }
+            // approval-gate sends `fs_scope`, empty or not, only with the answer to a
+            // folder request, and its folder watch holds the calls that wait for one.
+            if held_by == crate::hooks::APPROVAL_GATE_ID && req.fs_scope.is_some() {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
