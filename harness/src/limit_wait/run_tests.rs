@@ -1459,6 +1459,34 @@ async fn a_second_switch_or_a_press_after_the_switch_moves_the_chat_too() {
     }
 }
 
+// Prevents: a moved chat sent back to the old account's time by a press, and one that
+// stops waiting because the rule switched while the chats before it were started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_or_a_switch_at_the_last_moment_keeps_the_chat_on_its_way() {
+    for pressed in [false, true] {
+        let (stack, _dir) = rule_chat().await;
+        let failed = hit(&stack).await;
+        stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");
+        if pressed {
+            follow_rule(&stack.deps).await;
+            let press = CarryOnRequest {
+                session_id: "s1".into(),
+                turn_id: failed,
+            };
+            carry_on(&stack.deps, press).await.unwrap();
+            follow_rule(&stack.deps).await;
+        } else {
+            came(&stack, "s1", 0).await;
+        }
+        round(&stack).await;
+        let turns = stack.calls(TURN);
+        assert_eq!(turns.len(), 2, "{pressed}");
+        assert_eq!(turns[1]["account"]["id"], "work");
+        // At its own time there is nothing to say: the old limit is over.
+        assert_eq!(switch_notices(&stack).len(), usize::from(pressed));
+    }
+}
+
 // Prevents: the hint of a switch starting a chat after that switch was undone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_undone_switch_restores_the_wait_and_is_checked_at_the_start() {

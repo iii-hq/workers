@@ -616,6 +616,12 @@ fn the_rule_moves_a_wait_and_an_undone_switch_gives_it_back() {
         assert_eq!((&wait.picked, wait.refused), (&before.picked, 3));
         assert!(wait.moved.is_none());
     }
+    // Called off and asked for again, it waits with the old one, and can be moved again.
+    let mut again = wait.clone();
+    end_wait(&mut again, WaitState::Off);
+    assert!(wait_for_reset(&mut again, AskedBy::Person, NOW + 1));
+    assert_eq!(again.picked, before.picked);
+    assert!(can_move(&again));
     // Its own time has come: it starts as it would have, with nothing to tell.
     let mut over = before.clone();
     move_to(&mut over, "work", NOW + HOUR);

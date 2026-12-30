@@ -337,6 +337,14 @@ async fn ends_as(
     // The person picked another account meanwhile, for the chat, its project or
     // everything. That limit is not its, and nothing starts by itself on what
     // they only just chose. What a send asked for goes on without them.
+    if let Some(next) = &next
+        && Some(&next.id) != wait.picked.as_ref()
+        && account::by_rule(deps, last, next).await
+    {
+        // The rule switched since the last look at it: the chat goes along.
+        account::move_to(deps, wait, &next.id).await?;
+        return Ok(None);
+    }
     let next = next.map(|account| account.id);
     let goes_on = next == wait.picked || wait.shown.by == AskedBy::Send;
     Ok((!goes_on).then_some(WaitState::Off))

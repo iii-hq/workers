@@ -90,6 +90,22 @@ fn compare(wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
     }
 }
 
+/// [`compare`], where the rule may have switched since the chat was looked at: its next look
+/// takes it along.
+async fn compare_now(deps: &Deps, wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
+    let compared = compare(wait, account);
+    if compared == TryAccount::Another
+        && let Some(account) = account.filter(|account| account.source == AccountSource::Global)
+        && switched_by_rule(deps)
+            .await
+            .iter()
+            .any(|family| family == account.family())
+    {
+        return TryAccount::Gone;
+    }
+    compared
+}
+
 /// The families whose default account the person's automatic rule switched last, to the one
 /// it still is.
 async fn switched_by_rule(deps: &Deps) -> Vec<String> {
@@ -161,6 +177,17 @@ pub(super) async fn by_rule(deps: &Deps, last: &ChildTurn, next: &TurnAccount) -
             .any(|family| family == next.family())
 }
 
+/// The account a chat waits with when it is asked to wait now: the one of its next turn. Or
+/// that of its last one, when the rule took it on from there: then it goes along at once
+/// ([`follow_rule`]), and doesn't wait on the new one for the old one's time.
+pub(super) async fn to_wait_with(deps: &Deps, last: &ChildTurn) -> Option<String> {
+    let next = next_account(deps, last).await.ok().flatten()?;
+    match ran_on_default(last) {
+        Some(ran) if by_rule(deps, last, &next).await => Some(ran.id.clone()),
+        _ => Some(next.id),
+    }
+}
+
 /// Take the waiting chats along with the person's automatic rule: one that waits with an
 /// account it switched away from goes on with the one its next turn would use now. True
 /// while a chat waits that a later switch could move: without an open client, nobody tells
@@ -206,18 +233,23 @@ async fn go_along(deps: &Deps, wait: &Wait, families: &[String]) -> Result<(), H
         return Ok(());
     };
     if wait.picked.as_deref() != Some(next.id.as_str()) {
-        let now = AgentMessage::now_ms();
-        store::update(deps, session_id, |current| {
-            Ok(current.cloned().map(|mut current| {
-                // Else a turn or a press came first.
-                if current == *wait {
-                    decide::move_to(&mut current, &next.id, now);
-                }
-                current
-            }))
-        })
-        .await?;
+        move_to(deps, wait, &next.id).await?;
     }
+    Ok(())
+}
+
+/// The chat goes on with the account `to`, unless a turn or a press came first.
+pub(super) async fn move_to(deps: &Deps, wait: &Wait, to: &str) -> Result<(), HarnessError> {
+    let now = AgentMessage::now_ms();
+    store::update(deps, &wait.shown.session_id, |current| {
+        Ok(current.cloned().map(|mut current| {
+            if current == *wait {
+                decide::move_to(&mut current, to, now);
+            }
+            current
+        }))
+    })
+    .await?;
     Ok(())
 }
 
@@ -288,7 +320,7 @@ async fn account_names(deps: &Deps, family: &str) -> HashMap<String, String> {
             let (id, name) = (account["id"].as_str()?, account["name"].as_str()?);
             Some((id.to_string(), name.to_string()))
         });
-        return named.collect();
+        return named.filter(|(_, name)| !name.trim().is_empty()).collect();
     }
     let listed = owner_family(deps, family).await.ok().flatten();
     let accounts = listed.map(|listed| listed.accounts).unwrap_or_default();
@@ -308,7 +340,7 @@ pub(crate) async fn may_start_on(
     let Some(wait) = store::get(deps, session_id).await? else {
         return Ok(());
     };
-    match compare(&wait, account) {
+    match compare_now(deps, &wait, account).await {
         TryAccount::Same => Ok(()),
         TryAccount::Gone => Err(HarnessError::Dependency(GONE.into())),
         TryAccount::Another => Err(HarnessError::rejected(
@@ -330,7 +362,8 @@ pub(crate) async fn try_account(
     }
     let wait = store::get(deps, &record.session_id).await?;
     let own = wait.filter(|wait| wait.shown.trying == Some(Trier::Harness));
-    Ok(own.map_or(TryAccount::Same, |wait| {
-        compare(&wait, record.account.as_ref())
-    }))
+    match own {
+        Some(wait) => Ok(compare_now(deps, &wait, record.account.as_ref()).await),
+        None => Ok(TryAccount::Same),
+    }
 }

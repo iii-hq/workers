@@ -343,6 +343,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         .filter(ahead)
         .or(shown.resets_at_ms.filter(ahead));
     wait.picked = ended.account.clone();
+    wait.moved = None;
     wait.met_at_ms = ended.known_since.or(Some(now));
     keep_told(wait, ended, told);
 }
@@ -476,15 +477,24 @@ pub(super) fn wait_for_reset(wait: &mut Wait, by: AskedBy, now: i64) -> bool {
     let Some(at) = wait.shown.resets_at_ms.filter(|at| *at > now) else {
         return false;
     };
+    stay(wait);
     wait_until(wait, at, None);
     wait.shown.by = by;
     true
 }
 
+/// It has not started where the rule took it, and what is said of its limit is about the
+/// account it came from.
+fn stay(wait: &mut Wait) {
+    if let Some(moved) = wait.moved.take().filter(|moved| !moved.told) {
+        wait.picked = Some(moved.from);
+    }
+}
+
 /// Nothing starts by itself any more: `state` says why.
 pub(super) fn end_wait(wait: &mut Wait, state: WaitState) {
     wait.early = None;
-    wait.moved = None;
+    stay(wait);
     wait.shown.state = state;
     wait.shown.due_at_ms = None;
     wait.shown.step = None;
