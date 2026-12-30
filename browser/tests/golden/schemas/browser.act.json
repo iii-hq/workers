@@ -137,8 +137,7 @@
     "type": "object",
     "required": [
       "detail",
-      "ok",
-      "opened"
+      "ok"
     ],
     "properties": {
       "asked": {
