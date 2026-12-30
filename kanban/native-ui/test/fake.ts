@@ -971,10 +971,24 @@ export class FakeKanban {
       case 'agent::list':
         return { source: 'directory', agents: this.agents }
       case 'member::list':
-        return { team: this.people.length > 0, admin: true, url: null, team_link: this.teamLink, people: this.people, invites: this.invites }
+        return {
+          team: this.people.length > 0,
+          admin: true,
+          url: null,
+          team_link: this.teamLink,
+          people: this.people,
+          invites: this.invites,
+        }
       case 'member::invite':
         if (!p.name) {
-          this.invites.push({ id: 'link', name: '', anyone: true, used: 0, admin: false, expires_at: '2027-01-03T00:00:00Z' })
+          this.invites.push({
+            id: 'link',
+            name: '',
+            anyone: true,
+            used: 0,
+            admin: false,
+            expires_at: '2027-01-03T00:00:00Z',
+          })
           return { name: '', invite: 'wss://team.example.com#idl_1', link: 'https://team.example.com/#idl_1' }
         }
         this.invites.push({ id: `i:${p.name}`, name: p.name, admin: false, expires_at: '2027-01-03T00:00:00Z' })
