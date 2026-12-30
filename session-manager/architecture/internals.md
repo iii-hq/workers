@@ -199,13 +199,14 @@ Record per line, discriminated by `type`:
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; the superseded ones go when the file is trimmed.
-- **Trims.** A timer looks at the folder 30 seconds after the start and then
-  every 5 minutes (`trim_timer.rs`), so no read or write of a session starts a
-  trim. A file holding at least 16 MiB of superseded lines, and more of them
-  than live ones, is rewritten without them on the blocking pool, one file at a
-  time. A look takes the lengths of the files and reads one of 16 MiB or more
-  only when its length changed since the last look, or asks the index when the
-  session is cached. It caches nothing, and the next one waits for it to end.
+- **Trims.** A timer looks at the folder every 30 seconds (`trim_timer.rs`), so
+  no read or write of a session starts a trim. A file holding at least 16 MiB of
+  superseded lines, and more of them than live ones, is rewritten without them
+  on the blocking pool, one file at a time. A look takes the lengths of the
+  files and reads one of 16 MiB or more only when its length changed since the
+  last look, or asks the index when the session is cached. It caches nothing,
+  and the next one waits for it to end. Without a connection to the engine there
+  is no look, and no swap: another worker may have taken over the folder.
 - **The index of a trim.** A file that is not cached is read off the cache lock,
   so an append can overlap that read. The index ends at the first line without a
   newline, which may be half written, and all after it is copied as it is. It
@@ -585,10 +586,11 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **Superseded lines stay until the next look of the timer** (§5.2), 5 minutes
-  after the last one ended. A long reply can grow the file by more than 16 MiB
-  in between. The first look after a start reads every file of 16 MiB or more
-  once.
+- **Superseded lines stay until the next look of the timer** (§5.2), 30 seconds
+  after the last one ended. The harness stores a streamed reply whole every
+  150 ms, so the file grows in between: to 37 MB at most for a reply that grew
+  to 200 KB in 5 minutes, and to 190 MB for one of 1 MB. The first look after a
+  start reads every file of 16 MiB or more once.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

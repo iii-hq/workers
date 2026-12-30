@@ -2,23 +2,37 @@
 //! [`FsStore::trim_files`](crate::store::FsStore::trim_files)).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use iii_sdk::runtime::IIIConnectionState;
+
 use crate::configuration::AppState;
+use crate::store::Connected;
 
 /// The first look comes this long after the start, out of the way of the
 /// reads a start brings.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
-/// From the end of one look to the next.
-const BETWEEN_LOOKS: Duration = Duration::from_secs(5 * 60);
+/// From the end of one look to the next. The harness stores a streamed reply
+/// whole every 150 ms, and all that piles up in between: 190 MB at 1 MB each.
+const BETWEEN_LOOKS: Duration = Duration::from_secs(30);
 
 /// Trim the session files of the live runtime's store, as long as the worker
-/// runs. One look at a time: the next one waits for the last to end.
+/// runs and is connected to its engine. One look at a time: the next one waits
+/// for the last to end.
 pub async fn trim_session_files(state: AppState) {
-    look_every(state, FIRST_LOOK, BETWEEN_LOOKS).await;
+    let iii = state.ctx.iii.clone();
+    let connected: Connected =
+        Arc::new(move || iii.get_connection_state() == IIIConnectionState::Connected);
+    look_every(state, connected, FIRST_LOOK, BETWEEN_LOOKS).await;
 }
 
-pub(crate) async fn look_every(state: AppState, first: Duration, between: Duration) {
+pub(crate) async fn look_every(
+    state: AppState,
+    connected: Connected,
+    first: Duration,
+    between: Duration,
+) {
     let mut seen = HashMap::new();
     tokio::time::sleep(first).await;
     loop {
@@ -26,8 +40,9 @@ pub(crate) async fn look_every(state: AppState, first: Duration, between: Durati
         // a bridge there is none.
         let store = state.runtime.read().await.fs_store.clone();
         if let Some(store) = store {
+            let connected = connected.clone();
             let look = tokio::task::spawn_blocking(move || {
-                let looked = store.trim_files(&mut seen);
+                let looked = store.trim_files(&mut seen, &connected);
                 (seen, looked)
             });
             let looked;
@@ -90,7 +105,12 @@ mod tests {
         let state = fs_state(first.path());
         let file = write_mostly_dead(first.path()).await;
         let between = Duration::from_millis(10);
-        let timer = tokio::spawn(look_every(state.clone(), between, between));
+        let timer = tokio::spawn(look_every(
+            state.clone(),
+            Arc::new(|| true),
+            between,
+            between,
+        ));
         trimmed(&file).await;
 
         let file = write_mostly_dead(next.path()).await;

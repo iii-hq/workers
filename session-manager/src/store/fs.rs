@@ -479,6 +479,10 @@ const READ_ATTEMPTS: usize = 3;
 #[cfg(test)]
 type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Whether the worker has a connection to its engine. Without one another
+/// worker may have taken over the folder, and nothing is trimmed.
+pub type Connected = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// How much session state the cache keeps loaded by default, in bytes of
 /// heap: each entry's [`index_cost`] plus the JSONL size of each meta (a
 /// large draft lives there). Past it, the least recently used sessions are
@@ -787,6 +791,7 @@ struct Trim {
     session: LoadedSession,
     /// `Cache::retired`.
     retired: std::sync::Arc<AtomicBool>,
+    connected: Connected,
     /// The file created at `tmp`, to tell it from another process's.
     own: Option<std::fs::File>,
     #[cfg(test)]
@@ -912,7 +917,7 @@ impl Trim {
 
     /// Put the copy in the file's place once it holds every line; `false`
     /// when the file was replaced, deleted or written by another process
-    /// meanwhile, or the store is retired or gone.
+    /// meanwhile, the store is retired or gone, or the engine is.
     fn swap(
         &self,
         cache: &std::sync::Weak<Mutex<Cache>>,
@@ -963,6 +968,9 @@ impl Trim {
                     self.path.display(),
                     self.tmp.display()
                 )));
+            }
+            if !(self.connected)() {
+                return Ok(false);
             }
             std::fs::rename(&self.tmp, &self.path).map_err(err)?;
             self.reindex(&mut cache, copy.base);
@@ -1753,19 +1761,23 @@ impl FsStore {
     /// other, those that are mostly superseded lines (see [`Trim`]). Only
     /// [`trim_timer`](crate::trim_timer) calls it, on the blocking pool: no
     /// read or write of a session starts a trim. It ends early once the store
-    /// is retired.
+    /// is retired or the worker has lost its engine.
     ///
     /// `seen` holds the length each large file had at the last look. A file is
     /// read again only when that changed, which is enough: lines are only ever
     /// appended, so a file gains no superseded ones without growing, and one
     /// written anew, by a delete or a trim, starts without any. Should it come
     /// back to the very same length, its next line changes that.
-    pub fn trim_files(&self, seen: &mut HashMap<PathBuf, u64>) -> Result<(), StoreError> {
+    pub fn trim_files(
+        &self,
+        seen: &mut HashMap<PathBuf, u64>,
+        connected: &Connected,
+    ) -> Result<(), StoreError> {
         let (retired, min_dead) = {
             let cache = self.lock();
             (cache.retired.clone(), cache.trim_min_dead)
         };
-        let stopped = || retired.load(Ordering::SeqCst);
+        let stopped = || retired.load(Ordering::SeqCst) || !connected();
         let mut listed = HashSet::new();
         let err = |e| StoreError(format!("read data_dir {}: {e}", self.dir.display()));
         for dent in std::fs::read_dir(&self.dir).map_err(err)? {
@@ -1788,10 +1800,12 @@ impl FsStore {
                 let Some(session_id) = decode_session_id(stem) else {
                     continue;
                 };
-                let settled = self.trim_if_worth(&session_id, len).unwrap_or_else(|e| {
-                    tracing::warn!(session_id, error = %e, "could not look for superseded lines");
-                    true
-                });
+                let settled = self
+                    .trim_if_worth(&session_id, len, connected)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(session_id, error = %e, "could not look for superseded lines");
+                        true
+                    });
                 if settled && !stopped() {
                     seen.insert(path.clone(), len);
                 }
@@ -1815,7 +1829,12 @@ impl FsStore {
     /// [`loaded`](Self::loaded), it does not count once the session was cached
     /// meanwhile, as every write does: then the cached index is taken, and
     /// after an eviction the file is left for the next look.
-    fn trim_if_worth(&self, session_id: &str, len: u64) -> Result<bool, StoreError> {
+    fn trim_if_worth(
+        &self,
+        session_id: &str,
+        len: u64,
+        connected: &Connected,
+    ) -> Result<bool, StoreError> {
         let path = self.file_path(session_id);
         let mut cache = self.lock();
         if !cache.may_trim(session_id, len) {
@@ -1882,6 +1901,7 @@ impl FsStore {
             rewrites: cache.rewrites(session_id),
             session,
             retired: cache.retired.clone(),
+            connected: connected.clone(),
             own: None,
             #[cfg(test)]
             before_swap: self.before_trim_swap.clone(),
@@ -4914,9 +4934,13 @@ mod tests {
         panic!("the trim did not finish");
     }
 
+    fn connected() -> Connected {
+        std::sync::Arc::new(|| true)
+    }
+
     /// One look of the timer at the folder.
     fn look(store: &FsStore) {
-        store.trim_files(&mut HashMap::new()).unwrap();
+        store.trim_files(&mut HashMap::new(), &connected()).unwrap();
     }
 
     /// The same on a thread of its own, for a look that is held.
@@ -5149,7 +5173,7 @@ mod tests {
         store.list_entries("s_open").await.unwrap();
         replays.lock().unwrap().clear();
         let read = |seen: &mut HashMap<PathBuf, u64>| {
-            store.trim_files(seen).unwrap();
+            store.trim_files(seen, &connected()).unwrap();
             std::mem::take(&mut *replays.lock().unwrap())
         };
 
@@ -5165,6 +5189,9 @@ mod tests {
         // The new file is another one: it is read once.
         assert_eq!(read(&mut seen), ["s_big"]);
         assert!(read(&mut seen).is_empty(), "nothing changed since the trim");
+        let gone: Connected = std::sync::Arc::new(|| false);
+        store.trim_files(&mut seen, &gone).unwrap();
+        assert!(read(&mut seen).is_empty(), "a look that ended early forgot");
 
         std::fs::remove_file(store.file_path("s_big")).unwrap();
         assert!(read(&mut seen).is_empty());
@@ -5189,10 +5216,10 @@ mod tests {
             }
 
             let mut seen = HashMap::new();
-            store.trim_files(&mut seen).unwrap();
+            store.trim_files(&mut seen, &connected()).unwrap();
             assert_eq!(store.lock().rewrites("s_1"), 0);
             store.set_index_cache_bytes(0);
-            store.trim_files(&mut seen).unwrap();
+            store.trim_files(&mut seen, &connected()).unwrap();
             assert_eq!(store.lock().rewrites("s_1"), 1);
             assert!(store.get_entry("s_1", "e_late").await.unwrap().is_some());
         }
@@ -5235,7 +5262,7 @@ mod tests {
         }));
 
         let mut seen = HashMap::new();
-        store.trim_files(&mut seen).unwrap();
+        store.trim_files(&mut seen, &connected()).unwrap();
         assert_eq!(replays.load(Ordering::SeqCst), 1, "the other file was read");
         for id in ["s_1", "s_2"] {
             assert_eq!(store.lock().rewrites(id), 0);
@@ -5334,6 +5361,39 @@ mod tests {
         }
     }
 
+    // Prevents: a worker left behind by its engine rewriting the files of the
+    // worker that took over the folder.
+    #[tokio::test]
+    async fn a_store_without_an_engine_trims_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        bloat(&FsStore::new(dir.path()).unwrap()).await;
+        let (mut store, replays) = reopened(dir.path());
+        let path = store.file_path("s_1");
+        let bytes = std::fs::read(&path).unwrap();
+        // The engine is back once somebody saw that it was lost.
+        let lost = std::sync::Arc::new(AtomicBool::new(true));
+        let connected: Connected = {
+            let lost = lost.clone();
+            std::sync::Arc::new(move || !lost.swap(false, Ordering::SeqCst))
+        };
+
+        let mut seen = HashMap::new();
+        store.trim_files(&mut seen, &connected).unwrap();
+        assert!(replays.lock().unwrap().is_empty(), "nothing is read");
+
+        store.before_trim_swap = Some(std::sync::Arc::new({
+            let lost = lost.clone();
+            move |_: &str| lost.store(true, Ordering::SeqCst)
+        }));
+        store.trim_files(&mut seen, &connected).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!path.with_extension("jsonl.trim").exists());
+
+        store.before_trim_swap = None;
+        store.trim_files(&mut seen, &connected).unwrap();
+        assert_eq!(store.lock().rewrites("s_1"), 1);
+    }
+
     // Prevents: a stop waiting for the rest of one very large file.
     #[cfg(unix)]
     #[tokio::test]
@@ -5378,7 +5438,12 @@ mod tests {
         state.runtime.write().await.fs_store = Some(store.clone());
 
         let between = Duration::from_millis(1);
-        let timer = tokio::spawn(crate::trim_timer::look_every(state, between, between));
+        let timer = tokio::spawn(crate::trim_timer::look_every(
+            state,
+            connected(),
+            between,
+            between,
+        ));
         replayed.recv_timeout(PATIENCE).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(replayed.try_recv().is_err(), "a second look began");
@@ -5669,6 +5734,7 @@ mod tests {
                 rewrites: 0,
                 session,
                 retired,
+                connected: connected(),
                 own: None,
                 before_swap: None,
             };
