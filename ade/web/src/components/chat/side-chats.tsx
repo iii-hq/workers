@@ -29,6 +29,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
+import { type MessageSender, senderKind } from '@/lib/sessions/sender'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
@@ -105,19 +106,19 @@ export function lockPresentation(
 export function forkStripText({
   at,
   fromUser,
-  fromChat = false,
+  sender,
   parentTitle,
   compact,
 }: {
   at: number
   fromUser: boolean
-  /** Another chat sent the message, so it is not the person's. */
-  fromChat?: boolean
+  /** What sent the message, when it is not the person's. */
+  sender?: MessageSender
   parentTitle: string
   compact: boolean
 }): string {
-  const point = fromChat
-    ? 'a message from another chat'
+  const point = sender
+    ? `a message from ${senderKind(sender).toLowerCase()}`
     : fromUser
       ? 'your message'
       : "the agent's reply"

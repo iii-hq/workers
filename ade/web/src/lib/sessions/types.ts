@@ -138,7 +138,7 @@ export type TranscriptItem = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
-  /** The chat that sent it (`parseChatSender`); absent when none is known. */
+  /** What sent it (`parseMessageSender`); absent when nothing is known. */
   sender?: unknown
   elided?: boolean
 }

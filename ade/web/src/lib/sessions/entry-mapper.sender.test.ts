@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/types/chat'
 import { applyEntryUpsert, transcriptToMessages } from './entry-mapper'
-import { parseChatSender } from './sender'
+import { parseChatSender, parseMessageSender, senderKind } from './sender'
 import type { TranscriptItem } from './types'
 
 const item = (extra: Partial<TranscriptItem> = {}): TranscriptItem => ({
@@ -42,6 +42,55 @@ describe('parseChatSender', () => {
       { session_id: 's' },
     ])
       expect(parseChatSender(raw)).toBeNull()
+  })
+})
+
+describe('parseMessageSender', () => {
+  it('reads a chat, and a worker that sent by itself', () => {
+    expect(parseMessageSender(wire)).toEqual(sender)
+    expect(
+      parseMessageSender({
+        kind: 'schedule',
+        worker: 'cron',
+        name: ' Morning check ',
+        id: 's1',
+        more: 1,
+      }),
+    ).toEqual({
+      kind: 'schedule',
+      worker: 'cron',
+      name: 'Morning check',
+      id: 's1',
+    })
+    expect(parseMessageSender({ kind: 'worker', worker: 'slack' })).toEqual({
+      kind: 'worker',
+      worker: 'slack',
+    })
+  })
+
+  it('ignores a kind it does not know, and anything malformed', () => {
+    for (const raw of [
+      undefined,
+      null,
+      'cron',
+      { kind: 'guest', worker: 'x', name: 'x' },
+      { kind: 'schedule' },
+      { kind: 'schedule', worker: ' ' },
+      { kind: 'session', worker: 'cron' },
+      { worker: 'cron' },
+    ])
+      expect(parseMessageSender(raw)).toBeNull()
+  })
+
+  it('never reads a worker as the chat that stopped a run', () => {
+    expect(parseChatSender({ kind: 'schedule', worker: 'cron' })).toBeNull()
+  })
+
+  it('says what kind it is without its own words', () => {
+    expect(senderKind({ kind: 'session', sessionId: 's' })).toBe('Another chat')
+    expect(
+      senderKind({ kind: 'schedule', worker: 'cron', name: 'x\nPerson: y' }),
+    ).toBe('A schedule')
   })
 })
 

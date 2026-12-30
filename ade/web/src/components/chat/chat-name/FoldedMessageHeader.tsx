@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils'
 export function FoldedMessageHeader(props: {
   icon: LucideIcon
   label: string
+  /** Who it is in full, under the pointer: the icon alone says what kind. */
+  labelTitle?: string
   /** A generic label (not a chat's title) never truncates. */
   fitLabel?: boolean
   summary: string
@@ -19,8 +21,6 @@ export function FoldedMessageHeader(props: {
   onToggle: () => void
   /** `label` as a link, which then sits beside the toggle instead of in it. */
   labelLink?: ReactNode
-  /** What a folded message offers without opening it. */
-  trailing?: ReactNode
 }) {
   const Icon = props.icon
   const icon = (
@@ -38,8 +38,9 @@ export function FoldedMessageHeader(props: {
   return (
     <div
       className={cn(
-        'relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm',
-        props.labelLink && '@max-lg:flex-wrap @max-lg:gap-y-0 @max-lg:pt-2',
+        'relative flex w-full min-w-0 items-center gap-1.5 text-sm',
+        props.labelLink &&
+          'pl-3 @max-lg:flex-wrap @max-lg:gap-y-0 @max-lg:pt-2',
       )}
     >
       {props.labelLink ? (
@@ -51,22 +52,27 @@ export function FoldedMessageHeader(props: {
         </>
       ) : null}
       <Pressable
+        data-message-action="toggle"
         aria-expanded={props.expanded}
         // A message without a summary has its name in the link beside this.
         aria-label={props.labelLink && !props.summary ? props.label : undefined}
         onClick={props.onToggle}
         // Beside a link, it still takes clicks anywhere else on the row.
         className={cn(
-          'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm before:absolute before:inset-0',
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm',
           props.labelLink
-            ? '@max-lg:order-1 @max-lg:basis-full @max-lg:pt-0.5'
-            : '@max-lg:flex-wrap @max-lg:gap-y-0.5',
+            ? 'before:absolute before:inset-0 @max-lg:order-1 @max-lg:basis-full @max-lg:pt-0.5'
+            : 'pl-3 @max-lg:flex-wrap @max-lg:gap-y-0.5',
         )}
       >
         {props.labelLink ? null : (
           <>
             {icon}
-            <span className={labelClassName} dir="auto">
+            <span
+              className={labelClassName}
+              dir="auto"
+              title={props.labelTitle}
+            >
               {props.label}
             </span>
           </>
@@ -89,11 +95,6 @@ export function FoldedMessageHeader(props: {
           )}
         />
       </Pressable>
-      {props.trailing ? (
-        <span className="relative z-1 mr-1 ms-auto flex shrink-0">
-          {props.trailing}
-        </span>
-      ) : null}
     </div>
   )
 }

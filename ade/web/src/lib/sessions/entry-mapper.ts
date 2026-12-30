@@ -57,7 +57,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
-import { parseChatSender } from './sender'
+import { parseMessageSender } from './sender'
 import {
   directCallEnvelope,
   heldCall,
@@ -1009,7 +1009,7 @@ export function entrySegments(
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
       const split = isReaction ? splitReactionTask(text) : { task: text }
-      const sender = parseChatSender(item.sender)
+      const sender = parseMessageSender(item.sender)
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',

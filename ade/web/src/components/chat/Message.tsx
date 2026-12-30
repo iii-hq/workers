@@ -74,7 +74,10 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
-import { SentByChatMessage } from './chat-name/SentByChatMessage'
+import {
+  SentByChatMessage,
+  SentByWorkerMessage,
+} from './chat-name/SentByChatMessage'
 import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
@@ -233,14 +236,25 @@ function MessageBody({
         <ValidationNudgeMessage message={message} />
       ) : message.sender ? (
         <>
-          <SentByChatMessage
-            message={message}
-            sender={message.sender}
-            sessionId={sessionId}
-            folds={messageFolds}
-            onFold={onMessageFold}
-            revealed={revealed}
-          />
+          {message.sender.kind === 'session' ? (
+            <SentByChatMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : (
+            <SentByWorkerMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          )}
           <ForkMarks messageId={message.id} />
         </>
       ) : (

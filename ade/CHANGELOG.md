@@ -56,11 +56,17 @@
   place of the general notice.
 - **You see which chat sent a message.** One that another chat sent into this chat is folded to
   one line with that chat's name and its first words, so your own messages stand out. The name opens
-  the chat, and says its title as it is now. Click the line to read the message in place; copy,
+  the chat, and says its title as it is now. Click the line to read the message in place;
   find in page and "Show in conversation" reach a folded one too. A chat that wrote to itself says
   so. The Markdown export and the handoff summary name such a message as another chat's, not as
   yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
   older messages look as before.
+- **You see which schedule, workflow or worker sent a message.** A prompt a schedule sends into a
+  chat stood there as if you had typed it. It is folded to one line now, under the schedule's name,
+  as another chat's message is. A sender this console doesn't know changes nothing.
+- **What nobody typed is one quiet line.** A message from another chat, a schedule or a workflow
+  shows who it is from in grey and what it is about behind it: "Schedule Morning check". The prompt
+  is inside, with a way to the schedule.
 - **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
   chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
   started it. A click opens it, and it folds to "…" when there is no room. The project starts a new

@@ -8,6 +8,7 @@
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import type { MessageSender } from '@/lib/sessions/sender'
 import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import type {
   Attachment,
@@ -49,14 +50,22 @@ function renderAttachments(attachments: readonly Attachment[]): string {
   return `**Attachments:** ${items.join(', ')}`
 }
 
+/** Titles and names are quoted: they are somebody else's text, and may hold a line break. */
+function senderHeading(sender: MessageSender): string {
+  if (sender.kind === 'session') {
+    const title = sender.title ? `${JSON.stringify(sender.title)} ` : ''
+    return `## From chat ${title}(\`${sender.sessionId}\`)`
+  }
+  if (sender.kind === 'worker')
+    return `## From the worker ${JSON.stringify(sender.worker)}${sender.name ? `, ${JSON.stringify(sender.name)}` : ''}`
+  return `## From ${sender.name ? `the ${sender.kind} ${JSON.stringify(sender.name)}` : `a ${sender.kind}`}`
+}
+
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
       const { sender } = message
-      const title = sender?.title ? `${JSON.stringify(sender.title)} ` : ''
-      const from = sender
-        ? `## From chat ${title}(\`${sender.sessionId}\`)`
-        : '## User'
+      const from = sender ? senderHeading(sender) : '## User'
       const parts: string[] = [from, message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
