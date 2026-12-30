@@ -27,6 +27,12 @@ const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/screen.json'), 'utf8'
 const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16))
 const mean = (colours: string[]) =>
   [0, 1, 2].map((c) => colours.reduce((sum, hex) => sum + rgb(hex)[c], 0) / colours.length)
+/** The same colour, but for how it is rounded. */
+const looksLike = (hex: string, colour: number[], name: string) => {
+  rgb(hex).forEach((v, c) => {
+    expect(Math.abs(v - colour[c]), name).toBeLessThanOrEqual(1)
+  })
+}
 
 /** The path's gestures: each finger's first place, and all that is said until the last is off. */
 const gesturesOf = ({ path, says }: (typeof vectors.drags)[number]) => {
@@ -77,9 +83,9 @@ describe('screen.json: drags', () => {
 describe('screen.json: the foot', () => {
   it('is never more than half of the node, nor less than nothing', () => {
     for (const { name, foot, height, is } of vectors.feet) {
-      expect(is, name).toBeGreaterThanOrEqual(0)
-      expect(is, name).toBeLessThanOrEqual(height / 2)
-      if (typeof foot === 'number' && foot >= 0 && foot <= height / 2) expect(is, name).toBe(foot)
+      const asked = typeof foot === 'number' ? foot : 0
+      const [least, most] = [0, height / 2]
+      expect(is, name).toBe(asked < least ? least : asked > most ? most : asked)
     }
   })
 
@@ -90,12 +96,19 @@ describe('screen.json: the foot', () => {
       expect(place === null, name).toBe(ground > 1 + 1e-6)
       if (!place) continue
       const { row, pixels, at } = place
+      const [first, last] = pixels
+      const isIn = (i: number, size: number) => Number.isInteger(i) && i >= 0 && i < size
+      expect([isIn(row, picture[1]), isIn(first, picture[0]), isIn(last, picture[0])], name).toEqual([true, true, true])
       // The row's lower edge is where the picture ends or the box does, or less than a pixel past it.
       const under = y + (row + 1) * scale
       expect(under, name).toBeGreaterThanOrEqual(Math.min(box[1], y + picture[1] * scale) - 1e-6)
       expect(under - scale, name).toBeLessThan(box[1])
-      expect(pixels[0] / picture[0], name).toBeLessThanOrEqual(view[0] + 1e-6)
-      expect((pixels[1] + 1) / picture[0], name).toBeGreaterThanOrEqual(view[0] + view[2] - 1e-6)
+      // From the first pixel with something in view to the last, and none beside them.
+      const [from, to] = [view[0], view[0] + view[2]].map((v) => v * picture[0])
+      expect(first, name).toBeLessThanOrEqual(from + 1e-6)
+      expect(first + 1, name).toBeGreaterThan(from + 1e-6)
+      expect(last + 1, name).toBeGreaterThanOrEqual(to - 1e-6)
+      expect(last, name).toBeLessThan(to - 1e-6)
       expect(at, name).toEqual(
         [Math.max(x, 0), Math.min(x + picture[0] * scale, box[0])].map((v) => expect.closeTo(v, 6)),
       )
@@ -105,14 +118,16 @@ describe('screen.json: the foot', () => {
   it('has the colours of the row, each at the middle of its part', () => {
     for (const { name, pixels, colours, drawn } of vectors.inks) {
       expect(colours, name).toHaveLength(8)
-      const [was, is] = [mean(pixels), mean(colours)]
-      for (const c of [0, 1, 2]) expect(Math.abs(was[c] - is[c]), name).toBeLessThanOrEqual(1)
-      const seen = new Map(drawn)
-      expect([seen.get(0), seen.get(0.0625)], name).toEqual([colours[0], colours[0]])
-      expect([seen.get(1), seen.get(0.9375)], name).toEqual([colours[7], colours[7]])
-      const half = mean([colours[3], colours[4]])
-      const middle = rgb(seen.get(0.5) as string)
-      for (const c of [0, 1, 2]) expect(Math.abs(middle[c] - half[c]), name).toBeLessThanOrEqual(1)
+      // Each pixel eight times: then every part has whole ones, as many as the row had.
+      const fine = pixels.flatMap((hex) => Array<string>(8).fill(hex))
+      const parts = colours.map((_, i) => mean(fine.slice(i * pixels.length, (i + 1) * pixels.length)))
+      for (const [i, hex] of colours.entries()) looksLike(hex, parts[i], `${name}, part ${i}`)
+      for (const [at, hex] of drawn) {
+        const place = Math.min(Math.max(at * 8 - 0.5, 0), 7)
+        const [left, right] = [Math.floor(place), Math.ceil(place)].map((i) => rgb(colours[i]))
+        const between = left.map((v, c) => v + (right[c] - v) * (place % 1))
+        looksLike(hex, between, `${name}, at ${at}`)
+      }
     }
   })
 
@@ -129,15 +144,24 @@ describe('screen.json: the foot', () => {
   })
 })
 
+/** What of `mark` lies in the picture, by its edges. */
+const cut = (mark: unknown) => {
+  if (!Array.isArray(mark) || mark.length !== 4 || mark.some((v) => typeof v !== 'number')) return null
+  const [x, y, w, h] = mark as Rect
+  const [left, top, right, end] = [Math.max(x, 0), Math.max(y, 0), Math.min(x + w, 1), Math.min(y + h, 1)]
+  if (right <= left || end <= top) return null
+  return [left, top, right - left, end - top].map((v) => expect.closeTo(v, 6))
+}
+
 describe('screen.json: marks', () => {
   it('are of a part of the picture, 3 dp inside the line', () => {
-    for (const { name, box, picture, region, part, line, open } of vectors.marks) {
+    for (const { name, box, picture, region, mark, part, line, open } of vectors.marks) {
+      expect(part, name).toEqual(cut(mark))
       if (!part) {
         expect([line, open], name).toEqual([undefined, undefined])
         continue
       }
       const [x, y, w, h] = part
-      expect(Math.min(x, y, 1 - x - w, 1 - y - h), name).toBeGreaterThanOrEqual(-1e-6)
       const { scale, x: left, y: top } = placeRegion(box, picture, region)
       const [lx, ly, lw, lh] = line as Rect
       expect([(lx + 3 - left) / (picture[0] * scale), (ly + 3 - top) / (picture[1] * scale)], name).toEqual(
