@@ -1,4 +1,4 @@
-//! A picture the provider will not read is left out, and the turn goes on.
+//! A picture the provider refuses is left out, and the turn goes on.
 //!
 //! A damaged picture, or one whose bytes are not what its type says, stays in
 //! the transcript and goes out with every later message, so one refusal would
@@ -13,6 +13,11 @@
 //!    the pictures' digests, so later requests to that model go without them.
 //!    Another model gets them: it may well read them. So does this one when
 //!    the picture is sent again after the notice.
+//!
+//! No provider names such an error, and why it refused is its own to say: the
+//! picture is damaged, too large, one too many, or the model takes none. The
+//! chat can go on without it either way, so the notice has the provider's
+//! words, and nothing here says more than that it refused.
 //!
 //! The transcript keeps every picture; only the copy for the model changes.
 
@@ -34,10 +39,14 @@ use crate::types::turn::TurnRecord;
 pub const LEFT_OUT: &str = "pictures-left-out";
 
 /// What the model reads in the picture's place.
-const MARKER: &str = "[picture left out: the model's provider could not read it; if it matters, say so and ask for it again]";
+const MARKER: &str =
+    "[picture left out: the model's provider refused a request with it; if it matters, say so]";
 
 /// What providers call a picture in a refusal, lowercased.
 const PICTURE_WORDS: [&str; 5] = ["image", "picture", "media_type", "media type", "mime type"];
+
+/// How much of a refusal the notice has, in characters.
+const REASON_CHARS: usize = 300;
 
 /// How often a step is asked again without pictures: once without the new
 /// ones, once without any.
@@ -56,6 +65,9 @@ pub struct RefusedPictures {
     /// the turn's start ([`crate::usage_daily::record_generation`]).
     #[serde(default)]
     pub counted: bool,
+    /// What the provider said, the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl RefusedPictures {
@@ -63,10 +75,11 @@ impl RefusedPictures {
         self.pictures.is_empty()
     }
 
-    pub fn add(&mut self, pictures: Vec<String>, counted: bool) {
+    pub fn add(&mut self, pictures: Vec<String>, outcome: &ChatOutcome) {
         self.pictures.extend(pictures);
         self.retries += 1;
-        self.counted |= counted;
+        self.counted |= outcome.message.usage.is_some();
+        self.reason = self.reason.take().or_else(|| reason(outcome));
     }
 }
 
@@ -96,7 +109,8 @@ pub fn refused(outcome: &ChatOutcome, sent: &[Value], known: &RefusedPictures) -
     }
 }
 
-fn names_a_picture(outcome: &ChatOutcome) -> bool {
+/// What `outcome` says went wrong, the provider's own words first.
+fn said(outcome: &ChatOutcome) -> impl Iterator<Item = &str> {
     let error = outcome.error.as_ref();
     [
         error.and_then(|error| error.detail.as_deref()),
@@ -105,8 +119,25 @@ fn names_a_picture(outcome: &ChatOutcome) -> bool {
     ]
     .into_iter()
     .flatten()
-    .map(str::to_lowercase)
-    .any(|text| PICTURE_WORDS.iter().any(|word| text.contains(word)))
+}
+
+fn speaks_of_a_picture(text: &str) -> bool {
+    let text = text.to_lowercase();
+    PICTURE_WORDS.iter().any(|word| text.contains(word))
+}
+
+fn names_a_picture(outcome: &ChatOutcome) -> bool {
+    said(outcome).any(speaks_of_a_picture)
+}
+
+/// The refusal for the notice: on one line, and not all of a long one.
+fn reason(outcome: &ChatOutcome) -> Option<String> {
+    let text = said(outcome).find(|text| speaks_of_a_picture(text))?;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(match line.char_indices().nth(REASON_CHARS) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    })
 }
 
 /// Put [`MARKER`] in the place of every picture this turn left out, and of
@@ -202,11 +233,13 @@ pub fn notice(record: &TurnRecord, answered: &str) -> Value {
     let named = Some(answered).filter(|provider| !provider.is_empty());
     let provider = record.options.provider.as_deref().or(named);
     let who = provider.unwrap_or("the model's provider");
-    let message = match record.refused_pictures.pictures.len() {
-        1 => format!("One picture was left out: {who} could not read it. The rest was sent."),
-        many => {
-            format!("{many} pictures were left out: {who} could not read them. The rest was sent.")
-        }
+    let left_out = match record.refused_pictures.pictures.len() {
+        1 => "One picture was left out, and the rest was sent".to_string(),
+        many => format!("{many} pictures were left out, and the rest was sent"),
+    };
+    let message = match &record.refused_pictures.reason {
+        Some(reason) => format!("{left_out}: {who} refused the request. It said: {reason}"),
+        None => format!("{left_out}: {who} refused the request."),
     };
     json!({
         "reason": LEFT_OUT,
@@ -357,15 +390,41 @@ mod tests {
         let mut known = RefusedPictures::default();
         assert!(!leave_out_of_request(&known, &mut sent));
         assert_eq!(sent, before);
-        known.add(vec![digest("image/png", "bad")], true);
+        let mut counted = outcome("Could not process image");
+        counted.message.usage = Some(Default::default());
+        known.add(vec![digest("image/png", "bad")], &counted);
         assert!(leave_out_of_request(&known, &mut sent));
         let marker = json!({ "type": "text", "text": MARKER });
         assert_eq!(sent[0], before[0]);
         assert_eq!(sent[1]["content"], json!([marker, picture("good")]));
         assert_eq!(sent[2]["content"][0]["content"], json!([marker]));
         assert!(!leave_out_of_request(&known, &mut sent));
-        known.add(Vec::new(), false);
+        known.add(Vec::new(), &outcome("Image is too large"));
         assert!(known.counted, "one counted attempt is enough");
+        assert_eq!(known.reason.as_deref(), Some("Could not process image"));
+    }
+
+    /// A refusal over how many or how large they are, or by a model that takes
+    /// none, is told as what it is.
+    #[test]
+    fn the_notice_has_the_providers_own_words() {
+        for (detail, reason) in [
+            ("Too many images: at most 20", "Too many images: at most 20"),
+            (
+                "image exceeds 5 MB\n  maximum",
+                "image exceeds 5 MB maximum",
+            ),
+            (
+                "This model does not support image input.",
+                "This model does not support image input.",
+            ),
+        ] {
+            assert_eq!(super::reason(&outcome(detail)).as_deref(), Some(reason));
+        }
+        let long = super::reason(&outcome(&format!("image {}", "é".repeat(900)))).unwrap();
+        assert_eq!(long.chars().count(), REASON_CHARS + 1, "{long}");
+        // Not the router's sentence, which says nothing of a picture.
+        assert_eq!(super::reason(&outcome("credit balance is too low")), None);
     }
 
     /// A hook that adds a picture to every request does not loop the step.
@@ -377,14 +436,14 @@ mod tests {
             let sent = [user(json!([picture(&format!("shot {try_}"))]))];
             let pictures = super::refused(&outcome, &sent, &known);
             assert_eq!(!pictures.is_empty(), asked_again, "try {try_}");
-            known.add(pictures, false);
+            known.add(pictures, &outcome);
         }
 
         let sent = [user(json!([picture("one")]))];
         let known = RefusedPictures {
             pictures: refused(&outcome, &sent),
             retries: 1,
-            counted: false,
+            ..Default::default()
         };
         assert!(super::refused(&outcome, &sent, &known).is_empty());
 

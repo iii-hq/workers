@@ -2369,7 +2369,7 @@ async fn finish_step(
         );
         record
             .refused_pictures
-            .add(refused_pictures, outcome.message.usage.is_some());
+            .add(refused_pictures, &outcome);
         return Box::pin(advance(deps, &mut record)).await;
     }
     // A provider that will not take the native JSON schema (Anthropic refuses

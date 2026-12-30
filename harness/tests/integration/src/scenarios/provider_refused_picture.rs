@@ -10,7 +10,8 @@ use crate::fixtures::ScenarioFixture;
 
 const MESSAGE: &str = "Take a screenshot and say what it shows.";
 const REFUSAL: &str = "messages.2.content.0.content.0.image: Could not process image";
-const LEFT_OUT: &str = "[picture left out: the model's provider could not read it; if it matters, say so and ask for it again]";
+const LEFT_OUT: &str =
+    "[picture left out: the model's provider refused a request with it; if it matters, say so]";
 const ANSWER: &str = "The screenshot could not be read.";
 const CALL_ID: &str = "call-screenshot";
 /// Base64 of a file that is no picture.
@@ -95,8 +96,11 @@ pub(super) fn scenario() -> ScenarioFixture {
         anyhow::ensure!(
             notices.len() == 1
                 && notices[0]["reason"] == "pictures-left-out"
-                && notices[0]["pictures"].as_array().map(Vec::len) == Some(1),
-            "expected one notice about one picture: {notices:?}"
+                && notices[0]["pictures"].as_array().map(Vec::len) == Some(1)
+                && notices[0]["message"]
+                    .as_str()
+                    .is_some_and(|said| said.contains("Could not process image")),
+            "expected one notice about one picture, with the provider's words: {notices:?}"
         );
         // The chat keeps the picture; only the model's copy went without it.
         anyhow::ensure!(

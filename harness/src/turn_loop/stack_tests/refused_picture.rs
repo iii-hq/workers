@@ -114,6 +114,8 @@ async fn a_refused_picture_is_left_out_and_the_chat_goes_on() {
         .map(|(_, data)| data["custom"]["data"].clone())
         .expect("a notice");
     assert_eq!(notice["tone"], "warn", "{notice}");
+    let said = notice["message"].as_str().unwrap();
+    assert!(said.contains("Could not process image"), "{said}");
     // Who answered, also when the turn named no provider.
     assert_eq!(notice["provider"], "fake", "{notice}");
 
