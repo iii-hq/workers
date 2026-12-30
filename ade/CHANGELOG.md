@@ -13,6 +13,8 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
+  when you go on writing here what you began in the iii app. Before, they moved to the front.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

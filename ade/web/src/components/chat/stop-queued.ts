@@ -75,6 +75,7 @@ export function draftWithPulledBack(
 export function filesWithPulledBack(
   attached: readonly Attachment[] | undefined,
   pulled: readonly (QueuedRow & { attachments?: readonly Attachment[] })[],
+  typed = '',
 ): Attachment[] {
   let start = 0
   const files = pulled.flatMap((row) => {
@@ -88,9 +89,14 @@ export function filesWithPulledBack(
       at,
     )
   })
+  // The words being typed come back trimmed (`draftWithPulledBack`).
+  const lead = typed.length - typed.trimStart().length
   const all = [
     ...files,
-    ...(attached ?? []).map((a) => ({ ...a, offset: start })),
+    ...(attached ?? []).map((a) => {
+      const at = Math.min((a.offset ?? 0) - lead, typed.trim().length)
+      return { ...a, offset: start + Math.max(at, 0) }
+    }),
   ]
   const own = withOwnNames([
     ...all.filter((a) => a.attachmentId),

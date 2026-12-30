@@ -39,7 +39,9 @@ import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
+  withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
@@ -472,7 +474,7 @@ interface ComposerProps {
    * a queued message is being browsed/edited (that text is not the draft).
    * Powers the per-session draft persistence.
    */
-  onTextChange?: (text: string) => void
+  onTextChange?: (text: string, places?: DraftPlaces) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
   /**
@@ -592,10 +594,14 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
-/** `attachment` without a place in words: any it had was another text's. */
-function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
-  void offset
-  return attachment
+/** Where each chip stands in the text the editor holds, the first place of one
+ * that stands twice. */
+function chipPlaces(editor: LexicalEditor | null): DraftPlaces | undefined {
+  if (!editor) return undefined
+  const { chips } = editor
+    .getEditorState()
+    .read(() => $exportComposerMarkdownWithChips())
+  return new Map([...chips].reverse().map(({ id, offset }) => [id, offset]))
 }
 
 /**
@@ -610,7 +616,7 @@ function chipsPlacedIn(
   attachments: readonly Attachment[],
   text: string,
 ): Attachment[] {
-  const bare = attachments.map(withoutOffset)
+  const bare = attachments.map(withoutPlace)
   if (!editor || bare.length === 0) return bare
   const measured = editor
     .getEditorState()
@@ -716,7 +722,7 @@ export function Composer({
   editQueuedRequest,
 }: ComposerProps) {
   const [attachments, setAttachmentsState] = useState<Attachment[]>(() =>
-    (initialAttachments ?? []).map(withoutOffset),
+    (initialAttachments ?? []).map(withoutPlace),
   )
   // Ref mirror so handlers compute the next list synchronously (and report it
   // once) instead of reporting from inside a state updater, which StrictMode
@@ -962,7 +968,9 @@ export function Composer({
   // exactly once, with its reason. Browsed queue chips are not the draft, so
   // the report is gated the same way `onTextChange` is.
   const updateAttachments = useCallback(
-    (next: Attachment[], change: DraftAttachmentChange) => {
+    (attached: Attachment[], change: DraftAttachmentChange) => {
+      // Where a chip stands is in the text, and reported with it.
+      const next = attached.map(withoutPlace)
       setAttachments(next)
       setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
@@ -1223,8 +1231,8 @@ export function Composer({
         .map((a) => {
           const offset = offsets?.get(a.id)
           return offset === undefined
-            ? withoutOffset(a)
-            : { ...withoutOffset(a), offset }
+            ? withoutPlace(a)
+            : { ...withoutPlace(a), offset }
         })
       const payload = promptClipboardPayload(
         chips,
@@ -1581,7 +1589,15 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) {
+            // A pasted chip stands there before its file is back.
+            const chips =
+              attachmentsRef.current.length + pendingPasteRef.current.size
+            onTextChange?.(
+              text,
+              chips > 0 ? chipPlaces(lexicalEditorRef.current) : undefined,
+            )
+          }
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}

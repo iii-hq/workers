@@ -46,7 +46,14 @@ import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
   draftAttachmentIds,
+  type DraftPlaces,
+  type DraftPlacing,
+  carriedPlacing,
   draftFromMeta,
+  draftWords,
+  placedChips,
+  placesOf,
+  withoutPlace,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
@@ -2001,9 +2008,10 @@ export interface ConversationsApi {
    * Record the composer's live text for a conversation. Kept in a ref (no
    * re-render per keystroke) and, for server-backed sessions, persisted via
    * the debounced event-silent `session::set-draft` so a page refresh
-   * restores what the user was typing.
+   * restores what the user was typing. `places` says where the chips stand in
+   * it; without them they keep the ones they bring.
    */
-  setDraftText: (id: string, text: string) => void
+  setDraftText: (id: string, text: string, places?: DraftPlaces) => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -2593,6 +2601,8 @@ export function useConversations(
      `conversation.draftText`, so the in-tab value (which knows about sends
      and edits) always wins over the boot snapshot. */
   const draftTextsRef = useRef(new Map<string, string>())
+  /** Where the chips stood in the words the composer last reported. */
+  const draftPlacingRef = useRef(new Map<string, DraftPlacing>())
   /* The chips, same idea: one live list per conversation, so the composer is
      re-seeded with the very objects it held (a `File` and its thumbnail are
      not persisted anywhere else). For server-backed sessions each chip is
@@ -4265,6 +4275,7 @@ export function useConversations(
         hydrationRetryTimersRef.current.delete(deletedId)
         revisionsRef.current.delete(deletedId)
         draftTextsRef.current.delete(deletedId)
+        draftPlacingRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
@@ -4789,14 +4800,33 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
+  /** The draft's chips where they stand in `text`: as the composer counted
+      them in just these words, else as the session has them in these. */
+  const placedDraft = useCallback((id: string, text: string): Attachment[] => {
+    const conv = conversationsRef.current.find((c) => c.id === id)
+    const known = conv?.draftAttachments ?? []
+    const chips = draftAttachmentsRef.current.get(id) ?? known
+    const placing = draftPlacingRef.current.get(id)
+    if (placing?.text === text) return placedChips(chips, placing.places)
+    const same = (conv?.draftText ?? '') === text
+    return placedChips(chips, placesOf(same ? known : []))
+  }, [])
+
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
     }
-    const pending = pendingDraftRef.current
+    const queued = pendingDraftRef.current
     pendingDraftRef.current = null
-    if (!pending) return
+    if (!queued) return
+    const chips = placedDraft(queued.id, queued.text)
+    const text = draftWords(queued.text, chips)
+    // A mark is one only beside its file: the list goes along with it.
+    const pending =
+      text === queued.text
+        ? queued
+        : { ...queued, text, attachmentIds: draftAttachmentIds(chips) }
     if (
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
@@ -4829,7 +4859,7 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [placedDraft])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -4859,9 +4889,24 @@ export function useConversations(
     [flushDraft],
   )
 
+  const getDraftText = useCallback((id: string): string | undefined => {
+    const live = draftTextsRef.current.get(id)
+    if (live !== undefined) return live || undefined
+    return conversationsRef.current.find((c) => c.id === id)?.draftText
+  }, [])
+
   const setDraftText = useCallback(
-    (id: string, text: string) => {
+    (id: string, text: string, places?: DraftPlaces) => {
+      const before = getDraftText(id) ?? ''
+      const placing = places
+        ? { text, places }
+        : carriedPlacing(
+            { text: before, places: placesOf(placedDraft(id, before)) },
+            text,
+          )
       draftTextsRef.current.set(id, text)
+      if (placing) draftPlacingRef.current.set(id, placing)
+      else draftPlacingRef.current.delete(id)
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
@@ -4874,14 +4919,8 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, queueDraftSave, getDraftText, placedDraft],
   )
-
-  const getDraftText = useCallback((id: string): string | undefined => {
-    const live = draftTextsRef.current.get(id)
-    if (live !== undefined) return live || undefined
-    return conversationsRef.current.find((c) => c.id === id)?.draftText
-  }, [])
 
   /** Store every chip in the list that has bytes but no server id yet, one
       at a time and behind any upload already running for the session, then
@@ -4969,7 +5008,20 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
-      const next = draftAttachmentsRef.current.set(id, attachments)
+      // Places are kept with their words, not on the chips. Chips that bring
+      // none leave them as they are: the composer reports its own.
+      const text = getDraftText(id) ?? ''
+      const brought = placesOf(attachments)
+      if (brought.size > 0) {
+        draftPlacingRef.current.set(id, { text, places: brought })
+      } else if (draftPlacingRef.current.get(id)?.text !== text) {
+        const places = placesOf(placedDraft(id, text))
+        draftPlacingRef.current.set(id, { text, places })
+      }
+      const next = draftAttachmentsRef.current.set(
+        id,
+        attachments.map(withoutPlace),
+      )
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
       // sidebar row reads the same chips this tab shows.
@@ -4990,18 +5042,24 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+      getDraftText,
+      placedDraft,
+    ],
   )
 
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
       // send); only an unknown conversation falls back to the boot snapshot.
-      const live = draftAttachmentsRef.current.get(id)
-      if (live !== undefined) return live.length > 0 ? live : undefined
-      return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
+      const chips = placedDraft(id, getDraftText(id) ?? '')
+      return chips.length > 0 ? chips : undefined
     },
-    [],
+    [getDraftText, placedDraft],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
