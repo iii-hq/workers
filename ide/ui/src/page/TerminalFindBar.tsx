@@ -60,6 +60,8 @@ export function TerminalFindBar({
     }
   }
   const none = !result || result.total === 0
+  // Not without a match: each step searches again, and it may have been printed since.
+  const idle = query === '' || result === null
   return (
     <search className="shui-terminal-find" aria-label="Find in the terminal" onKeyDownCapture={onKeyDown}>
       <SearchField
@@ -75,10 +77,10 @@ export function TerminalFindBar({
       <span className="shui-terminal-find-count" aria-live="polite" data-none={(query !== '' && none) || undefined}>
         {findCount(query, result)}
       </span>
-      <IconButton size="xs" label="Previous match" disabled={none} onClick={() => step(false)}>
+      <IconButton size="xs" label="Previous match" disabled={idle} onClick={() => step(false)}>
         <ChevronUp aria-hidden />
       </IconButton>
-      <IconButton size="xs" label="Next match" disabled={none} onClick={() => step(true)}>
+      <IconButton size="xs" label="Next match" disabled={idle} onClick={() => step(true)}>
         <ChevronDown aria-hidden />
       </IconButton>
       <IconButton

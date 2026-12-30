@@ -50,8 +50,16 @@ function character(id: string, label: string, name: string): TouchKey {
   return { id, label, name, press: { key: label, code: '' } }
 }
 
-const CTRL_PUNCTUATION: Record<string, string> = {
+/** The digits are what a VT220 keyboard, and xterm, send for them. */
+const CTRL_OTHERS: Record<string, string> = {
   ' ': '\x00',
+  2: '\x00',
+  3: '\x1b',
+  4: '\x1c',
+  5: '\x1d',
+  6: '\x1e',
+  7: '\x1f',
+  8: '\x7f',
   '/': '\x1f',
   '@': '\x00',
   '[': '\x1b',
@@ -73,5 +81,5 @@ export function withModifier(data: string, modifier: TouchModifier): string {
   if (letter >= 'a' && letter <= 'z') {
     return String.fromCharCode(letter.charCodeAt(0) - 96)
   }
-  return CTRL_PUNCTUATION[data] ?? data
+  return CTRL_OTHERS[data] ?? data
 }

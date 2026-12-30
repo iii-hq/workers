@@ -41,6 +41,7 @@ export function Panel({
   foot?: ReactNode
   className?: string
   children?: ReactNode
+  id?: string
   'aria-label'?: string
   'aria-busy'?: boolean | 'true'
   role?: string

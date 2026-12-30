@@ -4,11 +4,25 @@
 
 ### Added
 
+- **The Chat shows what an iii agent left running** (chat-activity D8). iii's
+  row of `harness::harnesses::list` says `capabilities.background: true`, and
+  `iii::background::list|read|stop|on-changed` (internal) give the commands of
+  `shell::exec_bg`, a conversation's and its sub-agents', in the wire Claude
+  Code's already have (chat-harnesses H26): the apps show them, their output as
+  it comes, and stop them. A job whose shell worker restarted is `lost`, not
+  running for ever. An older shell worker, or none, is an empty list. Agents
+  cannot call these, nor the shell worker's `shell::background::*` behind them.
+  A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
+  its conversation's too: the person sees it, and `harness::stop` ends it.
+
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **`harness::harnesses::list` says which agents read a file's name in the
+  sentence** (`capabilities.attachment_mentions`): an app writes
+  `@attachment(id="…")` into a message only for those. iii's own does.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -47,6 +61,9 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -127,9 +144,36 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **A call that a worker's hook holds is settled by that worker.** `harness::function::resolve`,
+  with `execute` or `deliver`, goes by the connection that registers the holding function, in
+  the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
+  keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
+  settled by that card. A pending call that no hook holds takes its result from any worker.
+- **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **A message that comes out of a queue answers no question card.** A queued `harness::send`
+  doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 
 ### Changed
 
+- **Permission settings and chat projects are changed by a person, in the console.** An agent's
+  call is refused in every chat and every mode, with no card, and the refusal says what to ask
+  the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,
+  `harness::filesystem::grant`, `configuration::set`, `register`, `ensure` and `migrate` on the
+  entries `approval-gate`, `harness` and `harness-chat` of any namespace, and state writes in the
+  scopes `harness_*` and `approval_*`, which until now only a conversation with limits refused.
+  The same for a call an observer delivers, a post-turn validator's too, and for one named in a
+  pipe, a batch, a schedule, a queued message, a bridge or a plain `iii call` in iii's shell. So an
+  agent can no longer set the default model, change the Chat settings, or create, change or delete
+  a chat project when asked to. Reading them stays as it was, and so do the other settings entries.
+- **What an agent's call makes another worker call is held to what the agent may call itself.** In
+  a pipe, a batch, a schedule, a queued message, a bridge and a plain `iii call` in iii's shell, in
+  every chat: a function no agent calls (`approval::*`, `harness::function::resolve`) is refused. A
+  call that writes files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) is the agent's own or a
+  step of its own `fp::pipe` or `fp::batch`, which carry the chat's folder; a schedule, a queued
+  message, a bridge, an `iii call` and a post-turn validator make none, and neither does a call an
+  observer delivers for a conversation that has no turn in this harness. And `configuration::*`,
+  `state::*`, `coder::*`, `shell::*` and the calls that make others take their fields by name,
+  never as a list.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the
@@ -642,6 +686,14 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A new worker's functions are there at once.** The harness reads the engine's
+  functions again when a worker announces itself, with every schema, and when
+  functions change. When the first was slow and ended last, it put the older
+  list back: a harness or function that had just come was missing for every chat
+  until the next change. The reads take turns now, the harness's first one too,
+  and changes that come during one are read together after it. A call the engine
+  doesn't answer keeps what there is, and what was missing is read again. At its
+  start the harness listens for changes before it reads, for functions and skills.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the

@@ -32,6 +32,14 @@ describe('withModifier', () => {
     expect(withModifier('[', 'ctrl')).toBe('\x1b')
   })
 
+  it('sends for a digit what xterm sends', () => {
+    const sent = [...'0123456789'].map((digit) => withModifier(digit, 'ctrl'))
+    expect(sent).toEqual([
+      ...['0', '1', '\x00', '\x1b', '\x1c'],
+      ...['\x1d', '\x1e', '\x1f', '\x7f', '9'],
+    ])
+  })
+
   it('puts Escape before a character for Alt', () => {
     expect(withModifier('b', 'alt')).toBe('\x1bb')
   })
