@@ -100,18 +100,17 @@ function readKept(raw: string | null): Kept {
 
 /**
  * One kind of part: who offers a look, which one is chosen, and which one may
- * be drawn here. The choice follows the person through the engine; everything
- * else is this browser's.
+ * be drawn here. The console offers its own as a worker does, before any
+ * worker's script runs, so they come first. The choice follows the person
+ * through the engine; everything else is this browser's.
  */
 export function createPartKind<T extends PartOffer>({
   entry,
-  own,
   standard,
   standIn = standard,
   onChoose,
 }: {
   entry: string
-  own: readonly T[]
   /** Drawn while nothing was chosen. */
   standard: string
   standIn?: string
@@ -153,7 +152,6 @@ export function createPartKind<T extends PartOffer>({
    *  answer each other for ever. */
   const settle = ({ writes = true } = {}) => {
     const offers = [
-      ...own,
       ...new Map(registrations.map(({ part }) => [part.key, part])).values(),
     ]
     const before = kept()

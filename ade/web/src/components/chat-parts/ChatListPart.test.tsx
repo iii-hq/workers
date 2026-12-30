@@ -815,30 +815,44 @@ describe('what stands outside the part', () => {
     act(() => keys.unmount())
   })
 
-  it('offers every list but the one on screen in the palette', () => {
-    expect(chatListCommands([])).toEqual([])
-    offer(() => null)
-    const rows = () =>
-      chatListCommands([
-        {
-          key: 'worker/mine',
-          id: 'mine',
-          title: 'Mine',
-          scope: 'worker',
-          path: 'worker/page.js',
-          load: vi.fn(),
-          revision: '1',
-          readRevision: () => '1',
-        },
-      ]).filter((command) => command.enabled?.())
+  it("has the console's own first among those of any number of workers", async () => {
+    const rows = () => chatListCommands(chatLists.view().offers)
+    // Alone it is no choice.
+    expect(chatLists.view().offers.map(({ key }) => key)).toEqual(['ade:own'])
+    expect(rows()).toEqual([])
+    for (const worker of ['one', 'two']) {
+      const list = {
+        id: 'mine',
+        title: `List ${worker}`,
+        load: async () => ({ default: () => <p>Drawn by {worker}</p> }),
+      }
+      offers.push(
+        offerChatList(readChatList(list, worker, `${worker}/page.js`)),
+      )
+    }
     expect(rows().map(({ title, detail }) => [title, detail])).toEqual([
-      ['Chat list: Mine', 'From worker/page.js'],
+      ["Chat list: The ADE's own", 'How your chats are listed'],
+      ['Chat list: List one', 'From one/page.js'],
+      ['Chat list: List two', 'From two/page.js'],
     ])
-    rows()[0].run()
-    expect(chosenChatList()).toBe('worker/mine')
-    expect(rows().map(({ title }) => title)).toEqual([
-      "Chat list: the ADE's own",
-    ])
+    await draw()
+    for (const [at, words] of [
+      [2, 'Drawn by two'],
+      [1, 'Drawn by one'],
+    ] as const) {
+      await act(async () => void rows()[at].run())
+      expect(host.textContent).toContain(words)
+      expect(builtIn()).toBe(false)
+      expect(rows()[at].enabled?.()).toBe(false)
+    }
+    await act(async () => void rows()[0].run())
+    expect(builtIn()).toBe(true)
+  })
+
+  it("leaves the console's own name to the console", () => {
+    const list = { id: 'own', title: 'Own', load: vi.fn() }
+    expect(() => readChatList(list, 'ade:x', 'ade:x/page.js')).toThrow()
+    expect(readChatList(list, 'ade', 'ade/page.js').key).toBe('ade/own')
   })
 
   it('knows the way back and tries again also when Settings chose', () => {
@@ -853,7 +867,7 @@ describe('what stands outside the part', () => {
   it('refuses a name too long to be kept', () => {
     const list = { id: `a${'b'.repeat(200)}`, title: 'Long', load: vi.fn() }
     expect(() => readChatList(list, 'worker', 'worker/page.js')).toThrow(
-      'too long',
+      "can't be kept",
     )
   })
 

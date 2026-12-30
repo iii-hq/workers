@@ -25,19 +25,22 @@ const look = (
   key: string,
   Component: ReadyPart<{ words: string }>['Component'],
 ): ReadyPart<{ words: string }> => ({ key, title: key, Component })
-const looks = () =>
-  createPartKind({
+const looks = () => {
+  const kind = createPartKind<ReadyPart<{ words: string }>>({
     entry: 'console-test',
-    own: [
-      look('ade:new', ({ words }) => <p>New {words}</p>),
-      look('ade:old', ({ words }) => <p>Old {words}</p>),
-      look('ade:broken', () => {
-        throw new Error('broken')
-      }),
-    ],
     standard: 'ade:new',
     standIn: 'ade:old',
   })
+  for (const one of [
+    look('ade:new', ({ words }) => <p>New {words}</p>),
+    look('ade:old', ({ words }) => <p>Old {words}</p>),
+    look('ade:broken', () => {
+      throw new Error('broken')
+    }),
+  ])
+    kind.offer(one)
+  return kind
+}
 
 it('draws the chosen look in every place at once', () => {
   const kind = looks()
@@ -70,9 +73,9 @@ it('gives a look that throws its stand-in, and the next choice a new try', () =>
 it('offers every look in Settings while the chosen one is not drawn', () => {
   const kind = createPartKind<PartOffer>({
     entry: 'console-test',
-    own: [{ key: 'ade:own', title: 'Own' }],
     standard: 'ade:own',
   })
+  kind.offer({ key: 'ade:own', title: 'Own' })
   const row = <PartRow kind={kind} id="row" label="List" description="How" />
   act(() => root.render(row))
   expect(host.textContent).toBe('')
@@ -82,7 +85,7 @@ it('offers every look in Settings while the chosen one is not drawn', () => {
     kind.offer({ key: 'w/it', title: 'It', path: 'w/page.js' })
   })
   act(() => kind.answer(false))
-  expect(host.textContent).toContain('It, not used here')
+  expect(host.textContent).toContain('It (w/page.js), not used here')
   act(() => kind.choose('w/it'))
   expect(host.textContent).toContain('It (w/page.js)')
 })
@@ -91,9 +94,9 @@ it('asks one question at a time, and names where the look comes from', () => {
   const kinds = ['one', 'two'].map((entry) => {
     const kind = createPartKind<PartOffer>({
       entry,
-      own: [{ key: 'ade:own', title: 'Own' }],
       standard: 'ade:own',
     })
+    kind.offer({ key: 'ade:own', title: 'Own' })
     kind.offer({ key: 'w/it', title: entry, path: `${entry}/page.js` })
     kind.receive('w/it')
     return kind

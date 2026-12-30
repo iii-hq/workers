@@ -17,13 +17,16 @@ const theirs = (revision = '1', id = 'mine') => ({
   path: 'worker/page.js',
   revision,
 })
-const kind = () =>
-  createPartKind<PartOffer>({
+const kind = () => {
+  const part = createPartKind<PartOffer>({
     entry: 'console-test',
-    own,
     standard: 'ade:new',
     standIn: 'ade:old',
   })
+  // The console's own come in like everybody's.
+  for (const look of own) part.offer(look)
+  return part
+}
 
 beforeEach(() => localStorage.clear())
 
@@ -243,9 +246,9 @@ describe('a part with more than one look', () => {
   it('has something to choose, or to take back, when Settings shows it', () => {
     const one = createPartKind<PartOffer>({
       entry: 'console-one',
-      own: [own[0]],
       standard: 'ade:new',
     })
+    one.offer(own[0])
     expect(hasPartRow(one.view())).toBe(false)
     one.receive('worker/mine')
     expect(standsIn(one.view())).toBe(true)

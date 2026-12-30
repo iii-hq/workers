@@ -9,16 +9,16 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
-import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import { usePart } from '@/hooks/use-part-choices'
 import {
-  BUILT_IN_PART,
+  chatLists,
   chooseChatList,
   markPartDrawn,
   markPartThrew,
   partThrew,
-  useChatLists,
-  useChosenChatList,
+  type RegisteredChatList,
 } from '@/lib/chat-parts'
 import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
@@ -34,21 +34,33 @@ export type ListProps = ComponentProps<typeof ConversationSidebar>
  * chose another, and stands in when that one is missing, late or broken.
  */
 export function ChatListPart(props: ListProps) {
-  const chosen = useChosenChatList()
+  const { offers, wanted } = usePart(chatLists)
+  const part = offers.find((list) => list.key === wanted)
   return (
     <>
-      {chosen === BUILT_IN_PART ? (
-        <ConversationSidebar {...props} />
+      {part && 'Component' in part ? (
+        <part.Component {...props} />
       ) : (
-        <ChosenList key={chosen} chosen={chosen} {...props} />
+        <ChosenList key={wanted} chosen={wanted} part={part} {...props} />
       )}
       <PartQuestion kinds={partKinds} />
     </>
   )
 }
 
-function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
-  const part = useChatLists().find((list) => list.key === chosen)
+/** The list whose code is always there, in place of one that isn't. */
+function StandIn(props: ListProps) {
+  const own = usePart(chatLists).offers.find(
+    (list) => list.key === chatLists.standIn,
+  )
+  return own && 'Component' in own ? <own.Component {...props} /> : null
+}
+
+function ChosenList({
+  chosen,
+  part,
+  ...props
+}: ListProps & { chosen: string; part: RegisteredChatList | undefined }) {
   const { state, retry } = useLoadedList(chosen, part)
   const waiting = useWaitingForPerson(props.conversations)
   // Of which version of the code; new code draws again by itself.
@@ -86,7 +98,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
       </div>
       {why ? (
         <>
-          <ConversationSidebar {...props} />
+          <StandIn {...props} />
           <StandInNotice
             why={why}
             onRetry={
@@ -186,7 +198,7 @@ function StandInNotice({
           size="xs"
           onClick={(event) => {
             keepFocus(event)
-            chooseChatList(BUILT_IN_PART)
+            chooseChatList(chatLists.standIn)
           }}
         >
           Keep this one

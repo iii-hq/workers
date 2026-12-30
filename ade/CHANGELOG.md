@@ -60,8 +60,9 @@
   "Chat list" in the command palette; the choice follows you to every device. Search and New chat
   stay above any list, and so does a line for the chats that need you. When the chosen list isn't there, or
   stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
-  the ADE's own list and back. Workers: `host.chat.registerList`; the console's rows and its
-  headings, which fold, are theirs to place. Without such a worker nothing changes.
+  the ADE's own list and back. Workers: `host.looks.offer('chat-list', …)`, any number of them; the
+  console's rows and its headings, which fold, are theirs to place. Without such a worker nothing
+  changes.
 - **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device
   follows: `ade:own` for the console's own, `WORKER/ID` for a worker's, `null` while none was
   chosen. A worker's list chosen on another device asks once before it is drawn on this one.

@@ -12,7 +12,7 @@ import type {
   UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
-import { chatListCommands, offeredChatLists } from './chat-parts'
+import { offeredChatLists } from './chat-parts'
 import {
   markComposerUsed,
   onComposerInsert,
@@ -832,7 +832,7 @@ describe('injectable UI script updates', () => {
     const started = deferred<void>()
     const offer = (title: string, then: () => Promise<void>): UiModule => ({
       async default(host) {
-        host.chat.registerList({
+        host.looks.offer('chat-list', {
           id: 'mine',
           title,
           load: async () => ({ default: () => null }),
@@ -850,8 +850,7 @@ describe('injectable UI script updates', () => {
       )
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const titles = () => {
-      const commands = chatListCommands(offeredChatLists())
-      return commands.slice(1).map((command) => command.title)
+      return offeredChatLists().map(({ title }) => title)
     }
     const harness = createHarness({ importModule })
     const set = (hash: string) =>
@@ -863,7 +862,7 @@ describe('injectable UI script updates', () => {
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
     expect(titles()).toEqual([])
     started.resolve()
-    await vi.waitFor(() => expect(titles()).toEqual(['Chat list: First']))
+    await vi.waitFor(() => expect(titles()).toEqual(['First']))
     const before = offeredChatLists()[0].revision
     harness.emit({
       op: 'set',
@@ -876,7 +875,7 @@ describe('injectable UI script updates', () => {
     set('two')
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
-    expect(seen()).toEqual(['Chat list: First'])
+    expect(seen()).toEqual(['First'])
     harness.stop()
     expect(titles()).toEqual([])
   })
@@ -888,7 +887,7 @@ describe('injectable UI script updates', () => {
       .fn<(url: string) => Promise<UiModule>>()
       .mockResolvedValueOnce({
         async default(host) {
-          host.chat.registerList({
+          host.looks.offer('chat-list', {
             id: 'mine',
             title: 'Late',
             load: async () => ({ default: () => null }),
@@ -916,7 +915,7 @@ describe('injectable UI script updates', () => {
       .mockResolvedValueOnce({
         default(host) {
           offerLate = () =>
-            host.chat.registerList({
+            host.looks.offer('chat-list', {
               id: 'mine',
               title: 'Late',
               load: async () => ({ default: () => null }),
@@ -934,6 +933,48 @@ describe('injectable UI script updates', () => {
     harness.stop()
     offerLate()
     expect(offeredChatLists()).toEqual([])
+  })
+
+  it('takes looks from any number of workers, and leaves out a part it has not got', async () => {
+    const worker = (title: string): UiModule => ({
+      default(host) {
+        const load = async () => ({ default: () => null })
+        // For a console newer than this one.
+        host.looks.offer('no-such-part' as 'chat-list', {
+          id: 'mine',
+          title: 'Elsewhere',
+          load,
+        })
+        host.looks.offer('chat-list', { id: 'mine', title, load })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockImplementation(async (url) =>
+        worker(url.includes('/first/') ? 'First' : 'Second'),
+      )
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['first', 'second'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: 'one',
+      })),
+    })
+    const keys = () => offeredChatLists().map(({ key, title }) => [key, title])
+    await vi.waitFor(() =>
+      expect(keys().sort()).toEqual([
+        ['first/mine', 'First'],
+        ['second/mine', 'Second'],
+      ]),
+    )
+    expect(said).toHaveBeenCalledTimes(2)
+    harness.emit({ op: 'delete', path: 'first/page.js' })
+    await vi.waitFor(() => expect(keys()).toEqual([['second/mine', 'Second']]))
+    harness.stop()
+    expect(keys()).toEqual([])
   })
 
   it('retains the last good form when a replacement fails', async () => {

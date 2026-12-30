@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { type ComponentType, useEffect, useSyncExternalStore } from 'react'
+import type { ListProps } from '@/components/chat-parts/ChatListPart'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { registerPageCommands } from '@/lib/page-commands'
 import { partEntries, readPartChoice } from '@/lib/part-entries'
+import { partCommands } from '@/lib/parts/part-commands'
 import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
-import type { ChatListRegistration, PageCommand } from '@/types/injectable-ui'
+import type { LookOffer, PageCommand } from '@/types/injectable-ui'
 
 /**
- * Which part draws the chat list: the ADE's own, or one a worker offers
- * (`host.chat.registerList`). A worker only offers; the person chooses. An
- * offered part costs nothing until it is chosen: its code loads
- * then, not at startup.
+ * Which look draws the chat list. The ADE offers its own as every worker does
+ * (`host.looks.offer('chat-list', …)`), and the person chooses. A worker's
+ * costs nothing until it is chosen: its code loads then, not at startup.
  */
 
 /** The ADE's own list. */
@@ -34,7 +35,7 @@ export function plainWords(text: string, most: number): string {
   return chars.length > most ? `${chars.slice(0, most - 1).join('')}…` : shown
 }
 
-export interface RegisteredChatList extends ChatListRegistration, PartOffer {
+export interface RegisteredChatList extends LookOffer<'chat-list'>, PartOffer {
   scope: string
   path: string
   /** Names its code: the hashes of the script and of the scope's modules. */
@@ -45,9 +46,14 @@ export interface RegisteredChatList extends ChatListRegistration, PartOffer {
 /** The list to come back to from the ADE's own. */
 const LAST_KEY = 'iii-chat-list-part-last'
 
-export const chatLists = createPartKind<PartOffer | RegisteredChatList>({
+/** The console's own: its code is part of the page, and it draws the whole
+ *  column. `components/chat-parts/own-list.ts` offers it. */
+export interface OwnChatList extends PartOffer {
+  Component: ComponentType<ListProps>
+}
+
+export const chatLists = createPartKind<OwnChatList | RegisteredChatList>({
   entry: partEntries.chatList,
-  own: [{ key: BUILT_IN_PART, title: "The ADE's own" }],
   standard: BUILT_IN_PART,
   onChoose(key, before) {
     try {
@@ -60,12 +66,12 @@ export const chatLists = createPartKind<PartOffer | RegisteredChatList>({
 })
 
 const isWorkers = (
-  offer: PartOffer | RegisteredChatList,
+  offer: OwnChatList | RegisteredChatList,
 ): offer is RegisteredChatList => 'load' in offer
 
 /** What a worker offers, checked: throws at the call that got it wrong. */
 export function readChatList(
-  { id, load, title, description }: ChatListRegistration,
+  { id, load, title, description }: LookOffer<'chat-list'>,
   scope: string,
   path: string,
   readRevision: () => string = () => '',
@@ -77,12 +83,12 @@ export function readChatList(
     typeof load !== 'function'
   ) {
     throw new Error(
-      'chat.registerList: a kebab-case id, a title and load() are required',
+      'looks.offer: a kebab-case id, a title and load() are required',
     )
   }
   const key = `${scope}/${id}`
   if (readPartChoice(key) === null)
-    throw new Error(`chat.registerList: ${key} is too long to be kept`)
+    throw new Error(`looks.offer: ${key} can't be kept as a choice`)
   return {
     id,
     title: name,
@@ -104,7 +110,7 @@ export const offerChatList = (list: RegisteredChatList): (() => void) =>
 
 /** A module of the scope has new code: its lists load again. */
 export function refreshChatLists(scope: string): void {
-  const mine = (offer: PartOffer | RegisteredChatList) =>
+  const mine = (offer: OwnChatList | RegisteredChatList) =>
     isWorkers(offer) && offer.scope === scope
   if (!chatLists.view().offers.some(mine)) return
   chatLists.update((offer) =>
@@ -118,14 +124,10 @@ export function refreshChatLists(scope: string): void {
 export const offeredChatLists = (): readonly RegisteredChatList[] =>
   chatLists.view().offers.filter(isWorkers)
 
-export function useChatLists(): readonly RegisteredChatList[] {
-  const { offers } = useSyncExternalStore(
-    chatLists.subscribe,
-    chatLists.view,
-    chatLists.view,
-  )
-  return useMemo(() => offers.filter(isWorkers), [offers])
-}
+/** Every list there is, the console's own among them. */
+export const useChatLists = (): readonly PartOffer[] =>
+  useSyncExternalStore(chatLists.subscribe, chatLists.view, chatLists.view)
+    .offers
 
 function read(name: string): string | null {
   try {
@@ -283,31 +285,19 @@ if (typeof window !== 'undefined') {
   )
 }
 
-/** The rows of the command palette: they work whatever the list shows. */
-export function chatListCommands(
-  offered: readonly RegisteredChatList[],
-): PageCommand[] {
-  if (offered.length === 0) return []
-  const keywords = ['sidebar', 'conversations', 'layout', 'switch']
-  return [
+export const chatListCommands = (
+  offers?: readonly PartOffer[],
+): PageCommand[] =>
+  partCommands(
+    chatLists,
     {
-      id: 'chat-list-own',
-      title: "Chat list: the ADE's own",
+      id: 'chat-list',
+      label: 'Chat list',
       detail: 'How your chats are listed',
-      keywords,
-      enabled: () => chosenChatList() !== BUILT_IN_PART,
-      run: () => chooseChatList(BUILT_IN_PART),
+      keywords: ['sidebar', 'conversations', 'layout', 'switch'],
     },
-    ...offered.map((list) => ({
-      id: `chat-list-${list.key}`,
-      title: `Chat list: ${list.title}`,
-      detail: `From ${list.path}`,
-      keywords,
-      enabled: () => chosenChatList() !== list.key,
-      run: () => chooseChatList(list.key),
-    })),
-  ]
-}
+    offers,
+  )
 
 /**
  * The ways to another list that need nothing of the list on screen: the

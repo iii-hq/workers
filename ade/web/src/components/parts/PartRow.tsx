@@ -40,7 +40,7 @@ export function PartRow({
     options.push({
       value: notDrawn ? NOT_DRAWN : wanted,
       label: chosen
-        ? `${chosen.title}, not used here`
+        ? `${chosen.title}${chosen.path ? ` (${chosen.path})` : ''}, not used here`
         : `${choice ?? wanted}, not running`,
       Preview: undefined,
     })

@@ -422,6 +422,30 @@ function makeHost(
         )
       },
     },
+    looks: {
+      offer(part, look) {
+        // As for `keepAwake`: a late call of a script that is gone.
+        if (entry.screenDisposed) return () => undefined
+        // A worker made for a newer console keeps the rest of its page.
+        if (part !== 'chat-list') {
+          console.warn(`[iii-ui] ${path}: no looks for "${part}" here`)
+          return () => undefined
+        }
+        const offered = readChatList(look, scope, path, readRevision)
+        // With the whole script: a setup that fails later takes no look away.
+        let off: (() => void) | undefined
+        let gone = false
+        const offer = () => {
+          if (!gone) off = offerChatList(offered)
+        }
+        if (entry.staged) entry.staged.push(offer)
+        else offer()
+        return track(() => {
+          gone = true
+          off?.()
+        })
+      },
+    },
     mentions: {
       registerRenderer(renderer) {
         if (
@@ -553,23 +577,6 @@ function makeHost(
             ),
           }),
         )
-      },
-      registerList(list) {
-        // As for `keepAwake`: a late call of a script that is gone.
-        if (entry.screenDisposed) return () => undefined
-        const offered = readChatList(list, scope, path, readRevision)
-        // With the whole script: a setup that fails later takes no list away.
-        let off: (() => void) | undefined
-        let gone = false
-        const offer = () => {
-          if (!gone) off = offerChatList(offered)
-        }
-        if (entry.staged) entry.staged.push(offer)
-        else offer()
-        return track(() => {
-          gone = true
-          off?.()
-        })
       },
       compose(draft) {
         // Addressed to one chat (a card inside it): that chat's composer or

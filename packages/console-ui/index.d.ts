@@ -830,20 +830,31 @@ export interface ChatListProps {
   Section: React.ComponentType<ChatListSectionProps>
 }
 
+/** The parts of the console a worker can offer a look for, and what the look
+ *  brings along. */
+export interface LookParts {
+  /**
+   * It draws the chats alone: search and New chat stand above it and stay the
+   * console's. `load` runs once the list is chosen, so keep it in a `module`
+   * asset: `load: () => host.importModule('mywork/list.js')`. While it is
+   * missing, late or broken, the console's own stands in.
+   */
+  'chat-list': {
+    load(): Promise<{ default: React.ComponentType<ChatListProps> }>
+  }
+}
+
 /**
- * Another chat list for the person to choose in Settings. It draws the chats
- * alone: search and New chat stand above it and stay the console's.
- * Registering only offers it. `load` runs once it is chosen, so keep the list in a `module`
- * asset: `load: () => host.importModule('mywork/list.js')`. While it is
- * missing, late or broken, the console's own list stands in.
+ * A look for a part of the console, which the person chooses in Settings.
+ * Offering changes nothing on screen, and any number of workers can offer
+ * looks for the same part.
  */
-export interface ChatListRegistration {
+export type LookOffer<P extends keyof LookParts = keyof LookParts> = {
   /** kebab-case, unique in the worker. */
   id: string
   title: string
   description?: string
-  load(): Promise<{ default: React.ComponentType<ChatListProps> }>
-}
+} & LookParts[P]
 
 /** One labelled value of a mention preview card. */
 export interface MentionField {
@@ -994,6 +1005,11 @@ export interface Host {
    * with `host.chat?.registerSessionChip` — newer slot namespaces are always
    * declared optional so worker scripts degrade without casts.
    */
+  /** Looks for parts of the console, the console's own beside them. A part
+   *  this console doesn't know is left out. */
+  looks?: {
+    offer<P extends keyof LookParts>(part: P, look: LookOffer<P>): () => void
+  }
   chat?: {
     /**
      * Open a new, editable human chat draft without sending or creating a
@@ -1054,9 +1070,6 @@ export interface Host {
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */
     registerComposerControl?(control: ComposerControlRegistration): () => void
-    /** Offer another chat list; the person chooses it in Settings. Optional on
-        consoles that predate it. */
-    registerList?(list: ChatListRegistration): () => void
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void
