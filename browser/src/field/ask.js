@@ -72,29 +72,37 @@
     const text = clean(option.label, OPTION)
     return group ? { text, group: clean(group.label, OPTION) } : { text }
   }
-  const nameOf = (option) => {
-    const { text, group = '' } = wordsOf(option)
-    return `${group}\n${text}`
+  /** What an option is known by once its page has drawn it anew: its words, its
+   * group, and which it is of how many such, hidden ones too. */
+  const namesOf = (el) => {
+    const alike = new Map()
+    const places = [...optionsOf(el)].map((option) => {
+      const { text, group = '' } = wordsOf(option)
+      const name = `${group}\n${text}`
+      const nth = alike.get(name) ?? 0
+      alike.set(name, nth + 1)
+      return [option, name, nth]
+    })
+    return new Map(
+      places.map(([option, name, nth]) => [option, `${nth}/${alike.get(name)}\n${name}`]),
+    )
   }
 
   const listOf = (el) => {
     const offered = new Map()
     const options = []
-    const alike = new Map()
+    const names = namesOf(el)
     let letters = 0
     const add = (option) => {
       const number = numberOf(el, option)
       if (offered.has(number)) return
-      const name = nameOf(option)
-      const nth = alike.get(name) ?? 0
-      alike.set(name, nth + 1)
       if (option.hidden || getComputedStyle(option).display === 'none') return
       const group = option.closest('optgroup')
       const one = { i: number, ...wordsOf(option) }
       if (option.disabled || group?.disabled) one.disabled = true
       if (option.selected) one.selected = true
       letters += one.text.length + (one.group?.length ?? 0)
-      offered.set(number, { option: new WeakRef(option), name, nth })
+      offered.set(number, { option: new WeakRef(option), name: names.get(option) })
       options.push(one)
     }
     // What is chosen is there, however long the list.
@@ -297,25 +305,17 @@
     el.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
-  /** The option of a number, or the one the page put in its place since: of the
-   * same words in the same group, and of several such the one as far down. */
-  const optionOf = (el, number) => {
-    const offered = asked.offered.get(number)
-    const option = offered?.option.deref()
-    if (option?.closest('select') === el) return option
-    return offered && [...optionsOf(el)].filter((one) => nameOf(one) === offered.name)[offered.nth]
-  }
-
-  /** What was not offered (hidden, or too far down a long list) stays as it is. */
-  const wasOffered = (option) => {
-    const number = numbersOf(asked.el).of.get(option)
-    if (number !== undefined) return asked.offered.has(number)
-    const own = nameOf(option)
-    return [...asked.offered.values()].some(({ name }) => name === own)
-  }
-
   const pick = (el, picked) => {
-    const wanted = new Set(picked.map((number) => optionOf(el, number)).filter(Boolean))
+    const { offered } = asked
+    const names = namesOf(el)
+    const byName = new Map([...names].map(([option, name]) => [name, option]))
+    /** The option of a number, or the one the page put in its place since. */
+    const optionOf = (number) => {
+      const one = offered.get(number)
+      const option = one?.option.deref()
+      return option?.closest('select') === el ? option : byName.get(one?.name)
+    }
+    const wanted = new Set(picked.map(optionOf).filter(Boolean))
     if (wanted.size < picked.length) return 'gone'
     if (!el.multiple) {
       const [option] = wanted
@@ -324,8 +324,14 @@
       changedBy(el)
       return 'done'
     }
+    // What was not offered (hidden, or too far down a long list) stays as it is.
+    const known = new Set([...offered.values()].map(({ name }) => name))
+    const wasOffered = (option) => {
+      const number = numbersOf(el).of.get(option)
+      return number === undefined ? known.has(names.get(option)) : offered.has(number)
+    }
     let other = false
-    for (const option of optionsOf(el)) {
+    for (const option of names.keys()) {
       const same = option.selected === wanted.has(option)
       if (same || option.matches(':disabled') || !wasOffered(option)) continue
       option.selected = wanted.has(option)
