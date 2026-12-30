@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, ObserverHandle, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Sessions;
@@ -27,6 +29,16 @@ const SEND_MS: u64 = 30_000;
 const ASK_MS: u64 = 10_000;
 /// An observer that takes longer is left to become active by itself.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Which conversation rests is not read: the harness is asked about each that is
+/// waited for.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TurnOverInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct TurnOverOutput {
+    ok: bool,
+}
 
 /// What a conversation does, and those above it that a sub-agent is part of.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,9 +127,9 @@ impl Sessions {
         let sessions = self.clone();
         self.iii.register_function(
             TURN_OVER_FN,
-            RegisterFunction::new(move |_: Value| {
+            RegisterFunction::new(move |_: TurnOverInput| {
                 sessions.holding.turns.send_replace(());
-                Ok::<_, Error>(json!({ "ok": true }))
+                Ok::<_, Error>(TurnOverOutput { ok: true })
             })
             .description(
                 "Internal: a conversation rests that may hear of a page a person gave back.",
