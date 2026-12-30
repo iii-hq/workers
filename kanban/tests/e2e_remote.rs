@@ -347,7 +347,7 @@ impl Identity {
                     invite.split_once('#').map_or("", |(_, code)| code)
                 };
                 let at = team.invites.iter().position(|(open, _, _)| open == code);
-                if joined.lock().unwrap().is_some() && at.is_none() {
+                if joined.lock().unwrap().is_some() && at.is_none() && code != "gone" {
                     return Err(remote_error("ALREADY_JOINED"));
                 }
                 let at = at.ok_or_else(|| Error::Handler("this invite was used".into()))?;
@@ -723,6 +723,25 @@ async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
     // The link again: the board is open, or was closed here.
     let again = ana.call("kanban::team::join", join).await;
     assert_eq!(again["user"], "eva");
+
+    // Another team that does not let this machine in: the one that is open stays.
+    let gone = json!({ "invite": "wss://other.test#gone", "switch": true });
+    ana.refused("kanban::team::join", gone).await;
+    let remote = ana.info().await["remote"].clone();
+    assert_eq!(
+        (&remote["user"], &remote["connected"]),
+        (&json!("eva"), &json!(true))
+    );
+
+    // What nobody new may be called: an agent that is on the board.
+    let ticket = json!({ "title": "Login", "assignee": "tech-lead" });
+    server.call("kanban::ticket::create", ticket).await;
+    let names = server.call("kanban::team::names", json!({})).await;
+    let names = names["names"].as_array().unwrap();
+    assert!(
+        names.contains(&json!("tech-lead")) && !names.contains(&json!("")),
+        "{names:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

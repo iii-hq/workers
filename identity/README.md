@@ -63,8 +63,8 @@ reads it:
 iii call identity::member::invite
 ```
 
-Whoever opens it says what the team calls them, a name nobody there has, and is
-in. It works for a week and for up to 100 machines, never makes an admin, and
+Whoever opens it says what the team calls them and is in. The name has to be new:
+not that of somebody there or of an agent, nor one that reads like it. It works for a week and for up to 100 machines, never makes an admin, and
 stops when an admin takes it back (`identity::member::remove who=<id>`) or
 removes anybody: the person removed may still have it.
 
@@ -129,7 +129,8 @@ where they press **Join**; it also says what to do when there is no iii there
 yet. The code is behind the `#` of the link, which a browser sends to no server.
 
 A machine without a public address can use the
-[`tunnel`](https://github.com/iii-hq/workers/tree/main/tunnel) worker: point a
+[`tunnel`](https://github.com/iii-hq/workers/tree/main/tunnel) worker with
+`provider: opentunnel`, whose address stays the same after a restart: point a
 target of it at the proxy and set `invite_door: tunnel:<target>`. `identity`
 keeps that tunnel open and makes the links with its address. Give this door a
 proxy of its own, which trusts no caller for coming from the same machine
@@ -188,6 +189,10 @@ let person = iii.call(CallRequest::new(
   proxy its id begins with `member-<machine>::`. The machine learns that prefix
   from `rbac-proxy::session` and sends it in its hello; accept only the one of
   the machine you verified.
+
+Where your worker keeps names of its own next to those of people, such as
+agents, register `<worker>::team::names`, which answers `{ "names": ["…"] }`:
+nobody new can pick one of them for themselves.
 
 **On a member's machine** it reads `identity::servers::list`, connects to a
 server's `url`, and asks `identity::token { server }` before every connection

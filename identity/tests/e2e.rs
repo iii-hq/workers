@@ -935,8 +935,8 @@ async fn a_tunnel_that_the_settings_name_is_kept_open_and_makes_invites_links() 
         RegisterFunction::new(move |ask: Value| {
             assert_eq!(ask["tunnel_id"], "team");
             Ok::<_, Error>(match now.load(Ordering::SeqCst) {
-                true => json!({ "status": "ready", "public_url": "https://a1.b2.example" }),
-                false => json!({ "status": "starting", "public_url": null }),
+                true => json!({ "status": "ready", "public_url": "https://a1.b2.example", "provider": "opentunnel" }),
+                false => json!({ "status": "starting", "public_url": null, "provider": "opentunnel" }),
             })
         }),
     );

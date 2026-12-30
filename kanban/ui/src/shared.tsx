@@ -429,7 +429,7 @@ export const api = {
   removeMember: (iii: ExtensionIii, who: string) => iii.call<People>('kanban::member::remove', { who }),
   setupTeam: (iii: ExtensionIii, payload: { name?: string; url?: string; prefix?: string }) =>
     iii.call<{ host: string; prefix: string; rekeyed: number }>('kanban::team::setup', payload),
-  joinTeam: (iii: ExtensionIii, payload: { invite: string; name?: string } | { server: string }) =>
+  joinTeam: (iii: ExtensionIii, payload: { invite: string; name?: string; switch?: boolean } | { server: string }) =>
     iii.call<RemoteInfo>('kanban::team::join', payload, { timeoutMs: 90_000 }),
   leaveTeam: (iii: ExtensionIii) => iii.call<{ left: boolean }>('kanban::team::leave', {}),
   /** The teams this machine is on, whatever they share. Empty without an identity worker. */

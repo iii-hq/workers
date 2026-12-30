@@ -541,11 +541,56 @@ pub struct Accepted {
     pub host: Option<String>,
 }
 
+/// The names that the workers of the team use for something else than its people, such as the agents of a board. A
+/// worker says them by `<worker>::team::names`, and one without that function has none. An invite with a name does not
+/// ask: an admin chose it.
+async fn names_in_use(ctx: &Ctx) -> Result<Vec<String>, Error> {
+    #[derive(Deserialize)]
+    struct Names {
+        names: Vec<String>,
+    }
+    let config = ctx.config();
+    let workers: std::collections::BTreeSet<&str> = (config.member_functions.iter())
+        .filter_map(|id| id.split_once("::").map(|(worker, _)| worker))
+        .collect();
+    let mut found = Vec::new();
+    for worker in workers {
+        let answer = ctx
+            .iii
+            .call(CallRequest {
+                function_id: format!("{worker}::team::names"),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await;
+        match answer.map(serde_json::from_value::<Names>) {
+            Ok(Ok(said)) => found.extend(said.names),
+            Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {}
+            other => {
+                tracing::warn!(worker, answer = ?other.err(), "a worker did not say which names it uses");
+                return Err(coded(
+                    UNAVAILABLE,
+                    "the team cannot say now whether this name is free; try again in a moment",
+                ));
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub async fn accept(ctx: Arc<Ctx>, input: AcceptInput) -> Result<Accepted, Error> {
+    // Only for a link that is good, so that a made-up one costs the workers nothing.
+    let team = ctx.team.read().await.map_err(not_kept)?;
+    let open = team.invite_for(&input.code, &team::now());
+    let in_use = match open {
+        Some(invite) if invite.anyone => names_in_use(&ctx).await?,
+        _ => Vec::new(),
+    };
     let accepted = ctx
         .team
         .update(|team| {
-            let joined = team.join(&input.code, input.name.as_deref(), &team::now())?;
+            let joined = team.join(&input.code, input.name.as_deref(), &in_use, &team::now())?;
             Ok::<_, JoinRefused>(Accepted {
                 token: joined.token,
                 person: joined.person,

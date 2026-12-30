@@ -21,6 +21,9 @@ const serverOf = (invite: string) => {
 
 const done = async () => undefined
 
+/** The page before this one may have asked for a key, so the first Enter here is on nothing. */
+const takeFocus = (title: HTMLElement | null) => title?.focus()
+
 /**
  * What the link of an invite opens. Any page on the web can send a browser to this console with an invite of its own,
  * so nothing is joined before the person says so, here.
@@ -49,17 +52,18 @@ export function JoinDialog({
   const other = remote && !here && remote.code !== 'NOT_A_MEMBER' ? remote : null
   const join = async () => {
     const joined = await action.run(async () => {
-      if (other) await api.leaveTeam(iii)
-      await api.joinTeam(iii, { invite, ...(named ? { name: name.trim() } : {}) })
+      await api.joinTeam(iii, { invite, ...(named ? { name: name.trim() } : {}), ...(other ? { switch: true } : {}) })
     })
     if (joined) onJoined()
   }
   return (
     <ShadcnDialog onOpenChange={(open) => (open || action.busy ? undefined : onClose())} open>
       <ShadcnDialogContent className="kb-dialog kb-team-dialog">
-        <ShadcnDialogTitle className="kb-dialog__title">
-          {here ? 'You are on this team already' : 'Join this team?'}
-        </ShadcnDialogTitle>
+        <div className="kb-team-ask" ref={takeFocus} tabIndex={-1}>
+          <ShadcnDialogTitle className="kb-dialog__title">
+            {here ? 'You are on this team already' : 'Join this team?'}
+          </ShadcnDialogTitle>
+        </div>
         <ShadcnDialogDescription className="kb-team-part__text">
           {here
             ? `Its board is the one on ${remote.host}.`
@@ -92,7 +96,6 @@ export function JoinDialog({
           {named && !here ? <TeamNameField action={action} name={name} onName={setName} /> : null}
           <div className="kb-team-foot">
             <ShadcnButton
-              autoFocus={!named}
               disabled={remote === undefined || action.busy || (named && !here && !name.trim())}
               size="sm"
               type="submit"

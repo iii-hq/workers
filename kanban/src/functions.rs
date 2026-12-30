@@ -2796,6 +2796,13 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         internal(),
         team::call,
     );
+    register_here(
+        ctx,
+        team::NAMES_FN,
+        "Internal: the names on this board and of its agents, which somebody new on the team cannot take.",
+        internal(),
+        team::names,
+    );
     register_door(ctx, questions::MIRROR_FN, questions::mirror_entries);
     register_door(ctx, share::PLAN_FN, share::import_plan);
     register_door(ctx, share::IMPORT_FN, share::import);

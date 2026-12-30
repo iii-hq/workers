@@ -771,6 +771,10 @@ pub struct JoinInput {
     /// Left out: the name of this computer's user. An invite with a name has it already.
     #[serde(default)]
     pub name: Option<String>,
+    /// Close the team board that is open here, once this one let the machine in. Without it, another open one is an
+    /// error.
+    #[serde(default)]
+    pub switch: bool,
     /// Or a server this machine joined already, as `identity::servers::list` calls it.
     #[serde(default)]
     pub server: Option<String>,
@@ -791,10 +795,12 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> 
             if invite.as_deref().map(host_of) == Some(link.host().as_str()) {
                 return Ok(link.info());
             }
-            return Err(Error::Handler(format!(
-                "the team board of {} is open already; close it first (kanban::team::leave)",
-                link.host()
-            )));
+            if !input.switch {
+                return Err(Error::Handler(format!(
+                    "the team board of {} is open already; close it first (kanban::team::leave)",
+                    link.host()
+                )));
+            }
         }
     }
     let server = match (invite, server) {

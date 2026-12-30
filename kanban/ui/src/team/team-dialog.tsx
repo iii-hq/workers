@@ -651,21 +651,27 @@ export function TeamDialog({
   const { which, remote, change } = boards
   const { iii } = host
   const connected = Boolean(remote?.connected)
+  const removed = remote?.code === 'NOT_A_MEMBER'
   // Whose people: the board on screen's or, when only you are on that one, your team's.
-  const [found, setFound] = useState<{ people: People; iii: ExtensionIii } | null>(null)
+  const [found, setFound] = useState<{ people: People; iii: ExtensionIii; of: 'local' | 'team' } | null>(null)
   const [readError, setReadError] = useState<unknown>(null)
   const read = useCallback(async () => {
     const there = onBoard(iii, 'team')
     const asked = which === 'team' ? there : onBoard(iii, 'local')
-    if (asked === there && !connected) return setFound(null)
+    // What is on the page stays while the server is away: an invite just made is not shown again.
+    if (asked === there && !connected) return setFound((now) => (now?.of === 'team' && !removed ? now : null))
     try {
       const people = await api.people(asked)
-      setFound(!people.team && connected ? { people: await api.people(there), iii: there } : { people, iii: asked })
+      setFound(
+        !people.team && connected
+          ? { people: await api.people(there), iii: there, of: 'team' }
+          : { people, iii: asked, of: which },
+      )
       setReadError(null)
     } catch (caught) {
       setReadError(caught)
     }
-  }, [iii, which, connected])
+  }, [iii, which, connected, removed])
   const action = useAction(read)
   useEffect(() => {
     if (!open) return
@@ -700,7 +706,7 @@ export function TeamDialog({
           <Join action={action} iii={iii} lost={remote?.server} onJoined={() => change('team')} />
         ) : null}
         {remote?.code === 'KEY_PREFIX_TAKEN' ? <OtherPrefix action={action} iii={iii} /> : null}
-        {which === 'team' && !connected ? null : readError ? (
+        {which === 'team' && !connected && !found ? null : readError && !found ? (
           <Notice
             actionLabel="Retry"
             detail={plainError(readError)}

@@ -24,7 +24,7 @@ import { Field } from './dialogs'
 import { ADDRESS, Server } from './invites'
 import type { ChatModel } from './model'
 import { needsSignIn, say } from './say'
-import { hostOf, isAddress } from './team'
+import { forAnybody, hostOf, isAddress } from './team'
 import { save } from './transfer'
 
 function Step({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
@@ -259,7 +259,7 @@ const Offline = () => (
 
 /** What can be told of an invite before anybody is asked. */
 function whatIsWrong(line: string): string | null {
-  if (/^https?:\/\/\S+\?context=\S+$/.test(line)) return null
+  if (/^https?:\/\/\S+(\?context=\S+|#id[il]_\w+)$/.test(line)) return null
   if (!/^wss?:\/\//.test(line))
     return 'This is not an invite. Paste the whole line you got: it begins with wss:// or ws://.'
   if (/\s/.test(line)) return 'There is a space or a line break in it. Copy the invite again, the whole line.'
@@ -274,6 +274,8 @@ const whyRefused = (line: string, error: unknown): unknown =>
 
 function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
   const [invite, setInvite] = useState('')
+  const [name, setName] = useState('')
+  const named = forAnybody(invite)
   const { busy, run, problem } = useRun()
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -281,7 +283,7 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
     void run('join', async () => {
       const cut = whatIsWrong(line)
       if (cut) throw new Error(cut)
-      await model.call('team::join', { invite: line }).catch((error: unknown) => {
+      await model.call('team::join', named ? { invite: line, name: name.trim() } : { invite: line }).catch((error: unknown) => {
         throw whyRefused(line, error)
       })
     })
@@ -302,8 +304,17 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
           />
         )}
       </Field>
+      {named ? (
+        <Field hint="One word. It signs what you write and cannot change later." label="Your name on the team">
+          {(id) => <Input autoComplete="off" id={id} onChange={setName} spellCheck={false} value={name} />}
+        </Field>
+      ) : null}
       {problem}
-      <Button disabled={busy !== null || !invite.trim()} type="submit" variant="primary">
+      <Button
+        disabled={busy !== null || !invite.trim() || (named && !name.trim())}
+        type="submit"
+        variant="primary"
+      >
         {busy ? 'Joining…' : 'Join'}
       </Button>
     </form>

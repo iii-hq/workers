@@ -301,11 +301,11 @@ export function Invites({
                       {when.short(Date.parse(i.expires_at))}, {when.time(Date.parse(i.expires_at))}
                     </span>
                   }
-                  label={i.name}
-                  leading={<Face name={i.name} />}
+                  label={i.anyone ? `Invite link, ${i.used ?? 0} joined` : i.name}
+                  leading={<Face name={i.anyone ? 'link' : i.name} />}
                 />
                 <IconButton
-                  label={`Take ${i.name}'s invite back`}
+                  label={i.anyone ? 'Turn off this invite link' : `Take ${i.name}'s invite back`}
                   onClick={() => void run(() => model.identity('member::remove', { who: i.id, ...at(server) }))}
                   size="sm"
                 >

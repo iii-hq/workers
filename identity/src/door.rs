@@ -21,8 +21,8 @@ use crate::provider::{UNAVAILABLE, coded};
 const TUNNEL: &str = "tunnel:";
 /// Who holds the lease, for the tunnel worker.
 const CONSUMER: &str = "identity";
-/// Longer than an engine is off for a holiday: with the lease ends the address that members come back by.
-const LEASE_DAYS: i64 = 28;
+/// A door that nobody keeps closes soon, also when nobody could say so. The address stays the same after it.
+const LEASE_HOURS: i64 = 3;
 const RENEW: Duration = Duration::from_secs(60 * 60);
 /// How soon a change of the settings, or a tunnel worker that came back, is noticed.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(20);
@@ -79,6 +79,15 @@ async fn tunnel(iii: &IIIClient, function: &str, payload: Value) -> Result<Value
     .await
 }
 
+/// Members keep the address they came in by, so it has to be the same after a restart. `cloudflared` gets another each
+/// time, and the tunnel worker names only the provider that does not.
+fn keeps_its_address(status: &Value) -> Result<(), String> {
+    match status["provider"].as_str() {
+        Some("opentunnel") => Ok(()),
+        _ => Err("its address changes at every start, and members would lose the team; set `provider: opentunnel` in the settings of the tunnel worker".into()),
+    }
+}
+
 /// The address of the page now, without a `/` at its end; `None` when invites have none.
 pub async fn page(iii: &IIIClient, setting: &str) -> Result<Option<String>, Error> {
     let target = match Door::of(setting) {
@@ -97,6 +106,9 @@ pub async fn page(iii: &IIIClient, setting: &str) -> Result<Option<String>, Erro
     };
     match status {
         Ok(status) => match status["public_url"].as_str() {
+            _ if keeps_its_address(&status).is_err() => {
+                Err(closed(keeps_its_address(&status).unwrap_err()))
+            }
             Some(url) if url.starts_with("https://") => {
                 Ok(Some(url.trim_end_matches('/').to_string()))
             }
@@ -136,7 +148,17 @@ pub async fn hold(iii: &IIIClient, target: Option<String>, held: Option<Lease>) 
         None => None,
     };
     let target = target?;
-    let until = crate::team::stamp(chrono::Utc::now() + chrono::Duration::days(LEASE_DAYS));
+    if let Ok(status) = tunnel(iii, "status", json!({ "tunnel_id": target })).await
+        && let Err(why) = keeps_its_address(&status)
+    {
+        tracing::warn!(
+            target,
+            why,
+            "identity does not open this tunnel for invites"
+        );
+        return held;
+    }
+    let until = crate::team::stamp(chrono::Utc::now() + chrono::Duration::hours(LEASE_HOURS));
     let ask = json!({ "consumer_id": CONSUMER, "tunnel_id": target, "expires_at": until });
     match tunnel(iii, "acquire", ask).await {
         Ok(lease) => Some(Lease {

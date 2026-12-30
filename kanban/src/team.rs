@@ -43,6 +43,8 @@ use crate::working::RunsThere;
 
 pub const HELLO_FN: &str = "kanban::team::hello";
 pub const CALL_FN: &str = "kanban::team::call";
+/// What `identity` asks before somebody new picks a name.
+pub const NAMES_FN: &str = "kanban::team::names";
 
 /// The code of a call over a connection that did not say hello, or said it to
 /// a kanban that restarted since.
@@ -234,6 +236,32 @@ fn rename(value: &mut Value, name: &dyn Fn(&str) -> Option<String>) {
         }
         _ => {}
     }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NamesInUse {
+    pub names: Vec<String>,
+}
+
+/// The names that are on this board already or are of its agents. People and
+/// agents share its fields: a person called as an agent is would own what that
+/// agent wrote, and keep it from writing.
+pub async fn names(ctx: Arc<Ctx>, _: Empty) -> Result<NamesInUse, Error> {
+    let board = ctx.store.read().await.map_err(Error::Handler)?;
+    let mut board = serde_json::to_value(board).map_err(|error| Error::Serde(error.to_string()))?;
+    let found = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    rename(&mut board, &|name| {
+        found.borrow_mut().insert(name.to_string());
+        None
+    });
+    let dir = crate::store::config_snapshot(&ctx.config).agents_path_resolved();
+    let agents = crate::agents::list_agents(&ctx.iii, &dir).await.agents;
+    let mut names = found.into_inner();
+    names.extend(agents.into_iter().map(|agent| agent.id));
+    names.remove("");
+    Ok(NamesInUse {
+        names: names.into_iter().collect(),
+    })
 }
 
 /// Give everything an agent wrote or holds and that names no owner this one.

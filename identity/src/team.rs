@@ -11,6 +11,7 @@
 //! is never given to somebody else, also after its member is gone.
 
 use std::path::{Path, PathBuf};
+use unicode_security::GeneralSecurityProfile;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use schemars::JsonSchema;
@@ -247,6 +248,13 @@ pub fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// How a name reads: the same for two that a person would take for one, such as with a Cyrillic `а` for an `a`.
+fn looks(name: &str) -> String {
+    let read: String =
+        unicode_security::confusable_detection::skeleton(&name.to_lowercase()).collect();
+    read.to_lowercase()
+}
+
 pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -462,27 +470,49 @@ impl Team {
     }
 
     /// The name of somebody new, who came with an invite for anybody. Never one that was given: whoever has that link
-    /// would write as somebody else.
-    fn new_name(&self, name: Option<&str>) -> Result<String, String> {
+    /// would write as somebody else. Nor one of `in_use`, or one that reads like any of them.
+    fn new_name(&self, name: Option<&str>, in_use: &[String], now: &str) -> Result<String, String> {
         let name = name
             .filter(|name| !name.trim().is_empty())
             .ok_or("this invite is for anybody: say what the team will call you")?;
         let name = clean_name(name)?;
-        let free = self.free_name(&name);
-        if free != name {
+        if !name
+            .chars()
+            .all(|c| matches!(c, '.' | '-' | '_') || c.identifier_allowed())
+        {
             return Err(format!(
-                "the name {name} is taken on this team; {free} is free. If you are {name}, ask an admin for an invite with your name to add this machine"
+                "{name:?} has a letter that is not seen or passes for another; write it with common letters"
             ));
         }
-        Ok(name)
+        let people = (self.host.iter())
+            .chain(self.members.iter().map(|member| &member.name))
+            .chain(
+                (self.invites.iter())
+                    .filter(|invite| !invite.anyone && after(&invite.expires_at, now))
+                    .map(|invite| &invite.name),
+            );
+        let others: Vec<String> = people.chain(in_use).map(|other| looks(other)).collect();
+        let taken = |name: &str| clean_name(name).is_err() || others.contains(&looks(name));
+        if !taken(&name) {
+            return Ok(name);
+        }
+        let word: String = name.chars().take(NAME_MAX - 5).collect();
+        let free = (2..)
+            .map(|n| format!("{word}-{n}"))
+            .find(|name| !taken(name))
+            .expect("there is always a next number");
+        Err(format!(
+            "the name {name} is taken on this team, or reads like one that is; {free} is free. If you are {name}, ask an admin for an invite with your name to add this machine"
+        ))
     }
 
     /// Exchange an invite for a token. One with a name works once; one for anybody stays, and takes the name of who
-    /// comes.
+    /// comes. `in_use`: names that the workers of the team use for something else, such as an agent.
     pub fn join(
         &mut self,
         code: &str,
         name: Option<&str>,
+        in_use: &[String],
         now: &str,
     ) -> Result<Joined, JoinRefused> {
         let mut invite = self
@@ -497,7 +527,9 @@ impl Team {
                     "this link let in as many as it can; ask for a new one",
                 ));
             }
-            invite.name = self.new_name(name).map_err(JoinRefused::Name)?;
+            invite.name = self
+                .new_name(name, in_use, now)
+                .map_err(JoinRefused::Name)?;
             for open in &mut self.invites {
                 open.used += u32::from(open.id == invite.id);
             }
@@ -886,7 +918,7 @@ mod tests {
 
     fn join(team: &mut Team, name: &str, admin: bool) -> Joined {
         let (_, code) = team.invite(name, admin, "clara", at()).unwrap();
-        team.join(&code, None, NOW).unwrap()
+        team.join(&code, None, &[], NOW).unwrap()
     }
 
     fn account(subject: &str, handle: &str) -> Account {
@@ -916,12 +948,12 @@ mod tests {
         assert!(!is_code(&code[..code.len() - 1]) && !is_code(&code[1..]));
         assert!(team.invite_for(&code, "2027-01-03T09:59:59.000Z").is_some());
         assert!(team.invite_for(&code, "2027-01-03T10:00:00.000Z").is_none());
-        assert!(team.join("idi_other", None, NOW).is_err());
-        let joined = team.join(&code, None, NOW).unwrap();
+        assert!(team.join("idi_other", None, &[], NOW).is_err());
+        let joined = team.join(&code, None, &[], NOW).unwrap();
         assert_eq!(joined.person.name, "ana");
         assert_eq!(team.by_token(&joined.token), Some(joined.person));
         assert!(team.by_token(&code).is_none(), "the code is no token");
-        assert!(team.join(&code, None, NOW).is_err(), "used");
+        assert!(team.join(&code, None, &[], NOW).is_err(), "used");
         assert!(!team.invites.iter().any(|other| other.id == invite.id));
     }
 
@@ -960,7 +992,7 @@ mod tests {
         let mut team = team();
         let (invite, code) = team.invite("ana", true, "clara", at()).unwrap();
         assert_eq!(team.remove(&invite.id).unwrap(), "ana");
-        assert!(team.join(&code, None, NOW).is_err());
+        assert!(team.join(&code, None, &[], NOW).is_err());
     }
 
     #[test]
@@ -985,14 +1017,14 @@ mod tests {
         assert_eq!(team.still(&ana), Some(ana.clone()));
         team.remove("ana").unwrap();
         assert!(
-            team.join(&eve, None, NOW).is_err(),
+            team.join(&eve, None, &[], NOW).is_err(),
             "made by who was removed"
         );
         assert!(team.still(&ana).is_none());
         for name in ["ana", "eve"] {
             assert!(by_ana(&mut team, name, false).is_err(), "{name}");
         }
-        assert!(team.join(&of_clara, None, NOW).is_ok());
+        assert!(team.join(&of_clara, None, &[], NOW).is_ok());
         // Back, and no admin: one more machine of their own, and nobody else.
         join(&mut team, "ana", false);
         assert!(team.still(&ana).is_none(), "the old machine stays out");
@@ -1017,7 +1049,7 @@ mod tests {
         // No admin any more, says the provider.
         let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
         assert!(!person.admin && !team.roster(NOW).members[0].admin);
-        assert!(team.join(&code, None, NOW).is_err());
+        assert!(team.join(&code, None, &[], NOW).is_err());
         // What the team gave them, the provider does not take.
         join(&mut team, "bia", true);
         let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
@@ -1206,31 +1238,42 @@ mod tests {
         let (invite, code) = team.invite_anyone("clara", at()).unwrap();
         assert!(is_code(&code) && is_for_anyone(&code) && invite.anyone);
         for (taken, free) in [("ana", "ana-2"), ("Clara", "Clara-2"), ("bia", "bia-2")] {
-            match team.join(&code, Some(taken), NOW) {
+            match team.join(&code, Some(taken), &[], NOW) {
                 Err(JoinRefused::Name(why)) => assert!(why.contains(free), "{why}"),
                 _ => panic!("{taken} is somebody already"),
             }
         }
+        // Nor what reads like one, an agent of the board, or letters that nobody sees.
+        let agents = ["tech-lead".to_string()];
+        for poor in ["cl\u{430}ra", "Tech-Lead", "ana\u{3164}", "c1ara"] {
+            let answer = team.join(&code, Some(poor), &agents, NOW);
+            assert!(matches!(answer, Err(JoinRefused::Name(_))), "{poor}");
+        }
         for none in [None, Some(" "), Some("two words"), Some("user")] {
             assert!(matches!(
-                team.join(&code, none, NOW),
+                team.join(&code, none, &[], NOW),
                 Err(JoinRefused::Name(_))
             ));
         }
-        for name in ["rui", "eva"] {
-            let person = team.join(&code, Some(name), NOW).unwrap().person;
+        let long = "a".repeat(NAME_MAX);
+        for name in ["rui", "José", &long] {
+            let person = team.join(&code, Some(name), &[], NOW).unwrap().person;
             assert_eq!((person.name.as_str(), person.admin), (name, false));
         }
         let open = &team.roster(NOW).invites[1];
-        assert_eq!((open.anyone, open.used, open.name.as_str()), (true, 2, ""));
+        assert_eq!((open.anyone, open.used, open.name.as_str()), (true, 3, ""));
 
         // Somebody who was removed may have the link.
         team.remove("rui").unwrap();
         assert!(matches!(
-            team.join(&code, Some("rui-2"), NOW),
+            team.join(&code, Some("rui-2"), &[], NOW),
             Err(JoinRefused::Invite(_))
         ));
         assert_eq!(team.roster(NOW).invites.len(), 1, "bia's stays");
+        // Whose own invite ran out comes with the link of everybody.
+        let later = at() + Duration::days(INVITE_DAYS + 1);
+        let (_, code) = team.invite_anyone("clara", later).unwrap();
+        assert!(team.join(&code, Some("bia"), &[], &stamp(later)).is_ok());
     }
 
     #[test]
@@ -1239,13 +1282,13 @@ mod tests {
         let (invite, code) = team.invite_anyone("clara", at()).unwrap();
         assert!(team.remove("").is_err(), "its name is nobody's");
         assert_eq!(team.remove(&invite.id).as_deref(), Ok(""));
-        assert!(team.join(&code, Some("ana"), NOW).is_err());
+        assert!(team.join(&code, Some("ana"), &[], NOW).is_err());
 
         let (_, code) = team.invite_anyone("clara", at()).unwrap();
         for n in 0..LINK_USES {
-            assert!(team.join(&code, Some(&format!("m{n}")), NOW).is_ok());
+            assert!(team.join(&code, Some(&format!("m{n}")), &[], NOW).is_ok());
         }
-        assert!(team.join(&code, Some("ana"), NOW).is_err(), "full");
+        assert!(team.join(&code, Some("ana"), &[], NOW).is_err(), "full");
 
         join(&mut team, "bruno", false);
         assert!(team.invite_anyone("bruno", at()).is_err(), "no admin");
