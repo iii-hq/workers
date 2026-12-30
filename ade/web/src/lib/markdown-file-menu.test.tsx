@@ -142,7 +142,7 @@ describe('the menu of a file link', () => {
 
   it('opens what the chat changed in the file, if it did', async () => {
     const turn = { sessionId: 'chat', turnId: 't7' }
-    lastChangeOf.mockResolvedValue(turn)
+    lastChangeOf.mockResolvedValue({ ...turn, path: '/work/src/app.ts' })
     const button = await reply('See [the app](src/app.ts:12).')
     await rightClick(button)
     expect(lastChangeOf).toHaveBeenCalledWith('/work/src/app.ts', 'chat')

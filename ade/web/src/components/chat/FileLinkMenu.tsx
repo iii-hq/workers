@@ -142,7 +142,15 @@ export function useFileLinkMenu(
           >
             <DropdownMenuContent
               anchor={menu.anchor}
-              finalFocus={button}
+              // What was picked may have opened a window or a question, which
+              // has the keyboard now.
+              finalFocus={() =>
+                document.activeElement?.closest(
+                  '[role="dialog"], [role="alertdialog"]',
+                )
+                  ? false
+                  : button.current
+              }
               aria-label={`${reference.path.split('/').pop()}: file options`}
             >
               {insteadOfOpening && openFile ? (

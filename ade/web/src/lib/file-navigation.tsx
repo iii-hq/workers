@@ -153,6 +153,14 @@ function relativePath(path: string, folder: string | null): string | null {
   return rest.split('/').includes('..') ? null : rest
 }
 
+function noIde(thenWhat: string): string {
+  return `The IDE is not available. ${
+    getWorkerPagesOff()
+      ? `${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`
+      : `Enable or reconnect its worker, then ${thenWhat}.`
+  }`
+}
+
 /** On a phone the panel already fills the screen, a swipe from the chat. */
 function opensInWindow(): boolean {
   return (
@@ -243,13 +251,7 @@ export function ChatFileNavigation({
       if (!enabled)
         throw new Error('File navigation is disabled for this conversation.')
       if (!getExtPage('ide')) {
-        throw new Error(
-          `The IDE is not available. ${
-            getWorkerPagesOff()
-              ? `${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`
-              : 'Enable or reconnect its worker, then click this reference again.'
-          }`,
-        )
+        throw new Error(noIde('click this reference again'))
       }
       const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
@@ -279,19 +281,23 @@ export function ChatFileNavigation({
   const actions = useMemo<FileLinkActions>(() => {
     const locate: FileLinkActions['locate'] = (ref, messageId) => {
       const directory = directoryOf(messageId)
-      const path = resolveChatFile(ref, directory.path)
+      // `./` says nothing about the place, and no list of files has it.
+      const path = resolveChatFile(ref, directory.path).replace(
+        /\/(?:\.\/)+/g,
+        '/',
+      )
       return { path, relative: relativePath(path, directory.path) }
     }
     return {
       findDiff: async (ref, messageId) => {
         if (!enabled || chatId === undefined || !getExtPage('ide')) return null
-        const { path } = locate(ref, messageId)
-        const turn = await lastChangeOf(path, chatId)
-        if (!turn) return null
+        const changed = await lastChangeOf(locate(ref, messageId).path, chatId)
+        if (!changed) return null
+        const { path, ...turn } = changed
         return () =>
           requestPanelOpen({
             pageId: 'ide',
-            context: { type: 'file', path, turn: { ...turn } },
+            context: { type: 'file', path, turn },
           })
       },
       locate,
@@ -300,9 +306,7 @@ export function ChatFileNavigation({
           throw new Error('File navigation is disabled for this conversation.')
         // Its worker reads the bytes, with the same permissions as for opening.
         if (!getExtPage('ide')) {
-          throw new Error(
-            'The IDE is not available. Enable or reconnect its worker, then try the download again.',
-          )
+          throw new Error(noIde('try the download again'))
         }
         const { path } = locate(ref, messageId)
         if (!standsAlone(ref) && !directoryOf(messageId).recorded) {

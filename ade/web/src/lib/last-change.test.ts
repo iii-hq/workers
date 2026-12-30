@@ -21,6 +21,11 @@ it('is the newest turn that changed the file, whatever their order', async () =>
   expect(await lastChangeOf('/w/a.ts', 's')).toEqual({
     sessionId: 's',
     turnId: 't2',
+    path: '/w/a.ts',
+  })
+  expect(await lastChangeOf('~/b.ts', 's')).toMatchObject({
+    turnId: 't3',
+    path: '/w/b.ts',
   })
   expect(call).toHaveBeenCalledWith('shell::turns::list', { session_id: 's' })
   expect(await lastChangeOf('/w/c.ts', 's')).toBeNull()

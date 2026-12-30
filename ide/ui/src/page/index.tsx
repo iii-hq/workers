@@ -51,6 +51,7 @@ import {
   Ellipsis,
   Eye,
   EyeOff,
+  FileDiff,
   FolderX,
   GitGraph,
   PanelLeft,
@@ -409,7 +410,13 @@ export function ShellExplorerPage({
   // Unsaved buffers outlive the page (another workspace tab shown): kept
   // under this pane and its folder, they rejoin once the pane is back on
   // that folder (`withKeptEdits`), dirty marks and all.
-  useEffect(() => () => keepUnsavedEdits(paneKey, rootRef.current, cacheRef.current), [paneKey])
+  // Not those of a transient page: the person was asked, and it never comes back.
+  useEffect(
+    () => () => {
+      if (!transient) keepUnsavedEdits(paneKey, rootRef.current, cacheRef.current)
+    },
+    [paneKey, transient],
+  )
   const withKeptEdits = useCallback(
     (folder: string, base: TabsState): TabsState => {
       const rejoined = rejoinKeptEdits(takeUnsavedEdits(paneKey, folder), cacheRef.current, base)
@@ -1944,6 +1951,8 @@ export function ShellExplorerPage({
   const [home, setHome] = useState<{ askedFor: number; path: string | null } | null>(null)
   /** The `~/` path that couldn't be opened, for want of a home folder. */
   const [homelessPath, setHomelessPath] = useState<string | null>(null)
+  /** The file that is shown because its change can't be. */
+  const [noDiffOf, setNoDiffOf] = useState<string | null>(null)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
     const context = parseShellPanelContext(panelContext.context)
@@ -1966,6 +1975,9 @@ export function ShellExplorerPage({
       const changed =
         context.turn?.sessionId === conversationId && path !== null && root !== null ? relativeToRoot(path, root) : null
       if (context.turn && changed) {
+        if (frameEl === null) return
+        dropPendingOpen()
+        setNoDiffOf(null)
         uncoverEditor()
         openDiffTab(changed, { type: 'turn', turnId: context.turn.turnId }, true)
         setHomelessPath(null)
@@ -1975,9 +1987,11 @@ export function ShellExplorerPage({
       if (path === null) dropPendingOpen()
       else if (!openContextFile(path, context.line, context.endLine, context.column)) return
       setHomelessPath(path === null ? (context.homePath ?? null) : null)
+      setNoDiffOf(context.turn ? path : null)
       appliedContextRef.current = panelContext.id
       return
     }
+    setNoDiffOf(null)
     if (context.type === 'agent-terminal') {
       // The agent's own CLI is the interface; shell just provides the terminal
       // it wants. An existing terminal keeps the directory it was opened in,
@@ -2911,6 +2925,24 @@ export function ShellExplorerPage({
                 </span>
                 <span className="shui-review-notice-actions">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setMissingRoot(null)}>
+                    Dismiss
+                  </Button>
+                </span>
+              </Panel>
+            ) : null}
+            {noDiffOf !== null ? (
+              <Panel className="shui-review-notice" role="status">
+                <span className="shui-review-notice-icon" aria-hidden="true">
+                  <FileDiff />
+                </span>
+                <span className="shui-review-notice-copy">
+                  <span className="shui-review-notice-title">This is the file as it is now, not its diff</span>
+                  <span className="shui-review-notice-detail">
+                    The IDE shows what a chat changed only beside that chat, and in the folder it is open in.
+                  </span>
+                </span>
+                <span className="shui-review-notice-actions">
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setNoDiffOf(null)}>
                     Dismiss
                   </Button>
                 </span>

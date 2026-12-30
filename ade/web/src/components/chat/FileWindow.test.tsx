@@ -53,6 +53,13 @@ function IdePage({
       >
         Linked file
       </button>
+      <button
+        type="button"
+        data-home=""
+        onClick={() => reportShown?.({ type: 'file', path: '/home/ada/n/a.md' })}
+      >
+        File in the home folder
+      </button>
     </div>
   )
 }
@@ -175,6 +182,27 @@ describe('a file link in a chat', () => {
     expect(beside()).toBe('/repo/src/b.ts:')
     expect(getPanelContext('ide')).toBe(before)
     expect(openedBeside).not.toHaveBeenCalled()
+  })
+
+  it('keeps the line of a file in the home folder, whose place the page knows', async () => {
+    saveFileLinkTarget('window')
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ChatFileNavigation chatId="home" workingDir="/repo" enabled>
+            <Markdown>{'[one](~/n/a.md:12)'}</Markdown>
+          </ChatFileNavigation>
+          <FileWindowHost />
+        </TooltipProvider>,
+      ),
+    )
+    await click(link('one'))
+    const name = () => fileWindow()?.querySelector('h2')?.textContent
+    expect(name()).toBe('~/n/a.md')
+    await click(fileWindow()?.querySelector<HTMLElement>('[data-home]'))
+    expect(name()).toBe('~/n/a.md')
+    await click(button(fileWindow(), 'Open in panel'))
+    expect(beside()).toBe('/repo/~/n/a.md:12')
   })
 
   it('gives every window an id of its own, for the page to keep nothing under', async () => {
