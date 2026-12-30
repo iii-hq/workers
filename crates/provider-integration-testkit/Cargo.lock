@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.2"
+version = "0.14.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",

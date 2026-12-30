@@ -17,6 +17,7 @@ export interface FakeTab {
   active?: boolean
   incognito?: boolean
   read_only?: boolean
+  opener?: string
   handoffs?: Payload[]
 }
 
