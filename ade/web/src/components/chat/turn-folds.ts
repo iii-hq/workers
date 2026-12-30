@@ -680,12 +680,19 @@ export function foldView(
     if (isOpen(fold.key)) continue
     for (const id of fold.hidden) behind.set(id, (behind.get(id) ?? 0) + 1)
   }
+  const covered = new Map(behind)
   const lines = new Map<string, Extract<FlatTimelineRow, { kind: 'fold' }>[]>()
   for (const { key, label, anchor, hidden } of folds) {
     const open = isOpen(key)
     // Another closed fold hides all of it: the line would open nothing.
     const others = open ? 0 : 1
-    if ([...hidden].every((id) => (behind.get(id) ?? 0) > others)) continue
+    if ([...hidden].every((id) => (covered.get(id) ?? 0) > others)) {
+      // Of two that hide the same, one keeps its line.
+      if (!open) {
+        for (const id of hidden) covered.set(id, (covered.get(id) ?? 0) - 1)
+      }
+      continue
+    }
     const line = { kind: 'fold' as const, key, label, open, staggerIndex: 0 }
     const there = lines.get(anchor)
     if (there) there.push(line)

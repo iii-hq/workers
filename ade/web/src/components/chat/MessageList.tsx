@@ -85,7 +85,7 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
-import { callFactsReader, stepsLabel } from './detail-level'
+import { callFactsReader, needsResult, stepsLabel } from './detail-level'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { FoldLine } from './FoldLine'
 import { imageZoomTarget } from './image-zoom-target'
@@ -134,8 +134,8 @@ import {
 } from './transcript-window'
 import { createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
-import { useDetailLevel } from './use-detail-level'
 import { createUpdateFolds } from './update-folds'
+import { useDetailLevel } from './use-detail-level'
 import { useFolds } from './use-folds'
 import { useOlderHold, useQuestionAbove } from './use-older-pages'
 import {
@@ -728,6 +728,75 @@ export function MessageList({
       messages: new Set(leveled ? allMessages.map(({ id }) => id) : []),
     }
   }, [settledLines, allMessages, leveled])
+  const registrations = useMemo(
+    () => resolveRegistrations(allMessages, observersById),
+    [allMessages, observersById],
+  )
+  // Rows somebody clicked in or opened, by key. Answering an approval is not
+  // reading.
+  const usedRowsRef = useRef(new Set<string>())
+  const isInUse = useCallback((rowKeys: readonly string[]) => {
+    if (tailStateRef.current === 'paused') return true
+    const focused = topLevelRowKey(document.activeElement)
+    if (rowKeys.some((key) => key === focused || usedRowsRef.current.has(key)))
+      return true
+    // Text marked in these rows. What is marked in an older answer stays.
+    const selection = document.getSelection()
+    if (!selection || selection.isCollapsed) return false
+    const marked = selection.getRangeAt(0)
+    const keys = new Set(rowKeys)
+    return Array.from(contentRef.current?.children ?? []).some(
+      (row) =>
+        keys.has((row as HTMLElement).dataset.messageRow ?? '') &&
+        marked.intersectsNode(row),
+    )
+  }, [])
+  // Short replies to background events that a newer one replaced, where the
+  // setting says so. A failed call keeps one in sight, and so does one whose result
+  // isn't there yet.
+  const foldsUpdates = useFoldUpdates() && foldsTurns
+  const [updateFolds] = useState(createUpdateFolds)
+  const shownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const isRowInUse = useCallback(
+    (key: string) =>
+      shownRowKeysRef.current.has(key) &&
+      (tailState === 'paused' || isInUse([key])),
+    [tailState, isInUse],
+  )
+  const keepsUpdate = useCallback(
+    (call: FunctionCallMessage) =>
+      keepsInSight(call) ||
+      factsOf(call).failed ||
+      needsResult(call, renderers),
+    [keepsInSight, factsOf, renderers],
+  )
+  const updates = useMemo(
+    () =>
+      foldsUpdates
+        ? updateFolds(allRows, {
+            messages: allMessages,
+            idle,
+            keepsInSight: keepsUpdate,
+            registrations,
+            isInUse: isRowInUse,
+          })
+        : NO_FOLDS,
+    [
+      foldsUpdates,
+      updateFolds,
+      allRows,
+      allMessages,
+      idle,
+      keepsUpdate,
+      registrations,
+      isRowInUse,
+    ],
+  )
+  // The level leaves to a line what stands behind it.
+  const allLines = useMemo(
+    () => (updates.length > 0 ? [...updates, ...settledLines] : settledLines),
+    [updates, settledLines],
+  )
   // What the chosen detail level leaves of them, which is all the rest draws.
   const loadCalls = useCallback(
     (calls: readonly FunctionCallMessage[]) =>
@@ -737,7 +806,7 @@ export function MessageList({
   const {
     messages,
     steps,
-    folds: lines,
+    folds,
     hiddenIds,
     reduced,
     activity,
@@ -749,7 +818,8 @@ export function MessageList({
     awaitingQuestionIds,
     factsOf,
     liveBackgroundCalls,
-    folds: settledLines,
+    folds: allLines,
+    readsResults: foldsUpdates,
     focusMessageId,
     loadCalls,
   })
@@ -798,10 +868,6 @@ export function MessageList({
   )
   const [waitingMounted, setWaitingMounted] = useState(Boolean(isThinking))
   if (isThinking && !waitingMounted) setWaitingMounted(true)
-  const registrations = useMemo(
-    () => resolveRegistrations(allMessages, observersById),
-    [allMessages, observersById],
-  )
   const newestPendingApprovalId = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index]
@@ -836,67 +902,6 @@ export function MessageList({
  ResizeObserver means no layout to window against (SSR, jsdom), so every
  row renders. */
   const windowed = typeof ResizeObserver !== 'undefined'
-  // Rows somebody clicked in or opened, by key. Answering an approval is not
-  // reading.
-  const usedRowsRef = useRef(new Set<string>())
-  const isInUse = useCallback((rowKeys: readonly string[]) => {
-    if (tailStateRef.current === 'paused') return true
-    const focused = topLevelRowKey(document.activeElement)
-    if (rowKeys.some((key) => key === focused || usedRowsRef.current.has(key)))
-      return true
-    // Text marked in these rows. What is marked in an older answer stays.
-    const selection = document.getSelection()
-    if (!selection || selection.isCollapsed) return false
-    const marked = selection.getRangeAt(0)
-    const keys = new Set(rowKeys)
-    return Array.from(contentRef.current?.children ?? []).some(
-      (row) =>
-        keys.has((row as HTMLElement).dataset.messageRow ?? '') &&
-        marked.intersectsNode(row),
-    )
-  }, [])
-  // Short replies to background events that a newer one replaced, where the
-  // setting says so. Read from the whole transcript: a level can leave out the
-  // call that keeps one in sight, and here that is also one that failed.
-  const foldsUpdates = useFoldUpdates() && foldsTurns
-  const [updateFolds] = useState(createUpdateFolds)
-  const shownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
-  const isRowInUse = useCallback(
-    (key: string) =>
-      shownRowKeysRef.current.has(key) &&
-      (tailState === 'paused' || isInUse([key])),
-    [tailState, isInUse],
-  )
-  const keepsUpdate = useCallback(
-    (call: FunctionCallMessage) => keepsInSight(call) || factsOf(call).failed,
-    [keepsInSight, factsOf],
-  )
-  const updates = useMemo(
-    () =>
-      foldsUpdates
-        ? updateFolds(unfoldedRows, {
-            messages: allMessages,
-            idle,
-            keepsInSight: keepsUpdate,
-            registrations,
-            isInUse: isRowInUse,
-          })
-        : NO_FOLDS,
-    [
-      foldsUpdates,
-      updateFolds,
-      unfoldedRows,
-      allMessages,
-      idle,
-      keepsUpdate,
-      registrations,
-      isRowInUse,
-    ],
-  )
-  const folds = useMemo(
-    () => (updates.length > 0 ? [...updates, ...lines] : lines),
-    [updates, lines],
-  )
   const {
     rows: flatRows,
     hidden: foldedEntries,

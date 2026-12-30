@@ -21,10 +21,14 @@ interface DetailLevelOptions {
   awaitingQuestionIds: readonly string[]
   factsOf: ReturnType<typeof callFactsReader>
   liveBackgroundCalls: ReadonlySet<string>
-  /** The lines of finished turns, which the level leaves to them. */
+  /** The lines of finished turns and of replaced updates: what is behind them
+   *  the level leaves to them. */
   folds: readonly Fold[]
   /** The message a jump lands on: its turn opens when it is hidden. */
   focusMessageId?: string | null
+  /** Somebody else asks which calls failed, also where the level leaves nothing
+   *  out. */
+  readsResults?: boolean
   /** Reads the whole entries of placeholder calls. */
   loadCalls?: (
     calls: readonly FunctionCallMessage[],
@@ -41,6 +45,7 @@ export function useDetailLevel({
   liveBackgroundCalls,
   folds,
   focusMessageId,
+  readsResults = false,
   loadCalls,
 }: DetailLevelOptions): Omit<DetailView, 'besides'> & {
   /** The chat may show less than there is. */
@@ -91,7 +96,7 @@ export function useDetailLevel({
   // the same page is a new object, and asked for again.
   const requestedRef = useRef(new WeakSet<FunctionCallMessage>())
   useEffect(() => {
-    if (!leavesOut(detail)) return
+    if (!leavesOut(detail) && !readsResults) return
     const calls = messages.filter(
       (message): message is FunctionCallMessage =>
         message.role === 'function-call' &&
@@ -103,7 +108,7 @@ export function useDetailLevel({
     void Promise.resolve(loadCalls?.(calls))
       .catch(() => false)
       .then(() => setAsked((current) => new Set([...current, ...calls])))
-  }, [messages, detail, renderers, loadCalls])
+  }, [messages, detail, readsResults, renderers, loadCalls])
 
   const setTurnOpen = (messageIds: Iterable<string>, open: boolean) => {
     const next = new Set(opened)
