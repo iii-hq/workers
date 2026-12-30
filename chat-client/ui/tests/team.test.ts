@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest'
-import { addressForAccount, askedToJoin, hostOf, type TeamList, teamLink } from '../src/team'
+import { addressForAccount, askedToJoin, forAnybody, hostOf, type TeamList, teamLink } from '../src/team'
+
+test('only a link for anybody asks for a name', () => {
+  for (const link of ['https://t.example/#idl_1', 'wss://t#idl_1', 'http://localhost:3113/#/x?context=%23idl_1'])
+    expect(forAnybody(link)).toBe(true)
+  for (const other of ['wss://t#idi_1', 'wss://t.example/idl_1', '']) expect(forAnybody(other)).toBe(false)
+})
 
 const member = (name: string, provider: string, ends: (string | null)[], active = true) => ({
   name,
