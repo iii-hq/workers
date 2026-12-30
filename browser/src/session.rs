@@ -2023,6 +2023,8 @@ impl Session {
         quality: i64,
         density: f64,
     ) -> Result<ScreencastFrameEvent, String> {
+        // First, as a click that this waits for may scroll the page.
+        let posing = self.pose(Some(density)).await;
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -2088,7 +2090,6 @@ impl Session {
         };
         let limit =
             capture_timeout(visual.client_width * out_scale * visual.client_height * out_scale);
-        let posing = self.pose(Some(density)).await;
         let shot = tokio::time::timeout(limit, self.page.execute(params))
             .await
             .map_err(|_| format!("capture timed out after {limit:?}"))?

@@ -2317,9 +2317,46 @@ async fn a_picture_leaves_clicks_and_the_live_view_alone() {
     client.shutdown_async().await;
 }
 
-/// The same for a person's mouse and finger over the video, which don't pass
-/// through the worker: nearly every click right after an agent's screenshot
-/// went to the page behind.
+/// A click that scrolls the page, and a picture asked for meanwhile: it waits
+/// for the click, and shows where the page is then.
+#[tokio::test]
+async fn a_picture_that_waits_for_a_click_shows_what_the_click_did() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    // Busy with the mouse first, for the picture to be asked for by then.
+    let page = "<!doctype html><body style='margin:0;height:4000px;\
+        background:linear-gradient(#c81414 0 1500px, #1414c8 1500px)'><script>\
+        addEventListener('mousemove', () => {\
+            const from = performance.now(); while (performance.now() - from < 300); });\
+        addEventListener('mousedown', () => scrollTo(0, 2000));\
+        </script>";
+    let id = open(&client, &serve_html(page)).await;
+    for turn in 0..3 {
+        evaluate(&client, &id, "scrollTo(0, 0); true").await;
+        // The last one is as good as new for a second.
+        sleep(Duration::from_millis(1_100)).await;
+        let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 300 });
+        let picture = async {
+            sleep(Duration::from_millis(100)).await;
+            call(&client, "browser::frame", json!({ "session_id": id })).await
+        };
+        let (_, picture) = tokio::join!(call(&client, "browser::act", click), picture);
+        assert_eq!(evaluate(&client, &id, "scrollY").await, 2000);
+        let [red, _, blue] = middle(picture["frame"].as_str().expect("a picture"));
+        assert!(
+            blue > 150 && red < 60,
+            "turn {turn}: red {red}, blue {blue}"
+        );
+    }
+    client.shutdown_async().await;
+}
+
+/// What `a_picture_leaves_clicks_and_the_live_view_alone` has, for a person's
+/// mouse and finger over the video, which don't pass through the worker: nearly
+/// every click right after an agent's screenshot went to the page behind.
 #[tokio::test]
 async fn a_picture_leaves_a_press_over_the_video_alone() {
     let Some(h) = boot("  frame_density: 2\n").await else {
@@ -2415,6 +2452,29 @@ async fn a_picture_over_the_video_holds_nothing_up_once_it_is_over() {
         be(!stream.held.buttons.size, 'the press went to the page')
         stream.forget()
         stream.inputAllowed = true",
+    )
+    .await;
+    // The page is still busy with a press whose button is up again.
+    let busy = "addEventListener('mousedown', () => {\
+        const from = performance.now(); while (performance.now() - from < 200); }); true";
+    evaluate(&client, &id, busy).await;
+    host(
+        "const { debugger: page } = chrome
+        const { sendCommand } = page
+        let answered = 0
+        page.sendCommand = async (...command) => {
+            const answer = await sendCommand.apply(page, command)
+            if (command[2]?.button === 'left') answered++
+            return answer
+        }
+        for (const t of ['d', 'u']) {
+            const button = { t, x: 700, y: 60, b: t === 'd' ? 1 : 0, button: 0, c: 1 }
+            stream.control.onmessage({ data: JSON.stringify(button) })
+        }
+        await pose('pressed')
+        page.sendCommand = sendCommand
+        be(answered === 2, `the page has answered to ${answered} of 2`)
+        await posed('pressed')",
     )
     .await;
     // A page that nobody sees paints nothing.
