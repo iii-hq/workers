@@ -184,7 +184,7 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
- * message.json, `message`:
+ * message.json, `message` and `context`:
  *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
  *     calls}]}], message.fold: the messages of one answer. at, the place in
  *     the answer's calls where it is drawn; calls, the places of its calls.
@@ -193,6 +193,8 @@
  *     again}}], message.height: what a message has (null before the first)
  *     and since when, what its body wants, the most it may have, whether it
  *     is pressed; is, what it has now, and when to ask once more.
+ *   pips: [{name, done, all, most, is: {squares, full} | null}],
+ *     context.pip: the squares of a conversation's header, null for none.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'

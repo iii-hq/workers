@@ -9,6 +9,7 @@
  */
 
 import { type Accessor, type Component, createContext, useContext } from 'solid-js'
+import { mountContext } from './context'
 import { ICONS } from './generated/catalog'
 import * as LIMITS from './generated/limits'
 import { widgetSupport } from './runtime/widget-support'
@@ -23,6 +24,33 @@ export const WIDGET_SIZES: readonly WidgetSize[] = ['S', 'M', 'L', 'XL']
 
 /** The catalogue a widget's view needs at least (the `Widget` root). */
 export const WIDGET_CATALOG = 4
+
+/** Where a widget can stand: on the Dashboard, and beside a conversation, in its Context (catalogue 10). */
+export type WidgetPlace = 'dashboard' | 'context'
+
+export const WIDGET_PLACES: readonly WidgetPlace[] = ['dashboard', 'context']
+
+/** The catalogue a widget of the Context needs at least. */
+export const CONTEXT_CATALOG = 10
+
+/** What a widget of the Context has to do with a conversation. */
+export interface ContextOptions {
+  /**
+   * A function of this worker, called with `{ session_id }`. It answers null when the worker knows nothing of that
+   * conversation, else `{ params, line, quiet?, pip? }` (catalog.json `context.answer`): `params` is what
+   * `useWidget().known()` gives the view, `line` the widget in one line.
+   */
+  of: string
+  /** A function of this worker that others observe: its event `{ session_id }` says that `of` may answer another thing now. */
+  on?: string
+  /** `of` may answer a `pip`, the few squares in the conversation's header while the Context is closed. */
+  pip?: boolean
+  /**
+   * The functions of this worker the view calls by itself, which only read. Until the person touches the widget,
+   * `iii.call` of any other is `forbidden`: it is there because somebody opened a conversation.
+   */
+  reads?: readonly string[]
+}
 
 export interface ParamOption {
   value: string
@@ -142,15 +170,24 @@ export const param = {
   from: fromParam,
 }
 
-export interface WidgetOptions<P extends Record<string, ParamSpec> = Record<string, ParamSpec>> {
+export interface WidgetOptions<
+  P extends Record<string, ParamSpec> = Record<string, ParamSpec>,
+  K extends object = JsonObject,
+> {
   /** 1 to 40 characters; the frame's title unless the view's `Widget` sets one. */
   title: string
   /** A Lucide icon name (one of the catalogue's `icons`). */
   icon: string
   /** Up to 120 characters, in the gallery. */
   blurb?: string
-  /** The sizes the widget draws, any of S, M, L, XL. */
-  sizes: readonly WidgetSize[]
+  /** Where it can stand (default: the Dashboard alone). */
+  places?: readonly WidgetPlace[]
+  /** With the place `context`: which conversations it is for, and what it knows of each. */
+  context?: ContextOptions
+  /** With the place `context`: the widget in words, for a screen reader and where the view can't be drawn. */
+  text?: (known: K) => string
+  /** The sizes the widget draws, any of S, M, L, XL. The Dashboard needs one; without that place there is none. */
+  sizes?: readonly WidgetSize[]
   /** The size it is added at (default M when offered, else the first). */
   size?: WidgetSize
   /** At most `LIMITS.maxWidgetParams`, in the order the form shows them. */
@@ -160,15 +197,18 @@ export interface WidgetOptions<P extends Record<string, ParamSpec> = Record<stri
 }
 
 /** What `defineWidget` returns, for `defineApp({ widgets })`. */
-export interface WidgetDefinition<P extends Record<string, ParamSpec> = Record<string, ParamSpec>>
-  extends WidgetOptions<P> {
+export interface WidgetDefinition<
+  P extends Record<string, ParamSpec> = Record<string, ParamSpec>,
+  K extends object = JsonObject,
+> extends WidgetOptions<P, K> {
   readonly __widget: true
 }
 
 /** Declares a widget; give it to `defineApp({ widgets: { <id>: … } })`. */
-export function defineWidget<P extends Record<string, ParamSpec> = Record<string, never>>(
-  widget: WidgetOptions<P>,
-): WidgetDefinition<P> {
+export function defineWidget<
+  P extends Record<string, ParamSpec> = Record<string, never>,
+  K extends object = JsonObject,
+>(widget: WidgetOptions<P, K>): WidgetDefinition<P, K> {
   // The first widget brings in the code defineApp and the mount need for it
   // (runtime/widget-support), so a bundle without widgets carries none of it.
   widgetSupport.current ??= {
@@ -176,6 +216,7 @@ export function defineWidget<P extends Record<string, ParamSpec> = Record<string
     resolveParams,
     maxOf,
     readSurface,
+    mountContext,
     context: WidgetContext,
   }
   return { ...widget, __widget: true }
@@ -208,10 +249,14 @@ export interface WidgetDeclaration {
   title: string
   icon: string
   blurb: string
-  sizes: WidgetSize[]
-  size: WidgetSize
+  /** Absent, as `size`, for one that has no place on the Dashboard: an app of an older catalogue leaves it out by that. */
+  sizes?: WidgetSize[]
+  size?: WidgetSize
   catalog: number
   params: ParamDeclaration[]
+  /** Absent: the Dashboard alone. */
+  places?: WidgetPlace[]
+  context?: { of: string; on?: string; pip?: true; reads?: string[] }
 }
 
 const ID = /^[a-z][a-z0-9-]{0,31}$/
@@ -358,12 +403,9 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
     )
   // </icon names>
   const blurb = w.blurb === undefined ? '' : text(`"${id}" blurb`, w.blurb, 120, 0)
-  if (!Array.isArray(w.sizes) || w.sizes.length === 0) fail(`"${id}" sizes`, 'need at least one of S, M, L, XL')
-  for (const s of w.sizes) if (!WIDGET_SIZES.includes(s)) fail(`"${id}" sizes`, `unknown size "${s}"`)
-  const sizes = WIDGET_SIZES.filter((s) => w.sizes.includes(s))
-  if (sizes.length !== w.sizes.length) fail(`"${id}" sizes`, 'repeat a size')
-  const size = w.size ?? (sizes.includes('M') ? 'M' : sizes[0])
-  if (!sizes.includes(size)) fail(`"${id}" size`, `"${size}" is not one of its sizes`)
+  const beside = contextDeclaration(id, w)
+  const cell = beside?.places.includes('dashboard') === false ? noCell(id, w) : cellOf(id, w)
+  const sizes = cell.sizes ?? []
   const entries = Object.entries(w.params ?? {})
   if (entries.length > LIMITS.maxWidgetParams) fail(`"${id}" params`, `at most ${LIMITS.maxWidgetParams}`)
   const params = entries.map(([key, p]) => paramDeclaration(id, key, p))
@@ -379,7 +421,70 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
   }
   const looped = params.find((p) => whenLoops(params, p.key))
   if (looped) fail(`"${id}" param "${looped.key}" when`, 'leads back to this parameter (a loop)')
-  return { id, title, icon: w.icon, blurb, sizes, size, catalog: Math.max(appCatalog, WIDGET_CATALOG), params }
+  const catalog = Math.max(appCatalog, beside ? CONTEXT_CATALOG : WIDGET_CATALOG)
+  return { id, title, icon: w.icon, blurb, ...cell, catalog, params, ...beside }
+}
+
+/** The sizes of a widget of the Dashboard, and the one it is added at. */
+function cellOf(id: string, w: WidgetDefinition): { sizes: WidgetSize[]; size: WidgetSize } {
+  const given = w.sizes
+  if (!Array.isArray(given) || given.length === 0) fail(`"${id}" sizes`, 'need at least one of S, M, L, XL')
+  for (const s of given) if (!WIDGET_SIZES.includes(s)) fail(`"${id}" sizes`, `unknown size "${s}"`)
+  const sizes = WIDGET_SIZES.filter((s) => given.includes(s))
+  if (sizes.length !== given.length) fail(`"${id}" sizes`, 'repeat a size')
+  const size = w.size ?? (sizes.includes('M') ? 'M' : sizes[0])
+  if (!sizes.includes(size)) fail(`"${id}" size`, `"${size}" is not one of its sizes`)
+  return { sizes, size }
+}
+
+/** A widget that has no place on the Dashboard says nothing that only a cell or its form has. */
+function noCell(id: string, w: WidgetDefinition): { sizes?: undefined; size?: undefined } {
+  for (const key of ['sizes', 'size', 'params'] as const) {
+    if (w[key] !== undefined) fail(`"${id}" ${key}`, "is for the Dashboard, which isn't one of its places")
+  }
+  return {}
+}
+
+/** Where it stands and what it asks about a conversation; nothing for one of the Dashboard alone. */
+function contextDeclaration(
+  id: string,
+  w: WidgetDefinition,
+): Required<Pick<WidgetDeclaration, 'places' | 'context'>> | undefined {
+  const where = `"${id}"`
+  const given: readonly WidgetPlace[] = w.places ?? ['dashboard']
+  if (!Array.isArray(given) || given.length === 0) fail(`${where} places`, 'need dashboard, context or both')
+  for (const p of given) if (!WIDGET_PLACES.includes(p)) fail(`${where} places`, `unknown place "${p}"`)
+  const places = WIDGET_PLACES.filter((p) => given.includes(p))
+  if (places.length !== given.length) fail(`${where} places`, 'repeat a place')
+  if (!places.includes('context')) {
+    for (const key of ['context', 'text'] as const) {
+      if (w[key] !== undefined) fail(`${where} ${key}`, "is for the Context, which isn't one of its places")
+    }
+    return undefined
+  }
+  const c = w.context
+  if (!c || typeof c !== 'object') fail(`${where} context`, 'must say of: the function that knows a conversation')
+  if (typeof w.text !== 'function') fail(where, 'has no text, which one of the Context needs')
+  const own = (key: string, fn: unknown): string => {
+    if (typeof fn !== 'string' || !/^[^:\s]+::\S+$/.test(fn))
+      fail(`${where} context.${key}`, `${JSON.stringify(fn)} is not a function id (<ns>::…)`)
+    const ns = typeof __IIIUI_NS__ === 'string' ? __IIIUI_NS__ : ''
+    if (ns && !fn.startsWith(`${ns}::`)) fail(`${where} context.${key}`, `must be of ${ns} (${ns}::…), not ${fn}`)
+    return fn
+  }
+  if (c.pip !== undefined && typeof c.pip !== 'boolean') fail(`${where} context.pip`, 'must be true or false')
+  const reads = c.reads ?? []
+  if (!Array.isArray(reads) || reads.length > LIMITS.maxMessageFunctions)
+    fail(`${where} context.reads`, `at most ${LIMITS.maxMessageFunctions} functions`)
+  return {
+    places,
+    context: {
+      of: own('of', c.of),
+      ...(c.on === undefined ? {} : { on: own('on', c.on) }),
+      ...(c.pip ? { pip: true as const } : {}),
+      ...(reads.length ? { reads: reads.map((fn) => own('reads', fn)) } : {}),
+    },
+  }
 }
 
 /** A parameter's `sizes`: some of the widget's sizes, in S M L XL order, each once. */
@@ -492,12 +597,21 @@ export function readSurface(value: unknown, fallback: WidgetSize): WidgetSurface
 // ── useWidget ───────────────────────────────────────────────────────────────
 
 /** A mounted widget, as `useWidget()` gives it to the view. */
-export interface WidgetHandle<P extends Record<string, ParamSpec> = Record<string, ParamSpec>> {
+export interface WidgetHandle<
+  P extends Record<string, ParamSpec> = Record<string, ParamSpec>,
+  K extends object = JsonObject,
+> {
   /** The host's instance id of this widget. */
   readonly inst: number
   /** The declared widget id. */
   readonly widget: string
-  /** The cell's size; changes in place (no remount). */
+  /** Where this one stands. */
+  readonly place: WidgetPlace
+  /** The conversation, in the Context. */
+  readonly session?: string
+  /** In the Context: the `params` of what `context.of` answered for the conversation; change in place. `{}` elsewhere. */
+  known: Accessor<K>
+  /** The cell's size; changes in place (no remount). In the Context, which has no cells, L. */
   size: Accessor<WidgetSize>
   /** The body's box in dp; changes in place. */
   box: Accessor<{ w: number; h: number }>
@@ -509,15 +623,20 @@ export interface WidgetHandle<P extends Record<string, ParamSpec> = Record<strin
 
 export const WidgetContext = /* @__PURE__ */ createContext<WidgetHandle>()
 
-/** The width of the body of the widget being drawn; nothing outside one. */
-export function useWidgetSurface(): Accessor<number> | undefined {
+/** Where the widget being drawn stands, and how wide its body is; nothing outside one. */
+export function useWidgetSurface(): { place: WidgetPlace; width: Accessor<number>; session?: string } | undefined {
   const handle = useContext(WidgetContext)
-  return handle && (() => handle.box().w)
+  if (!handle) return undefined
+  const { place, session } = handle
+  return { place, width: () => handle.box().w, ...(session === undefined ? {} : { session }) }
 }
 
 /** The widget being rendered: its size, box and parameters, as signals. */
-export function useWidget<W extends WidgetDefinition = WidgetDefinition>(): W extends WidgetDefinition<infer P>
-  ? WidgetHandle<P>
+export function useWidget<W extends WidgetDefinition<any, any> = WidgetDefinition>(): W extends WidgetDefinition<
+  infer P,
+  infer K
+>
+  ? WidgetHandle<P, K>
   : WidgetHandle {
   const handle = useContext(WidgetContext)
   if (!handle) throw new Error('useWidget is only available inside a widget view')

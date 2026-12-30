@@ -729,6 +729,20 @@ export const FLOWS = [
       await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {} }])
     },
   },
+  {
+    name: 'catalog10-context',
+    app: 'catalog10-context',
+    description:
+      'Catalogue 10, a widget of the Context: ready carries the declaration of "order" (places ["context"], context {of, on, pip, reads}, catalog 10, no sizes nor size) while the app declares 1. The host mounts it with what the worker answered ([6, inst, "order", {known}, {kind: "context", w: 360, h: 420, session: "s1"}]): the root is a Widget (42) whose text (22) is the words, over one Band (7) with a stack of Blocks (79: size 3, columns as the default) and a Band that is pressed. Another answer is [11, inst, {known}], which changes the text and the blocks in place, and another width [10, inst, {w, h}]. By itself it calls demo::rates, which is in its reads, and is answered; a press opens an address of its own worker. A second one whose view throws is a Widget with its text and an empty body, after a reportError that isn\'t fatal.',
+    host: { ns: 'demo', calls: { 'demo::rates': { days: 2 } }, ...HOST },
+    async run(h) {
+      const inst = await h.mountContext('order', { name: 'Mugs', done: 1, all: 3 })
+      await h.setKnown(inst, { name: 'Mugs', done: 2, all: 3 })
+      await h.resizeContext(inst, 280)
+      await h.press('strip')
+      await h.mountContext('order', { name: 'broken', done: 0, all: 1 })
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */

@@ -19,6 +19,8 @@ import {
 import { CATALOG_VERSION, COMMON_PROPS, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
+import type { MessageDefinition } from './message'
+import { messageSupport } from './runtime/message-support'
 import {
   appCatalog,
   clearPage,
@@ -31,10 +33,8 @@ import {
   setPageRoot,
   warnOnce,
 } from './runtime/tree'
-import { messageSupport } from './runtime/message-support'
 import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, onFlush, push, reportError, run } from './runtime/wire'
-import type { MessageDefinition } from './message'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
@@ -72,7 +72,7 @@ export interface AppDefinition {
    * declarations go in `ready`, and the build writes them next to the bundle
    * for the worker's descriptor (`NativeUi::widgets`).
    */
-  widgets?: Record<string, WidgetDefinition<any>>
+  widgets?: Record<string, WidgetDefinition<any, any>>
   /**
    * What the Chat draws where functions of this worker ran (catalogue 10):
    * `defineMessage(…)` results, at most `LIMITS.maxMessagesPerApp`. Their
@@ -95,7 +95,6 @@ export const PageContext = createContext<PageRef>()
 
 /** The widgets `defineApp` declared, by id: the definition and its wire declaration. */
 export const declaredWidgets = new Map<string, { def: WidgetDefinition; decl: WidgetDeclaration }>()
-
 
 /**
  * Declares the app's pages and tells the host the bundle is ready. Call it
@@ -126,9 +125,14 @@ export function defineApp(app: AppDefinition): void {
   }
   // Installed by defineMessage (runtime/message-support), as the widgets' is.
   const messages = messageSupport.current?.declare(app?.messages ?? [], catalog) ?? []
-  if (app?.messages?.length && !messages.length) throw new Error('defineApp: message 0: is not a defineMessage(…) result')
+  if (app?.messages?.length && !messages.length)
+    throw new Error('defineApp: message 0: is not a defineMessage(…) result')
   appCatalog.version = catalog
-  appCatalog.widgets = Math.max(0, ...[...declaredWidgets.values()].map((w) => w.decl.catalog), ...messages.map((m) => m.catalog))
+  appCatalog.widgets = Math.max(
+    0,
+    ...[...declaredWidgets.values()].map((w) => w.decl.catalog),
+    ...messages.map((m) => m.catalog),
+  )
   push([
     OP.ready,
     {
@@ -215,7 +219,7 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   const { readSurface, resolveParams, maxOf, context } = widgetSupport.current as NonNullable<
     typeof widgetSupport.current
   >
-  const first = readSurface(surfaceValue, decl.size)
+  const first = readSurface(surfaceValue, decl.size ?? 'M')
   const [size, setSize] = createSignal(first.size)
   const [box, setBox] = createSignal({ w: first.w, h: first.h }, { equals: (a, b) => a.w === b.w && a.h === b.h })
   const [params, setParams] = createSignal(resolveParams(decl, given))
@@ -223,6 +227,8 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   const handle: WidgetHandle = {
     inst,
     widget: id,
+    place: 'dashboard',
+    known: () => ({}),
     size,
     box,
     params: params as unknown as WidgetHandle['params'],
@@ -261,6 +267,18 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   })
 }
 
+/** A widget beside a conversation (catalogue 10): `context.ts` draws it. */
+function mountContext(inst: number, id: string, given: JsonObject, surface: unknown): void {
+  unmount(inst)
+  const widget = declaredWidgets.get(id)
+  if (!widget?.decl.context) {
+    reportError(new Error(`the host mounted widget "${id}" in the Context, where defineApp didn't put it`))
+    return
+  }
+  const mounted = widgetSupport.current?.mountContext(inst, widget, given, surface)
+  if (mounted) instances.set(inst, mounted)
+}
+
 function unmount(inst: number): void {
   const instance = instances.get(inst)
   if (!instance) return
@@ -273,6 +291,7 @@ onEntry(IN.mount, ([, page, name, params, surface]) => {
   const given = (params && typeof params === 'object' ? params : {}) as JsonObject
   const kind = surface && typeof surface === 'object' ? (surface as JsonObject).kind : undefined
   if (kind === 'widget') mountWidget(page as number, String(name), given, surface)
+  else if (kind === 'context') mountContext(page as number, String(name), given, surface)
   else if (kind === 'message') {
     unmount(page as number)
     const mounted = messageSupport.current?.mount(page as number, String(name), given, surface)

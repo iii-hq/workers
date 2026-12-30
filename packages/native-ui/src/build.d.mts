@@ -20,10 +20,14 @@ export interface WidgetDeclaration {
   title: string
   icon: string
   blurb: string
-  sizes: ('S' | 'M' | 'L' | 'XL')[]
-  size: 'S' | 'M' | 'L' | 'XL'
+  /** Absent, as `size`, for one with no place on the Dashboard. */
+  sizes?: ('S' | 'M' | 'L' | 'XL')[]
+  size?: 'S' | 'M' | 'L' | 'XL'
   catalog: number
   params: Record<string, unknown>[]
+  /** Catalogue 10, absent for the Dashboard alone. */
+  places?: ('dashboard' | 'context')[]
+  context?: { of: string; on?: string; pip?: true; reads?: string[] }
 }
 
 /** A message as `ready.messages`, `native.messages.json` and the descriptor carry it. */

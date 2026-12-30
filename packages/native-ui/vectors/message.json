@@ -1430,5 +1430,115 @@
         "again": null
       }
     }
+  ],
+  "pips": [
+    {
+      "name": "nothing done",
+      "done": 0,
+      "all": 5,
+      "most": 12,
+      "is": {
+        "squares": 5,
+        "full": 0
+      }
+    },
+    {
+      "name": "one each",
+      "done": 2,
+      "all": 5,
+      "most": 12,
+      "is": {
+        "squares": 5,
+        "full": 2
+      }
+    },
+    {
+      "name": "as many as there may be",
+      "done": 7,
+      "all": 12,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 7
+      }
+    },
+    {
+      "name": "past them, in proportion",
+      "done": 13,
+      "all": 22,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 7
+      }
+    },
+    {
+      "name": "one of many is seen",
+      "done": 1,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 1
+      }
+    },
+    {
+      "name": "none of many",
+      "done": 0,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 0
+      }
+    },
+    {
+      "name": "all but one is not all",
+      "done": 399,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 11
+      }
+    },
+    {
+      "name": "all",
+      "done": 22,
+      "all": 22,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 12
+      }
+    },
+    {
+      "name": "of nothing",
+      "done": 0,
+      "all": 0,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "more than all",
+      "done": 6,
+      "all": 5,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "less than none",
+      "done": -1,
+      "all": 5,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "a part of one",
+      "done": 1.5,
+      "all": 5,
+      "most": 12,
+      "is": null
+    }
   ]
 }

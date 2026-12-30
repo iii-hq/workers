@@ -43,3 +43,15 @@ export function messageHeight({ height, since, wants, most, held, now }) {
   const due = since + HEIGHT_EVERY_MS
   return now >= due ? { height: next, again: null } : { height, again: due }
 }
+
+/**
+ * `context.pip`: the squares of `{done, all}` in a conversation's header, `{squares, full}`; null for what is no
+ * count of anything. Past `most` they are in proportion, and still say whether anything is done and whether all is.
+ */
+export function pipSquares(done, all, most) {
+  if (!Number.isInteger(done) || !Number.isInteger(all) || all < 1 || done < 0 || done > all) return null
+  if (all <= most) return { squares: all, full: done }
+  const near = Math.round((done / all) * most)
+  const full = done === all ? most : Math.min(Math.max(near, done > 0 ? 1 : 0), most - 1)
+  return { squares: most, full }
+}

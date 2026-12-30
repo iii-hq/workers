@@ -1,0 +1,207 @@
+/** Catalogue 10, widgets in the Context of a conversation: where one can stand, what the worker says, and its words. */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { buildNativeUi } from '../src/build.mjs'
+import { pipSquares } from '../src/messages.mjs'
+import { createTestHost } from '../src/testing/index.mjs'
+import { fixture, opsSince, pkg } from './helpers'
+
+const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
+const calls = { 'demo::rates': 'cheap', 'demo::keep': null }
+const host = async (options = {}) => createTestHost({ bundle: await fixture('context'), calls, ...options })
+
+describe('what the Context adds to the schema', () => {
+  it('names only rules of it that are there, and no feature of its own', () => {
+    // `context.of`, `on`, `pip` and `reads` are a declaration's.
+    const named = [...JSON.stringify(catalog).matchAll(/\bcontext\.([a-z]+)\b/g)].map(([, key]) => key)
+    for (const key of named.filter((k) => !['of', 'on', 'reads'].includes(k))) {
+      expect(catalog.context, key).toHaveProperty(key)
+    }
+    expect(catalog.features).not.toContain('context.v1')
+  })
+})
+
+describe('the declaration', () => {
+  it('goes in ready: its places, what it asks, and no size where no cell is', async () => {
+    const h = await host()
+    const context = { of: 'demo::sessions::order', on: 'demo::sessions::on-order-changed', pip: true }
+    const [order, both] = h.ready.widgets ?? []
+    expect(order).toEqual({
+      ...{ id: 'order', title: 'The order', icon: 'box', blurb: '', catalog: 10, params: [], places: ['context'] },
+      context: { ...context, reads: ['demo::rates'] },
+    })
+    // An app of an older catalogue leaves out what has no size, and takes the other for one of the Dashboard's.
+    expect('sizes' in order || 'size' in order).toBe(false)
+    expect(both).toMatchObject({ sizes: ['S', 'M'], size: 'M', places: ['dashboard', 'context'] })
+    expect(h.ready.catalog).toBe(1)
+    await h.mountContext('order', { name: 'Mugs' })
+    expect(h.logs.filter((l) => l.level === 'warn')).toEqual([])
+  })
+
+  it('says nothing new for a widget of the Dashboard alone', async () => {
+    const h = await createTestHost({ bundle: await fixture('messages') })
+    expect(Object.keys(h.ready.widgets?.[0] ?? {})).toEqual([
+      ...['id', 'title', 'icon', 'blurb', 'sizes', 'size', 'catalog', 'params'],
+    ])
+  })
+
+  const ONE = `title: 'A', icon: 'box', view: () => null`
+  const CONTEXT = `places: ['context'], context: { of: 'demo::of' }, text: () => 'x'`
+  it.each([
+    [`{ ${ONE} }`, '"a" sizes: need at least one of S, M, L, XL'],
+    [`{ ${ONE}, places: [] }`, '"a" places: need dashboard, context or both'],
+    [`{ ${ONE}, places: ['page'] }`, '"a" places: unknown place "page"'],
+    [`{ ${ONE}, ${CONTEXT}, places: ['context', 'context'] }`, '"a" places: repeat a place'],
+    [
+      `{ ${ONE}, sizes: ['M'], context: { of: 'demo::of' } }`,
+      `"a" context: is for the Context, which isn't one of its places`,
+    ],
+    [`{ ${ONE}, sizes: ['M'], text: () => 'x' }`, `"a" text: is for the Context, which isn't one of its places`],
+    [`{ ${ONE}, ${CONTEXT}, sizes: ['M'] }`, `"a" sizes: is for the Dashboard, which isn't one of its places`],
+    [`{ ${ONE}, ${CONTEXT}, params: {} }`, `"a" params: is for the Dashboard, which isn't one of its places`],
+    [`{ ${ONE}, ${CONTEXT}, context: undefined }`, '"a" context: must say of: the function that knows a conversation'],
+    [`{ ${ONE}, ${CONTEXT}, text: undefined }`, '"a": has no text, which one of the Context needs'],
+    [`{ ${ONE}, ${CONTEXT}, context: { of: 'of' } }`, '"a" context.of: "of" is not a function id (<ns>::…)'],
+    [
+      `{ ${ONE}, ${CONTEXT}, context: { of: 'other::of' } }`,
+      '"a" context.of: must be of demo (demo::…), not other::of',
+    ],
+    [`{ ${ONE}, ${CONTEXT}, context: { of: 'demo::of', on: 'other::on' } }`, '"a" context.on: must be of demo'],
+    [`{ ${ONE}, ${CONTEXT}, context: { of: 'demo::of', reads: ['b::c'] } }`, '"a" context.reads: must be of demo'],
+    [`{ ${ONE}, ${CONTEXT}, context: { of: 'demo::of', pip: 1 } }`, '"a" context.pip: must be true or false'],
+  ])('is refused when it is wrong: %s', async (widget, error) => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-context-'))
+    try {
+      const entry = join(dir, 'app.tsx')
+      writeFileSync(
+        entry,
+        `import { defineApp, defineWidget, Page } from '@iii-dev/native-ui'
+         defineApp({ pages: { root: () => <Page title="x" /> }, widgets: { a: defineWidget(${widget} as never) } })`,
+      )
+      await expect(buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo' })).rejects.toThrow(error)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('is written beside the bundle, whose smoke run mounts it where it stands', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-context-'))
+    const log = { info() {}, warn() {}, error() {} }
+    try {
+      const outfile = join(dir, 'native.js')
+      const made = await buildNativeUi({ entry: join(pkg, 'test/fixtures/context.tsx'), outfile, ns: 'demo', log })
+      expect(made.widgets.map((w) => w.places)).toEqual([['context'], ['dashboard', 'context']])
+      expect(JSON.parse(readFileSync(made.widgetsFile as string, 'utf8'))).toEqual(made.widgets)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('one in the Context', () => {
+  it('knows the conversation, its width and what the worker answered', async () => {
+    const h = await host()
+    const inst = await h.mountContext('order', { name: 'Mugs', done: 1, all: 3 }, { w: 300, session: 'c1' })
+    expect(h.tree(inst)?.type).toBe('Widget')
+    expect(h.contextShows(inst)).toEqual({ shows: 'view', text: 'Mugs, 1 of 3' })
+    expect(h.prop('name', 'text')).toBe('Mugs L 0 cheap')
+    expect(h.prop('place', 'text')).toBe('context 300 c1')
+    expect(h.prop('boxes', 'size')).toBe('stack')
+  })
+
+  it('takes another answer and another width in place', async () => {
+    const h = await host()
+    const inst = await h.mountContext('order', { name: 'Mugs', done: 1, all: 3 })
+    await h.press('strip')
+    const [node, from] = [h.find('name').id, h.messages.length]
+    await h.setKnown(inst, { name: 'Caps', done: 2, all: 3 })
+    await h.resizeContext(inst, 280)
+    expect(h.find('name').id).toBe(node)
+    expect(h.prop('name', 'text')).toBe('Caps L 1 cheap')
+    expect(h.prop('place', 'text')).toBe('context 280 s1')
+    expect(h.contextShows(inst).text).toBe('Caps, 2 of 3')
+    // Nothing was made again.
+    expect(opsSince(h, from).filter(([op]) => op === 1)).toEqual([])
+    const after = h.messages.length
+    await h.setKnown(inst, { name: 'Caps', done: 2, all: 3 })
+    expect(h.messages.length).toBe(after)
+  })
+
+  it('is its words when its view throws, and is tried again with the next answer', async () => {
+    const h = await host()
+    const inst = await h.mountContext('order', { name: 'broken' })
+    expect(h.contextShows(inst)).toEqual({ shows: 'text', text: 'broken, 0 of 0' })
+    expect(h.errors.filter((e) => !e.fatal).map((e) => e.message)).toContain('a view that throws')
+    await h.setKnown(inst, { name: 'Mugs' })
+    expect(h.contextShows(inst)).toEqual({ shows: 'view', text: 'Mugs, 0 of 0' })
+    // Its neighbour never noticed.
+    const other = await h.mountContext('order', { name: 'Caps' })
+    expect(h.contextShows(other).shows).toBe('view')
+  })
+
+  it('has no words when text gives none, which is said', async () => {
+    const h = await host()
+    const inst = await h.mountContext('order', { name: 'mute' })
+    expect(h.contextShows(inst)).toEqual({ shows: 'view', text: null })
+    expect(h.errors.map((e) => e.message)).toContain('widget "order": text must answer words')
+  })
+
+  it('leaves nothing behind when it goes', async () => {
+    const h = await host()
+    const inst = await h.mountContext('order', { name: 'Mugs' })
+    await h.unmountContext(inst)
+    expect(h.findAll({ type: 'Widget' })).toEqual([])
+  })
+
+  it('is the same view as on the Dashboard, which knows nothing', async () => {
+    const h = await host()
+    await h.mountWidget('both', {}, { size: 'S', w: 170, h: 120 })
+    expect(h.prop('place-both', 'text')).toBe('dashboard S {}')
+    const inst = await h.mountContext('both', { name: 'Mugs' })
+    expect(h.findAll('place-both', { within: h.roots.get(inst) }).map((n) => h.prop(n.id, 'text'))).toEqual([
+      'context L {"name":"Mugs"}',
+    ])
+  })
+
+  it('is refused where the declaration puts it nowhere', async () => {
+    const h = await createTestHost({ bundle: await fixture('messages') })
+    await expect(h.mountContext('place')).rejects.toThrow('the bundle declares no widget "place" of the Context')
+  })
+})
+
+describe('what it may do', () => {
+  const refused = (h: Awaited<ReturnType<typeof host>>) => h.errors.filter((e) => /demo::keep/.test(e.message)).length
+
+  it('calls by itself only what it said it reads, until it is touched', async () => {
+    const h = await host()
+    await h.mountContext('order', { name: 'Mugs' })
+    expect(h.prop('name', 'text')).toContain('cheap')
+    expect(refused(h)).toBe(1)
+    await h.press('keep')
+    expect(refused(h)).toBe(1)
+  })
+
+  it('opens the web after a touch, as a message does', async () => {
+    const h = await host()
+    await h.mountContext('order', { name: 'Mugs' })
+    const before = h.errors.length
+    await h.press('web')
+    expect(h.errors.length).toBe(before)
+  })
+})
+
+describe('the squares of the header', () => {
+  it.each([
+    [0, 5, { squares: 5, full: 0 }],
+    [13, 22, { squares: 12, full: 7 }],
+    [1, 400, { squares: 12, full: 1 }],
+    [399, 400, { squares: 12, full: 11 }],
+    [22, 22, { squares: 12, full: 12 }],
+    [6, 5, null],
+    [0, 0, null],
+  ])('%i of %i', (done, all, is) => {
+    expect(pipSquares(done, all, catalog.limits.maxPipSquares)).toEqual(is)
+  })
+})

@@ -833,14 +833,14 @@ class TestHost {
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
     const own = name === 'openUrl' && this._ownAddress(args.url)
     // The Chat has where to ask, for a message somebody has just touched.
-    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._isMessage(this.widgetTouch.inst)
+    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._inChat(this.widgetTouch.inst)
     if (QUESTIONS.has(name) && !own && !link && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
-        if (this._onlyMessages() && !this._lately(this.widgetTouch) && !this._reads().includes(args.fn)) {
+        if (this._onlyChat() && !this._lately(this.widgetTouch) && !this._reads().includes(args.fn)) {
           return this._error(reqId, 'forbidden', `${args.fn}: ${BY_ITSELF}`)
         }
         // Like the device host: the call fails after its timeoutMs (default
@@ -1031,18 +1031,20 @@ class TestHost {
     return !this.deck.length && this.widgetMounts.size > 0
   }
 
-  _isMessage(inst) {
-    return this.widgetMounts.get(inst)?.message === true
+  /** A message of the Chat, or a widget beside it: there because somebody opened a conversation. */
+  _inChat(inst) {
+    return this.widgetMounts.get(inst)?.chat !== undefined
   }
 
-  /** Nothing but messages of the Chat is on screen: whatever is asked, one of them does. */
-  _onlyMessages() {
-    return this._fromWidget() && [...this.widgetMounts.keys()].every((inst) => this._isMessage(inst))
+  /** Nothing but what a conversation shows is on screen: whatever is asked, one of them does. */
+  _onlyChat() {
+    return this._fromWidget() && [...this.widgetMounts.keys()].every((inst) => this._inChat(inst))
   }
 
-  /** What the app's messages may call by themselves. */
+  /** What the app's messages, and its widgets of the Context, may call by themselves. */
   _reads() {
-    return (this.ready?.messages ?? []).flatMap((m) => m.reads ?? [])
+    const own = [...(this.ready?.messages ?? []), ...(this.ready?.widgets ?? []).map((w) => w.context ?? {})]
+    return own.flatMap((m) => m.reads ?? [])
   }
 
   /** `clipboardWrite`: words at any time, or a file (catalogue 7) for a page somebody touched. */
@@ -1253,8 +1255,8 @@ class TestHost {
   widgetForm(id, size, params = {}) {
     const decl = this.ready?.widgets?.find((w) => w.id === id)
     if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
-    if (!decl.sizes.includes(size)) {
-      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    if (!decl.sizes?.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes?.join(' ') ?? 'none'})`)
     }
     const values = {}
     for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
@@ -1280,7 +1282,7 @@ class TestHost {
     const decl = this._messageOf(id)
     const inst = this.nextInst++
     const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
-    this.widgetMounts.set(inst, { id, message: true, params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this.widgetMounts.set(inst, { id, chat: 'message', params: { calls: this._callsOf(decl, calls) }, surface: box })
     this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
     await this.settle()
     return inst
@@ -1332,7 +1334,59 @@ class TestHost {
 
   _mountedMessage(inst) {
     const m = this.widgetMounts.get(inst)
-    if (!m?.message) throw new Error(`${inst} is not a mounted message`)
+    if (m?.chat !== 'message') throw new Error(`${inst} is not a mounted message`)
+    return m
+  }
+
+  /**
+   * Mounts widget `id` in the Context of a conversation (catalogue 10), with
+   * `known`: the `params` its `context.of` would answer. Resolves with its
+   * instance id.
+   */
+  async mountContext(id, known = {}, surface = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl?.context) throw new Error(`the bundle declares no widget "${id}" of the Context`)
+    const inst = this.nextInst++
+    const box = { w: 360, h: catalog.limits.maxContextHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'context', params: { known }, surface: box })
+    this._enqueue([6, inst, id, { known }, { kind: 'context', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The worker answered another thing for the conversation: `params`, no remount. */
+  async setKnown(inst, known) {
+    this._mountedContext(inst).params = { known }
+    this._enqueue([11, inst, { known }])
+    await this.settle()
+  }
+
+  /** The pane has another width: `surface`, no remount. */
+  async resizeContext(inst, w) {
+    const m = this._mountedContext(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The widget left the pane: `unmount`. */
+  async unmountContext(inst) {
+    this._mountedContext(inst)
+    this.widgetMounts.delete(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /** What the pane shows for one: `view` when its body has something, else its `text` (null: its line stands for it). */
+  contextShows(inst) {
+    this._mountedContext(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    return { shows: (root?.slots?.body ?? []).length > 0 ? 'view' : 'text', text: root?.props?.text ?? null }
+  }
+
+  _mountedContext(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'context') throw new Error(`${inst} is not a mounted widget of the Context`)
     return m
   }
 
@@ -1348,7 +1402,8 @@ class TestHost {
     }
     return calls
       .map(({ fn, input = {}, output = null, state = 'done' }) => {
-        if (!decl.of.includes(fn)) throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
+        if (!decl.of.includes(fn))
+          throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
         return { fn, input: cut(input), output: cut(output), state }
       })
       .filter((c) => c.state !== 'started' || decl.when === 'started')
@@ -2165,7 +2220,7 @@ class TestHost {
   /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
   _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    const still = this._inWidget(id) && !this.widgetMounts.get(this._instanceOf(id)).message
+    const still = this._inWidget(id) && this.widgetMounts.get(this._instanceOf(id)).chat !== 'message'
     if (row || !this._isFile(props?.src) || still) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
   }

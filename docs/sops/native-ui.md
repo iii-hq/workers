@@ -443,6 +443,24 @@ mounts each message with real inputs and answers of the function
 leaves `.app(…)` out. The functions a message reads its pictures from (section
 8) are as any other's.
 
+A widget can stand in the Context too, the pane beside a conversation
+(catalogue 10, `places: ['context']`; the SDK's README, "Widgets of the
+Context"). It is in the same `native.widgets.json`, and the worker adds the two
+functions its `context` names:
+
+- **`of`**, `{ session_id }` → `null` or `{ params, line, quiet?, pip? }`: what
+  the worker knows about that conversation. Answer `null` for a conversation it
+  knows nothing of; that is most of them. It is asked with 2 s to answer, so
+  read what is kept, and call nobody.
+- **`on`**, a private function that others observe (as `<ns>::on-…` elsewhere),
+  whose event is `{ session_id }`. Work out who is touched only while it is
+  observed (`is_observed`).
+
+The worker knows whose conversation a call comes from by the harness's mark in
+the call's baggage (`iii.session.id`), or by a `session_id` that the caller
+gives. Declare that field for agents that call from a shell, as `metadata` says
+in `crates/native-ui` ("Whose conversation").
+
 ## 8. Files and sound
 
 From catalogue 6 on the iii app itself calls two kinds of functions of the

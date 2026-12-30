@@ -395,7 +395,10 @@ export async function checkBundle(source, { ns, smoke = true, failBytes, checkIc
             `widget "${w.id}" icon "${w.icon}" is not in the catalogue's icons; hosts draw a neutral square`,
           )
         }
-        const inst = await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
+        // One that only stands beside a conversation, there: with nothing known its words may be all it has.
+        const inst = w.size
+          ? await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
+          : await host.mountContext(w.id, {})
         const failed = host.errors.filter((e) => e.fatal)
         if (failed.length) throw new Error(`mounting widget "${w.id}" failed: ${failed[0].message}`)
         if (!host.roots.get(inst)) throw new Error(`mounting widget "${w.id}" rendered nothing`)

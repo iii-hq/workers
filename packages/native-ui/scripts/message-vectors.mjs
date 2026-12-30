@@ -1,5 +1,5 @@
 /** The cases of vectors/message.json (gen-vectors.mjs says what each list holds). */
-import { foldMessages, messageHeight } from '../src/messages.mjs'
+import { foldMessages, messageHeight, pipSquares } from '../src/messages.mjs'
 
 const FILE = { id: 'file', of: ['storage::putObject', 'storage::uploadFinish'], when: 'done', catalog: 10 }
 const RUN = { id: 'run', of: ['ci::start'], when: 'started', catalog: 10 }
@@ -17,7 +17,11 @@ const FOLDS = [
   ['one that runs is there from the start when the message says so', [RUN], [{ fn: 'ci::start', state: 'started' }]],
   ['one that failed keeps its row', [FILE], [put('failed'), put(), put('failed')]],
   ['all of them failed', [FILE, RUN], [put('failed'), { fn: 'ci::start', state: 'failed' }]],
-  ['two messages, each where its first call was', [FILE, RUN], [other, { fn: 'ci::start', state: 'done' }, put(), finish()]],
+  [
+    'two messages, each where its first call was',
+    [FILE, RUN],
+    [other, { fn: 'ci::start', state: 'done' }, put(), finish()],
+  ],
   ['a function that two name is of the first', [FILE, { ...RUN, of: ['storage::putObject', 'ci::start'] }], [put()]],
   ['past the most calls of one, another begins', [FILE], Array.from({ length: 201 }, () => put())],
 ]
@@ -37,7 +41,29 @@ const HEIGHTS = [
   ['nothing at all', at({ wants: 0 })],
 ]
 
+/** [name, done, all] */
+const PIPS = [
+  ['nothing done', 0, 5],
+  ['one each', 2, 5],
+  ['as many as there may be', 7, 12],
+  ['past them, in proportion', 13, 22],
+  ['one of many is seen', 1, 400],
+  ['none of many', 0, 400],
+  ['all but one is not all', 399, 400],
+  ['all', 22, 22],
+  ['of nothing', 0, 0],
+  ['more than all', 6, 5],
+  ['less than none', -1, 5],
+  ['a part of one', 1.5, 5],
+]
+
 export const messageVectors = () => ({
-  folds: FOLDS.map(([name, declarations, calls]) => ({ name, declarations, calls, messages: foldMessages(declarations, calls) })),
+  folds: FOLDS.map(([name, declarations, calls]) => ({
+    name,
+    declarations,
+    calls,
+    messages: foldMessages(declarations, calls),
+  })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
+  pips: PIPS.map(([name, done, all]) => ({ name, done, all, most: 12, is: pipSquares(done, all, 12) })),
 })

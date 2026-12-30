@@ -27,7 +27,7 @@ import { messageSupport } from './runtime/message-support'
 import { type ElementNode, setPageRoot } from './runtime/tree'
 import { isVmStop, reportError } from './runtime/wire'
 import type { JsonObject, JsonValue } from './types'
-import { useWidgetSurface } from './widget'
+import { useWidgetSurface, type WidgetPlace } from './widget'
 
 /** The catalogue a message needs at least. */
 export const MESSAGE_CATALOG = 10
@@ -176,20 +176,20 @@ export function useMessage<M extends MessageDefinition<any> = MessageDefinition>
 
 /** Where a view is drawn, for one that a widget and a message share. */
 export interface Surface {
-  readonly place: 'message' | 'dashboard'
+  readonly place: 'message' | WidgetPlace
   /** In dp: a message's own width, a widget's body. */
   width: Accessor<number>
-  /** The conversation, in a message. */
+  /** The conversation, in a message and in the Context. */
   readonly session?: string
 }
 
-/** Where the view is drawn: in the Chat (`message`) or on the Dashboard. Not in a page. */
+/** Where the view is drawn: in the Chat (`message`), beside it (`context`) or on the Dashboard. Not in a page. */
 export function useSurface(): Surface {
   const m = useContext(MessageContext)
   if (m) return { place: 'message', width: m.width, session: m.session }
-  const width = useWidgetSurface()
-  if (!width) throw new Error('useSurface is only available inside the view of a widget or of a message')
-  return { place: 'dashboard', width }
+  const widget = useWidgetSurface()
+  if (!widget) throw new Error('useSurface is only available inside the view of a widget or of a message')
+  return widget
 }
 
 const object = (value: unknown): JsonObject =>

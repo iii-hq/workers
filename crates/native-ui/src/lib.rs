@@ -65,6 +65,7 @@ const MAX_WIDGET_PARAMS: usize = 12;
 /// The catalogue that added widgets (`Widget`, `widget.v1`).
 const WIDGET_CATALOG: u64 = 4;
 const WIDGET_SIZES: [&str; 4] = ["S", "M", "L", "XL"];
+const WIDGET_PLACES: [&str; 2] = ["dashboard", "context"];
 const PARAM_KINDS: [&str; 6] = ["one", "many", "toggle", "text", "number", "from"];
 /// The file `buildNativeUi` writes the widget declarations to, next to the bundle.
 pub const WIDGETS_FILE: &str = "native.widgets.json";
@@ -73,6 +74,8 @@ const MAX_MESSAGES: usize = 24;
 const MAX_MESSAGE_FUNCTIONS: usize = 32;
 /// The catalogue that added messages of the Chat (`Message`).
 const MESSAGE_CATALOG: u64 = 10;
+/// The catalogue that added widgets of the Context (`places`, `context`).
+const CONTEXT_CATALOG: u64 = 10;
 /// The file `buildNativeUi` writes the message declarations to, next to the bundle.
 pub const MESSAGES_FILE: &str = "native.messages.json";
 /// How often the dev watcher looks at the built bundle. Each look is one
@@ -202,10 +205,14 @@ impl NativeUi {
     /// descriptor (`native_ui.widgets`), so the app lists them without the VM.
     /// An empty array means none.
     ///
+    /// One of the Context (`places`, catalogue 10) says which function of the
+    /// worker knows a conversation; without `dashboard` among its places it
+    /// has no sizes, by which an app of an older catalogue leaves it out.
+    ///
     /// Panics when the JSON is not a list of widget declarations (catalog.json
-    /// `widget.declaration`), when a `from` parameter names a function
-    /// outside `<ns>::`, or when a parameter's `sizes` are not some of the
-    /// widget's sizes, in their order.
+    /// `widget.declaration`), when a `from` parameter or `context` names a
+    /// function outside `<ns>::`, or when a parameter's `sizes` are not some
+    /// of the widget's sizes, in their order.
     pub fn widgets(mut self, json: &str) -> Self {
         let widgets = parse_widgets(&self.ns, json)
             .unwrap_or_else(|e| panic!("NativeUi::new(\"{}\").widgets: {e}", self.ns));
@@ -248,7 +255,7 @@ impl NativeUi {
 
     /// The function's metadata as the app reads it (`internal` and
     /// `native_ui`), for the bundle as given. Panics without `bundle`, and
-    /// without `app` when there are no messages.
+    /// without `app` unless all it has is messages and widgets of the Context.
     pub fn metadata(&self) -> Value {
         let (app, path, source) = self.parts();
         metadata(
@@ -262,8 +269,8 @@ impl NativeUi {
     fn parts(&self) -> (Option<&AppInfo>, &str, &str) {
         let app = self.app.as_ref();
         assert!(
-            app.is_some() || (self.declared.messages.is_some() && self.declared.widgets.is_none()),
-            "NativeUi::new(\"{}\") needs .app(title, icon, blurb): only a worker with nothing but messages goes without",
+            app.is_some() || self.declared.only_in_conversations(),
+            "NativeUi::new(\"{}\") needs .app(title, icon, blurb): only a worker with nothing but messages and widgets of the Context goes without",
             self.ns
         );
         let (Some(path), Some(source)) = (self.bundle_path.as_deref(), self.source.as_deref())
@@ -364,6 +371,14 @@ struct Declared {
 }
 
 impl Declared {
+    /// It has something, and all of it is drawn in a conversation or beside one.
+    fn only_in_conversations(&self) -> bool {
+        let widgets = self.widgets.as_ref().and_then(Value::as_array);
+        let on_dashboard = |w: &Value| w.get("sizes").is_some();
+        (self.messages.is_some() || widgets.is_some())
+            && !widgets.is_some_and(|all| all.iter().any(on_dashboard))
+    }
+
     /// The files next to a rebuilt bundle, which may have changed with it: no file is none, and one that can't be read
     /// or isn't valid keeps what `self` has.
     async fn reload(self, ns: &str, bundle: &Path) -> Self {
@@ -508,18 +523,31 @@ fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
             .copied()
             .filter(|s| sizes.contains(s))
             .collect();
-        if sizes.is_empty() || ordered != sizes {
-            return Err(format!(
-                "widget \"{id}\": sizes must be some of S, M, L, XL, in that order"
-            ));
+        let in_context = in_context(ns, id, w)?;
+        if in_context && !in_places(w, "dashboard") {
+            // By that an app of an older catalogue leaves it out.
+            if w.get("sizes").is_some() || w.get("size").is_some() {
+                return Err(format!(
+                    "widget \"{id}\": sizes are for the dashboard, which isn't one of its places"
+                ));
+            }
+        } else {
+            if sizes.is_empty() || ordered != sizes {
+                return Err(format!(
+                    "widget \"{id}\": sizes must be some of S, M, L, XL, in that order"
+                ));
+            }
+            if !w["size"].as_str().is_some_and(|s| sizes.contains(&s)) {
+                return Err(format!("widget \"{id}\": size must be one of its sizes"));
+            }
         }
-        if !w["size"].as_str().is_some_and(|s| sizes.contains(&s)) {
-            return Err(format!("widget \"{id}\": size must be one of its sizes"));
-        }
-        if !w["catalog"].as_u64().is_some_and(|c| c >= WIDGET_CATALOG) {
-            return Err(format!(
-                "widget \"{id}\": catalog must be {WIDGET_CATALOG} or more"
-            ));
+        let least = if in_context {
+            CONTEXT_CATALOG
+        } else {
+            WIDGET_CATALOG
+        };
+        if !w["catalog"].as_u64().is_some_and(|c| c >= least) {
+            return Err(format!("widget \"{id}\": catalog must be {least} or more"));
         }
         let params = w["params"]
             .as_array()
@@ -574,6 +602,70 @@ fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
     Ok((!list.is_empty()).then_some(value))
 }
 
+fn in_places(widget: &Value, place: &str) -> bool {
+    match widget["places"].as_array() {
+        Some(places) => places.iter().any(|p| p == place),
+        None => place == "dashboard",
+    }
+}
+
+/// Whether widget `id` stands in the Context too, with what it asks there checked.
+fn in_context(ns: &str, id: &str, w: &Value) -> Result<bool, String> {
+    let there = in_places(w, "context");
+    if let Some(places) = w.get("places") {
+        let named: Vec<&str> = (places.as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let known = WIDGET_PLACES.iter().copied().filter(|p| named.contains(p));
+        if named.is_empty() || known.collect::<Vec<_>>() != named {
+            return Err(format!(
+                "widget \"{id}\": places must be some of dashboard, context, in that order"
+            ));
+        }
+    }
+    let of_it = &w["context"];
+    if there != of_it.is_object() {
+        return Err(format!(
+            "widget \"{id}\": context goes with the place context, and only with it"
+        ));
+    }
+    if there {
+        let what = format!("widget \"{id}\" context");
+        let whole = |key: &str| Value::Array(of_it.get(key).cloned().into_iter().collect());
+        own_functions(ns, &what, "of", &whole("of"), 1)?;
+        own_functions(ns, &what, "on", &whole("on"), 0)?;
+        own_functions(ns, &what, "reads", &of_it["reads"], 0)?;
+    }
+    Ok(there)
+}
+
+/// The functions a declaration names in `key`, at least `least` of them, each one of the worker's own.
+fn own_functions<'a>(
+    ns: &str,
+    what: &str,
+    key: &str,
+    named: &'a Value,
+    least: usize,
+) -> Result<Vec<&'a str>, String> {
+    let named = named.as_array().map_or(&[][..], Vec::as_slice);
+    if named.len() < least || named.len() > MAX_MESSAGE_FUNCTIONS {
+        return Err(format!(
+            "{what}: {key} must name {least} to {MAX_MESSAGE_FUNCTIONS} functions"
+        ));
+    }
+    let own = format!("{ns}::");
+    let named: Vec<&str> = (named.iter().map(|f| f.as_str().unwrap_or_default())).collect();
+    let other = named
+        .iter()
+        .find(|f| f.len() <= own.len() || !f.starts_with(&own));
+    match other {
+        Some(other) => Err(format!(
+            "{what}: {key} must be functions of {ns} ({own}…), got \"{other}\""
+        )),
+        None => Ok(named),
+    }
+}
+
 /// The message declarations of `json` (what `buildNativeUi` wrote), checked:
 /// `None` for an empty list.
 fn parse_messages(ns: &str, json: &str) -> Result<Option<Value>, String> {
@@ -587,7 +679,6 @@ fn parse_messages(ns: &str, json: &str) -> Result<Option<Value>, String> {
             list.len()
         ));
     }
-    let own = format!("{ns}::");
     let mut ids: Vec<&str> = Vec::new();
     let mut taken: Vec<&str> = Vec::new();
     for message in list {
@@ -601,25 +692,10 @@ fn parse_messages(ns: &str, json: &str) -> Result<Option<Value>, String> {
             return Err(format!("message \"{id}\" appears twice"));
         }
         ids.push(id);
-        let functions = |key: &str, least: usize| {
-            let named = message[key].as_array().map_or(&[][..], Vec::as_slice);
-            if named.len() < least || named.len() > MAX_MESSAGE_FUNCTIONS {
-                return Err(format!(
-                    "message \"{id}\": {key} must name {least} to {MAX_MESSAGE_FUNCTIONS} functions"
-                ));
-            }
-            let named = named.iter().map(|f| f.as_str().unwrap_or_default());
-            if let Some(other) = named
-                .clone()
-                .find(|f| f.len() <= own.len() || !f.starts_with(&own))
-            {
-                return Err(format!(
-                    "message \"{id}\": {key} must be functions of {ns} ({own}…), got \"{other}\""
-                ));
-            }
-            Ok(named)
-        };
-        functions("reads", 0).map(drop)?;
+        let what = format!("message \"{id}\"");
+        let functions =
+            |key: &str, least: usize| own_functions(ns, &what, key, &message[key], least);
+        functions("reads", 0)?;
         for function in functions("of", 1)? {
             if taken.contains(&function) {
                 return Err(format!(
@@ -1016,6 +1092,83 @@ mod tests {
         ];
         for (json, error) in cases {
             let err = parse_widgets("browser", json).unwrap_err();
+            assert!(err.contains(error), "{json}: {err}");
+        }
+    }
+
+    /// Widget "a" with the rest of its declaration.
+    fn widget(rest: &str) -> String {
+        format!(
+            r#"[{{"id":"a","title":"A","icon":"box","blurb":"","catalog":10,"params":[]{rest}}}]"#
+        )
+    }
+
+    const BESIDE: &str = r#","places":["context"],"context":{"of":"browser::sessions::tabs","on":"browser::on-tabs","pip":true,"reads":["browser::state"]}"#;
+
+    #[test]
+    fn a_widget_of_the_context_goes_in_as_it_is() {
+        let both = widget(&format!(
+            r#"{},"sizes":["M"],"size":"M""#,
+            BESIDE.replace(r#"["context"]"#, r#"["dashboard","context"]"#)
+        ));
+        for json in [widget(BESIDE), both.clone()] {
+            let meta = browser().widgets(&json).metadata();
+            assert_eq!(
+                meta["native_ui"]["widgets"],
+                serde_json::from_str::<Value>(&json).unwrap()
+            );
+        }
+        // Nobody opens a page of a worker that is only in conversations.
+        let bare = |json: &str| {
+            NativeUi::new("browser")
+                .bundle("browser/native.js", BUNDLE)
+                .widgets(json)
+        };
+        let meta = bare(&widget(BESIDE)).metadata();
+        assert!(meta["native_ui"].get("app").is_none());
+        assert!(std::panic::catch_unwind(|| bare(&both).metadata()).is_err());
+    }
+
+    #[test]
+    fn a_wrong_widget_of_the_context_is_refused() {
+        let with = |from: &str, to: &str| {
+            assert!(BESIDE.contains(from), "{from}");
+            widget(&BESIDE.replace(from, to))
+        };
+        for (json, error) in [
+            (with(r#"["context"]"#, "[]"), "places must be some of"),
+            (
+                with(r#"["context"]"#, r#"["context","dashboard"]"#),
+                "in that order",
+            ),
+            (with(r#"["context"]"#, r#"["dashboard"]"#), "only with it"),
+            (
+                widget(r#","places":["context"]"#),
+                "context goes with the place context",
+            ),
+            (
+                with(r#""of":"browser::sessions::tabs","#, ""),
+                "of must name 1",
+            ),
+            (
+                with("browser::sessions::tabs", "other::tabs"),
+                "of must be functions of browser",
+            ),
+            (
+                with("browser::on-tabs", "other::on"),
+                "on must be functions",
+            ),
+            (with("browser::state", "other::state"), "reads must be"),
+            (
+                widget(&format!(r#"{BESIDE},"sizes":["M"],"size":"M""#)),
+                "sizes are for the dashboard",
+            ),
+            (
+                widget(BESIDE).replace(r#""catalog":10"#, r#""catalog":9"#),
+                "catalog must be 10",
+            ),
+        ] {
+            let err = parse_widgets("browser", &json).unwrap_err();
             assert!(err.contains(error), "{json}: {err}");
         }
     }

@@ -383,7 +383,7 @@ export const ENUMS = {
   canvasMode: ['browse', 'point', 'still'],
   compareMode: ['wipe', 'side', 'hold'],
   blockState: ['done', 'doing', 'todo', 'past', 'review'],
-  blocksSize: ['line', 'tile', 'square'],
+  blocksSize: ['line', 'tile', 'square', 'stack'],
   chartMark: ['due', 'lands'],
   spineMark: ['due', 'done', 'ask', 'dot', 'now'],
   dragWay: ['up', 'down'],
@@ -660,7 +660,7 @@ export const TYPES = {
       align: [17, T_ENUM, 3, 'crossAlign'],
       justify: [18, T_ENUM, 0, 'mainArrange'],
     },
-    events: 0,
+    events: 2, // press
     slots: { children: [0, true] },
   },
   Text: {
@@ -1166,6 +1166,7 @@ export const TYPES = {
       hue: [19, T_ENUM, null, 'hue'],
       selected: [20, T_STRING],
       side: [21, T_DP, 22],
+      columns: [22, T_INT, 3],
     },
     events: 32, // select
     slots: {},
@@ -1350,6 +1351,7 @@ export const TYPES = {
       tone: [19, T_ENUM, 0, 'tone'],
       open: [20, T_STRING],
       openParams: [21, T_JSON],
+      text: [22, T_STRING],
     },
     events: 0,
     slots: { body: [0, true] },
@@ -1473,7 +1475,7 @@ const ADDED: Readonly<Record<number, string>> = {
   7: 'Canvas Compare Blocks Pin HtmlView.page HtmlView.resize HtmlView.fold HtmlView.cover HtmlView.onFrame HtmlView.onEnd',
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
-  10: 'Band Message',
+  10: 'Band Message Blocks.columns Widget.text',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

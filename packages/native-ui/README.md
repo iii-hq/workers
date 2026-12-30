@@ -31,7 +31,7 @@ the run's summary). To pick the version yourself, bump `version` in
 
 | Entry | What |
 |---|---|
-| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget`, `param` and `useWidget`, `defineMessage`, `useMessage` and `useSurface`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
+| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget` (the Dashboard's and the Context's), `param` and `useWidget`, `defineMessage`, `useMessage` and `useSurface`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
 | `@iii-dev/native-ui/renderer` | The `solid-js/universal` renderer the JSX compiles against (the build wires it; apps never import it) |
 | `@iii-dev/native-ui/build` | `buildNativeUi`: TSX → one IIFE bundle, with size limits, a smoke run and `--watch` |
 | `@iii-dev/native-ui/testing` | `createTestHost`: the bundle in `quickjs-emscripten` with the device VM's globals, driven like the app drives it |
@@ -1511,7 +1511,7 @@ defineApp({ messages: [report], pages: { root: Root } })
   that moves the conversation.
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
-  width(), session? }`, with `place` `'message'` or `'dashboard'`.
+  width(), session? }`, with `place` `'message'`, `'context'` or `'dashboard'`.
 - **`Band`** is a Column in the worker's own colour, its tile's, with that colour's ink on it: text, icons and buttons
   need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
   the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
@@ -1649,6 +1649,101 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 
 The example with every parameter kind and testTags for a host's tests:
 `examples/widgets` (`pnpm -F @iii-dev/native-ui build:widgets`).
+
+### Widgets of the Context (catalogue 10)
+
+The Context is the pane beside a conversation. A widget there shows what a
+worker knows about that conversation: the project it works on, the order it is
+packing. The worker is asked for each conversation, and one that knows nothing
+isn't there. No agent has to learn anything for it.
+
+```tsx
+import { Band, Blocks, defineApp, defineWidget, iii, Text, useWidget, Widget } from '@iii-dev/native-ui'
+
+interface Order {
+  id: string
+  name: string
+  packed: number
+  all: number
+}
+
+const order = defineWidget({
+  title: 'The order',
+  icon: 'box',
+  places: ['context'],                             // the default is ['dashboard']; ['dashboard', 'context'] is both
+  context: {
+    of: 'shop::sessions::order',                   // { session_id } → null, or { params, line, quiet?, pip? }
+    on: 'shop::sessions::on-order-changed',        // optional: its event { session_id } asks `of` again
+    pip: true,                                     // optional: `of` may answer a pip
+    reads: ['shop::orders::get'],                  // optional: what the view calls by itself; these only read
+  },
+  text: (o: Order) => `${o.name}, ${o.packed} of ${o.all} packed`,
+  view: () => {
+    const w = useWidget<typeof order>()
+    const o = w.known                              // the `params` of the answer, a signal
+    return (
+      <Widget>
+        <Band padding={16} gap={12}>
+          <Text role="strong">{o().name}</Text>
+          <Band padding={12} onPress={() => iii.openUrl(`iii://shop/${o().id}`)}>
+            <Text>Open the order</Text>
+          </Band>
+        </Band>
+      </Widget>
+    )
+  },
+})
+
+defineApp({ pages: { root: Root }, widgets: { order } })
+```
+
+- **`context.of`** is a function of the worker, called with `{ session_id }`
+  when somebody opens the Context, and again after an event of `context.on`, at
+  most once in 2 s for a conversation. It answers `null` when the worker knows
+  nothing of it, and else:
+
+  ```ts
+  {
+    params: { … },             // all that the view draws from; at most limits.maxContextBytes (32 KiB)
+    line: 'Mugs, 13 of 22',    // the widget in one line, at most 120 characters
+    quiet: true,               // optional: nothing new. Only the line shows, after the worker's name:
+                               // "Shop has nothing new since 14:02", so write "has nothing new since 14:02"
+    pip: { done: 13, all: 22, text: '13 of 22 packed' },  // optional: the squares in the header of the
+                               // conversation while the Context is closed, for the first widget that has one
+  }
+  ```
+
+  Answer in 2 s and from what is at hand: later, or with an error, the worker is
+  left out as if it knew nothing. Give the view all it needs, so that it is
+  there at once and calls nothing.
+- **`context.on`** is a function that others observe, whose event
+  `{ session_id }` says which conversation may have another answer; without one
+  it says it of all. Emit it only while somebody observes it.
+- **`text(known)`** is the widget in words, for a screen reader and where the
+  view can't be drawn: it threw, or the worker left.
+- **`Widget`** is the root here too, but the frame says whose it is: the
+  worker's tile and name, the `badge`, and a button to open, fold, move or take
+  out the widget. `title`, `subtitle` and `tone` aren't drawn. The body begins
+  under that header with no padding of its own, and a body that is one `Band`
+  takes the header into its colour.
+- **Its size** is the pane's width, 280 to 480 dp (`w.box().w`), and its body's
+  height up to `limits.maxContextHeight` (420). Nothing in it scrolls or is
+  typed in, and another height is taken at most once a second.
+- **`places: ['context']` alone** has no `sizes`, `size` or `params`: those are
+  the Dashboard's. An iii app of an older catalogue leaves such a widget out.
+  With both places write `sizes` as ever: `useWidget()` has `place`, and
+  `known()` is `{}` on the Dashboard, where nobody asked about a conversation.
+- **By itself it changes nothing**, as a message: until a touch on it, a call of
+  a function that isn't in `reads` is `forbidden`. After one it may do what a
+  message may.
+- **In a test**, `h.mountContext('order', known, { w, session })` mounts it with
+  the `params` of an answer; `h.setKnown(inst, known)` is another answer,
+  `h.resizeContext(inst, w)` another width, and `h.contextShows(inst)` says
+  whether its view or its words are there.
+- **Two things made for it.** `<Blocks size="stack" columns={3} items={…} />`
+  is a pile of squares filled from the bottom, where one that gets done falls
+  into its place. A `Band` with `onPress` is one button, a strip at the foot
+  that opens something.
 
 ### TextField: the text belongs to the host
 

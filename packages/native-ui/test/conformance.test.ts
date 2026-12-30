@@ -214,6 +214,7 @@ describe('conformance files', () => {
     expect(FLOWS.map((f: { name: string }) => f.name).sort()).toEqual(
       [
         'action-menu',
+        'catalog10-context',
         'catalog10-message',
         'catalog3',
         'catalog5-time',

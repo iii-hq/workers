@@ -231,6 +231,7 @@ export { parseUrl } from './url'
 export { valueAt, withValueAt } from './value'
 export { SDK_VERSION } from './version'
 export {
+  type ContextOptions,
   defineWidget,
   type FromParam,
   type ManyParam,
@@ -252,6 +253,7 @@ export {
   type WidgetDefinition,
   type WidgetHandle,
   type WidgetOptions,
+  type WidgetPlace,
   type WidgetSize,
   type WidgetSurface,
 } from './widget'
