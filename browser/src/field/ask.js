@@ -66,20 +66,35 @@
     return numbers.of.get(option)
   }
 
+  /** What a person reads of an option. */
+  const wordsOf = (option) => {
+    const group = option.closest('optgroup')
+    const text = clean(option.label, OPTION)
+    return group ? { text, group: clean(group.label, OPTION) } : { text }
+  }
+  const nameOf = (option) => {
+    const { text, group = '' } = wordsOf(option)
+    return `${group}\n${text}`
+  }
+
   const listOf = (el) => {
     const offered = new Map()
     const options = []
+    const alike = new Map()
     let letters = 0
     const add = (option) => {
       const number = numberOf(el, option)
-      if (offered.has(number) || option.hidden || getComputedStyle(option).display === 'none') return
+      if (offered.has(number)) return
+      const name = nameOf(option)
+      const nth = alike.get(name) ?? 0
+      alike.set(name, nth + 1)
+      if (option.hidden || getComputedStyle(option).display === 'none') return
       const group = option.closest('optgroup')
-      const one = { i: number, text: clean(option.label, OPTION) }
-      if (group) one.group = clean(group.label, OPTION)
+      const one = { i: number, ...wordsOf(option) }
       if (option.disabled || group?.disabled) one.disabled = true
       if (option.selected) one.selected = true
       letters += one.text.length + (one.group?.length ?? 0)
-      offered.set(number, { option: new WeakRef(option), text: one.text })
+      offered.set(number, { option: new WeakRef(option), name, nth })
       options.push(one)
     }
     // What is chosen is there, however long the list.
@@ -282,19 +297,21 @@
     el.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
-  /** The option of a number, or the one the page put in its place since. */
+  /** The option of a number, or the one the page put in its place since: of the
+   * same words in the same group, and of several such the one as far down. */
   const optionOf = (el, number) => {
     const offered = asked.offered.get(number)
     const option = offered?.option.deref()
     if (option?.closest('select') === el) return option
-    return offered && [...optionsOf(el)].find((one) => clean(one.label, OPTION) === offered.text)
+    return offered && [...optionsOf(el)].filter((one) => nameOf(one) === offered.name)[offered.nth]
   }
 
   /** What was not offered (hidden, or too far down a long list) stays as it is. */
   const wasOffered = (option) => {
     const number = numbersOf(asked.el).of.get(option)
     if (number !== undefined) return asked.offered.has(number)
-    return [...asked.offered.values()].some(({ text }) => text === clean(option.label, OPTION))
+    const own = nameOf(option)
+    return [...asked.offered.values()].some(({ name }) => name === own)
   }
 
   const pick = (el, picked) => {
