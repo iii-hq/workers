@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::field::ask::Asked;
+use crate::field::ask::{AskKind, Asked};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ActInput {
@@ -106,6 +106,23 @@ pub struct ActOutput {
     /// what was answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
+}
+
+/// For the end of `detail`: an agent whose page was told no hears how it says
+/// yes.
+pub fn how_to_answer(asked: &[Asked]) -> &'static str {
+    let refused = |asked: &&Asked| asked.answered.as_ref().is_some_and(|answer| !answer.ok);
+    let mut refused = asked.iter().filter(refused).peekable();
+    if refused.peek().is_none() {
+        return "";
+    }
+    if refused.any(|asked| asked.kind == AskKind::Leave) {
+        return "; the page asked whether to leave it, which was refused: go on with \
+                browser::navigate, or call browser::ask::get, do this again and answer with \
+                browser::ask::answer";
+    }
+    "; the page asked something, which was refused (see `asked`): to answer it yourself, call \
+     browser::ask::get, do this again and answer with browser::ask::answer"
 }
 
 pub struct KeySpec {

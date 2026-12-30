@@ -1693,7 +1693,10 @@ secure?, by, rect? }` and, by its `kind`:
   way to show a question.
 - **With nobody there** a page never stands still: after a second an `alert` is
   accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
-  are left to the browser. `browser::act` and `browser::navigate` say in
+  are left to the browser. A `leave` that `browser::navigate` or
+  `browser::history` brought about is accepted: whoever called it said where to
+  go. An agent that wants to answer calls `browser::ask::get` first, and has a
+  minute. `browser::act`, `browser::history` and `browser::navigate` say in
   `asked` what the page asked meanwhile and what was answered: `{ kind,
   message?, answered: { ok } }`. While a person is being asked they return at
   once, with `answered: null` and the `id` of the question. In a browser window

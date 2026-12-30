@@ -1636,7 +1636,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if session.asks().page_waits(None) {
                     return Ok(act::ActOutput {
                         ok: false,
-                        detail: "nothing was done: the page waits for a person's answer"
+                        detail: "nothing was done: the page asks something (see `asked`) and \
+                                 waits for the person who watches, or for browser::ask::answer"
                             .to_string(),
                         asked: session.asks().asked(),
                     });
@@ -1648,7 +1649,9 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
                     // The rest of it comes to the page after the answer.
                     () = session.asks().until_page_waits(from) => {
-                        "the page asks something and waits for a person's answer".to_string()
+                        "the page asks something (see `asked`) and waits for the person who \
+                         watches, or for browser::ask::answer"
+                            .to_string()
                     }
                 };
                 session.touch();
@@ -1659,7 +1662,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 Ok::<_, Error>(act::ActOutput {
                     ok: true,
-                    detail,
+                    detail: detail + act::how_to_answer(&asked),
                     asked,
                 })
             }

@@ -37,6 +37,8 @@ const TICK: Duration = Duration::from_millis(250);
 /// From this question of a page in a minute, it can be told to ask no more.
 const OFTEN: usize = 3;
 const OFTEN_IN: Duration = Duration::from_secs(60);
+/// A page asks whether to leave it within this long after the tab was sent on.
+const SENT: Duration = Duration::from_secs(10);
 /// A page that is left has this long to end what it asks, and it asks no more
 /// once it was quiet for that long.
 const LETS_GO: Duration = Duration::from_secs(2);
@@ -259,6 +261,9 @@ struct Open {
     held: Option<Instant>,
     /// It waits for a person.
     waits: bool,
+    /// Whether to leave the page, asked because `browser::navigate` or
+    /// `browser::history` sends the tab elsewhere: whoever called it said so.
+    sent: bool,
     /// Somebody's answer is being given to the page.
     answering: bool,
 }
@@ -293,6 +298,8 @@ struct Asking {
     closed: Option<Instant>,
     /// When the page last stayed though it was to be left.
     stayed: Option<Instant>,
+    /// When the tab was last sent elsewhere, and the page it was on.
+    sent: Option<(u64, Instant)>,
     /// The page is being left: until then, no window of it waits for anybody.
     leaving: Option<Instant>,
     /// The script by target (None: the page's own), while it runs there.
@@ -325,6 +332,7 @@ impl Asking {
             alone: None,
             held: None,
             waits: false,
+            sent: false,
             answering: false,
         });
     }
@@ -1016,6 +1024,11 @@ impl Session {
             capture: None,
         };
         inner.push(ask, Of::Dialog);
+        if kind == AskKind::Leave {
+            let sent = inner.sent.take();
+            let sent = sent.is_some_and(|(of, at)| of == page && at.elapsed() < SENT);
+            inner.open.iter_mut().for_each(|open| open.sent |= sent);
+        }
         drop(inner);
         self.asks().changed.notify_one();
     }
@@ -1079,10 +1092,12 @@ impl Session {
                     // In a window on somebody's screen the browser asks them,
                     // and only what an agent brought about is answered here.
                     let theirs = !self.headless && open.ask.by != By::Agent;
-                    !theirs && now - *open.alone.get_or_insert(now) >= ALONE
+                    let alone = now - *open.alone.get_or_insert(now);
+                    open.sent || !theirs && alone >= ALONE
                 };
                 if over && !open.answering {
-                    due.push((open.ask.id.clone(), open.ask.kind == AskKind::Alert));
+                    let ok = open.sent || open.ask.kind == AskKind::Alert;
+                    due.push((open.ask.id.clone(), ok));
                 }
             }
         }
@@ -1101,6 +1116,11 @@ impl Session {
                 }
             });
         }
+    }
+
+    /// The tab is sent elsewhere by a call: see `Open::sent`.
+    pub fn sent_on(&self, on: bool) {
+        self.asks().lock().sent = on.then(|| (self.generation(), Instant::now()));
     }
 
     /// Before the tab is sent elsewhere. Chromium closes the window that is

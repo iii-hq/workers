@@ -1477,6 +1477,7 @@ impl Session {
     /// stream at once. Nor does a page that asks something let the tab go.
     pub async fn leave_document(&self) {
         self.end_asks().await;
+        self.sent_on(true);
         let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
         self.leaving.send_replace(Some(tokio::time::Instant::now()));
     }
@@ -1565,7 +1566,10 @@ impl Session {
             }
             result
         });
-        let result = navigation.await.map_err(|_| CdpError::NoResponse)??;
+        let result = navigation.await.map_err(|_| CdpError::NoResponse)?;
+        // From here on it is another page, or the page itself, that asks.
+        self.sent_on(false);
+        let result = result?;
         Ok(result.result.error_text.clone())
     }
 

@@ -304,7 +304,55 @@ async fn a_page_with_nobody_to_ask_never_stands_still() {
     assert_eq!(act["asked"], want, "{act}");
     assert_eq!(on.page("log.splice(0)").await, json!([false, null]));
 
+    let detail = act["detail"].as_str().unwrap();
+    assert!(detail.contains("browser::ask::answer"), "{detail}");
+
+    // A page keeps what is not saved from a click, not from who says where to go.
+    on.page("field.value = 'x'").await;
+    let next = serve_html("<!doctype html><title>Next</title>");
+    on.page(&format!(
+        "naming.onclick = () => {{ location.href = '{next}' }}"
+    ))
+    .await;
+    let link = on
+        .page("(({x, y}) => [x + 20, y + 20])(naming.getBoundingClientRect())")
+        .await;
+    let act = json!({ "session_id": on.id, "action": "click", "x": link[0], "y": link[1] });
+    let act = call(&on.client, "browser::act", act).await;
+    let leave = |ok: bool| json!([{ "kind": "leave", "answered": { "ok": ok } }]);
+    assert_eq!(act["asked"], leave(false), "{act}");
+    let detail = act["detail"].as_str().unwrap();
+    assert!(detail.contains("browser::navigate"), "{detail}");
+    assert_eq!(on.page("field.value").await, "x");
+    let start = Instant::now();
+    let go = json!({ "session_id": on.id, "url": next });
+    let went = call(&on.client, "browser::navigate", go).await;
+    assert_eq!(
+        (&went["ok"], &went["title"]),
+        (&json!(true), &json!("Next")),
+        "{went}"
+    );
+    assert_eq!(went["asked"], leave(true));
+    let back = json!({ "session_id": on.id, "action": "back" });
+    call(&on.client, "browser::history", back).await;
+    on.tap("field").await;
+    on.page("field.value = 'x'").await;
+    let again = json!({ "session_id": on.id, "action": "reload" });
+    let again = call(&on.client, "browser::history", again).await;
+    assert_eq!(
+        (&again["moved"], &again["asked"]),
+        (&json!(true), &leave(true)),
+        "{again}"
+    );
+    assert_eq!(on.page("field.value").await, "");
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+
     // An agent that knows better answers in time, by the id it reads.
+    let start = Instant::now();
     let clicked = {
         let click = json!({ "session_id": on.id, "action": "click", "x": at[0], "y": 28 });
         let client = on.client.clone();
@@ -676,31 +724,10 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     on.tap("many").await;
     sleep(Duration::from_millis(600)).await;
     on.page("document.activeElement.blur()").await;
-    // An agent that leaves what is unsaved is told why it could not.
-    on.page("field.value = 'x'").await;
     let next = serve_html(
         "<!doctype html><title>Next</title><button id=endless onclick='for (;;) alert(1)'>e</button>",
     );
     let go = json!({ "session_id": on.id, "url": next });
-    let start = Instant::now();
-    let went = call(&on.client, "browser::navigate", go.clone()).await;
-    assert_eq!(went["ok"], false, "{went}");
-    assert_eq!(went["asked"][0]["kind"], "leave", "{went}");
-    assert_eq!(went["asked"][0]["answered"], json!({ "ok": false }));
-    let back = json!({ "session_id": on.id, "action": "reload" });
-    let back = call(&on.client, "browser::history", back).await;
-    assert_eq!(
-        (&back["moved"], &back["asked"][0]["kind"]),
-        (&json!(false), &json!("leave")),
-        "{back}"
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
-    );
-    on.page("field.value = ''").await;
-
     on.watch().await;
     on.tap("many").await;
     let ask = on.ask("list").await;
@@ -736,4 +763,75 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     on.tap("endless").await;
     on.ask("alert").await;
     timeout(Duration::from_secs(5), on.done()).await.unwrap();
+}
+
+/// What a finger over the video opens is asked about as well, and the hand is
+/// free again once it was answered.
+#[tokio::test]
+async fn a_finger_over_the_video_is_asked_and_goes_on() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let page = "<!doctype html><meta name=viewport content='width=device-width'>\
+        <style>body{margin:0;height:3000px}button,select,input{position:absolute;left:0;width:200px;height:50px;box-sizing:border-box}</style>\
+        <button style='top:0' onclick=\"log.push(confirm('Sure?'))\">Sure</button>\
+        <select id=many multiple aria-label=Many style='top:100px;height:80px' onchange='log.push(value)'>\
+          <option>One<option>Two</select>\
+        <input id=day type=date style='top:200px' onchange='log.push(value)'><script>log = []</script>";
+    let (id, watcher) = phone_by_video(&client, &serve_html(page)).await;
+    let mut on = Asking {
+        client,
+        id,
+        events: tokio::sync::mpsc::unbounded_channel().1,
+        observer: None,
+        watched: 0,
+    };
+    on.watch().await;
+    let tap = |y: u32| {
+        format!("send('s', [[7, 100, {y}]], 0); await wait(40); send('e', [], 40); await wait(200)")
+    };
+    for round in 0..2 {
+        move_fingers(&on.client, &watcher, &tap(25)).await;
+        let ask = on.ask("confirm").await;
+        assert_eq!(
+            (&ask["message"], &ask["by"]),
+            (&json!("Sure?"), &json!("person"))
+        );
+        // Taps on a page that stands still do not wait for it.
+        move_fingers(&on.client, &watcher, &tap(225)).await;
+        sleep(Duration::from_millis(500 * round)).await;
+        assert!(on.answer(&ask, json!({ "ok": round == 0 })).await);
+        wait_for(&on.client, &on.id, &format!("log.length === {}", round + 1)).await;
+        on.asks("the end of the window", |asks| {
+            asks.iter().all(|ask| ask["kind"] != "confirm")
+        })
+        .await;
+        if let Ok(left) = timeout(Duration::from_millis(600), on.ask("date")).await {
+            assert!(on.answer(&left, json!({ "ok": false })).await);
+            on.nothing().await;
+        }
+    }
+    assert_eq!(on.page("log.splice(0)").await, json!([true, false]));
+
+    move_fingers(&on.client, &watcher, &tap(140)).await;
+    let ask = on.ask("list").await;
+    assert_eq!(ask["label"], "Many", "{ask}");
+    assert!(on.answer(&ask, json!({ "ok": true, "picked": [1] })).await);
+    on.nothing().await;
+    move_fingers(&on.client, &watcher, &tap(225)).await;
+    let ask = on.ask("date").await;
+    assert_eq!(ask["rect"], json!([0.0, 200.0, 200.0, 50.0]), "{ask}");
+    assert!(
+        on.answer(&ask, json!({ "ok": true, "value": "2026-12-29" }))
+            .await
+    );
+    on.nothing().await;
+    wait_for(&on.client, &on.id, "log.join() === 'Two,2026-12-29'").await;
+    let swipe = "send('s', [[7, 300, 650]], 0); for (let i = 1; i <= 12; i++)\
+        { await wait(16); send('m', [[7, 300, 650 - i * 25]], i * 16) } send('e', [], 208)";
+    move_fingers(&on.client, &watcher, swipe).await;
+    wait_for(&on.client, &on.id, "scrollY > 250").await;
+    on.done().await;
 }
