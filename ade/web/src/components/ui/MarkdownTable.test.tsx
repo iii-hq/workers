@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarkdownPreview } from '@/components/ui/MarkdownPreview'
 import { Markdown } from '@/lib/markdown'
 
+const renderTablePng = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/table-png', () => ({ renderTablePng }))
+
 const TABLE = '| Name | Amount |\n| --- | ---: |\n| Ada | =1+1 |'
 
 let container: HTMLDivElement
@@ -67,6 +70,7 @@ describe('copying a table', () => {
       'Copy as CSV',
       'Copy as HTML',
       'Copy for chat apps',
+      'Copy as picture',
     ])
   })
 
@@ -99,6 +103,69 @@ describe('copying a table', () => {
     expect(writeText).not.toHaveBeenCalled()
   })
 
+  it('copies a picture of the table that is shown', async () => {
+    const png = new Blob(['png'], { type: 'image/png' })
+    renderTablePng.mockReset().mockResolvedValue(png)
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    await pick('Copy as picture')
+    expect(await write.mock.calls[0][0][0].data['image/png']).toBe(png)
+    expect(renderTablePng).toHaveBeenCalledWith(
+      container.querySelector('table'),
+    )
+    expect(container.querySelector('[aria-label="Copied"]')).not.toBeNull()
+  })
+
+  it('says so when the clipboard takes no picture', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderTablePng.mockReset().mockResolvedValue(new Blob())
+    write.mockRejectedValue(new Error('denied'))
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    await pick('Copy as picture')
+    expect(alert()?.textContent).toContain('Could not copy the table.')
+    error.mockRestore()
+  })
+
+  it('saves the picture where pages have no clipboard for one', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    })
+    renderTablePng.mockReset().mockResolvedValue(new Blob())
+    const saved: string[] = []
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        saved.push(`${this.download} ${this.href}`)
+      })
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: () => 'blob:picture',
+        revokeObjectURL: () => {},
+      }),
+    )
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    await pick('Save as picture')
+    await vi.waitFor(() => expect(saved).toEqual(['table.png blob:picture']))
+    // Nothing is on the clipboard, so the button doesn't say it is.
+    expect(container.querySelector('[aria-label="Copied"]')).toBeNull()
+    click.mockRestore()
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderTablePng.mockRejectedValue(new Error('no canvas'))
+    await open()
+    await pick('Save as picture')
+    await vi.waitFor(() =>
+      expect(alert()?.textContent).toBe(
+        'Could not save the picture. Try again.',
+      ),
+    )
+    error.mockRestore()
+  })
+
   it('says in the menu that a copy failed, until the menu is opened again', async () => {
     writeText.mockRejectedValue(new Error('denied'))
     await render(<Markdown>{TABLE}</Markdown>)
@@ -110,7 +177,7 @@ describe('copying a table', () => {
 
     await open()
     await open()
-    expect(items()).toHaveLength(4)
+    expect(items()).toHaveLength(5)
     expect(alert()).toBeNull()
   })
 

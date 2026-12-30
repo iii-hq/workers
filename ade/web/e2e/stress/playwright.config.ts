@@ -14,6 +14,7 @@ export default defineConfig({
     'transcript-window.spec.ts',
     'transcript-print.spec.ts',
     'transcript-copy.spec.ts',
+    'table-picture.spec.ts',
   ],
   fullyParallel: false,
   workers: 1,

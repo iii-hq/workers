@@ -70,6 +70,8 @@
   or as aligned text for chat apps. Markdown and HTML keep links, bold and code; CSV and the aligned
   text hold the words, and what a spreadsheet would run as a formula arrives in CSV as text. Works in
   worker pages' Markdown too.
+- **And as a picture.** The same menu copies a table as a PNG, as it's drawn. Over plain http, where a
+  page can't put a picture on the clipboard, it saves the file instead.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
