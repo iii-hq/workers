@@ -1309,8 +1309,8 @@ only its own runs. The console's Workflow section calls it.
 | `workflow::on-run-changed` | none | `input.run_id`, `input.status`, `input.paused` | `RunChangedEvent { run_id, status, paused, revision }` |
 
 The worker calls `workflow::on-run-changed` after storing a new run or a
-change to its status, pause flag or steps. One write sends at most one event,
-even if several steps changed. The revision increases until the worker
+change to its status, pause flag or steps, and after it collected a run. One
+write sends at most one event, even if several steps changed. The revision increases until the worker
 restarts. Delivery is best effort, with no replay. The event and
 `workflow::list-all` are refused to agents and guests, like the other lists
 over all chats.

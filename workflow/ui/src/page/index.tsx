@@ -18,7 +18,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ChevronRight, MessageSquare, Workflow } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { WorkflowSteps } from '../context-section/steps'
-import { readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
+import { needsLastRead, readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
 import { isLiveRun, type WorkflowRunView } from '../lib/run-view'
 import { observeTurns } from './observe'
 import { type Summary, useChatNames, usePage, usePageVisible } from './use-page'
@@ -71,9 +71,10 @@ function Steps({ host, active, run, revision }: RowProps) {
       try {
         const next = await readWorkflowDetails(host.iii, ref, visible)
         if (disposed) return
-        loaded.current = { revision, attempt }
         setView(next)
         setFailed(false)
+        if (needsLastRead(runId)) timer = window.setTimeout(read, WORKFLOW_REFRESH_MS)
+        else loaded.current = { revision, attempt }
       } catch {
         if (disposed) return
         setFailed(true)

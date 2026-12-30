@@ -70,10 +70,16 @@ fn visible_change(old: &Value, new: &Value) -> bool {
 }
 
 pub(crate) async fn emit_run_changed(iii: &IIIClient, record: &WorkflowRunRecord, written: &Value) {
+    if visible_change(&written["old_value"], &written["new_value"]) {
+        announce_run(iii, record).await;
+    }
+}
+
+/// Best effort: whoever observes reads again, so it carries no more than which
+/// run it was. A collected run is announced with the status it ended with.
+pub(crate) async fn announce_run(iii: &IIIClient, record: &WorkflowRunRecord) {
     static REVISION: AtomicU64 = AtomicU64::new(0);
-    if !iii.is_observed(ON_RUN_CHANGED_FN)
-        || !visible_change(&written["old_value"], &written["new_value"])
-    {
+    if !iii.is_observed(ON_RUN_CHANGED_FN) {
         return;
     }
     let event = RunChangedEvent {

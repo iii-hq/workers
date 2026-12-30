@@ -133,6 +133,12 @@ function readRun(iii: Iii, runId: string, details: boolean): Promise<boolean> {
   return done
 }
 
+/** Whether an ended run's figures still need the one read that follows a partial one. */
+export function needsLastRead(runId: string): boolean {
+  const entry = runCache.get(runId)
+  return !!entry && !entry.final && !isLive(entry)
+}
+
 /** A read in flight can predate the event. Only the latest visible row reads again. */
 export async function readWorkflowDetails(iii: Iii, ref: WorkflowRunRef, visible: () => boolean) {
   const pending = inFlight.get(ref.runId)

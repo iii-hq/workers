@@ -357,6 +357,33 @@ it('retries a failed step read once and leaves a healthy unfolded run alone', as
   expect(status).toHaveBeenCalledTimes(2)
 })
 
+it('moves the times of an unfolded run on without reading', async () => {
+  vi.setSystemTime(LIVE.updated_at)
+  status.mockResolvedValue(LIVE)
+  await render()
+  await observerState('active')
+  await click('Check the report')
+  expect(text()).not.toContain('idle')
+  await advance(65_000)
+  expect(text()).toContain('idle')
+  expect(status).toHaveBeenCalledOnce()
+})
+
+it('reads an ended run once more when its figures were not all there', async () => {
+  const [uid, node] = Object.entries(BATCH.node_details)[0]
+  list.mockResolvedValue({ runs: [ended], total: 1 })
+  const missing = { ...BATCH.node_details, [uid]: { ...node, usage: undefined } }
+  status.mockResolvedValueOnce({ ...BATCH, node_details: missing })
+  await render()
+  await observerState('active')
+  await click('Run tests')
+  expect(status).toHaveBeenCalledOnce()
+  await advance(WORKFLOW_REFRESH_MS)
+  expect(status).toHaveBeenCalledTimes(2)
+  await advance(120_000)
+  expect(status).toHaveBeenCalledTimes(2)
+})
+
 it('reads the steps again when a run changes during a detail read', async () => {
   let finish!: (reply: unknown) => void
   status.mockResolvedValue({ ...BATCH, run_id: live.run_id })

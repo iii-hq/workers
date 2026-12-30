@@ -195,7 +195,9 @@ pub async fn delete_run(iii: &IIIClient, record: &WorkflowRunRecord) -> Result<(
         }
     }
     state_delete(iii, SCOPE_DEF, &def_key(&record.run_id)).await?;
-    state_delete(iii, SCOPE_RUN, &record.run_id).await
+    state_delete(iii, SCOPE_RUN, &record.run_id).await?;
+    crate::events::announce_run(iii, record).await;
+    Ok(())
 }
 
 /// The session id of every attempt `0..=retries` of a node. Pure.

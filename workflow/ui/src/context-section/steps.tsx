@@ -1,7 +1,7 @@
 import { StatusDot } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Bot, Check, LoaderCircle, SkipForward, X } from '@iii-workers/icons'
-import { type CSSProperties, Fragment } from 'react'
+import { type CSSProperties, Fragment, useEffect, useState } from 'react'
 import {
   groupsByPhase,
   nodeFacts,
@@ -29,6 +29,21 @@ const WORKFLOW_NODE_CAP = 8
 const NESTED_ROW = { '--iii-ui-tree-depth': 1 } as CSSProperties
 /** A row two levels in: the nodes of a phase. */
 const PHASE_NODE_ROW = { '--iii-ui-tree-depth': 2 } as CSSProperties
+
+/** Times and "idle" move on by themselves this often while a run goes on. */
+const CLOCK_MS = 5_000
+
+function useClock(live: boolean): number {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (!live) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) tick((n) => n + 1)
+    }, CLOCK_MS)
+    return () => window.clearInterval(timer)
+  }, [live])
+  return Date.now()
+}
 
 /** The dot and word at a workflow row's end, as a sub-agent row has them; no dot where a leading mark already says it. */
 export function WorkflowStatus({ mark, dot = true }: { mark: WorkflowMark; dot?: boolean }) {
@@ -65,7 +80,7 @@ export function WorkflowSteps({
   onOpenNode?: (sessionId: string) => void
   runControl?: SkipControl
 }) {
-  const now = Date.now()
+  const now = useClock(run.live)
   const grouped = groupsByPhase(run)
   // A run, or each phase of it, caps its rows on its own.
   const list = (nodes: WorkflowNodeView[], phase: string, style: CSSProperties) => {

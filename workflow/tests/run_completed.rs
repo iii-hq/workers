@@ -1085,7 +1085,7 @@ async fn a_refire_whose_old_session_is_held_keeps_the_node_on_its_attempt() {
 
 /// A worker standing in for the state worker: values under `scope/key` in the
 /// returned map, every set and delete appended to the log as `set|del scope/key`.
-/// Sets of run records fail while `fail_runs` is on.
+/// Sets and deletes of run records fail while `fail_runs` is on.
 async fn kv_state(
     url: &str,
     fail_runs: Arc<AtomicBool>,
@@ -1112,11 +1112,11 @@ async fn kv_state(
             )
         }),
     );
-    let (s, l) = (store.clone(), log.clone());
+    let (s, l, fail_set) = (store.clone(), log.clone(), fail_runs.clone());
     state.register_function(
         "state::set",
         RegisterFunction::new(move |req: Value| {
-            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+            if fail_set.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
                 return Err(Error::Handler("run writes are off".into()));
             }
             l.lock().unwrap().push(format!("set {}", at(&req)));
@@ -1128,6 +1128,9 @@ async fn kv_state(
     state.register_function(
         "state::delete",
         RegisterFunction::new(move |req: Value| {
+            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+                return Err(Error::Handler("run writes are off".into()));
+            }
             l.lock().unwrap().push(format!("del {}", at(&req)));
             s.lock().unwrap().remove(&at(&req));
             Ok::<_, Error>(json!({}))
@@ -1841,6 +1844,11 @@ async fn run_changes_follow_visible_writes_once_each() {
     run.result_error = Some("No result".into());
     save(&host, &run).await.unwrap();
     save(&host, &run).await.unwrap();
+    // Collecting it: nothing while the store is away, one event once it is gone.
+    fail.store(true, Ordering::SeqCst);
+    assert!(workflow::state::delete_run(&host, &run).await.is_err());
+    fail.store(false, Ordering::SeqCst);
+    workflow::state::delete_run(&host, &run).await.unwrap();
 
     let expected = [
         ("running", false),
@@ -1848,6 +1856,7 @@ async fn run_changes_follow_visible_writes_once_each() {
         ("running", true),
         ("running", false),
         ("running", false),
+        ("failed", false),
         ("failed", false),
     ];
     received
