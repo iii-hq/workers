@@ -346,6 +346,21 @@ describe('an Enter while the chat cannot send yet', () => {
     ])
   })
 
+  it('an insert stays behind one that waits already', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    const insert = (text: string) =>
+      act(async () => insertIntoComposer(text, { submit: true }))
+    await insert('one')
+    await edit('')
+    await insert('two')
+    await render(onSubmit)
+    expect(onSubmit.mock.calls.map(([sent]) => sent.text)).toEqual([
+      'one',
+      'two',
+    ])
+  })
+
   it('an insert that sends itself goes when the chat has loaded', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)

@@ -16,6 +16,7 @@ import {
   attachmentsFromFiles,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import {
   hasPromptOffsets,
   promptClipboardEntries,
@@ -149,6 +150,9 @@ export function useDraftState(
       if (waited && browsedRef.current === null) {
         hostRef.current.send.onHeldDropped?.('replaced')
       }
+      // Its files can still arrive.
+      waiting.current = null
+      waitsForFiles.current = null
     },
     [],
   )
@@ -179,6 +183,15 @@ export function useDraftState(
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
+      // First its files, then the chat: with one of them missing it would be
+      // another message.
+      if (arriving.current > 0 && (canSendRef.current || now.holdSubmit)) {
+        waitsForFiles.current = textRef.current
+        sentInWord.current =
+          editorRef.current?.editor()?.view.composing ?? false
+        setNotice(WAITS_FOR_FILES)
+        return
+      }
       if (!canSendRef.current) {
         if (now.holdSubmit && (browsed !== null || !empty)) {
           setWaiting({
@@ -187,13 +200,6 @@ export function useDraftState(
             behind: now.heldSends.current.length,
           })
         }
-        return
-      }
-      if (arriving.current > 0) {
-        waitsForFiles.current = textRef.current
-        sentInWord.current =
-          editorRef.current?.editor()?.view.composing ?? false
-        setNotice(WAITS_FOR_FILES)
         return
       }
       setWaiting(null)
@@ -213,6 +219,37 @@ export function useDraftState(
     [browse, clear, editorRef, read, reportFiles, setWaiting],
   )
 
+  // The queued message as it was put into the editor.
+  const loaded = useRef<ComposerSubmitPayload | null>(null)
+  /** Back to an empty draft of the person's own. The message went to the agent;
+   *  an edit whose Enter waits is the host's to keep, as if it had gone. */
+  const drop = useCallback(() => {
+    const id = browsedRef.current
+    const edit = read()
+    const from = loaded.current
+    const changed =
+      edit.text !== from?.text.trim() ||
+      edit.attachments.length !== from.attachments.length ||
+      edit.attachments.some((file, i) => file.id !== from.attachments[i].id)
+    const sends = waiting.current?.own || waitsForFiles.current !== null
+    if (id !== null && changed && sends) {
+      const empty = edit.text === '' && edit.attachments.length === 0
+      hostRef.current.queue?.onEdit(id, empty ? null : edit)
+    }
+    browse(null)
+    show([])
+    clear()
+    // What was to go out with the files is gone; they must not go alone.
+    waitsForFiles.current = null
+  }, [browse, clear, read, show])
+
+  // Before the effect below, which would say that the edit is still here.
+  const queued = host.queue?.messages
+  useEffect(() => {
+    const id = browsedRef.current
+    if (id !== null && !queued?.some((message) => message.id === id)) drop()
+  }, [queued, drop])
+
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
   const { dropHeld, holdSubmit, onHeldDropped } = send
@@ -220,9 +257,11 @@ export function useDraftState(
   useEffect(() => {
     const failed = dropped.current !== dropHeld
     dropped.current = dropHeld
-    if (!waiting.current?.own) return
+    if (!waiting.current?.own && waitsForFiles.current === null) return
     if (!failed && (canSend || holdSubmit)) return
     setWaiting(null)
+    if (waitsForFiles.current !== null) setNotice(null)
+    waitsForFiles.current = null
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, canSend, holdSubmit, onHeldDropped, setWaiting])
   // Without a model the person's own goes too: the chat says what is missing,
@@ -279,7 +318,9 @@ export function useDraftState(
         // A queued message's files are not released: they keep their copies.
         const files =
           browsedRef.current === null ? back.map(restoredDraftAttachment) : back
-        reportFiles([...kept, ...files], { reason: 'attach' })
+        reportFiles([...kept, ...withOwnNames(files, kept)], {
+          reason: 'attach',
+        })
       }
     },
     [reportFiles, setWaiting],
@@ -311,9 +352,10 @@ export function useDraftState(
       setNotice(tooBig)
       if (fit.length === 0) return false
       // In the list first: a chip the list doesn't know is not drawn.
-      reportFiles([...filesRef.current, ...fit], { reason: 'attach' })
+      const next = withOwnNames(fit, filesRef.current)
+      reportFiles([...filesRef.current, ...next], { reason: 'attach' })
       editorRef.current?.insertChips(
-        fit.map((file) => file.id),
+        next.map((file) => file.id),
         placement,
       )
       return tooBig === null
@@ -438,36 +480,16 @@ export function useDraftState(
           else deleted.current.set(pasted.id, pasted)
         })
         if (back.length > 0) {
-          reportFiles([...filesRef.current, ...back], { reason: 'attach' })
+          const here = filesRef.current
+          reportFiles([...here, ...withOwnNames(back, here)], {
+            reason: 'attach',
+          })
         }
       })
       return true
     },
     [attach, editorRef, receive, reportFiles],
   )
-
-  // The queued message as it was put into the editor.
-  const loaded = useRef<ComposerSubmitPayload | null>(null)
-  /** Back to an empty draft of the person's own. The message went to the agent;
-   *  an edit whose Enter waits is the host's to keep, as if it had gone. */
-  const drop = useCallback(() => {
-    const id = browsedRef.current
-    const edit = read()
-    const from = loaded.current
-    const changed =
-      edit.text !== from?.text.trim() ||
-      edit.attachments.length !== from.attachments.length ||
-      edit.attachments.some((file, i) => file.id !== from.attachments[i].id)
-    if (id !== null && changed && waiting.current?.own) {
-      const empty = edit.text === '' && edit.attachments.length === 0
-      hostRef.current.queue?.onEdit(id, empty ? null : edit)
-    }
-    browse(null)
-    show([])
-    clear()
-    // What was to go out with the files is gone; they must not go alone.
-    waitsForFiles.current = null
-  }, [browse, clear, read, show])
 
   const load = useCallback(
     (result: HistoryNavResult): boolean => {
@@ -496,12 +518,6 @@ export function useDraftState(
     },
     [browse, drop, editorRef, show],
   )
-  const queued = host.queue?.messages
-  useEffect(() => {
-    const id = browsedRef.current
-    if (id !== null && !queued?.some((message) => message.id === id)) drop()
-  }, [queued, drop])
-
   const history = useCallback(
     (direction: 'up' | 'down') =>
       load(
@@ -594,6 +610,7 @@ export function useDraftState(
           now.submit({ text, attachments: [] })
         } else if (
           now.insertsWait ||
+          now.heldSends.current.length > 0 ||
           browsedRef.current !== null ||
           textRef.current.trim() !== '' ||
           filesRef.current.length > 0

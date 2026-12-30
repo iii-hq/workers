@@ -1315,7 +1315,9 @@ export function Composer({
             $exportComposerMarkdown().trim() !== '' ||
             $attachmentIdsInDraft().size > 0,
         )
-      if (!editor || drafting || insertsWaitRef.current) {
+      // One waits beside the draft already: this one goes after it.
+      const behind = insertsWaitRef.current || heldSendsRef.current.length > 0
+      if (!editor || drafting || behind) {
         heldSendsRef.current.push(text)
         return
       }
