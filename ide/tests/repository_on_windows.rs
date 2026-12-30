@@ -10,14 +10,31 @@ use std::time::{Duration, Instant};
 
 use ide::config::ShellConfig;
 use ide::repository::{
-    CloneRequest, CloneStatus, Clones, CreateRequest, Feed, Reason, State, StatusRequest, create,
+    Calls, CloneRequest, CloneStatus, Clones, CreateRequest, Feed, Reason, State, StatusRequest,
+    create,
 };
+use iii_sdk::errors::Error;
+use serde_json::Value;
 
 const SMALL: &str = "https://github.com/octocat/Hello-World.git";
 /// Long enough to be stopped, or killed, in the middle.
 const LARGE: &str = "https://github.com/git/git.git";
 /// Where the worker that is to be killed works.
 const DIR: &str = "REPOSITORY_ON_WINDOWS_DIR";
+
+/// No other worker is there.
+struct Nobody;
+
+#[async_trait::async_trait]
+impl Calls for Nobody {
+    async fn call(&self, function: &str, _: Value, _: Duration) -> Result<Value, Error> {
+        Err(Error::Remote {
+            code: "function_not_found".into(),
+            message: function.into(),
+            stacktrace: None,
+        })
+    }
+}
 
 fn world() -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -26,7 +43,7 @@ fn world() -> tempfile::TempDir {
 }
 
 fn worker(dir: &Path) -> Clones {
-    Clones::new(dir.join("own"), Feed::new(None))
+    Clones::new(dir.join("own"), Feed::new(None), Arc::new(Nobody))
 }
 
 async fn start(clones: &Clones, dir: &Path, url: &str) -> String {

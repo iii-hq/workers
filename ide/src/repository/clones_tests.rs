@@ -230,7 +230,7 @@ async fn a_clone_goes_to_no_host_that_is_not_named() {
     let knocked = elsewhere.accept().unwrap_err();
     assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
 
-    let again = w.clones.retry(&id, only("github.com")).await;
+    let again = w.clones.retry(&id, only("github.com"), None).await;
     assert_eq!(again.unwrap_err().code, "S210");
 }
 

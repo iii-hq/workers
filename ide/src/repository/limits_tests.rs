@@ -187,7 +187,7 @@ async fn what_cannot_be_told_is_left_alone() {
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
     // Whoever may do everything can open it all the same.
     if fs::File::options().write(true).open(&lock).is_err() {
-        let next = Clones::new(w.data.clone(), Feed::new(None));
+        let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
         let (left, busy) = next.read_back();
         assert!(left.is_empty() && !busy);
         let note = super::super::note::one(&w.notes, &id).unwrap();
@@ -277,7 +277,7 @@ async fn a_record_that_cannot_be_read_is_named_and_stays() {
         "{error}"
     );
 
-    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
     let (left, busy) = next.read_back();
     assert_eq!(status(&next, &half).state, State::Interrupted);
     next.clone().clear(left, busy).await;

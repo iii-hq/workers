@@ -54,6 +54,8 @@ pub use failure::{Failure, Reason};
 #[allow(unused_imports)]
 pub use progress::Stage;
 #[allow(unused_imports)]
+pub use relay::Calls;
+#[allow(unused_imports)]
 pub use run::Found;
 #[allow(unused_imports)]
 pub use status::{
