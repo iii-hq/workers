@@ -369,7 +369,7 @@ async fn hold(
         session_metadata,
         depth: input.depth,
         assistant_excerpt: None,
-        policy_reason: policy_reason.map(str::to_string),
+        policy_reason,
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
