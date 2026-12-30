@@ -21,19 +21,25 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import { Sheet, SheetClose, SheetPortal } from '@/components/shadcn/sheet'
-import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
+import { BottomSheet } from '@/components/ui/BottomSheet'
+import {
+  ChatAsidePanel,
+  ChatAsideTab,
+  ChatAsideTabs,
+  ChatAsideTabsList,
+  SideChatDiscardButton,
+  SideChatLifetimeBadge,
+  SideChatOptionsSheet,
+} from '@/components/ui/ChatAsideParts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { PageSidebar } from '@/components/ui/PageChrome'
 import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -154,12 +160,6 @@ const AUTO_FIX_EVERY_MS = 90_000
 /** When a side chat ends on its own (ChatPanel runs the rules). */
 const SIDE_CHAT_LIFETIME =
   'Deleted after 2 hours unused, when every ADE tab closes, or with this chat.'
-
-/** A panel tab: the header's full height, a 2px ink rule under the chosen
- *  one on the header's bottom edge, quiet otherwise. The weight never
- *  changes between states, so switching tabs shifts nothing. */
-const ASIDE_TAB =
-  'h-full flex-none gap-1.5 rounded-none px-2 text-body font-medium text-muted-foreground hover:text-foreground data-active:text-foreground data-active:shadow-none group-data-horizontal/tabs:after:bottom-0 group-data-horizontal/tabs:after:h-0.5 dark:data-active:border-transparent dark:data-active:bg-transparent'
 
 function clockTime(at: number): string {
   return formatDateTime(at, {
@@ -891,17 +891,9 @@ export function ChatAside({
   // On a phone the clock says what the dropped "Temporary" row did.
   const SideChatIcon = phone ? Clock : MessagesSquare
   const tabs = (
-    <Tabs
-      value={tab}
-      onValueChange={(next) => show(next as AsideTab)}
-      className="min-w-0 flex-1 self-stretch font-inter"
-    >
-      <TabsList
-        variant="line"
-        aria-label="Context pane"
-        className="w-full justify-start gap-1 p-0 group-data-horizontal/tabs:h-full"
-      >
-        <TabsTrigger value="context" className={ASIDE_TAB}>
+    <ChatAsideTabs value={tab} onValueChange={(next) => show(next as AsideTab)}>
+      <ChatAsideTabsList variant="line" aria-label="Context pane">
+        <ChatAsideTab value="context">
           <Layers aria-hidden className="size-4" />
           Context
           {itemCount > 0 ? (
@@ -916,8 +908,8 @@ export function ChatAside({
               </span>
             </span>
           ) : null}
-        </TabsTrigger>
-        <TabsTrigger value="side-chat" className={ASIDE_TAB}>
+        </ChatAsideTab>
+        <ChatAsideTab value="side-chat">
           <SideChatIcon aria-hidden className="size-4" />
           Side chat
           {/* A reply that landed while the Context tab was up. */}
@@ -931,9 +923,9 @@ export function ChatAside({
               <span className="sr-only">, new reply</span>
             </>
           ) : null}
-        </TabsTrigger>
-      </TabsList>
-    </Tabs>
+        </ChatAsideTab>
+      </ChatAsideTabsList>
+    </ChatAsideTabs>
   )
 
   // The engine side chat on screen (or opening): the pane's side-chat view.
@@ -1392,13 +1384,9 @@ export function ChatAside({
 
   return (
     <>
-      <PageSidebar
+      <ChatAsidePanel
         label="Context pane"
         side={side}
-        // A hairline where the panel meets the chat, on the edge it shares.
-        className={
-          side === 'left' ? 'border-r border-edge' : 'border-l border-edge'
-        }
         storageKey={ASIDE_STORAGE_KEY}
         defaultWidth={340}
         minWidth={280}
@@ -1472,7 +1460,7 @@ export function ChatAside({
         <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
           {engine ? (sideView ?? listView) : content}
         </div>
-      </PageSidebar>
+      </ChatAsidePanel>
       {sideExtras}
     </>
   )
@@ -1502,11 +1490,7 @@ function SideChatBar({
       <Tooltip>
         <TooltipTrigger
           render={
-            <Badge
-              variant="outline"
-              render={<Pressable />}
-              className="h-6 cursor-default gap-1.5 rounded-md px-1.5 text-xs text-foreground [&>svg]:size-4!"
-            />
+            <SideChatLifetimeBadge variant="outline" render={<Pressable />} />
           }
         >
           <Clock aria-hidden />
@@ -1542,15 +1526,14 @@ function SideChatBar({
       <Tooltip>
         <TooltipTrigger
           render={
-            <Button
+            <SideChatDiscardButton
               variant="quiet"
               size="icon-sm"
               aria-label="Discard side chat"
-              className="hover:text-destructive"
               onClick={onDiscard}
             >
               <Trash2 aria-hidden />
-            </Button>
+            </SideChatDiscardButton>
           }
         />
         <TooltipContent side="bottom">Discard side chat</TooltipContent>
@@ -2024,10 +2007,9 @@ function SideChatOptions({
         <EllipsisVertical aria-hidden />
       </IconButton>
       <BottomSheet open={open} onOpenChange={setOpen}>
-        <BottomSheetContent
+        <SideChatOptionsSheet
           heading="Temporary side chat"
           description={`Sees the chat up to ${clockTime(since)}. ${SIDE_CHAT_LIFETIME}`}
-          className="mx-auto max-w-115 font-sans"
         >
           <div className="flex flex-col gap-1 px-2 pb-1">
             <Pressable
@@ -2052,7 +2034,7 @@ function SideChatOptions({
               Discard side chat…
             </Pressable>
           </div>
-        </BottomSheetContent>
+        </SideChatOptionsSheet>
       </BottomSheet>
     </>
   )
