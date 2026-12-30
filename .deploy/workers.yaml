@@ -2884,7 +2884,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   workflow:
     source:
       path: workflow
