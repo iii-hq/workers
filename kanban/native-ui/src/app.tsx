@@ -3,12 +3,14 @@
  * and of one, the board by state, the list, a ticket with what it asks and
  * its conversation, new tickets and projects, filters, the releases and
  * projects to read, the inbox, and the team one shares a board with; and the
- * six widgets for Home, which are about this machine's board. Published by
+ * six widgets for Home, which are about this machine's board; and what the Chat
+ * shows where a ticket was made or moved. Published by
  * src/native_ui.rs as kanban/native.js; it needs catalogue 8 (Ring, Road,
  * Tiles, a Sentence that steps, a Chart that goes on past today).
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { ticket } from './message'
 import { DayPage } from './pages/day'
 import { FiltersPage } from './pages/filters'
 import { InboxPage } from './pages/inbox'
@@ -43,4 +45,5 @@ defineApp({
     team: TeamPage,
   },
   widgets: { waits, far, lands, milestone, done, working },
+  messages: [ticket],
 })
