@@ -190,6 +190,8 @@ Any other model runs at standard speed with a warning.
   for a schema-less JSON result through its `submit_result` tool instead.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited`, 413/context →
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`.
+  An answer that Claude's safeguards ended (`stop_reason: "refusal"`) is
+  `permanent` too, with what it had written so far.
   The worker never retries — the router owns retry policy.
 - **Usage limits:** Anthropic answers a subscription account's used-up plan
   with a 429 whose `anthropic-ratelimit-unified-status` header is `rejected`;

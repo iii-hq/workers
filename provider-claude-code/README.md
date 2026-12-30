@@ -155,8 +155,9 @@ provider id `anthropic`.
   `message_stop` → terminal. Unknown event types are ignored (forward-compat).
 - **Liveness / errors:** `ping` at least every 30s of silence; 401/403 →
   `auth_expired`, 429 → `rate_limited`, context-overflow → `context_overflow`,
-  5xx/network → `transient`, other 4xx → `permanent`. The router owns retry
-  policy.
+  5xx/network → `transient`, other 4xx → `permanent`. An answer that Claude's
+  safeguards ended (`stop_reason: "refusal"`) is `permanent` too, with what it
+  had written so far. The router owns retry policy.
 - **Usage limit:** a 429 whose `anthropic-ratelimit-unified-status` is
   `rejected` means the account's subscription limit is reached, not a busy
   moment (`limits::is_usage_limit`). Its error frame stays `rate_limited` and
