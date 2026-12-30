@@ -85,6 +85,22 @@ impl Asking {
         }
     }
 
+    async fn sleeps(&self, within: Duration) {
+        let start = Instant::now();
+        loop {
+            let list = call(&self.client, "browser::sessions::list", json!({})).await;
+            let tabs = list["sessions"].as_array().unwrap();
+            let tab = tabs
+                .iter()
+                .find(|tab| tab["session_id"] == self.id.as_str());
+            if tab.expect("the tab")["active"] == false {
+                return;
+            }
+            assert!(start.elapsed() < within, "it never slept");
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// A person's tap in the middle of what `script` finds.
     async fn tap(&self, script: &str) {
         let at = self
@@ -821,6 +837,21 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     assert!(on.answer(&ask, json!({ "ok": false })).await);
     on.nothing().await;
     assert_eq!(on.page("log.splice(0)").await, json!(["cancel"]));
+
+    // Files that are not wanted any more are not kept, those still on their way
+    // neither, and none of what the page has goes for them.
+    for _ in 0..20 {
+        on.tap("photos").await;
+        let ask = on.ask("file").await;
+        let pieces = (0..6).map(|n| on.piece(&ask, piece(n, "late.bin", &long, 0, half)));
+        let (_, closed) = tokio::join!(
+            futures::future::join_all(pieces),
+            on.answer(&ask, json!({ "ok": false }))
+        );
+        assert!(closed);
+        on.nothing().await;
+        assert_eq!(kept(&h), 2);
+    }
     on.done().await;
     assert_eq!(kept(&h), 0);
 }
@@ -984,6 +1015,43 @@ async fn files_are_chosen_with_nobody_watching() {
     on.done().await;
 }
 
+/// Chromium has no history of a tab that slept: the worker opens the page of
+/// before itself, and one that asks as it loads holds nobody up.
+#[tokio::test]
+async fn a_page_from_before_a_sleep_asks_and_holds_no_call() {
+    let seed = "  inactive_after_ms: 2500\n";
+    let Some(h) = boot(seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let asks = serve_html("<!doctype html><title>Asks</title><script>alert('Hello')</script>");
+    let quiet = serve_html("<!doctype html><title>Quiet</title>");
+    let mut on = Asking::on(&h, &quiet).await;
+    let to = |url: &str| json!({ "session_id": on.id, "url": url });
+    let (there, away) = (to(&asks), to(&quiet));
+    call(&on.client, "browser::navigate", there).await;
+    let ask = on.ask("alert").await;
+    assert!(on.answer(&ask, json!({ "ok": true })).await);
+    on.nothing().await;
+    on.arrives("Asks").await;
+    call(&on.client, "browser::navigate", away).await;
+    on.leave().await;
+    on.sleeps(Duration::from_secs(30)).await;
+
+    on.watch().await;
+    let back = json!({ "session_id": on.id, "action": "back" });
+    let start = Instant::now();
+    let there = call(&on.client, "browser::history", back).await;
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?} {there}");
+    assert_eq!(there["asked"][0]["kind"], "alert", "{there}");
+    let ask = on.ask("alert").await;
+    assert!(on.answer(&ask, json!({ "ok": true })).await);
+    on.nothing().await;
+    on.arrives("Asks").await;
+    on.done().await;
+}
+
 /// Whoever began to choose files never came back.
 #[tokio::test]
 async fn a_tab_sleeps_once_nobody_chooses_files_any_more() {
@@ -1001,16 +1069,7 @@ async fn a_tab_sleeps_once_nobody_chooses_files_any_more() {
     assert!(on.answer(&ask, json!({ "holding": true })).await);
     let start = Instant::now();
     on.leave().await;
-    loop {
-        let list = call(&on.client, "browser::sessions::list", json!({})).await;
-        let tabs = list["sessions"].as_array().unwrap();
-        let tab = tabs.iter().find(|tab| tab["session_id"] == on.id.as_str());
-        if tab.expect("the tab")["active"] == false {
-            break;
-        }
-        assert!(start.elapsed() < TIME * 2, "it never slept");
-        sleep(Duration::from_millis(100)).await;
-    }
+    on.sleeps(TIME * 2).await;
     assert!(start.elapsed() >= TIME, "after {:?}", start.elapsed());
     on.done().await;
 }

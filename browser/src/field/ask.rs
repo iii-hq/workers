@@ -1572,6 +1572,11 @@ impl Session {
             false => PathBuf::from(file_name(&piece.name)),
         };
         let mut came = came.lock_owned().await;
+        // It may be over since: then its files are gone, and this one with them.
+        let stands = |open: &Open| open.ask.id == id && !open.answering;
+        if !self.asks().lock().open.iter().any(stands) {
+            return Ok(false);
+        }
         let dir = match &came.dir {
             Some(dir) => dir.clone(),
             None => {
