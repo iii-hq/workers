@@ -14,11 +14,12 @@ import type { Conversation } from '@/types/chat'
 const RANK: Readonly<Record<RowStatus, number>> = {
   input: 0,
   approval: 1,
-  limited: 2,
-  failed: 3,
-  working: 4,
-  waiting: 5,
-  done: 6,
+  action: 2,
+  limited: 3,
+  failed: 4,
+  working: 5,
+  waiting: 6,
+  done: 7,
 }
 
 function mostUrgent(

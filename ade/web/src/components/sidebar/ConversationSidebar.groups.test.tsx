@@ -205,6 +205,8 @@ describe('groups in the list', () => {
     render(with2({ status: 'working' }))
     await click(host.querySelector('.conversation-group-header'))
     expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[Red2]'])
+    act(() => engine.show(with2({ needsYou: 'action' })))
+    expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[BlueNeeds you]'])
     act(() => engine.show(with2({ needsYou: 'approval' })))
     expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[BlueApproval]'])
     const button = () => heading('Blue')?.querySelector('button')
