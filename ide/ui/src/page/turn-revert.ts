@@ -2,7 +2,7 @@
    (`shell::turns::revert`): the worker restores pre-image bodies from its
    blob store, so the page only names the turn and, optionally, the files. */
 
-import type { Host } from '@iii-dev/console-ui'
+import type { ConfirmOptions, Host } from '@iii-dev/console-ui'
 import { basename } from './paths'
 import { type SessionTurnSummary, turnTitle } from './turns'
 
@@ -53,8 +53,12 @@ export function describeTurnRevert(unlisted?: string | null): string {
 }
 
 /** The newest of `turns` that changed a file: one that only answered has nothing to
-    put back. */
-export function lastWithChanges(turns: readonly SessionTurnSummary[]): SessionTurnSummary | undefined {
+    put back. None while a turn runs, which still writes its files. */
+export function lastWithChanges(
+  turns: readonly SessionTurnSummary[],
+  isRunning: boolean,
+): SessionTurnSummary | undefined {
+  if (isRunning || turns[0]?.ended_at == null) return undefined
   return turns.find((turn) => turn.file_count > 0)
 }
 
@@ -68,12 +72,14 @@ export function revertQuestion(
   turnId: string,
   paths?: readonly string[],
   unsaved = 0,
-): { title: string; description: string; confirmLabel: string } {
+): ConfirmOptions {
+  const tone = unsaved === 0 ? undefined : 'danger'
   if (paths?.length === 1) {
     return {
       title: `Revert ${basename(paths[0])}?`,
       description: `The file goes back to how it was before this turn, and later edits to it are lost${unsaved === 0 ? '' : ', also the unsaved ones'}. A new file that a command made or changed stays.`,
       confirmLabel: 'Revert file',
+      tone,
     }
   }
   const index = turns.findIndex((turn) => turn.turn_id === turnId)
@@ -84,6 +90,7 @@ export function revertQuestion(
     title: turn ? `Revert "${turnTitle(turn, turns.length - index)}"?` : 'Revert this turn?',
     description: `${describeTurnRevert(turn?.unlisted)}${also}`,
     confirmLabel: 'Revert turn',
+    tone,
   }
 }
 

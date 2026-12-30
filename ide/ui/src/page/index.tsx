@@ -2328,9 +2328,11 @@ export function ShellExplorerPage({
           title: 'Revert the last turn',
           detail: 'Put the files the last turn changed back. New files from commands stay',
           keywords: ['rollback', 'undo', 'turn', 'timeline'],
-          enabled: () => !!verbsRef.current.conversationId && !!lastWithChanges(verbsRef.current.sessionTurns),
+          enabled: () =>
+            !!verbsRef.current.conversationId &&
+            !!lastWithChanges(verbsRef.current.sessionTurns, turnActiveRef.current),
           run: () => {
-            const last = lastWithChanges(verbsRef.current.sessionTurns)
+            const last = lastWithChanges(verbsRef.current.sessionTurns, turnActiveRef.current)
             if (last) void verbsRef.current.revertTurnFiles(last.turn_id)
           },
         },

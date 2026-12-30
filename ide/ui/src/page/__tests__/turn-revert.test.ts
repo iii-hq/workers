@@ -115,7 +115,10 @@ describe('the question every way to undo asks', () => {
     expect(revertQuestion(turns, 'old', undefined, 2).description).toMatch(
       /files that go back are lost\. So are the unsaved changes in 2 open files\.$/,
     )
-    expect(revertQuestion(turns, 'new', undefined, 1).description).toMatch(/changes in 1 open file\.$/)
+    expect(revertQuestion(turns, 'new', undefined, 1)).toMatchObject({
+      description: expect.stringMatching(/changes in 1 open file\.$/),
+      tone: 'danger',
+    })
     expect(revertQuestion(turns, 'old', ['/w/a.ts'], 1).description).toMatch(
       /later edits to it are lost, also the unsaved ones\. A new file/,
     )
@@ -123,8 +126,16 @@ describe('the question every way to undo asks', () => {
 
   it('is about the last turn that changed something', () => {
     const answered = { ...turns[0], turn_id: 'answered', file_count: 0 }
-    expect(lastWithChanges([answered, ...turns])?.turn_id).toBe('new')
-    expect(lastWithChanges([answered])).toBeUndefined()
+    expect(lastWithChanges([answered, ...turns], false)?.turn_id).toBe('new')
+    expect(lastWithChanges([answered], false)).toBeUndefined()
+    expect(lastWithChanges([], false)).toBeUndefined()
+  })
+
+  it('is about none while a turn runs, which still writes its files', () => {
+    const running = { ...turns[0], turn_id: 'running', ended_at: null, file_count: 0 }
+    expect(lastWithChanges([running, ...turns], false)).toBeUndefined()
+    // The list can be behind the harness.
+    expect(lastWithChanges(turns, true)).toBeUndefined()
   })
 
   it('names a single file, also of a turn that is not on the list', () => {
