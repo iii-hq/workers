@@ -2279,7 +2279,11 @@ async fn a_picture_leaves_clicks_and_the_live_view_alone() {
         if watched {
             let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
             call(&client, "browser::screencast::start", viewer).await;
-            frame_sized(&client, &id, 0, (2560, 1600)).await;
+            // Not after watched screenshots: the newest frame can be a smaller
+            // one then, for as long as a still page doesn't repaint.
+            if picture == &session {
+                frame_sized(&client, &id, 0, (2560, 1600)).await;
+            }
         }
         let look = function == "browser::frame";
         for turn in 0..if look { 12 } else { 24 } {
