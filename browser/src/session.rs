@@ -11,6 +11,7 @@
 //! Incognito tabs live in their own throwaway browser context and never
 //! touch `data_dir`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -6929,18 +6930,18 @@ fn preview_remote_object(obj: &runtime::RemoteObject) -> String {
 }
 
 /// What a script's value says, whole.
-pub(crate) fn remote_object_text(obj: &runtime::RemoteObject) -> String {
+pub(crate) fn remote_object_text(obj: &runtime::RemoteObject) -> Cow<'_, str> {
     if let Some(v) = &obj.value {
         match v {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
+            serde_json::Value::String(s) => s.into(),
+            other => other.to_string().into(),
         }
     } else if let Some(d) = &obj.description {
-        d.clone()
+        d.into()
     } else if let Some(u) = &obj.unserializable_value {
-        u.inner().to_string()
+        u.inner().into()
     } else {
-        format!("[{}]", obj.r#type.as_ref())
+        format!("[{}]", obj.r#type.as_ref()).into()
     }
 }
 

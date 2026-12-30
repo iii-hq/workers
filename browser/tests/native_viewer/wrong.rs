@@ -304,6 +304,29 @@ async fn a_page_that_comes_back_has_what_went_wrong_on_it() {
     }
 }
 
+/// What a page says before anything else, and a frame of its own site; one of
+/// another site has a process of its own, which isn't heard.
+#[tokio::test]
+async fn a_frame_is_heard_when_it_is_of_the_pages_own_site() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let says = |name: &str| &*format!("<script>throw Error('{name}')</script>").leak();
+    let near = serve_html(says("near"));
+    let far = serve_html(says("far")).replace("127.0.0.1", "localhost");
+    let loaded = "<script>onload = () => document.title = 'loaded'</script>";
+    let own = says("own");
+    let page = format!("{own}<iframe src='{near}'></iframe><iframe src='{far}'></iframe>{loaded}");
+    let id = open(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.title == 'loaded'").await;
+    let rows = wrongs_are(&client, &id, 2).await;
+    let said: Vec<_> = rows.iter().map(|row| &row["secret_text"]).collect();
+    assert_eq!(said, ["Error: near", "Error: own"]);
+    client.shutdown_async().await;
+}
+
 #[tokio::test]
 async fn what_an_operator_forbids_is_not_wrong() {
     let shop = serve_shop();

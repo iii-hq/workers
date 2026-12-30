@@ -1936,8 +1936,9 @@ absent.
 - **Left out**: what the page cancelled, what a rule of the operator's blocked,
   a missing `favicon.ico`, the icon this worker asks for, the console line in
   which Chromium repeats a failed request, a promise that is caught late, and
-  extensions. A frame of another site isn't heard, as in
-  `browser::network::read`.
+  extensions. A frame of another site has a process of its own and isn't heard,
+  as in `browser::network::read`; one of the page's own site is, from whatever
+  port or host of it.
 - **In full**: `browser::wrong::detail { session_id, id }` gives the last time
   of a row: `secret_url`, the request with its query, and `secret_answer`, the
   first 2,000 characters of what the server answered, when that is text; or

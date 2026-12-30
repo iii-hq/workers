@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use chromiumoxide::cdp::browser_protocol::log::{EventEntryAdded, LogEntryLevel};
 use chromiumoxide::cdp::browser_protocol::network::{
     BlockedReason, EventLoadingFailed, EventLoadingFinished, EventRequestWillBeSent,
-    EventResponseReceived, GetResponseBodyParams, RequestId, ResourceType,
+    EventResponseReceived, GetResponseBodyParams, GetResponseBodyReturns, RequestId, ResourceType,
 };
 use chromiumoxide::cdp::browser_protocol::page::EventFrameNavigated;
 use chromiumoxide::cdp::js_protocol::runtime::{
@@ -46,8 +46,9 @@ const MAX_DETAIL: usize = 2_000;
 const MAX_ASKED: usize = 2_048;
 /// Icons this worker asked for that are remembered.
 const MAX_ICONS: usize = 8;
-/// Exceptions of a row that a page can take back.
-const MAX_THROWN: usize = 8;
+/// Promises that failed uncaught, and are remembered in case somebody catches
+/// them: as many as Blink takes back (`kMaxReportedHandlersPendingResolution`).
+const MAX_REJECTED: usize = 1_000;
 /// What goes wrong in this time is told at once: a page that breaks breaks in
 /// many places.
 const GATHER: Duration = Duration::from_secs(1);
@@ -228,7 +229,6 @@ struct Row {
     mime_type: Option<String>,
     /// As much as is shown of it, and whether there was more.
     stack: Option<(String, bool)>,
-    thrown: Vec<i64>,
 }
 
 impl Row {
@@ -240,7 +240,6 @@ impl Row {
             url: None,
             mime_type: None,
             stack: None,
-            thrown: Vec::new(),
         }
     }
 }
@@ -288,10 +287,12 @@ struct Pages {
     /// The document on the tab, by its loader. A step inside a single-page app
     /// keeps it, going back to a page that was kept brings the old one again.
     shown: Option<String>,
-    /// When it was asked for: what is of before is of another page, or told again
-    /// by one that came back.
+    /// When its server answered, which is before its first word. Chromium doesn't
+    /// say when a page takes the place of another. What is of before is of another
+    /// page, or told again by one that came back.
     opened: f64,
-    /// The last document asked for, and when.
+    /// The last document asked for, and when; once its server answered, when that
+    /// did.
     coming: Option<(String, f64)>,
     /// The latest time heard of.
     newest: f64,
@@ -299,6 +300,9 @@ struct Pages {
     /// Icons that this worker's own script asked for: nothing of the page's is
     /// wrong when one of them doesn't come.
     icons: VecDeque<String>,
+    /// Promises that failed uncaught, the latest last: each one's exception, and
+    /// its row.
+    rejected: VecDeque<(i64, u64)>,
     rows: Vec<Row>,
     told: usize,
 }
@@ -348,7 +352,7 @@ impl Pages {
             return;
         }
         if self.asked.len() >= MAX_ASKED {
-            self.asked.clear();
+            self.forget_requests();
         }
         let asked = Asked {
             // The document itself is asked for before the tab shows it. A frame
@@ -367,13 +371,43 @@ impl Pages {
         self.asked.insert(id.to_string(), asked);
     }
 
+    /// Some never end, such as a stream of a page that is gone. Those of other
+    /// pages go first, then the oldest.
+    fn forget_requests(&mut self) {
+        if let Some(shown) = &self.shown {
+            let coming = self.coming.as_ref().map_or(shown, |(page, _)| page);
+            let stays = |page: &String| page == shown || page == coming;
+            self.asked
+                .retain(|_, asked| asked.page.as_ref().is_some_and(stays));
+        }
+        while self.asked.len() >= MAX_ASKED {
+            let by_age =
+                |a: &(&String, &Asked), b: &(&String, &Asked)| a.1.began.total_cmp(&b.1.began);
+            let oldest = self.asked.iter().min_by(by_age).map(|(id, _)| id.clone());
+            self.asked.remove(&oldest.unwrap_or_default());
+        }
+    }
+
     fn answers(&mut self, event: &EventResponseReceived) {
         let id = event.request_id.inner();
         let status = event.response.status;
         let Some(asked) = self.asked.get_mut(id) else {
             return;
         };
-        asked.status = Some(status);
+        let is_first = asked.status.replace(status).is_none();
+        if asked.of == Of::Page && is_first {
+            let took = (*event.timestamp.inner() - asked.began) * 1_000.0;
+            if let Some((page, at)) = &mut self.coming
+                && asked.page.as_ref() == Some(page)
+            {
+                *at += took;
+                // Each kind of event comes by its own way, that of the page may
+                // have been the faster.
+                if self.shown.as_ref() == Some(page) {
+                    self.opened = *at;
+                }
+            }
+        }
         // The request that a browser sends before one to another site: Chromium
         // says on the console what came of it.
         if status < 400 || event.r#type == ResourceType::Preflight || asked.is_usual_icon() {
@@ -416,27 +450,36 @@ impl Pages {
         let trace = details.stack_trace.as_ref();
         let said = match &details.exception {
             Some(thrown) => remote_object_text(thrown),
-            None => details.text.clone(),
+            None => details.text.as_str().into(),
         };
         let url = details.url.as_deref().filter(|url| !url.is_empty());
         let at = url.map(|url| (url, details.line_number));
         let at = at.or_else(|| top_of(trace));
         let stamp = *event.timestamp.inner();
-        if let Some(row) = self.says(Kind::Threw, stamp, &said, at, trace) {
-            row.thrown.push(details.exception_id);
+        let row = self.says(Kind::Threw, stamp, &said, at, trace);
+        // Nothing else that was thrown is ever taken back.
+        if let Some(row) = row.filter(|_| details.text.starts_with("Uncaught (in promise)")) {
+            if self.rejected.len() >= MAX_REJECTED {
+                self.rejected.pop_front();
+            }
+            self.rejected.push_back((details.exception_id, row));
         }
     }
 
     /// A promise that failed was caught after all.
     fn takes_back(&mut self, event: &EventExceptionRevoked) {
-        let id = event.exception_id;
-        let Some(index) = self.rows.iter().position(|row| row.thrown.contains(&id)) else {
+        // The latest: another process of the browser counts from 1 again.
+        let is_it = |(id, _): &(i64, u64)| *id == event.exception_id;
+        let rejected = self.rejected.iter().rposition(is_it);
+        let Some((_, id)) = rejected.and_then(|index| self.rejected.remove(index)) else {
             return;
         };
-        let row = &mut self.rows[index];
-        row.thrown.retain(|thrown| *thrown != id);
-        row.wrong.times -= 1;
-        if row.wrong.times == 0 {
+        let Some(index) = self.rows.iter().position(|row| row.wrong.id == id) else {
+            return;
+        };
+        let wrong = &mut self.rows[index].wrong;
+        wrong.times -= 1;
+        if wrong.times == 0 {
             self.rows.remove(index);
         }
     }
@@ -478,7 +521,7 @@ impl Pages {
     }
 
     /// Words of the page shown, or of Chromium about it, with the script's
-    /// address and line, from 0.
+    /// address and line, from 0. Returns the row's id.
     fn says(
         &mut self,
         kind: Kind,
@@ -486,7 +529,9 @@ impl Pages {
         said: &str,
         at: Option<(&str, i64)>,
         trace: Option<&StackTrace>,
-    ) -> Option<&mut Row> {
+    ) -> Option<u64> {
+        // A page may write without end.
+        let said = start(said, MAX_DETAIL + 1);
         let is_news = stamp > self.opened;
         self.newest = self.newest.max(stamp);
         // Not the page's: this worker has an extension in the browser, and a
@@ -511,7 +556,7 @@ impl Pages {
         Some(self.add(row))
     }
 
-    fn add(&mut self, mut row: Row) -> &mut Row {
+    fn add(&mut self, mut row: Row) -> u64 {
         let again = self
             .rows
             .iter()
@@ -521,22 +566,22 @@ impl Pages {
             row.wrong.id = old.wrong.id;
             row.wrong.first = old.wrong.first;
             row.wrong.times += old.wrong.times;
-            let extra = old.thrown.len().saturating_sub(MAX_THROWN - 1);
-            row.thrown = old.thrown.split_off(extra);
             *old = row;
-            return old;
+            return old.wrong.id;
         }
-        let of_page = self.rows.iter().filter(|old| old.page == row.page).count();
-        if of_page >= MAX_ROWS {
-            self.drop_oldest(|old| old.page == row.page);
+        // All are shown until the page is known (`of_the_page`).
+        let is_known = self.shown.is_some();
+        let beside = |old: &Row| !is_known || old.page == row.page;
+        if self.rows.iter().filter(|old| beside(old)).count() >= MAX_ROWS {
+            self.drop_oldest(beside);
         } else if self.rows.len() >= MAX_KEPT {
             let shown = self.shown.clone();
             self.drop_oldest(|old| old.page != shown);
         }
-        row.wrong.id = next_id();
+        let id = next_id();
+        row.wrong.id = id;
         self.rows.push(row);
-        let last = self.rows.len() - 1;
-        &mut self.rows[last]
+        id
     }
 
     fn drop_oldest(&mut self, may_go: impl Fn(&Row) -> bool) {
@@ -563,8 +608,12 @@ impl Pages {
         rows
     }
 
+    fn row(&self, id: u64) -> Option<&Row> {
+        self.of_the_page().find(|row| row.wrong.id == id)
+    }
+
     fn detail(&self, id: u64) -> Option<(Detail, Option<RequestId>)> {
-        let row = self.of_the_page().find(|row| row.wrong.id == id)?;
+        let row = self.row(id)?;
         let detail = Detail {
             kept: true,
             method: row.wrong.method.clone(),
@@ -612,6 +661,22 @@ impl Wrongs {
     pub fn read(&self) -> Vec<Wrong> {
         self.pages().read()
     }
+
+    /// A row in full, now that Chromium gave what the server answered, or has it
+    /// no more. The tab may have gone to another page meanwhile.
+    fn answered(&self, id: u64, detail: Detail, answer: Option<&GetResponseBodyReturns>) -> Detail {
+        if self.pages().row(id).is_none() {
+            return Detail::default();
+        }
+        let text = answer.and_then(|answer| text_of(&answer.body, answer.base64_encoded));
+        let (secret_answer, cut) = text.unzip();
+        Detail {
+            kept: answer.is_some(),
+            secret_answer,
+            cut: cut.unwrap_or(false),
+            ..detail
+        }
+    }
 }
 
 impl Session {
@@ -619,7 +684,7 @@ impl Session {
     /// which keeps it as long as the page is there, and has room.
     pub async fn wrong_detail(&self, id: u64) -> Result<Detail, String> {
         let known = self.wrong.pages().detail(id);
-        let Some((mut detail, request)) = known else {
+        let Some((detail, request)) = known else {
             return Ok(Detail::default());
         };
         let Some(request) = request else {
@@ -629,16 +694,8 @@ impl Session {
         let answer = tokio::time::timeout(ANSWER_TIMEOUT, ask)
             .await
             .map_err(|_| "the page is busy and gave no answer; try again".to_string())?;
-        let Ok(answer) = answer else {
-            detail.kept = false;
-            return Ok(detail);
-        };
-        if let Some(text) = text_of(&answer.body, answer.base64_encoded) {
-            let (text, was_cut) = cut(&text, MAX_DETAIL);
-            detail.secret_answer = Some(text);
-            detail.cut = was_cut;
-        }
-        Ok(detail)
+        let answer = answer.ok().map(|answer| answer.result);
+        Ok(self.wrong.answered(id, detail, answer.as_ref()))
     }
 }
 
@@ -717,7 +774,7 @@ fn next_id() -> u64 {
 
 /// The host and the path of an address, without its query.
 fn place(url: &str) -> (Option<String>, Option<String>) {
-    let Ok(url) = Url::parse(url) else {
+    let Ok(url) = Url::parse(start(url, MAX_DETAIL)) else {
         return (None, None);
     };
     if url.cannot_be_a_base() {
@@ -737,11 +794,41 @@ fn top_of(trace: Option<&StackTrace>) -> Option<(&str, i64)> {
     Some((&frame.url, frame.line_number))
 }
 
-/// The first characters, and whether there were more.
+/// The first characters.
+fn start(text: &str, max: usize) -> &str {
+    let end = text.char_indices().nth(max);
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
+/// The same, and whether there were more.
 fn cut(text: &str, max: usize) -> (String, bool) {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => (text[..end].to_string(), true),
-        None => (text.to_string(), false),
+    let start = start(text, max);
+    (start.to_string(), start.len() < text.len())
+}
+
+/// Text that grows no longer than is shown of it, and one character that tells
+/// that there was more.
+struct Words {
+    text: String,
+    room: usize,
+}
+
+impl Words {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            room: MAX_DETAIL + 1,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.room == 0
+    }
+
+    fn add(&mut self, more: &str) {
+        let more = start(more, self.room);
+        self.text.push_str(more);
+        self.room -= more.chars().count();
     }
 }
 
@@ -765,63 +852,85 @@ fn turns(c: char) -> bool {
 
 /// The words, and the calls that led to them when the words don't have them.
 fn with_stack(said: &str, trace: Option<&StackTrace>) -> String {
-    let mut stack = said.to_string();
+    let mut words = Words::new();
+    words.add(said);
     if said.contains("\n    at ") {
-        return stack;
+        return words.text;
     }
     for frame in trace.iter().flat_map(|trace| &trace.call_frames) {
+        if words.is_full() {
+            break;
+        }
         let name = match frame.function_name.as_str() {
             "" => "(anonymous)",
             name => name,
         };
         let (line, column) = (frame.line_number + 1, frame.column_number + 1);
-        stack.push_str(&format!("\n    at {name} ({}:{line}:{column})", frame.url));
+        for part in ["\n    at ", name, " (", &frame.url] {
+            words.add(part);
+        }
+        words.add(&format!(":{line}:{column})"));
     }
-    stack
+    words.text
 }
 
 /// What `console.error` was given, as the console writes it: React's messages
 /// have their names in `%s`.
 fn formatted(args: &[RemoteObject]) -> String {
     let mut rest = args.iter();
-    let mut out = String::new();
+    let mut words = Words::new();
     if let Some(serde_json::Value::String(format)) = args.first().and_then(|arg| arg.value.as_ref())
     {
         rest.next();
         let mut chars = format.chars().peekable();
-        while let Some(c) = chars.next() {
+        while let Some(c) = chars.next().filter(|_| !words.is_full()) {
             match chars.peek() {
                 Some('%') if c == '%' => {
                     chars.next();
-                    out.push('%');
+                    words.add("%");
                 }
                 Some('s' | 'd' | 'i' | 'f' | 'o' | 'O' | 'c') if c == '%' && rest.len() > 0 => {
                     let is_style = chars.next() == Some('c');
                     if let Some(arg) = rest.next().filter(|_| !is_style) {
-                        out.push_str(&remote_object_text(arg));
+                        words.add(&remote_object_text(arg));
                     }
                 }
-                _ => out.push(c),
+                _ => words.add(c.encode_utf8(&mut [0; 4])),
             }
         }
     }
     for arg in rest {
-        if !out.is_empty() {
-            out.push(' ');
+        if !words.text.is_empty() {
+            words.add(" ");
         }
-        out.push_str(&remote_object_text(arg));
+        words.add(&remote_object_text(arg));
     }
-    out
+    words.text
 }
 
-/// An answer, when it is text.
-fn text_of(body: &str, is_base64: bool) -> Option<String> {
+/// The start of an answer, when it is text, and whether it goes on. No more of
+/// it is looked at than is shown, and a character has 4 bytes at most.
+fn text_of(body: &str, is_base64: bool) -> Option<(String, bool)> {
     if !is_base64 {
-        return Some(body.to_string());
+        return Some(cut(body, MAX_DETAIL));
     }
-    let text = String::from_utf8(STANDARD.decode(body).ok()?).ok()?;
-    let is_text = !text.contains('\0');
-    is_text.then_some(text)
+    const LOOKED_AT: usize = MAX_DETAIL * 4 / 3 * 4 + 4;
+    let start = body.get(..LOOKED_AT).unwrap_or(body);
+    let goes_on = start.len() < body.len();
+    let bytes = STANDARD.decode(start).ok()?;
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        // In the middle of a character.
+        Err(e) if goes_on && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text.contains('\0') {
+        return None;
+    }
+    let (text, was_cut) = cut(text, MAX_DETAIL);
+    Some((text, was_cut || goes_on))
 }
 
 #[cfg(test)]
@@ -921,10 +1030,26 @@ mod tests {
         }
 
         fn throws(&mut self, id: i64, thrown: &str, url: &str, line: i64, at: f64) {
+            self.threw(id, "Uncaught", thrown, url, line, at);
+        }
+
+        /// A promise fails, and nothing catches it.
+        fn rejects(&mut self, id: i64, thrown: &str, at: f64) {
+            let url = "http://a.example/a.js";
+            self.threw(id, "Uncaught (in promise)", thrown, url, 1, at);
+        }
+
+        /// And then something does.
+        fn catches(&mut self, id: i64) {
+            let revoked = json!({"reason": "Handler added", "exceptionId": id});
+            self.0.takes_back(&event(revoked));
+        }
+
+        fn threw(&mut self, id: i64, how: &str, thrown: &str, url: &str, line: i64, at: f64) {
             let thrown = json!({
                 "timestamp": 1_000_000.0 + at * 1_000.0,
                 "exceptionDetails": {
-                    "exceptionId": id, "text": "Uncaught", "lineNumber": line,
+                    "exceptionId": id, "text": how, "lineNumber": line,
                     "columnNumber": 4, "url": url,
                     "exception": {"type": "object", "description": thrown},
                 },
@@ -1081,10 +1206,19 @@ mod tests {
         assert_eq!(told.row(), old, "still the page before");
         told.shows("P2");
         told.answers("slow", "Fetch", 500, 6.1);
-        // Said late, of before the page was asked for.
-        told.throws(2, "Error: late", "http://a.example/a.js", 1, 4.0);
+        // Said late, of before its server answered.
+        told.throws(2, "Error: late", "http://a.example/a.js", 1, 5.5);
         let page = told.row();
         assert_eq!((page.of, page.status), (Some(Of::Page), Some(502)));
+        // The answer may be told after the page.
+        told.asks("P3", "P3", TAB, "Document", "http://a.example/3", 7.0);
+        told.shows("P3");
+        told.answers("P3", "Document", 200, 8.0);
+        told.throws(4, "Error: late", "http://a.example/a.js", 1, 7.5);
+        assert_eq!(told.0.read(), []);
+        told.throws(5, "Error: first", "http://a.example/a.js", 1, 8.01);
+        assert_eq!(told.row().secret_text.as_deref(), Some("Error: first"));
+        told.shows("P2");
         assert!(told.0.detail(old.id).is_none());
         // A frame has a loader of its own, and is a part of the page.
         let inner = "http://a.example/inner.png";
@@ -1104,16 +1238,156 @@ mod tests {
     #[test]
     fn a_promise_caught_late_is_taken_back() {
         let mut told = Told::default();
+        told.goes("P1", 0.5);
         for id in 1..=2 {
-            told.throws(id, "Error: x", "http://a.example/a.js", 1, id as f64);
+            told.rejects(id, "Error: x", id as f64);
         }
-        let revoked = |id: i64| event(json!({"reason": "Handler added", "exceptionId": id}));
-        told.0.takes_back(&revoked(7));
-        told.0.takes_back(&revoked(1));
+        told.catches(7);
+        told.catches(1);
         assert_eq!(told.row().times, 1);
-        told.0.takes_back(&revoked(1));
-        told.0.takes_back(&revoked(2));
+        told.catches(1);
+        told.catches(2);
         assert_eq!(told.0.read(), []);
+
+        // However many, with errors between them that nobody can catch.
+        for id in 0..20 {
+            told.rejects(100 + id, "Error: x", 3.0);
+            told.throws(200 + id, "Error: y", "http://a.example/a.js", 1, 3.0);
+        }
+        for id in 0..20 {
+            told.catches(100 + id);
+        }
+        let row = told.row();
+        assert_eq!(
+            (row.secret_text.as_deref(), row.times),
+            (Some("Error: y"), 20)
+        );
+        assert!(told.0.rejected.is_empty());
+
+        // Another process of the browser counts from 1 again: the page before
+        // keeps its own.
+        told.rejects(1, "Error: old", 4.0);
+        told.goes("P2", 5.0);
+        told.rejects(1, "Error: new", 6.0);
+        told.catches(1);
+        assert_eq!(told.0.read(), []);
+        told.shows("P1");
+        assert_eq!(told.0.read().len(), 2);
+    }
+
+    #[test]
+    fn requests_that_never_end_leave_room_for_those_of_the_page() {
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        for n in 0..1_000 {
+            told.asks(
+                &format!("old{n}"),
+                "P1",
+                TAB,
+                "EventSource",
+                "http://a.example/s",
+                2.0,
+            );
+        }
+        told.goes("P2", 3.0);
+        told.asks("first", "P2", TAB, "Fetch", "http://a.example/first", 4.0);
+        told.asks("second", "P2", TAB, "Fetch", "http://a.example/second", 5.0);
+        for n in 0..1_100 {
+            told.asks(
+                &format!("a{n}"),
+                "P2",
+                TAB,
+                "Fetch",
+                "http://a.example/s",
+                6.0,
+            );
+        }
+        // Those of the page before went.
+        told.answers("first", "Fetch", 500, 7.0);
+        assert_eq!(told.row().path.as_deref(), Some("/first"));
+        // The page's own, and a document on its way: the oldest goes.
+        told.asks("P3", "P3", TAB, "Document", "http://a.example/3", 8.0);
+        for n in 0..1_000 {
+            told.asks(
+                &format!("b{n}"),
+                "P2",
+                TAB,
+                "Fetch",
+                "http://a.example/s",
+                9.0,
+            );
+        }
+        assert_eq!(told.0.asked.len(), MAX_ASKED);
+        told.answers("second", "Fetch", 500, 10.0);
+        told.answers("b999", "Fetch", 500, 10.0);
+        let paths = |told: &Told| {
+            told.0
+                .read()
+                .into_iter()
+                .filter_map(|row| row.path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&told), ["/s", "/first"]);
+        told.shows("P3");
+        told.answers("P3", "Document", 502, 11.0);
+        assert_eq!(paths(&told), ["/3"]);
+
+        // On a page that isn't known yet the oldest goes as well, and no more.
+        let mut told = Told::default();
+        for n in 0..=MAX_ASKED {
+            let url = "http://a.example/s";
+            told.asks(&n.to_string(), "P1", TAB, "Fetch", url, 1.0 + n as f64);
+        }
+        assert_eq!(told.0.asked.len(), MAX_ASKED);
+        assert!(!told.0.asked.contains_key("0"));
+    }
+
+    #[test]
+    fn a_page_that_is_not_known_yet_has_no_more_rows_than_another() {
+        let mut told = Told::default();
+        for n in 0..40 {
+            let (id, url) = (format!("r{n}"), format!("http://a.example/{n}"));
+            told.asks(&id, "P1", TAB, "Fetch", &url, 1.0);
+            told.answers(&id, "Fetch", 500, 2.0);
+            told.throws(n, &format!("Error {n}"), "http://a.example/a.js", 1, 2.0);
+        }
+        let rows = told.0.read();
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows[0].secret_text.as_deref(), Some("Error 39"));
+        assert_eq!(rows[1].path.as_deref(), Some("/39"));
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_its_page_is_gone_is_not_told() {
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        told.asks("1", "P1", TAB, "Fetch", "http://a.example/api", 2.0);
+        told.answers("1", "Fetch", 500, 3.0);
+        let id = told.row().id;
+        let (detail, _) = told.0.detail(id).unwrap();
+        let answer = GetResponseBodyReturns {
+            body: "no table".to_string(),
+            base64_encoded: false,
+        };
+        let wrongs = Wrongs(Mutex::new(told.0));
+        let full = wrongs.answered(id, detail.clone(), Some(&answer));
+        assert_eq!(
+            (full.kept, full.secret_answer.as_deref()),
+            (true, Some("no table"))
+        );
+        let gone = wrongs.answered(id, detail.clone(), None);
+        assert_eq!(
+            (gone.kept, gone.secret_url),
+            (false, detail.secret_url.clone())
+        );
+
+        let mut told = Told(wrongs.0.into_inner().unwrap());
+        told.goes("P2", 4.0);
+        let wrongs = Wrongs(Mutex::new(told.0));
+        assert_eq!(
+            wrongs.answered(id, detail, Some(&answer)),
+            Detail::default()
+        );
     }
 
     #[test]
@@ -1173,20 +1447,52 @@ mod tests {
             assert_eq!(told.0.read().len(), 40);
             assert!(told.0.rows.len() <= MAX_KEPT);
         }
-        // The same thing, always: one row, and it can still be taken back.
+        // The same thing, always: one row, and as many can be taken back as Blink
+        // does.
         told.goes("P3", 5.0);
-        for n in 0..500 {
-            told.throws(n, "Error", "http://a.example/a.js", 1, 6.0);
+        for n in 0..1_500 {
+            told.rejects(n, "Error", 6.0);
         }
-        assert_eq!(told.row().times, 500);
-        assert_eq!(told.0.rows.last().unwrap().thrown.len(), MAX_THROWN);
+        assert_eq!(told.row().times, 1_500);
+        assert_eq!(told.0.rejected.len(), MAX_REJECTED);
+        // And one that has no end.
+        let endless = "x".repeat(5_000_000);
+        told.calls(
+            "error",
+            json!([{"type": "string", "value": endless}, {"type": "number", "value": 1}]),
+        );
+        let args: Vec<RemoteObject> = [json!("%s"), json!(endless), json!(endless)]
+            .map(|value| event(json!({"type": "string", "value": value})))
+            .into();
+        assert_eq!(formatted(&args).len(), MAX_DETAIL + 1);
+        let trace: StackTrace = event(json!({"callFrames": [{
+            "functionName": "f", "scriptId": "1", "url": format!("data:{endless}"),
+            "lineNumber": 0, "columnNumber": 0,
+        }]}));
+        let stack = with_stack("Error", Some(&trace));
+        assert!(stack.starts_with("Error\n    at f (data:xxx"));
+        assert_eq!(stack.len(), MAX_DETAIL + 1);
     }
 
     #[test]
     fn an_answer_is_shown_when_it_is_text() {
-        assert_eq!(text_of("{}", false).as_deref(), Some("{}"));
-        assert_eq!(text_of("w6k=", true).as_deref(), Some("é"));
+        let whole = |text: &str| Some((text.to_string(), false));
+        assert_eq!(text_of("{}", false), whole("{}"));
+        assert_eq!(text_of("w6k=", true), whole("é"));
         assert_eq!(text_of(&STANDARD.encode(b"\x89PNG\0"), true), None);
         assert_eq!(text_of(&STANDARD.encode(b"a\0b"), true), None);
+        // A long one is read as far as it is shown, wherever a character ends.
+        for (before, c) in [("", "x"), ("", "é"), ("", "🙂"), ("é", "🙂"), ("€", "🙂")] {
+            let long = format!("{before}{}", c.repeat(9_000));
+            for (body, is_base64) in [(STANDARD.encode(&long), true), (long.clone(), false)] {
+                let (text, goes_on) = text_of(&body, is_base64).unwrap();
+                assert!(goes_on && long.starts_with(&text));
+                assert_eq!(text.chars().count(), MAX_DETAIL);
+            }
+        }
+        // Not text after all, further than anybody looks.
+        let mut long = "x".repeat(9_000).into_bytes();
+        long.push(0xff);
+        assert!(text_of(&STANDARD.encode(&long), true).is_some());
     }
 }
