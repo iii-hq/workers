@@ -19,10 +19,13 @@ import type { Notice, NoticeKind } from '@/lib/notices/harness'
 import { goesByItself } from '@/lib/notices/shown-notice'
 import { toastWords } from '@/lib/notices/words'
 
-/** "Done" goes by itself; the rest stays until it is settled or closed. */
+/**
+ * A chat's toast goes by itself, so the page under it stays usable: its row
+ * says that it needs the person for as long as it does.
+ */
 export const DONE_TOAST_MS = 5_000
-/** Words somebody wrote take longer to read. */
-export const TOLD_TOAST_MS = 10_000
+/** Something to do, or words somebody wrote: time to read it. */
+export const LONG_TOAST_MS = 10_000
 
 const ICON: Record<NoticeKind, ReactNode> = {
   done: <CircleCheck aria-hidden className="size-4 text-ok" />,
@@ -32,6 +35,12 @@ const ICON: Record<NoticeKind, ReactNode> = {
   limit: <CircleAlert aria-hidden className="size-4 text-warn" />,
   failed: <CircleAlert aria-hidden className="size-4 text-alert" />,
   told: <Bell aria-hidden className="size-4 text-ink-faint" />,
+}
+
+function toastTime({ kind, told }: Notice): number | undefined {
+  // Its words are nowhere else, and closed here it is closed everywhere.
+  if (told?.urgent) return undefined
+  return kind === 'done' ? DONE_TOAST_MS : LONG_TOAST_MS
 }
 
 export function NoticeToasts({
@@ -46,15 +55,13 @@ export function NoticeToasts({
   const up = useRef(new Map<string, { notice: Notice; name: string }>())
 
   const put = (id: string, notice: Notice, name: string) => {
-    const passing = goesByItself(notice)
     const words = toastWords(notice, name)
     const { link } = notice.told ?? {}
-    const time = notice.kind === 'told' ? TOLD_TOAST_MS : DONE_TOAST_MS
     // One that is up keeps its place and changes its words.
     toastManager.add({
       id,
       timeout: 0,
-      priority: passing ? 'low' : 'high',
+      priority: goesByItself(notice) ? 'low' : 'high',
       title: words.title,
       description: words.from ? (
         <>
@@ -68,9 +75,9 @@ export function NoticeToasts({
       ),
       data: {
         leadingIcon: ICON[notice.kind],
-        dismissAfterVisibleMs: passing ? time : undefined,
-        // Its words are nowhere else: they wait for somebody to be here.
-        ...(notice.kind === 'told' ? { staysUnless: desk.isWatched } : {}),
+        dismissAfterVisibleMs: toastTime(notice),
+        // All but "done" waits for somebody to be here.
+        ...(notice.kind === 'done' ? {} : { staysUnless: desk.isWatched }),
         ...(link ? { actionLayout: 'stacked-end' as const } : {}),
         onReadable: (readable) => desk.readable(notice, readable),
       },

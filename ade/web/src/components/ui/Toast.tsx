@@ -64,6 +64,8 @@ function createBufferedToastManager(): ToastManager {
 
 export const toastManager = createBufferedToastManager()
 
+const ASK_EVERY_MS = 1_000
+
 function ToastVisibleAutoDismiss({
   toastId,
   dismissAfterVisibleMs,
@@ -76,6 +78,7 @@ function ToastVisibleAutoDismiss({
   /** The pointer or the focus is on the messages: its time starts after that. */
   held: boolean
 }) {
+  const asks = staysUnless !== undefined
   const mayGo = useEffectEvent(() => staysUnless?.() ?? true)
   // It pauses on visibilitychange, focus and blur: only visible time counts.
   useEffect(() => {
@@ -93,15 +96,13 @@ function ToastVisibleAutoDismiss({
     const start = () => {
       if (startedAtMs !== null) return
       startedAtMs = Date.now()
+      const step = asks ? Math.min(remainingMs, ASK_EVERY_MS) : remainingMs
       timeoutId = window.setTimeout(() => {
-        if (mayGo()) {
-          toastManager.close(toastId)
-          return
-        }
         startedAtMs = null
-        remainingMs = dismissAfterVisibleMs
-        start()
-      }, remainingMs)
+        remainingMs = mayGo() ? remainingMs - step : dismissAfterVisibleMs
+        if (remainingMs > 0) start()
+        else toastManager.close(toastId)
+      }, step)
     }
     const syncTimer = () => {
       if (document.visibilityState === 'visible' && document.hasFocus()) start()
@@ -118,7 +119,7 @@ function ToastVisibleAutoDismiss({
       window.removeEventListener('blur', syncTimer)
       pause()
     }
-  }, [held, dismissAfterVisibleMs, toastId])
+  }, [held, asks, dismissAfterVisibleMs, toastId])
 
   return null
 }

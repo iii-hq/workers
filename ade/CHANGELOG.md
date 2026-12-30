@@ -59,7 +59,8 @@
 - **Notices about chats.** With a harness that has `harness::notices`, the ADE says when a chat is done,
   has failed, has reached its limit or needs you: as a toast while it is in front, as a system notice
   while it isn't. The harness decides once for all your devices, so one of them rings, and what you
-  settle on one goes away on the others. The chat you are looking at gets no toast. Settings ›
+  settle on one goes away on the others. The chat you are looking at gets no toast. A toast goes by
+  itself after a few seconds in front of you, and the chat's row keeps saying that it needs you. Settings ›
   Notifications has sound, notifications, both or off for each device, **Only when a chat needs me**, and
   **Show chat names in system notifications**, which is off at first. Where the harness knows a function that reaches
   your phone, **Phone** and **Quiet hours** are there too. With an older harness every browser rings its
