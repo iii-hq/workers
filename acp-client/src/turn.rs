@@ -227,6 +227,8 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// What stays out of the chat's folder, still to be said.
+    folder_notice: Option<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -288,6 +290,7 @@ pub(crate) async fn run(
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        folder_notice: None,
         failure: None,
         manager,
         entry,
@@ -488,6 +491,17 @@ impl Turn {
         let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
         let writes = self.mapper.notice("account_fallback", data);
         self.writer.apply(writes).await;
+    }
+
+    /// Says what stays out of the chat's folder, once for a folder.
+    async fn write_folder(&mut self) {
+        let Some(message) = self.folder_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "folder_not_trusted", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("folder_not_trusted", data);
+        self.writer.apply(writes).await;
+        self.row.left_out = Some(self.row.cwd.clone());
     }
 
     /// A stale turn writes and saves nothing more.
@@ -800,6 +814,8 @@ impl Turn {
                 }
             })
             .await;
+        let left_out = process.check_folder(values.agent_info.as_ref());
+        let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
             // Never offered to an agent started another way.
@@ -909,6 +925,7 @@ impl Turn {
             self.row.cwd = cwd.to_string();
             self.save().await;
         }
+        self.folder_notice = left_out.filter(|_| self.row.left_out.as_deref() != Some(cwd));
         Ok((id, values, new.is_some()))
     }
 
@@ -1414,6 +1431,7 @@ impl Turn {
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
+        self.write_folder().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -2328,6 +2346,7 @@ impl Turn {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
         self.write_fallback().await;
+        self.write_folder().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;

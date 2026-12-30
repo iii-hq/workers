@@ -8,7 +8,14 @@ import {
   Server,
   Trash2,
 } from '@iii-workers/icons'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { Switch } from '@/components/shadcn/switch'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
@@ -87,6 +94,8 @@ interface EngineListProps {
   currentId: string
   onSwitch: (choice: EngineChoice) => void
   onRemove: (choice: EngineChoice) => void
+  /** Its "Trust this engine" switch was pressed: ask first, nothing is saved here. */
+  onTrust: (choice: EngineChoice) => void
   onAdd: () => void
   /** Rows a finger reaches: 44px instead of 40. */
   touch?: boolean
@@ -94,17 +103,20 @@ interface EngineListProps {
 
 /**
  * Every engine this ADE knows, the current one ticked. A row switches to
- * its engine; a saved engine's trash button forgets it. The home engine
- * (the ADE worker's own) has none: it is always there.
+ * its engine; a saved engine's trash button forgets it, and the switch
+ * under it lets that engine's worker pages load here. The home engine (the
+ * ADE worker's own) has neither: it is always there.
  */
 export function EngineList({
   choices,
   currentId,
   onSwitch,
   onRemove,
+  onTrust,
   onAdd,
   touch,
 }: EngineListProps) {
+  const ids = useId()
   const gone = useGoneCloudEngines(choices)
   const [shown, setShown] = useState(false)
   return (
@@ -162,7 +174,7 @@ export function EngineList({
               </Pressable>
               {choice.home ? null : (
                 // Shown on the row's hover or focus (always on touch).
-                <span className="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 transition-opacity group-focus-within/engine:opacity-100 group-hover/engine:opacity-100 pointer-coarse:opacity-100">
+                <span className="absolute top-3 right-1 opacity-0 transition-opacity group-focus-within/engine:opacity-100 group-hover/engine:opacity-100 pointer-coarse:opacity-100">
                   <IconButton
                     label={
                       saysAddress(choice.name, choice.address)
@@ -177,6 +189,27 @@ export function EngineList({
                   </IconButton>
                 </span>
               )}
+              {choice.saved ? (
+                <div
+                  className={cn(
+                    'flex items-center justify-between gap-2.5 pr-2 pl-8.5',
+                    touch ? 'min-h-11' : 'min-h-9',
+                  )}
+                >
+                  <label
+                    htmlFor={`${ids}-${choice.id}`}
+                    className="text-xs text-ink-faint"
+                  >
+                    Trust this engine
+                  </label>
+                  <Switch
+                    id={`${ids}-${choice.id}`}
+                    aria-label={`Trust this engine: ${choice.name}`}
+                    checked={choice.saved.trusted === true}
+                    onCheckedChange={() => onTrust(choice)}
+                  />
+                </div>
+              ) : null}
             </li>
           )
         })}
