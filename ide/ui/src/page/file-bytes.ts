@@ -5,6 +5,7 @@
    URL. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { formatBytes } from '@iii-dev/console-ui/format'
 import { IMAGE_CHUNK_BYTES } from './large-file'
 
 export interface ReadBytesChunk {
@@ -23,9 +24,16 @@ export interface ReadBytesOptions {
   parallel?: number
   signal?: AbortSignal
   onProgress?: (received: number, total: number) => void
+  /** Looks at the first piece before anything else is read or refused; what
+      it throws ends the reading. */
+  inspect?: (first: Uint8Array, size: number) => void
   /** Refuse files over this many bytes before reading anything. */
   maxBytes?: number
 }
+
+/** A file that is not shown because of what it is: reading it again gives the
+    same answer until it changes. */
+export class FileRefused extends Error {}
 
 export interface FileBytes {
   blob: Blob
@@ -66,11 +74,13 @@ export async function readFileBytes(
   const chunk = options.chunkBytes ?? IMAGE_CHUNK_BYTES
   const parallel = Math.max(1, options.parallel ?? 2)
   const first = await readChunk(host, path, 0, chunk)
+  const firstBytes = decodeBase64(first.content)
+  options.inspect?.(firstBytes, first.size)
   if (options.maxBytes !== undefined && first.size > options.maxBytes) {
-    throw new Error(`file is ${first.size} bytes, over the ${options.maxBytes} byte preview limit`)
+    throw new FileRefused(`It has ${formatBytes(first.size)}, and only files up to ${formatBytes(options.maxBytes)} are shown here.`)
   }
   const parts: Uint8Array[] = new Array(Math.max(1, Math.ceil(first.size / chunk)))
-  parts[0] = decodeBase64(first.content)
+  parts[0] = firstBytes
   let received = first.length
   options.onProgress?.(received, first.size)
   const ranges = chunkRanges(first.size, chunk).slice(1)
@@ -82,7 +92,7 @@ export async function readFileBytes(
       const range = ranges[index]
       const part = await readChunk(host, path, range.offset, range.length)
       if (part.mtime !== first.mtime || part.size !== first.size) {
-        throw new Error('file changed while it was being read')
+        throw new Error('It is being written right now. It opens here once that is done.')
       }
       parts[index + 1] = decodeBase64(part.content)
       received += part.length
@@ -98,7 +108,7 @@ export async function readFileBytes(
   }
 }
 
-/** Object URLs the page hands to `<img>`: created per cache entry and
+/** Object URLs the page hands to a preview: created per cache entry and
     revoked when the entry goes, so a closed tab frees its bytes. */
 export function createObjectUrlRegistry(): {
   create(blob: Blob): string

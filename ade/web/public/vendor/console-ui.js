@@ -58,6 +58,7 @@ export const {
   ErrorBoundary,
   Eyebrow,
   FileDiff,
+  InertMarkdown,
   Input,
   IconButton,
   ImageThumbnailButton,
