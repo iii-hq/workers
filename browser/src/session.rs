@@ -913,6 +913,10 @@ pub struct SharedBrowser {
     /// (`--force-device-scale-factor`): the most device pixels per CSS
     /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
     pub frame_density: f64,
+    /// The pixel ratio every page of it is held to, whatever a tab asked for:
+    /// set where frames of other sites come out wrong at any other than the
+    /// browser's own (`chromium::oopif`). Not in a browser with a window.
+    one_ratio: std::sync::OnceLock<f64>,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
@@ -961,6 +965,7 @@ impl SharedBrowser {
             engine,
             headless,
             frame_density,
+            one_ratio: std::sync::OnceLock::new(),
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
@@ -1460,6 +1465,20 @@ impl Session {
         self.viewport_height.store(height, Ordering::Relaxed);
     }
 
+    /// After a picture taken at another scale than the page's. Chromium answers
+    /// before the page is back at its own, and until it painted, a click over a
+    /// frame of another site lands in the page behind it, or nowhere. A page
+    /// that is stuck holds this up no longer than a resize.
+    pub async fn painted_again(&self) {
+        let painted = runtime::EvaluateParams::builder()
+            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            .await_promise(true)
+            .build()
+            .expect("an expression is all it needs");
+        let painted = self.page.execute(painted);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
+    }
+
     /// The viewport, after a resize that is on its way (not one that a page
     /// which is stuck holds up).
     async fn settled_viewport(&self) -> (u32, u32) {
@@ -1768,6 +1787,24 @@ impl Session {
             .store(dpr.to_bits(), Ordering::Relaxed);
     }
 
+    /// The device scale factor the tab was given: what its screenshots come at.
+    pub fn asked_ratio(&self) -> f64 {
+        f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed))
+    }
+
+    /// The one its page is emulated at.
+    pub fn page_ratio(&self) -> f64 {
+        self.one_ratio().unwrap_or_else(|| self.asked_ratio())
+    }
+
+    /// The one all pages of its browser are held to, where there is one.
+    pub fn one_ratio(&self) -> Option<f64> {
+        match &self.backing {
+            Backing::Shared(shared) => shared.one_ratio.get().copied(),
+            Backing::Own(_) => None,
+        }
+    }
+
     /// The device-metrics override the tab is meant to have: its viewport,
     /// device scale factor and phone mode, as `browser::resize` last set
     /// them (or as the page opened).
@@ -1776,7 +1813,7 @@ impl Session {
         cdp_emulation::SetDeviceMetricsOverrideParams::new(
             i64::from(width),
             i64::from(height),
-            f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed)),
+            self.page_ratio(),
             self.is_mobile(),
         )
     }
@@ -1888,11 +1925,10 @@ impl Session {
             // `scale` times the emulated device scale factor.
             Backing::Shared(_) => {
                 let (width, height) = self.viewport();
-                let dpr = f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed));
                 (
                     f64::from(width),
                     f64::from(height),
-                    density * visual.scale / dpr.max(0.1),
+                    density * visual.scale / self.page_ratio().max(0.1),
                 )
             }
             Backing::Own(_) => (
@@ -1966,8 +2002,17 @@ impl Session {
             return false;
         };
         let expected = |css: f64| (css * density).ceil();
-        (f64::from(width) - expected(frame.metadata.device_width)).abs() <= 2.0
-            && (f64::from(height) - expected(frame.metadata.device_height)).abs() <= 2.0
+        let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
+        let (css_width, css_height) = (frame.metadata.device_width, frame.metadata.device_height);
+        // While a screenshot is scaled back from the browser's ratio, so is the
+        // page: a frame of then fits itself, and not the tab.
+        let the_tabs = self.one_ratio().is_none() || {
+            let (width, height) = self.viewport();
+            near(css_width, f64::from(width)) && near(css_height, f64::from(height))
+        };
+        the_tabs
+            && near(f64::from(width), expected(css_width))
+            && near(f64::from(height), expected(css_height))
     }
 
     /// The density the running screencast's frames come at: the one it was
@@ -2894,6 +2939,11 @@ impl Sessions {
             ended: AtomicBool::new(false),
         });
 
+        // chromiumoxide opened it at a ratio of 1.
+        if session.one_ratio().is_some_and(|ratio| ratio != 1.0) {
+            let _ = page.execute(session.device_metrics()).await;
+        }
+
         // Waking is using the tab: the new page's idle timer (started with
         // the pumps) must count from now. Left at the tab's last use before
         // it slept, its deadline was already past, so it fired before this
@@ -3091,15 +3141,16 @@ impl Sessions {
         });
         *shared.handler.lock().unwrap_or_else(|p| p.into_inner()) = Some(handler_task);
         // Only now that the handler pump runs can the browser answer.
-        let user_agent = shared
-            .browser
-            .lock()
-            .await
-            .user_agent()
-            .await
-            .map(|ua| ua.replace("HeadlessChrome", "Chrome"))
-            .unwrap_or_default();
-        *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) = user_agent;
+        if let Ok(version) = shared.browser.lock().await.version().await {
+            *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) =
+                version.user_agent.replace("HeadlessChrome", "Chrome");
+            if cfg.engine == BrowserEngine::Chromium
+                && headless
+                && crate::chromium::oopif::needs_one_ratio(&version.product)
+            {
+                let _ = shared.one_ratio.set(frame_density);
+            }
+        }
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
@@ -5390,7 +5441,9 @@ fn build_browser_config(
     }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
-    // when `frame_density` makes the whole browser paint at a higher one.
+    // when `frame_density` makes the whole browser paint at a higher one. Where
+    // a page can't have another than the browser's (`SharedBrowser::one_ratio`),
+    // whoever takes a picture scales it back.
     builder = builder
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
@@ -6515,30 +6568,39 @@ async fn push_network_and_emit(
         .await;
 }
 
-/// Resolve a pick from viewport coordinates: hit-test the exact point with
-/// `DOM.getNodeForLocation` (piercing shadow roots and iframes), then run the
-/// shared resolution. This is the console's pick path, so the element picked
-/// is exactly the one under the cursor the hover highlight drew, with no
-/// dependency on inspect-mode intercepting a synthesized click (which is
-/// unreliable in headless).
+/// The element at a point of the viewport: the deepest one in the page's own
+/// frames and shadow roots, a control and not the parts the browser draws it
+/// with, and of a frame of another site the frame itself.
+/// `DOM.getNodeForLocation` counts from the top of the document, so where the
+/// viewport is on it is added (the visual one, which moves on its own in a
+/// page zoomed with two fingers).
+pub async fn node_at(page: &Page, x: f64, y: f64) -> Result<dom::BackendNodeId, CdpError> {
+    let metrics = page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await?;
+    let view = &metrics.css_visual_viewport;
+    let at = dom::GetNodeForLocationParams::new(
+        (view.page_x + x).floor() as i64,
+        (view.page_y + y).floor() as i64,
+    );
+    Ok(page.execute(at).await?.backend_node_id)
+}
+
+/// Resolve a pick from viewport coordinates: hit-test the exact point
+/// (`node_at`), then run the shared resolution. This is the console's pick
+/// path, so the element picked is exactly the one under the cursor the hover
+/// highlight drew, with no dependency on inspect-mode intercepting a
+/// synthesized click (which is unreliable in headless).
 pub async fn resolve_pick_at(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
     x: f64,
     y: f64,
 ) -> Result<(), String> {
-    let params = dom::GetNodeForLocationParams::builder()
-        .x(x as i64)
-        .y(y as i64)
-        .include_user_agent_shadow_dom(true)
-        .build()
-        .map_err(|e| format!("GetNodeForLocation params: {e}"))?;
-    let located = session
-        .page
-        .execute(params)
+    let node = node_at(&session.page, x, y)
         .await
         .map_err(|e| format!("DOM.getNodeForLocation: {e}"))?;
-    handle_pick(sessions, session, *located.backend_node_id.inner()).await
+    handle_pick(sessions, session, *node.inner()).await
 }
 
 /// Resolve the picked node into a `PickedElement`, register a ref for it,
