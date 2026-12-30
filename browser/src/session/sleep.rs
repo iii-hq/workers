@@ -181,7 +181,6 @@ impl Sessions {
                 .try_lock()
                 .is_ok_and(|r| r.as_ref().is_none_or(Recording::over))
             || session.navigation_lock.try_lock().is_err()
-            || session.page_navigation.try_lock().is_err()
             || !self.waiting_handoffs(&session.id).is_empty()
             || session
                 .tab

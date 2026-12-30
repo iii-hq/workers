@@ -731,6 +731,10 @@ impl Sessions {
         if let Some(opener) = self.session_of(&window.opener) {
             opener.note_opened(Opened::refused(url, why));
         }
+        tokio::select! {
+            () = shared.let_go.until(target) => {}
+            () = self.windows.goes(target) => return,
+        }
         // Chromium answers once the page is gone, and one that stands still
         // takes its time: the browser's lock is not kept for it.
         let close = cdp_target::CloseTargetParams::new(target.to_string());

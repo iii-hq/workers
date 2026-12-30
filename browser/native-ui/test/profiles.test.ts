@@ -30,10 +30,11 @@ describe('browser profiles', () => {
   })
 
   it('shows the profile of a new window before the next list arrives', async () => {
-    const { host } = await start({
+    const { host, fake } = await start({
       tabs: [{ session_id: 'a', url: 'https://a.test/', title: 'A', active: true, profile: work }],
     })
     await host.itemPress('tabs', 'a')
+    fake.overrides['browser::sessions::list'] = () => new Promise(() => {})
     await host.emitObserved('browser::on-session-started', {
       session_id: 'b',
       opener: 'a',

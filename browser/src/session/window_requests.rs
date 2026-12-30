@@ -2,7 +2,7 @@
 //! about local requests, and answer those for as long as the window is open: by
 //! the rules of the tab that opened it, and by its own once it is a tab.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,28 @@ use crate::config::BrowserEngine;
 use crate::scrapling::cdp::{CdpClient, CdpSession};
 
 const ANSWER: Duration = Duration::from_secs(10);
+
+/// The pages that were let go. One that is closed while it is still held can
+/// leave the page that opened it standing still.
+#[derive(Default)]
+pub(super) struct LetGo(tokio::sync::watch::Sender<HashSet<String>>);
+
+impl LetGo {
+    fn note(&self, target: String) {
+        self.0.send_if_modified(|pages| pages.insert(target));
+    }
+
+    fn forget(&self, target: &str) {
+        self.0.send_if_modified(|pages| pages.remove(target));
+    }
+
+    /// Until this page was let go, or that takes too long.
+    pub(super) async fn until(&self, target: &str) {
+        let mut pages = self.0.subscribe();
+        let is_there = pages.wait_for(|pages| pages.contains(target));
+        drop(tokio::time::timeout(ANSWER, is_there).await);
+    }
+}
 
 async fn arm(page: &CdpSession) -> bool {
     let mut patterns = vec![json!({ "urlPattern": "file:*" })];
@@ -74,9 +96,15 @@ impl Sessions {
                         pages.insert(id.to_string(), (target.clone(), opener));
                         let page = client.session(id);
                         let client = client.clone();
+                        let shared = shared.clone();
                         tokio::spawn(async move {
                             if arm(&page).await {
-                                drop(page.send("Runtime.runIfWaitingForDebugger", json!({})));
+                                let go = page.send("Runtime.runIfWaitingForDebugger", json!({}));
+                                if let Ok(gone_on) = go
+                                    && let Ok(Ok(_)) = tokio::time::timeout(ANSWER, gone_on).await
+                                {
+                                    shared.let_go.note(target);
+                                }
                             } else {
                                 let close = json!({"targetId": target});
                                 drop(client.send("Target.closeTarget", close));
@@ -84,8 +112,10 @@ impl Sessions {
                         });
                     }
                     "Target.detachedFromTarget" => {
-                        if let Some(id) = p["sessionId"].as_str() {
-                            pages.remove(id);
+                        if let Some(id) = p["sessionId"].as_str()
+                            && let Some((target, _)) = pages.remove(id)
+                        {
+                            shared.let_go.forget(&target);
                         }
                     }
                     "Fetch.requestPaused" => {
