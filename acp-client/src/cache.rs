@@ -96,8 +96,8 @@ pub struct AgentCache {
     /// Raw `modes`: `{availableModes, currentModeId}`.
     pub legacy_modes: Option<Value>,
     pub context_size: Option<u64>,
-    /// The window of each model a turn ran on, as the agent told it there; a
-    /// cache stored before this reads none.
+    /// The window of a model in tokens, by its id as the model option has it
+    /// ([`AgentCache::learn_windows`]); a cache stored before this reads none.
     #[serde(default)]
     pub windows: BTreeMap<String, u64>,
     pub auth_methods: Vec<Value>,

@@ -2489,7 +2489,7 @@ impl Turn {
         }
         self.manager
             .update_cache(&self.entry.key, self.sign_ins, |c| {
-                c.windows.insert(model, context.size);
+                c.learn_windows([(model, context.size)]);
             })
             .await;
     }

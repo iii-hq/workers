@@ -513,15 +513,13 @@ mod tests {
     #[test]
     fn a_model_a_turn_ran_on_keeps_its_window() {
         let mut old = probed();
-        old.windows.insert("m1".into(), 950_000);
+        old.learn_windows([("m1".into(), 950_000), ("m2".into(), 1)]);
+        // The new probe's own word counts before the old one.
         let mut cache = probed();
+        cache.learn_windows([("m2".into(), 258_400)]);
         cache.keep_model_lists(&old);
         let m = models(&entry(), Some(&cache));
         assert_eq!(m["models"][0]["context_window"], 950_000);
-        assert_eq!(m["models"][1]["context_window"], 200_000);
-        // What a turn told counts before what the probe measured.
-        cache.windows.insert("m2".into(), 258_400);
-        let m = models(&entry(), Some(&cache));
         assert_eq!(m["models"][1]["context_window"], 258_400);
     }
 

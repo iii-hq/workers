@@ -88,8 +88,14 @@ impl AgentCache {
         self.model_lists.insert(model, list);
     }
 
-    /// The window of `model`: a turn told it, or the probe, which measured
-    /// that of the current model only.
+    /// Keeps the window of each of these models: a turn's, or those of a list
+    /// that tells them all.
+    pub(crate) fn learn_windows(&mut self, told: impl IntoIterator<Item = (String, u64)>) {
+        self.windows.extend(told);
+    }
+
+    /// The window of `model`, where one was learned; else what the probe
+    /// measured, which is that of the current model only.
     pub(crate) fn window_of(&self, model: &str) -> Option<u64> {
         let current = || self.model().and_then(|m| m.current);
         let probed = || {
@@ -103,8 +109,11 @@ impl AgentCache {
     /// long as the agent is the same version and still offers them. Where it
     /// is signed out or failed it says neither, so all stay for the next probe.
     pub(crate) fn keep_model_lists(&mut self, old: &AgentCache) {
-        // No probe asks for these; the next turn on a model tells its own again.
-        self.windows = old.windows.clone();
+        // What this one learned itself counts; the next turn on a model tells
+        // its own again.
+        for (model, window) in &old.windows {
+            self.windows.entry(model.clone()).or_insert(*window);
+        }
         let of = old.lists_of.as_ref().or(old.agent_info.as_ref());
         if self.status != ProbeStatus::Ready {
             self.model_lists = old.model_lists.clone();
