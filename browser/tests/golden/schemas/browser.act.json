@@ -1,6 +1,6 @@
 {
   "function_id": "browser::act",
-  "description": "Interact with the page: click (left/right/middle, single or double), hover, type, select a native <select> option, press, scroll, or drag (press at the start point, glide to x2/y2, release). Address elements with a ref from browser::elements (`n4`), browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into view first, and a click, type or select on a disabled, hidden or covered element is refused instead of landing on whatever is on top. Typing into an input or textarea by ref replaces its value. Returns once the page had a moment to react.",
+  "description": "Interact with the page: click (left/right/middle, single or double), hover, type, select a native <select> option, press, scroll, or drag (press at the start point, glide to x2/y2, release). Address elements with a ref from browser::elements (`n4`), browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into view first, and a click, type or select on a disabled, hidden or covered element is refused instead of landing on whatever is on top. Typing into an input or textarea by ref replaces its value. Returns once the page had a moment to react. `asked` says which windows the page opened meanwhile (alert, confirm, prompt) and what was answered.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ActInput",
@@ -140,12 +140,143 @@
       "ok"
     ],
     "properties": {
+      "asked": {
+        "description": "What the page asked meanwhile (alert, confirm, prompt, a list…), and what was answered.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Asked"
+        }
+      },
       "detail": {
         "description": "What was done, for the transcript.",
         "type": "string"
       },
       "ok": {
+        "description": "False when nothing was done: the page waits for a person's answer.",
         "type": "boolean"
+      },
+      "opened": {
+        "description": "Windows the page opened meanwhile: each is a tab of its own.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Opened"
+        }
+      }
+    },
+    "definitions": {
+      "Answered": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AskKind": {
+        "description": "What is asked.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "list",
+              "date",
+              "color",
+              "file"
+            ]
+          },
+          {
+            "description": "Whether to leave a page with something unsaved.",
+            "type": "string",
+            "enum": [
+              "leave"
+            ]
+          }
+        ]
+      },
+      "Asked": {
+        "description": "What a page asked during an act, for the agent that acted.",
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "answered": {
+            "description": "None while it is open, waiting for the person who watches.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Answered"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "denied": {
+            "description": "Why nobody was asked, or could answer: a rule of the operator's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "For `browser::ask::answer`, while nobody answered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/AskKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Opened": {
+        "description": "A window that a page opened, for the agent that acts on it.",
+        "type": "object",
+        "properties": {
+          "refused": {
+            "description": "Why it was closed at once.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The tab it became, for the functions that take a `session_id`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "times": {
+            "description": "How many were closed for this reason, when more than this one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "url": {
+            "description": "Where it was going, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       }
     }
   }

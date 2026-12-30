@@ -206,6 +206,7 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::handoff::stop",
             "iii-cloud::agent::send",
             "iii-cloud::agent::answer",
+            "iii-cloud::agents::allow",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -656,6 +657,7 @@ fn kanban_reads_and_the_ticket_loop_are_allowed() {
         "kanban::ticket::links",
         "kanban::ticket::create",
         "kanban::ticket::update",
+        "kanban::ticket::claim",
         "kanban::ticket::move",
         "kanban::ticket::criterion",
         "kanban::ticket::plan",
@@ -669,6 +671,8 @@ fn kanban_reads_and_the_ticket_loop_are_allowed() {
         "kanban::comment::list",
         "kanban::activity::list",
         "kanban::agent::list",
+        "kanban::member::list",
+        "kanban::inbox::list",
     ] {
         assert!(
             matches!(
@@ -750,6 +754,40 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
             ),
             "{id} should be denied"
         );
+    }
+}
+
+/// Who sees a board, what goes to the team's and what is restored is the
+/// person's to say, in the repository's policy and in kanban's own.
+#[test]
+fn sharing_a_kanban_board_is_denied_to_agents() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../kanban/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "kanban::team::setup",
+            "kanban::team::join",
+            "kanban::team::leave",
+            "kanban::team::share",
+            "kanban::team::hello",
+            "kanban::team::call",
+            "kanban::team::import",
+            "kanban::member::invite",
+            "kanban::member::remove",
+            "kanban::board::rekey",
+            "kanban::backup::create",
+            "kanban::backup::restore",
+            "kanban::inbox::read",
+        ] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), PermissionMode::Auto),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied"
+            );
+        }
     }
 }
 
