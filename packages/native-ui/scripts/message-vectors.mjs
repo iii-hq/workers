@@ -22,7 +22,7 @@ const FOLDS = [
   ['past the most calls of one, another begins', [FILE], Array.from({ length: 201 }, () => put())],
 ]
 
-const at = (more) => ({ height: 300, since: 10_000, wants: 420, most: 480, held: false, now: 11_000, ...more })
+const at = (more) => ({ height: 300, since: 10_000, wants: 420, most: 480, held: false, told: false, now: 11_000, ...more })
 
 /** [name, asked] */
 const HEIGHTS = [
@@ -32,6 +32,8 @@ const HEIGHTS = [
   ['sooner than that it waits', at({ now: 10_400 })],
   ['less is a change too', at({ wants: 120, now: 10_999 })],
   ['none while it is held', at({ held: true, now: 60_000 })],
+  ['at once when it was given other calls', at({ told: true, wants: 180, now: 10_100 })],
+  ['given other calls, and held', at({ told: true, held: true, now: 10_100 })],
   ['what it has asks for nothing', at({ wants: 300, now: 10_001 })],
   ['what it has, at the most', at({ height: 480, wants: 700 })],
   ['nothing at all', at({ wants: 0 })],

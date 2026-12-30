@@ -189,10 +189,11 @@
  *     calls}]}], message.fold: the messages of one answer. at, the place in
  *     the answer's calls where it is drawn; calls, the places of its calls.
  *     A call in none keeps its row.
- *   heights: [{name, height, since, wants, most, held, now, is: {height,
+ *   heights: [{name, height, since, wants, most, held, told, now, is: {height,
  *     again}}], message.height: what a message has (null before the first)
  *     and since when, what its body wants, the most it may have, whether it
- *     is pressed; is, what it has now, and when to ask once more.
+ *     is pressed, whether it was given other calls since; is, what it has now,
+ *     and when to ask once more.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'

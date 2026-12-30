@@ -1320,6 +1320,7 @@
       "wants": 420,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 0,
       "is": {
         "height": 420,
@@ -1333,6 +1334,7 @@
       "wants": 900,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 11000,
       "is": {
         "height": 480,
@@ -1346,6 +1348,7 @@
       "wants": 420,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 11000,
       "is": {
         "height": 420,
@@ -1359,6 +1362,7 @@
       "wants": 420,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 10400,
       "is": {
         "height": 300,
@@ -1372,6 +1376,7 @@
       "wants": 120,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 10999,
       "is": {
         "height": 300,
@@ -1385,7 +1390,36 @@
       "wants": 420,
       "most": 480,
       "held": true,
+      "told": false,
       "now": 60000,
+      "is": {
+        "height": 300,
+        "again": null
+      }
+    },
+    {
+      "name": "at once when it was given other calls",
+      "height": 300,
+      "since": 10000,
+      "wants": 180,
+      "most": 480,
+      "held": false,
+      "told": true,
+      "now": 10100,
+      "is": {
+        "height": 180,
+        "again": null
+      }
+    },
+    {
+      "name": "given other calls, and held",
+      "height": 300,
+      "since": 10000,
+      "wants": 420,
+      "most": 480,
+      "held": true,
+      "told": true,
+      "now": 10100,
       "is": {
         "height": 300,
         "again": null
@@ -1398,6 +1432,7 @@
       "wants": 300,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 10001,
       "is": {
         "height": 300,
@@ -1411,6 +1446,7 @@
       "wants": 700,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 11000,
       "is": {
         "height": 480,
@@ -1424,6 +1460,7 @@
       "wants": 0,
       "most": 480,
       "held": false,
+      "told": false,
       "now": 11000,
       "is": {
         "height": 0,

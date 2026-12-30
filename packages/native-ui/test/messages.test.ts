@@ -281,10 +281,11 @@ describe('message.json', () => {
     }
   })
 
-  it('never has a height over the most, one while it is held, or two in a second', () => {
+  it('never has a height over the most, one while it is held, or two in a second for the same calls', () => {
     for (const h of heights) {
       expect(h.is.height, h.name).toBeLessThanOrEqual(h.most)
-      if (h.height !== null && (h.held || h.now - h.since < 1000)) expect(h.is.height, h.name).toBe(h.height)
+      const early = h.now - h.since < 1000 && !h.told
+      if (h.height !== null && (h.held || early)) expect(h.is.height, h.name).toBe(h.height)
       if (h.is.again !== null) expect(h.is.again, h.name).toBeGreaterThan(h.now)
     }
   })

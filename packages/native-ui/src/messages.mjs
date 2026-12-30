@@ -34,12 +34,13 @@ export const HEIGHT_EVERY_MS = 1000
 /**
  * `message.height`: how tall a message is at `now`, when its body wants `wants` (dp) and may have `most`. `height` is
  * what it has (null before the first), `since` when it took it, `held` whether a finger or a button of the mouse is
- * down on it. `again`: when to ask once more, null when it has what it wants, or waits to be let go.
+ * down on it, `told` whether it was given other calls since. `again`: when to ask once more, null when it has what it
+ * wants, or waits to be let go.
  */
-export function messageHeight({ height, since, wants, most, held, now }) {
+export function messageHeight({ height, since, wants, most, held, told, now }) {
   const next = Math.min(Math.max(0, wants), most)
   if (height === null) return { height: next, again: null }
   if (next === height || held) return { height, again: null }
-  const due = since + HEIGHT_EVERY_MS
+  const due = told ? now : since + HEIGHT_EVERY_MS
   return now >= due ? { height: next, again: null } : { height, again: due }
 }
