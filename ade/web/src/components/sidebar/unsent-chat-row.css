@@ -1,7 +1,7 @@
 /* A chat with something unsent wears the warning tone: a faint wash and a
    pen. The open one doesn't, its words are on screen already. */
 .conversation-tree
-.iii-ui-tree-item[data-unsent-chat]:not(
+.iii-ui-tree-item:is([data-unsent-chat], [data-unsent-text]):not(
   [aria-current],
   [data-menu-open],
   [data-dragging]
@@ -11,7 +11,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .conversation-tree
-    .iii-ui-tree-item[data-unsent-chat]:not(
+    .iii-ui-tree-item:is([data-unsent-chat], [data-unsent-text]):not(
       [aria-current],
       [data-menu-open],
       [data-dragging]

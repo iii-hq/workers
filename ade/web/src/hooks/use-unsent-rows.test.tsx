@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { publishLiveDraft } from '@/lib/live-drafts'
 import type { Conversation } from '@/types/chat'
-import { useUnsentRows } from './use-unsent-rows'
+import { useUnsentRows, useUnsentTexts } from './use-unsent-rows'
 
 const draft = (
   id: string,
@@ -24,6 +24,7 @@ const draft = (
 
 let root: Root
 let rows: string[] = []
+let marked: string[] = []
 let renders = 0
 
 function Probe(props: { list: Conversation[]; open: string | null }) {
@@ -31,6 +32,7 @@ function Probe(props: { list: Conversation[]; open: string | null }) {
   rows = useUnsentRows(props.list, props.open).map(
     (row) => `${row.conversation.id}: ${row.preview}`,
   )
+  marked = [...useUnsentTexts(props.list, props.open).keys()]
   return null
 }
 
@@ -105,4 +107,22 @@ it('drops the row of an open draft once it is emptied', async () => {
   await show(list, 'a')
   await type('a', '')
   expect(rows).toEqual([])
+})
+
+it('marks a started chat with unsent text, but not the open one', async () => {
+  const chat = (id: string, draftText?: string) =>
+    draft(id, { draft: false, draftText })
+  const list = [chat('a', 'saved earlier'), chat('b')]
+  await show(list, 'b')
+  await type('b', 'and mine')
+  expect(marked).toEqual(['a'])
+  await show(list, 'a')
+  expect(marked).toEqual(['b'])
+})
+
+it('takes the mark away once the text went out, whatever was saved before', async () => {
+  await show([draft('a', { draft: false, draftText: 'saved earlier' })], null)
+  expect(marked).toEqual(['a'])
+  await type('a', '')
+  expect(marked).toEqual([])
 })
