@@ -184,11 +184,11 @@ impl Owner {
 async fn registry_stack() -> Option<Stack> {
     let stack = stack().await?;
     let (iii, cell) = (&stack.harness.iii, &stack.harness.functions);
-    harness::discovery::observe_function_changes(iii, cell.clone(), 2_000);
+    let changes = harness::discovery::observe_function_changes(iii, cell.clone(), 2_000);
     iii.wait_until_registered(Duration::from_secs(10))
         .await
         .expect("the registry's observer registered");
-    harness::discovery::seed(iii, cell, 2_000).await;
+    harness::discovery::seed(iii, cell, 2_000, &changes).await;
     Some(stack)
 }
 

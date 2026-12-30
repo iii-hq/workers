@@ -128,8 +128,12 @@ impl IIIEngine {
     /// A refusal comes with the handle it refused, for `observe` to dispose.
     fn observe_now(&self, input: Value) -> Result<String, (String, Option<ObserverHandle>)> {
         let guest = parse_guest_observe(input).map_err(|e| (e, None))?;
-        crate::agent_dispatch::validate_observe(&guest.source.function_id, &guest.target)
-            .map_err(|e| (e, None))?;
+        crate::agent_dispatch::validate_observe(
+            &guest.source.function_id,
+            &guest.target,
+            guest.options.metadata.as_ref(),
+        )
+        .map_err(|e| (e, None))?;
         let (source, target, options) = sdk_observe(guest).map_err(|e| (e, None))?;
         let handle = self.iii.observe_with(source, target, options);
         // The SDK refuses a malformed observer (an invalid filter), and one
