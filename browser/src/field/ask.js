@@ -279,6 +279,12 @@
     return offered && [...optionsOf(el)].find((one) => clean(one.label, OPTION) === offered.text)
   }
 
+  /** What was not offered (hidden, or too far down a long list) stays as it is. */
+  const wasOffered = (option) =>
+    numbers.has(option)
+      ? asked.offered.has(numbers.get(option))
+      : [...asked.offered.values()].some(({ text }) => text === clean(option.label, OPTION))
+
   const pick = (el, picked) => {
     const wanted = new Set(picked.map((number) => optionOf(el, number)).filter(Boolean))
     if (wanted.size < picked.length) return 'gone'
@@ -291,7 +297,8 @@
     }
     let other = false
     for (const option of optionsOf(el)) {
-      if (option.selected === wanted.has(option) || option.matches(':disabled')) continue
+      const same = option.selected === wanted.has(option)
+      if (same || option.matches(':disabled') || !wasOffered(option)) continue
       option.selected = wanted.has(option)
       other = true
     }

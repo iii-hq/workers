@@ -37,6 +37,10 @@ const TICK: Duration = Duration::from_millis(250);
 /// From this question of a page in a minute, it can be told to ask no more.
 const OFTEN: usize = 3;
 const OFTEN_IN: Duration = Duration::from_secs(60);
+/// A page that is left has this long to end what it asks, and it asks no more
+/// once it was quiet for that long.
+const LETS_GO: Duration = Duration::from_secs(1);
+const QUIET: Duration = Duration::from_millis(50);
 const MAX_OPEN: usize = 8;
 /// Questions remembered for the acts that caused them, and for how long.
 const MAX_ASKED: usize = 20;
@@ -281,6 +285,11 @@ struct Asking {
     lately: VecDeque<Instant>,
     muted: bool,
     log: VecDeque<Logged>,
+    /// Windows closed by an answer of ours, of which the browser has yet to
+    /// say so. By then the page may have opened the next one.
+    owed: u32,
+    /// The page is being left: until then, no window of it waits for anybody.
+    leaving: Option<Instant>,
     /// The script by target (None: the page's own), while it runs there.
     scripts: HashMap<Option<String>, String>,
 }
@@ -313,6 +322,15 @@ impl Asking {
             waits: false,
             answering: false,
         });
+    }
+
+    fn is_left(&self) -> bool {
+        self.leaving.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// The browser's own window that is open.
+    fn window(&self) -> Option<&Open> {
+        self.open.iter().find(|open| matches!(open.of, Of::Dialog))
     }
 
     /// The question is over, with this answer.
@@ -894,13 +912,8 @@ impl Session {
         if self.has_fields() {
             self.asks().lock().looked = Some(Instant::now());
             // Not while a question holds the page: nothing in it answers.
-            if !self
-                .asks()
-                .lock()
-                .open
-                .iter()
-                .any(|open| matches!(open.of, Of::Dialog))
-            {
+            let stands = self.asks().lock().window().is_some();
+            if !stands {
                 self.watch_asks(emitter).await?;
             }
         }
@@ -910,7 +923,10 @@ impl Session {
     fn ask_event(&self) -> AskEvent {
         let fields = self.fields.lock();
         let inner = self.asks().lock();
-        let asks = inner.open.iter().map(|open| {
+        let left = inner.is_left();
+        let open = inner.open.iter();
+        let asks = open.filter(|open| !left || !matches!(open.of, Of::Dialog));
+        let asks = asks.map(|open| {
             let mut ask = open.ask.clone();
             ask.rect = match (open.of.of_page(), ask.rect) {
                 (Some((doc, _)), Some(rect)) => self.fields.placed(&fields, doc, rect),
@@ -982,16 +998,23 @@ impl Session {
         self.asks().changed.notify_one();
     }
 
-    /// By an answer, or because the page went.
+    /// The browser says so: by an answer, or because the page went.
     fn dialog_closed(self: &Arc<Self>, ok: bool) {
         let mut inner = self.asks().lock();
-        let open = inner.open.iter().find(|open| matches!(open.of, Of::Dialog));
-        let closed = open.map(|open| (open.ask.id.clone(), open.ask.kind));
-        if let Some((id, _)) = &closed {
-            inner.close(id, ok);
+        if inner.owed > 0 {
+            inner.owed -= 1;
+            return;
         }
+        let Some(id) = inner.window().map(|open| open.ask.id.clone()) else {
+            return;
+        };
+        let closed = inner.close(&id, ok);
         drop(inner);
-        if !ok && closed.is_some_and(|(_, kind)| kind == AskKind::Leave) {
+        self.closed(closed, ok);
+    }
+
+    fn closed(self: &Arc<Self>, closed: Option<Open>, ok: bool) {
+        if !ok && closed.is_some_and(|open| open.ask.kind == AskKind::Leave) {
             let session = self.clone();
             tokio::spawn(async move { session.stay().await });
         }
@@ -1014,7 +1037,15 @@ impl Session {
             };
             inner.drop_if(gone);
             let muted = inner.muted && inner.page == self.generation();
+            let left = inner.is_left();
             for open in &mut inner.open {
+                if left && matches!(open.of, Of::Dialog) {
+                    open.waits = false;
+                    if !open.answering {
+                        due.push((open.ask.id.clone(), false));
+                    }
+                    continue;
+                }
                 let held = open.held.is_some_and(|at| now - at < WAITS);
                 open.waits = held || (watched && !(muted && open.ask.kind.can_be_muted()));
                 let over = if open.waits {
@@ -1046,6 +1077,39 @@ impl Session {
                 }
             });
         }
+    }
+
+    /// Before the tab is sent elsewhere. Chromium closes the window that is
+    /// open, but one that the page opens next, with the new document already on
+    /// its way, can be answered by nobody and holds the tab. So the script that
+    /// asks is ended, and what it asks until then is refused. (One without an
+    /// end, `for (;;) alert()`, holds the tab still: it can be closed.)
+    pub async fn end_asks(&self) {
+        let runs = {
+            let mut inner = self.asks().lock();
+            let Some(kind) = inner.window().map(|open| open.ask.kind) else {
+                return;
+            };
+            inner.leaving = Some(Instant::now() + LETS_GO);
+            kind != AskKind::Leave
+        };
+        self.asks().changed.notify_one();
+        if runs {
+            let fields = self.fields.clone();
+            // Answered once the script is over.
+            tokio::spawn(async move {
+                let end = fields.command(None, "Runtime.terminateExecution", json!({}));
+                let _ = end.await;
+            });
+        }
+        let mut quiet = Instant::now();
+        while quiet.elapsed() < QUIET && self.asks().lock().is_left() {
+            tokio::time::sleep(QUIET / 5).await;
+            if self.asks().lock().window().is_some() {
+                quiet = Instant::now();
+            }
+        }
+        self.asks().lock().leaving = None;
     }
 
     /// `browser::ask::answer`: false when nothing waits for it any more.
@@ -1112,18 +1176,24 @@ impl Session {
             }
         };
         let mut inner = self.asks().lock();
-        match &done {
+        let closed = match &done {
             // Asked on.
             Err(_) => {
                 let open = inner.open.iter_mut().find(|open| open.ask.id == id);
                 open.into_iter().for_each(|open| open.answering = false);
+                None
             }
-            Ok(_) => {
-                inner.close(id, ok);
+            Ok(was_there) => {
+                let closed = inner.close(id, ok);
+                let is_window = |open: &Open| matches!(open.of, Of::Dialog);
+                if *was_there && closed.as_ref().is_some_and(is_window) {
+                    inner.owed += 1;
+                }
+                closed
             }
-        }
+        };
         drop(inner);
-        self.asks().changed.notify_one();
+        self.closed(closed, ok);
         tracing::debug!(session_id = %self.id, ?kind, ok, "a page's question is over");
         done
     }

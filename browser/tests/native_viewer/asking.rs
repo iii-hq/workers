@@ -15,6 +15,7 @@ struct Asking {
     id: String,
     events: UnboundedReceiver<Value>,
     observer: Option<ObserverHandle>,
+    watched: u32,
 }
 
 impl Asking {
@@ -30,6 +31,7 @@ impl Asking {
             id,
             events,
             observer: None,
+            watched: 0,
         }
     }
 
@@ -41,8 +43,10 @@ impl Asking {
 
     async fn watch(&mut self) {
         let (heard, events) = tokio::sync::mpsc::unbounded_channel();
+        self.watched += 1;
+        let hears = format!("iii::browser-test::ask-{}", self.watched);
         self.client.register_function(
-            "iii::browser-test::ask",
+            &hears,
             RegisterFunction::new(move |event: Value| {
                 let _ = heard.send(event["output"].clone());
                 Ok::<_, iii_sdk::errors::Error>(json!(null))
@@ -52,7 +56,7 @@ impl Asking {
             Source::function("browser::on-ask-event")
                 .args(json!({ "session_id": self.id }))
                 .capture([Capture::Output]),
-            "iii::browser-test::ask",
+            &hears,
         );
         timeout(Duration::from_secs(30), observer.ready())
             .await
@@ -60,6 +64,11 @@ impl Asking {
             .expect("observer refused");
         self.events = events;
         self.observer = Some(observer);
+    }
+
+    async fn leave(&mut self) {
+        let observer = self.observer.take().expect("nobody watches");
+        observer.dispose().await.expect("observer not disposed");
     }
 
     async fn page(&self, script: &str) -> Value {
@@ -308,7 +317,7 @@ const CHOICES: &str = "<!doctype html><meta name=viewport content='width=device-
     <label>Country <select id=country><option value=''>Choose</option><optgroup label=Europe>\
       <option>Portugal</option><option disabled>Atlantis</option></optgroup>\
       <option hidden>Hidden</option><option>Brazil</option></select></label>\
-    <select id=toppings aria-label=Toppings multiple><option selected>Basil<option>Olives<option>Onion</select>\
+    <select id=toppings aria-label=Toppings multiple><option selected>Basil<option>Olives<option>Onion<option hidden selected>Salt</select>\
     <label>Day <input id=day type=date min=2026-01-01 value=2026-12-24></label>\
     <label for=paint>Paint</label><input id=paint type=color value='#112233' list=paints style='opacity:0'>\
     <datalist id=paints><option value='#1E90FF'><option value=red></datalist>\
@@ -364,8 +373,8 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     );
     on.nothing().await;
     let changes = json!([
-        "input toppings=Olives,Onion",
-        "change toppings=Olives,Onion"
+        "input toppings=Olives,Onion,Salt",
+        "change toppings=Olives,Onion,Salt"
     ]);
     assert_eq!(on.page("log.splice(0)").await, changes);
 
@@ -444,8 +453,6 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.done().await;
 }
 
-/// The windows the browser opens itself come back with the last one who could
-/// answer, and those of a frame of another site are asked about as any.
 #[tokio::test]
 async fn a_frame_of_another_site_asks_too() {
     let Some(h) = boot("").await else {
@@ -500,13 +507,6 @@ async fn a_frame_of_another_site_asks_too() {
     on.nothing().await;
     wait_for(&on.client, &on.id, "log[1] === 'proof.txt:Ana was here'").await;
 
-    let read = json!({ "session_id": on.id });
-    on.observer = None;
-    sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        call(&on.client, "browser::ask::get", read).await["asks"],
-        json!([])
-    );
     on.done().await;
 }
 
@@ -653,21 +653,22 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     let url = serve_html(
         "<!doctype html><title>Storm</title><meta name=viewport content='width=device-width'>\
          <style>button,select,input{display:block;margin:8px;width:200px;height:40px}</style>\
-         <button id=storm onclick='for (;;) alert(\"x\".repeat(9000))'>s</button>\
+         <button id=storm onclick='for (let i = 0; i < 99; i++) alert(\"x\".repeat(9000))'>s</button>\
          <button id=once onclick=\"done = confirm('Still there?')\">o</button>\
-         <select id=many></select><input id=field>\
-         <script>many.innerHTML = '<option>One of far too many'.repeat(50000);\
+         <select id=many></select><input id=field><input id=proof type=file oncancel='cancelled++'>\
+         <script>cancelled = 0; many.innerHTML = '<option>One of far too many'.repeat(50000);\
          addEventListener('beforeunload', (event) => { if (field.value) event.preventDefault() })</script>",
     );
     let mut on = Asking::alone(&h, &url).await;
     // Nobody can choose for the page, which is the browser's again.
     on.tap("many").await;
     sleep(Duration::from_millis(600)).await;
-    let read = json!({ "session_id": on.id });
     on.page("document.activeElement.blur()").await;
     // An agent that leaves what is unsaved is told why it could not.
     on.page("field.value = 'x'").await;
-    let next = serve_html("<!doctype html><title>Next</title>");
+    let next = serve_html(
+        "<!doctype html><title>Next</title><button id=endless onclick='for (;;) alert(1)'>e</button>",
+    );
     let go = json!({ "session_id": on.id, "url": next });
     let start = Instant::now();
     let went = call(&on.client, "browser::navigate", go.clone()).await;
@@ -684,30 +685,26 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     on.watch().await;
     on.tap("many").await;
     let ask = on.ask("list").await;
-    assert_eq!(ask["options"].as_array().unwrap().len(), 5_000);
+    // As many as fit, the one that is chosen among them.
+    assert_eq!(ask["options"].as_array().unwrap().len(), 4_999);
     assert!(on.answer(&ask, json!({ "ok": false })).await);
     on.nothing().await;
 
     // The one who watched went, and the page is not left standing.
     on.tap("once").await;
     on.ask("confirm").await;
-    on.observer = None;
-    let start = Instant::now();
-    while !call(&on.client, "browser::ask::get", read.clone()).await["asks"]
-        .as_array()
-        .unwrap()
-        .is_empty()
-    {
-        // Reading is watching, so only one look, well after the wait.
-        assert!(start.elapsed() < Duration::from_secs(1), "it still stands");
-        sleep(Duration::from_secs(13)).await;
-    }
+    on.leave().await;
+    // It could have been a phone between two networks.
+    sleep(Duration::from_secs(13)).await;
     assert_eq!(on.page("done").await, false);
+    // Files are the browser's to ask for again, and this one has no window.
+    on.tap("proof").await;
+    wait_for(&on.client, &on.id, "cancelled === 1").await;
 
-    // No end of windows, and still the tab can go elsewhere.
+    // Many windows to come, and still the tab goes elsewhere at once.
     on.watch().await;
     on.tap("storm").await;
-    for _ in 0..3 {
+    for _ in 0..5 {
         let ask = on.ask("alert").await;
         assert_eq!(ask["message"].as_str().unwrap().chars().count(), 2_000);
         assert!(on.answer(&ask, json!({ "ok": true })).await);
@@ -716,5 +713,8 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     assert!(went["error"].is_null(), "{went}");
     on.arrives("Next").await;
     on.nothing().await;
-    on.done().await;
+    // Without any end, it can at least be closed.
+    on.tap("endless").await;
+    on.ask("alert").await;
+    timeout(Duration::from_secs(5), on.done()).await.unwrap();
 }

@@ -1474,8 +1474,9 @@ impl Session {
     /// its way goes first, and the next waits for the new document
     /// (`document_settled`). A phone's first look at a page is that case: its
     /// `resize` changes the mode, and it reloads the page and starts its
-    /// stream at once.
+    /// stream at once. Nor does a page that asks something let the tab go.
     pub async fn leave_document(&self) {
+        self.end_asks().await;
         let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
         self.leaving.send_replace(Some(tokio::time::Instant::now()));
     }
