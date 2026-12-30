@@ -3151,7 +3151,7 @@ target is never called.
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
 | `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
-| `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
+| `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, withhold it, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
@@ -3195,6 +3195,28 @@ target that would be refused, one that writes files included, is refused when th
 validator is made. A validator that a worker registers itself with the SDK's
 `iii.observe` is called as before: the gate is not asked, and its payload goes out as
 registered. It too makes no call that writes files.
+
+An `on-post-call` target changes the result with `mutations { content?, details?,
+is_error? }`. `content` is what the model reads; `details` is the function's whole
+answer, stored with the chat and shown by clients. New `content` without `details`
+drops the old `details`, so a target that wants to keep them sends them back. New
+`details` leave `content` as it is. The answer `deny` withholds the result: a
+`result_withheld` error stands in its place, in the chat and for the caller of
+`harness::function::call`. It names the target and not the `reason`, and the later
+targets get it too. With `on_error: "fail_closed"` the same happens when the target
+fails, times out or answers a `content` that is no list of content blocks. With
+`fail_open`, the default here, a target that fails changes nothing, and such a
+`content` is ignored while the answer's other fields count. A chain that takes more
+than ten minutes withholds the result whatever its targets ask for.
+
+A target that removes something from results looks at `content` and `details`, answers
+both, and asks for `fail_closed`. Give it a `priority` above 0, so that iii's own
+targets here see the result first: `ide` keeps the history of changed files from it,
+and approval-gate asks about folders. These do not pass this point: calls the harness
+answers itself (`harness::ask`, `harness::todo`), sub-agent starts, results another
+worker delivers, `harness::function::call` in a session without a turn, and the tools
+another harness runs itself. When the target's worker is gone, its observer is gone
+with it, and results pass.
 
 An `on-post-call` target may move the session's working directory: it answers
 `{ "decision": "continue", "mutations": { "fs_scope": { "root": "/abs/path" } } }`.
