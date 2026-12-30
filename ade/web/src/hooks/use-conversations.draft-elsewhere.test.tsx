@@ -164,6 +164,24 @@ it('looks again when the person comes back to the window', async () => {
   expect(text()).toBe('one, two, three')
 })
 
+it('reads the place the iii app gave a file as no words of the draft', async () => {
+  const places = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
+  await boot('make @attachment(id="plan") red', 'plan')
+  const off = onDraftReplaced('s_1', refilled)
+  await open()
+  await comeBack()
+  expect(text()).toBe('make  red')
+  expect(refilled).not.toHaveBeenCalled()
+  elsewhere('make it @attachment(id="plan") red', 'plan')
+  await comeBack()
+  expect(text()).toBe('make it  red')
+  expect(files()).toEqual(['plan'])
+  expect(places()).toEqual(['make it '.length])
+  await wait(600)
+  expect(setSessionDraft).not.toHaveBeenCalled()
+  off()
+})
+
 it('leaves the composer alone when nothing has changed', async () => {
   await boot('one', 'plan')
   const off = onDraftReplaced('s_1', refilled)

@@ -2,7 +2,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   type DraftAttachmentStore,
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { joinFiles, joinTexts } from '@/lib/join-drafts'
@@ -94,9 +94,11 @@ export function useDraftCatchUp({
       })
       const open = chatNow()
       if (!current || !meta || !open || open.draft) return
-      const parked = draftAttachmentsFromMeta(meta) ?? []
+      // As the composer has it: a file's place is no part of the words.
+      const held = draftFromMeta(meta)
+      const parked = held.draftAttachments ?? []
       const there: DraftContent = {
-        text: meta.draft ?? '',
+        text: held.draftText ?? '',
         files: draftAttachmentIds(parked),
       }
       if (
