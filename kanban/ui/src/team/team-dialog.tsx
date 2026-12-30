@@ -34,6 +34,7 @@ import { Field, Notice } from '../ui/feedback'
 import { IconAction } from '../ui/icon-action'
 import type { Boards } from './boards'
 
+const PEOPLE_AGAIN_MS = 4_000
 const ADD_IDENTITY = 'iii call compose::add worker=identity'
 
 export function CopyLine({ text, label, wrap }: { text: string; label: string; wrap?: boolean }) {
@@ -637,9 +638,15 @@ export function TeamDialog({
   useEffect(() => {
     if (!open) return
     void read()
-    return subscribeChanges(iii, (event) => {
+    // Who is connected is in no event, and whoever shared a link watches people come.
+    const again = setInterval(() => void read(), PEOPLE_AGAIN_MS)
+    const stop = subscribeChanges(iii, (event) => {
       if (event?.event === CONFIG_EVENT) void read()
     })
+    return () => {
+      clearInterval(again)
+      stop()
+    }
   }, [open, iii, read])
 
   const people = found?.people
