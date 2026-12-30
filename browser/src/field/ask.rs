@@ -291,6 +291,8 @@ struct Asking {
     /// When a window was last closed: the script that opened it may be about to
     /// open the next.
     closed: Option<Instant>,
+    /// When the page last stayed though it was to be left.
+    stayed: Option<Instant>,
     /// The page is being left: until then, no window of it waits for anybody.
     leaving: Option<Instant>,
     /// The script by target (None: the page's own), while it runs there.
@@ -376,7 +378,7 @@ pub struct Asks {
     /// The page's fields are asked about.
     on: AtomicBool,
     changed: Notify,
-    /// Some question waits for a person.
+    /// Some question waits for a person, or the page stays.
     waiting: Notify,
 }
 
@@ -408,14 +410,27 @@ impl Asks {
 
     /// Back once it does.
     pub async fn until_page_waits(&self, from: Instant) {
+        self.until(|asks| asks.page_waits(Some(from))).await;
+    }
+
+    async fn until(&self, is: impl Fn(&Self) -> bool) {
         loop {
             let mut waiting = std::pin::pin!(self.waiting.notified());
             waiting.as_mut().enable();
-            if self.page_waits(Some(from)) {
+            if is(self) {
                 return;
             }
             waiting.await;
         }
+    }
+
+    /// Back once the page is not left at once, nor perhaps at all: it waits
+    /// for a person, or it was told to stay.
+    pub async fn until_it_stays(&self, from: Instant) {
+        self.until(|asks| {
+            asks.page_waits(Some(from)) || asks.lock().stayed.is_some_and(|at| at >= from)
+        })
+        .await;
     }
 
     /// What was asked since an agent last heard of it.
@@ -1022,6 +1037,8 @@ impl Session {
 
     fn closed(self: &Arc<Self>, closed: Option<Open>, ok: bool) {
         if !ok && closed.is_some_and(|open| open.ask.kind == AskKind::Leave) {
+            self.asks().lock().stayed = Some(Instant::now());
+            self.asks().waiting.notify_waiters();
             let session = self.clone();
             tokio::spawn(async move { session.stay().await });
         }

@@ -49,7 +49,9 @@ export function forSession(session: string): ObserveSource {
  * input gestures of the pictures (a person's own: the worker draws no agent
  * cursor for them); over the video, input goes on its own connection. `field`
  * is the page's field that has the focus, for the phone's keyboard: what is
- * written goes as edits, over the video too (`t: 'e'`).
+ * written goes as edits, over the video too (`t: 'e'`). `ask` is what the page
+ * asks and its picture does not show: an alert, or what the browser opens to
+ * choose from a list, a date, a colour or files.
  */
 export const WIRE = {
   stream: {
@@ -108,6 +110,18 @@ export const WIRE = {
     step: {
       fn: 'browser::field::step',
       args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { session_id: '$session', ask_id: '$ask', answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { session_id: '$session', ask_id: '$ask', file: '$file' },
     },
   },
   input: {

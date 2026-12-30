@@ -252,6 +252,18 @@ async fn a_question_waits_for_who_watches_and_takes_one_answer() {
     on.nothing().await;
     let kept = on.page("[field.value, routed, history.length]").await;
     assert_eq!((&kept[0], &kept[1]), (&json!("x"), &json!(1)), "{kept}");
+    let start = Instant::now();
+    let again = json!({ "session_id": on.id, "action": "reload" });
+    let again = call(&on.client, "browser::history", again).await;
+    assert_eq!(again["moved"], false, "{again}");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    let ask = on.ask("leave").await;
+    assert!(on.answer(&ask, json!({ "ok": false })).await);
+    on.nothing().await;
     call(&on.client, "browser::navigate", go).await;
     let ask = on.ask("leave").await;
     assert!(on.answer(&ask, json!({ "ok": true })).await);
@@ -675,6 +687,13 @@ async fn a_page_cannot_hold_its_tab_with_questions() {
     assert_eq!(went["ok"], false, "{went}");
     assert_eq!(went["asked"][0]["kind"], "leave", "{went}");
     assert_eq!(went["asked"][0]["answered"], json!({ "ok": false }));
+    let back = json!({ "session_id": on.id, "action": "reload" });
+    let back = call(&on.client, "browser::history", back).await;
+    assert_eq!(
+        (&back["moved"], &back["asked"][0]["kind"]),
+        (&json!(false), &json!("leave")),
+        "{back}"
+    );
     assert!(
         start.elapsed() < Duration::from_secs(5),
         "{:?}",

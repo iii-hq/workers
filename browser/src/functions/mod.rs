@@ -3640,6 +3640,10 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
+                let from = tokio::time::Instant::now();
+                // The page asks whether to leave it, or was told to stay.
+                let stays = || session.asks().until_it_stays(from);
+                let mut stayed = false;
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.
@@ -3752,16 +3756,29 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     // whole timeout: wait for the top frame's commit and a
                     // complete document instead, which both kinds reach.
                     (true, Some((frames, within, main))) => {
-                        let _ = timeout(
-                            wait,
-                            history_committed(&session, frames, within, main.as_ref()),
-                        )
-                        .await;
+                        tokio::select! {
+                            _ = timeout(
+                                wait,
+                                history_committed(&session, frames, within, main.as_ref()),
+                            ) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (true, None) => {
-                        let _ = timeout(wait, session.page.wait_for_navigation()).await;
+                        tokio::select! {
+                            _ = timeout(wait, session.page.wait_for_navigation()) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (false, _) => {}
+                }
+                if stayed {
+                    return Ok(history::HistoryOutput {
+                        ok: true,
+                        url: session.tab.url(),
+                        moved: false,
+                        asked: session.asks().asked(),
+                    });
                 }
                 // The url after the title, as in `browser::navigate`.
                 let title = if moved {
@@ -3781,6 +3798,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     ok: true,
                     url,
                     moved,
+                    asked: session.asks().asked(),
                 })
             }
         })
