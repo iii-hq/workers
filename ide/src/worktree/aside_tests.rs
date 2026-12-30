@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::super::create::create;
 use super::super::elsewhere::Remotes;
 use super::super::list::listed;
-use super::super::remove::{self, Order};
+use super::super::remove::{self, AFTER_THE_LOOK, Order};
 use super::super::testing::*;
 use super::*;
 
@@ -282,63 +282,57 @@ async fn nobody_brings_back_what_is_being_removed() {
     goes(&folder).await;
 }
 
-/// A filter git runs for the last look leaves a program behind.
+/// Somebody starts one in the folder by its new name, once its files were looked at.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_program_that_starts_during_the_last_look_keeps_it() {
     let r = repos();
     let folder = made(&r, "a").await;
-    let pid = r.repo.with_file_name("pid");
-    let attributes = r.repo.join(".git/info/attributes");
-    write(&attributes, "base.txt filter=leaves\n");
-    let clean = format!(
-        "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '{}'; cat",
-        pid.display()
-    );
-    sh(&r.repo, &["config", "filter.leaves.clean", &clean]);
-    // The same content with another time: git has to read it.
-    write(&folder.join("base.txt"), "base");
+    let place = place_of(&folder);
+    let started = std::rc::Rc::new(std::cell::Cell::new(None));
+    let program = started.clone();
+    AFTER_THE_LOOK.set(Some(Box::new(move || {
+        let mut sleep = std::process::Command::new("sleep");
+        program.set(Some(sleep.arg("60").current_dir(place).spawn().unwrap()));
+    })));
     let found = delete_after(&r, &folder, || {}).await;
-    let left = fs::read_to_string(&pid).unwrap();
-    let ended = std::process::Command::new("kill").arg(left.trim()).status();
-    assert!(ended.unwrap().success());
+    let mut program = started.take().unwrap();
+    program.kill().unwrap();
+    program.wait().unwrap();
     let seen = |why: &String| why.starts_with("has a process running in it, sleep");
     assert!(found.iter().any(seen), "{found:?}");
     is_back(&r, &folder);
 }
 
 /// A program changes a file git has just looked at, and ends: git's status
-/// says nothing of it. A filter for the next file makes that the same every
-/// time.
+/// says nothing of it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_program_that_ends_during_the_last_look_is_seen() {
     let r = repos();
-    commit(&r.remote, "a.txt", "a");
     let folder = made(&r, "a").await;
     let looked = r.repo.with_file_name("looked");
-    let done = r.repo.with_file_name("done");
-    let (looked, done) = (looked.display(), done.display());
-    let attributes = r.repo.join(".git/info/attributes");
-    write(&attributes, "base.txt filter=wait\n");
-    let clean = format!("touch '{looked}'; while [ ! -e '{done}' ]; do sleep 0.02; done; cat");
-    sh(&r.repo, &["config", "filter.wait.clean", &clean]);
-    // The same content with another time: git has to read it.
-    write(&folder.join("base.txt"), "base");
     let edit = format!(
-        "while [ ! -e '{looked}' ]; do sleep 0.02; done; printf edited > a.txt; touch '{done}'"
+        "while [ ! -e '{}' ]; do sleep 0.02; done; printf edited > base.txt",
+        looked.display()
     );
     let mut program = std::process::Command::new("sh")
         .args(["-c", &edit])
         .current_dir(&folder)
         .spawn()
         .unwrap();
+    AFTER_THE_LOOK.set(Some(Box::new(move || {
+        write(&looked, "");
+        program.wait().unwrap();
+    })));
     let found = delete_after(&r, &folder, || {}).await;
-    program.wait().unwrap();
     let seen = |why: &String| why.starts_with("has a process running in it, ");
     assert!(found.iter().any(seen), "{found:?}");
     is_back(&r, &folder);
-    assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "edited");
+    assert_eq!(
+        fs::read_to_string(folder.join("base.txt")).unwrap(),
+        "edited"
+    );
 }
 
 #[tokio::test]

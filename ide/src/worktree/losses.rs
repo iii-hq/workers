@@ -4,11 +4,12 @@
 //! What would be lost with a worktree. Whatever cannot be told counts as a
 //! loss, or is an error: both keep the worktree.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
 use super::elsewhere::{Known, left_behind, only_here, stash};
-use super::git::{At, LOOK_LIMIT, QUICK, git};
+use super::git::{At, LOOK_LIMIT, QUICK, git, look};
 use super::ignored::ignored;
 use super::list::{Listed, gone, listed, real};
 use crate::fs::error::FsError;
@@ -27,18 +28,9 @@ const UNFINISHED: [(&str, &str); 9] = [
     ("BISECT_START", "bisect"),
 ];
 
-/// Lists untracked files even where `status.showUntrackedFiles=no`, asks the
-/// disk and no file watcher, and leaves the index alone.
-const STATUS: [&str; 8] = [
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-    "status",
-    "--porcelain",
-    "-z",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-];
+/// Lists untracked files even where `status.showUntrackedFiles=no`. A submodule
+/// that is checked out keeps the worktree whatever is in it, see [`in_folder`].
+const STATUS: [&str; 4] = ["status", "--porcelain", "-z", "--untracked-files=normal"];
 
 /// Each as the rest of a sentence that starts with "it". Empty when nothing
 /// gets lost. `all` are the repository's worktrees, `admin` is git's own
@@ -178,7 +170,7 @@ async fn without_folder(
         "HEAD",
         "--",
     ];
-    let staged = !git(repo, &args, LOOK_LIMIT).await?.yes()?;
+    let staged = !look(repo, &args, LOOK_LIMIT).await?.yes()?;
     Ok(staged.then(|| "has staged changes, although its folder is gone".into()))
 }
 
@@ -187,17 +179,25 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
         return Ok(vec![why]);
     }
     let mut lost = Vec::new();
-    let status = git(worktree, &STATUS, LOOK_LIMIT).await?;
+    let status = look(worktree, &STATUS, LOOK_LIMIT).await?;
     let mut files = status.all()?.split_terminator('\0');
-    if files.clone().any(|file| !file.starts_with("?? ")) {
-        lost.push("has uncommitted changes".to_string());
+    let mut changed = files.clone().filter(|file| !file.starts_with("?? "));
+    if changed.clone().next().is_some() {
+        let unwritten = filtered_unwritten(worktree).await?;
+        let only_its_filter = |file: &str| {
+            let path = file.strip_prefix(" M ");
+            path.is_some_and(|path| unwritten.contains(path))
+        };
+        if !changed.all(only_its_filter) {
+            lost.push("has uncommitted changes".to_string());
+        }
     }
     if files.any(|file| file.starts_with("?? ")) {
         lost.push("has untracked files".into());
     }
     lost.extend(ignored(worktree, main).await?);
 
-    let index = git(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
+    let index = look(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
     let (mut hidden, mut submodule) = (None, None);
     for (info, name) in index
         .all()?
@@ -229,6 +229,46 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
         lost.extend(submodule_kept(admin));
     }
     Ok(lost)
+}
+
+/// The files git takes for modified only because their filter is off, as with
+/// Git LFS: it compares a file again that was written in the second its index
+/// was. The size and times the index has for it, to the nanosecond, say that
+/// nobody wrote it since. The worktree worker's status does the same.
+#[cfg(unix)]
+async fn filtered_unwritten(worktree: At<'_>) -> Result<HashSet<String>, FsError> {
+    use std::os::unix::fs::MetadataExt;
+    let with_filter = ":(exclude,attr:!filter)";
+    let args = ["ls-files", "-m", "--debug", "-z", "--", with_filter];
+    let out = look(worktree, &args, LOOK_LIMIT).await?;
+    let mut unwritten = HashSet::new();
+    // An older git does not know the pathspec: then they count as changed.
+    let mut rest = out.all().unwrap_or_default();
+    // After each path come five lines: ctime, mtime, two more, and the size.
+    while let Some((path, noted)) = rest.split_once('\0') {
+        let lines: Vec<&str> = noted.splitn(6, '\n').collect();
+        let [ctime, mtime, _, _, size, next] = lines[..] else {
+            break;
+        };
+        rest = next;
+        let Ok(file) = worktree.dir.join(path).symlink_metadata() else {
+            continue;
+        };
+        let same = file.is_file()
+            && ctime == format!("  ctime: {}:{}", file.ctime(), file.ctime_nsec())
+            && mtime == format!("  mtime: {}:{}", file.mtime(), file.mtime_nsec())
+            && size.starts_with(&format!("  size: {}\t", file.size()));
+        if same {
+            unwritten.insert(path.to_string());
+        }
+    }
+    Ok(unwritten)
+}
+
+/// The index has no such times there: a filtered file can keep the worktree.
+#[cfg(not(unix))]
+async fn filtered_unwritten(_: At<'_>) -> Result<HashSet<String>, FsError> {
+    Ok(HashSet::new())
 }
 
 /// Whether git works on another folder than this one, whatever the reason: then

@@ -54,7 +54,10 @@
   does that for all of a repository's worktrees unused for `unused_days`,
   except those in the required list `in_use`. `dry_run` only says what would
   happen. Where the system does not tell what runs in a folder (neither Linux
-  nor macOS), `remove` needs `nobody_there: true`. The checks follow T3 Code's (MIT).
+  nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
+  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  without the programs the repository's settings name. The checks follow T3
+  Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
