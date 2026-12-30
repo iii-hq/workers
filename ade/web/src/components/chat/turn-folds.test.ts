@@ -3,6 +3,7 @@ import {
   groupTimelineActivities,
   observerActivityRows,
 } from '@/components/observer-activity/grouping'
+import { createModelTroubles } from '@/lib/model-trouble'
 import { clearTurnStartsForTests, noteTurnStart } from '@/lib/turn-starts'
 import type {
   AssistantMessage,
@@ -609,6 +610,48 @@ describe('a turn that did not go well', () => {
     expect(drawn([ask('ask'), call('c1'), answer, waits])).toContain('c1')
     const runs = call('c2', { running: true })
     expect(drawn([ask('ask'), call('c1'), answer, runs])).toContain('c1')
+  })
+
+  it('takes a spell of trouble it got over behind the line, as a step', () => {
+    const attempt = notice('r', { recovery: { status: 'recovering' } })
+    const turn = [ask('ask'), attempt, call('c1'), say('answer', 9)]
+    const idle = { working: false, carriesOnAt: null }
+    expect(drawn(createModelTroubles()(turn, idle))).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+    ])
+    // A try that failed on the way, and the next one got through: a step too.
+    const both = createModelTroubles()([failure, attempt, turn[3]], idle)
+    expect(drawn([ask('ask'), call('c1'), ...both])).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+    ])
+  })
+
+  it('keeps the trouble in sight that is there now, or that a turn ended on', () => {
+    const attempt = notice('r', { recovery: { status: 'recovering' } })
+    const idle = { working: false, carriesOnAt: null }
+    const steps = [ask('ask'), call('c1'), say('answer', 9)]
+    // It still tries.
+    const trying = createModelTroubles()([ask('ask'), call('c1'), attempt], {
+      ...idle,
+      working: true,
+    })
+    expect(drawn(trying, { idle: false })).toEqual(['ask', 'c1', 'r'])
+    // The last turn gave up.
+    const [failed] = createModelTroubles()([failure], idle)
+    expect(drawn([...steps, failed])).toEqual(['ask', 'c1', 'answer', 'x'])
+    // The person wrote again, which gets over it. The turn still ended on it.
+    const later = createModelTroubles()([...steps, failure, ask('again')], idle)
+    expect(drawn(later)).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+      'x',
+      'again',
+    ])
   })
 
   it('stays open when it was stopped and is the last', () => {

@@ -1737,10 +1737,23 @@ describe('entrySegments', () => {
         entry_id: 'e-recovery',
         custom: {
           custom_type: 'recovery',
-          data: { status: 'recovering', summary: 'resuming (1/1)' },
+          data: {
+            status: 'recovering',
+            summary: 'resuming (1/3)',
+            code: 'router/provider_unavailable',
+            provider: 'openai',
+          },
         },
       })[0],
-    ).toMatchObject({ tone: 'warn', content: 'resuming (1/1)' })
+    ).toMatchObject({
+      tone: 'warn',
+      content: 'resuming (1/3)',
+      recovery: { status: 'recovering' },
+      technicalDetails: {
+        code: 'router/provider_unavailable',
+        provider: 'openai',
+      },
+    })
 
     expect(
       entrySegments({

@@ -395,6 +395,23 @@ function observerFiredMessage(
   }
 }
 
+/** What a failure's record says of it, and that of a try after one. */
+function technicalDetailsOf(
+  d: Record<string, unknown>,
+): SystemNoticeTechnicalDetails {
+  const text = (key: string) => {
+    const value = d[key]
+    return typeof value === 'string' ? value : undefined
+  }
+  return {
+    code: text('code'),
+    class: text('class'),
+    detail: text('detail') ?? text('reason') ?? text('message'),
+    provider: text('provider'),
+    model: text('model'),
+  }
+}
+
 function lifecycleNotice(
   entryId: string,
   customType: string,
@@ -412,25 +429,8 @@ function lifecycleNotice(
   const createdAt = typeof d.timestamp === 'number' ? d.timestamp : timestamp
 
   if (customType === ERROR_CUSTOM_TYPE) {
-    const code = typeof d.code === 'string' ? d.code : undefined
-    const errorClass = typeof d.class === 'string' ? d.class : undefined
-    const detail =
-      typeof d.detail === 'string'
-        ? d.detail
-        : typeof d.reason === 'string'
-          ? d.reason
-          : typeof d.message === 'string'
-            ? d.message
-            : undefined
-    const provider = typeof d.provider === 'string' ? d.provider : undefined
-    const model = typeof d.model === 'string' ? d.model : undefined
-    const technicalDetails: SystemNoticeTechnicalDetails = {
-      code,
-      class: errorClass,
-      detail,
-      provider,
-      model,
-    }
+    const technicalDetails = technicalDetailsOf(d)
+    const { code, class: errorClass } = technicalDetails
     const hasTechnicalDetails = Object.values(technicalDetails).some(Boolean)
     const nextActions = Array.isArray(d.next_actions)
       ? d.next_actions.filter(
@@ -501,6 +501,10 @@ function lifecycleNotice(
           ? 'generation recovered after a transient interruption'
           : 'generation interrupted; attempting recovery'),
       tone: status === 'recovered' ? 'info' : 'warn',
+      recovery: { status: status === 'recovered' ? 'recovered' : 'recovering' },
+      ...(status === 'recovered'
+        ? {}
+        : { technicalDetails: technicalDetailsOf(d) }),
       createdAt,
     }
   }

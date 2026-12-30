@@ -873,13 +873,13 @@ export function MessageList({
     [messages, foldedEntries, agentName],
   )
   const rowIndexById = useMemo(() => rowIndexByEntryId(flatRows), [flatRows])
-  // A thought folded into an earlier one has no row of its own: a jump to it
-  // lands on the fold, which carries the first thought's id.
+  // A thought folded into an earlier one has no row of its own, and neither has
+  // a failure that joined the one before: a jump lands on the row of the first.
   const foldKeyById = useMemo(() => {
     const keys = new Map<string, string>()
     for (const flat of flatRows) {
       if (flat.kind !== 'message') continue
-      for (const id of flat.absorbedIds ?? []) keys.set(id, flat.key)
+      for (const id of rowEntryIds(flat).slice(1)) keys.set(id, flat.key)
     }
     return keys
   }, [flatRows])

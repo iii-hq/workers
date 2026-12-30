@@ -1,4 +1,5 @@
 import { parseMarkdownFileLink } from '@/lib/markdown-file-link'
+import { isTroubleOver, turnFailedOn } from '@/lib/model-trouble'
 import {
   formatTurnDuration,
   harnessTurnOf,
@@ -328,9 +329,7 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
     (found, message, index) => (isAgents(message) ? index : found),
     -1,
   )
-  const failure = messages
-    .slice(lastWork + 1)
-    .find((m) => m.role === 'system' && m.kind === 'turn-failure')
+  const failure = messages.slice(lastWork + 1).find(turnFailedOn)
   const ended = answer?.stopReason === 'end' || answer?.stopReason === 'length'
   const closed = closing.length > 0 && ended
   const tidiedUp =
@@ -400,6 +399,8 @@ function isStep(message: Message): boolean {
         message.kind === 'model-note' ||
         (message.kind === 'working-dir' && message.scope?.cause === 'moved') ||
         message.id.endsWith(':checklist') ||
+        // The provider was away for a moment, and the turn went on.
+        isTroubleOver(message) ||
         isStopNotice(message)
       )
     default:
@@ -425,6 +426,8 @@ function foldsOf(
   const lastCompaction = messages.filter(isCompaction).at(-1)
   const hides = (message: Message, index: number) => {
     if (index >= end || kept.has(message)) return false
+    // Also once a later turn got through: this one came to nothing.
+    if (message === failure) return false
     if (isCompaction(message)) return message !== lastCompaction
     if (message.role !== 'function-call') return isStep(message)
     return (

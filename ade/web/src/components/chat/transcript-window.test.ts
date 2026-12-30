@@ -231,6 +231,20 @@ describe('rowIndexByEntryId', () => {
     expect(indexes.get('a')).toBe(3)
     expect(indexes.get('absent')).toBeUndefined()
   })
+
+  it('finds every failure behind the row of a spell of trouble', () => {
+    const failed = (id: string) =>
+      ({ id, role: 'system', content: '', createdAt: 0 }) as never
+    const spell = {
+      id: 'f1',
+      role: 'system',
+      content: '',
+      createdAt: 0,
+      trouble: { events: [failed('f1'), failed('f2')] },
+    } as never
+    const indexes = rowIndexByEntryId(flat([messageRow(spell)]))
+    expect([indexes.get('f1'), indexes.get('f2')]).toEqual([0, 0])
+  })
 })
 
 describe('agentMovedPast', () => {

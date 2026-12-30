@@ -130,6 +130,42 @@ describe('turnDurationMs', () => {
     ]
     expect(turnDurationMs(compacted, 'a1')).toBe(3200)
   })
+  it('measures a reply under a row of trouble that began above its message', () => {
+    const failed = (id: string, createdAt: number) =>
+      ({
+        id,
+        role: 'system',
+        kind: 'turn-failure',
+        content: '',
+        createdAt,
+      }) satisfies Message
+    const chat = (since: number): Message[] => [
+      { id: 'u1', role: 'user', content: 'go', createdAt: 1000 },
+      {
+        ...failed('e_t1_error', 3000),
+        kind: 'model-trouble',
+        trouble: {
+          state: 'over',
+          category: 'connection',
+          events: [failed('e_t1_error', since), failed('e_t2_resume_1', 3000)],
+          since,
+          until: 4000,
+          carriesOnAt: null,
+        },
+      },
+      {
+        id: 'e_t2_0_assistant:0',
+        role: 'assistant',
+        content: 'done',
+        createdAt: 5000,
+      },
+    ]
+    expect(turnDurationMs(chat(500), 'e_t2_0_assistant:0')).toBe(4000)
+    // It failed after the message, or at the same moment: this reply is another
+    // turn's.
+    expect(turnDurationMs(chat(2000), 'e_t2_0_assistant:0')).toBeNull()
+    expect(turnDurationMs(chat(1000), 'e_t2_0_assistant:0')).toBeNull()
+  })
 
   // The live acceptance: the turn failed on its account's limit, Continue
   // re-ran it 27 s later, and the reply came in under a second.

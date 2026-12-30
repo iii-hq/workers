@@ -164,14 +164,21 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
 
 /**
  * The transcript entry ids a row shows. A batch shows its calls, and a call
- * that absorbed its observer notification shows that entry too. What a closed
+ * that absorbed its observer notification shows that entry too, as a row of
+ * trouble shows each failure. What a closed
  * fold hides of a batch, it doesn't show.
  */
 export function rowEntryIds(flat: FlatTimelineRow): string[] {
   if (flat.kind === 'fold') return []
   if (flat.kind !== 'activity-group') {
+    const { message } = flat
     const absorbed = flat.kind === 'message' ? flat.absorbedIds : undefined
-    return [flat.message.id, ...(absorbed ?? [])]
+    const failures = message.role === 'system' ? message.trouble?.events : null
+    return [
+      message.id,
+      ...(absorbed ?? []),
+      ...(failures ?? []).slice(1).map((event) => event.id),
+    ]
   }
   const { kept } = flat
   return flat.row.items.flatMap((item) => {
