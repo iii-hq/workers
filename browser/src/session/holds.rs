@@ -567,7 +567,10 @@ mod tests {
 
     impl Dir {
         fn new() -> Self {
-            let dir = create_private_temp_dir("iii-browser-test", "holds", temp_nonce());
+            // Two tests may begin in one tick of the clock.
+            static MADE: AtomicU64 = AtomicU64::new(0);
+            let owner = format!("holds-{}", MADE.fetch_add(1, Ordering::Relaxed));
+            let dir = create_private_temp_dir("iii-browser-test", &owner, temp_nonce());
             Self(dir.unwrap())
         }
     }
