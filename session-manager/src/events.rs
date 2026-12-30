@@ -1,4 +1,4 @@
-//! The six session event functions this worker hosts, the internal
+//! The seven session event functions this worker hosts, the internal
 //! `session::store::on-events` feed, and the emission path behind them.
 //!
 //! Reactivity model (session-manager.md § Reactivity model): every
@@ -52,7 +52,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus, StatusFailure};
+use crate::settled::SettledBy;
+use crate::types::{
+    AgentMessage, CustomPayload, EarlierHarness, JsonMap, SessionStatus, StatusFailure,
+};
 use crate::wakes::NextWake;
 
 pub const ON_CREATED_FN: &str = "session::on-created";
@@ -60,13 +63,14 @@ pub const ON_MESSAGE_ADDED_FN: &str = "session::on-message-added";
 pub const ON_MESSAGE_UPDATED_FN: &str = "session::on-message-updated";
 pub const ON_STATUS_CHANGED_FN: &str = "session::on-status-changed";
 pub const ON_META_UPDATED_FN: &str = "session::on-meta-updated";
+pub const ON_SETTLED_CHANGED_FN: &str = "session::on-settled-changed";
 pub const ON_DELETED_FN: &str = "session::on-deleted";
 
 /// Internal: the envelope feed bridged instances observe. Registered on
 /// every instance and called only by the main (fs-mode) instance.
 pub const STORE_ON_EVENTS_FN: &str = "session::store::on-events";
 
-/// Which of the six event functions an event belongs to.
+/// Which of the seven event functions an event belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     Created,
@@ -74,6 +78,7 @@ pub enum EventKind {
     MessageUpdated,
     StatusChanged,
     MetaUpdated,
+    SettledChanged,
     Deleted,
 }
 
@@ -86,17 +91,19 @@ impl EventKind {
             EventKind::MessageUpdated => ON_MESSAGE_UPDATED_FN,
             EventKind::StatusChanged => ON_STATUS_CHANGED_FN,
             EventKind::MetaUpdated => ON_META_UPDATED_FN,
+            EventKind::SettledChanged => ON_SETTLED_CHANGED_FN,
             EventKind::Deleted => ON_DELETED_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 6] {
+    pub fn all() -> [EventKind; 7] {
         [
             EventKind::Created,
             EventKind::MessageAdded,
             EventKind::MessageUpdated,
             EventKind::StatusChanged,
             EventKind::MetaUpdated,
+            EventKind::SettledChanged,
             EventKind::Deleted,
         ]
     }
@@ -125,6 +132,9 @@ pub struct SessionCreatedEvent {
     /// none was, which reads as `metadata.agent`, then `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses`: a fork starts with its source's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     pub created_at: i64,
 }
 
@@ -193,6 +203,25 @@ pub struct MetaUpdatedEvent {
     /// holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses` after this write, on every meta write;
+    /// absent when there are none and from an older session-manager, so a
+    /// reader keeps the ones it holds (a move never empties them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
+    pub timestamp: i64,
+}
+
+/// `session::on-settled-changed`: a conversation counts as settled now, or as
+/// open again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettledChangedEvent {
+    pub session_id: String,
+    /// Whether it counts as settled now, as `session::list` says it: marked,
+    /// and nothing in it works.
+    pub settled: bool,
+    /// Who settled it, as the caller said; absent when it opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SettledBy>,
     pub timestamp: i64,
 }
 
@@ -224,6 +253,7 @@ pub enum SessionEvent {
     MessageUpdated(MessageUpdatedEvent),
     StatusChanged(StatusChangedEvent),
     MetaUpdated(MetaUpdatedEvent),
+    SettledChanged(SettledChangedEvent),
     Deleted(SessionDeletedEvent),
 }
 
@@ -235,6 +265,7 @@ impl SessionEvent {
             SessionEvent::MessageUpdated(_) => EventKind::MessageUpdated,
             SessionEvent::StatusChanged(_) => EventKind::StatusChanged,
             SessionEvent::MetaUpdated(_) => EventKind::MetaUpdated,
+            SessionEvent::SettledChanged(_) => EventKind::SettledChanged,
             SessionEvent::Deleted(_) => EventKind::Deleted,
         }
     }
@@ -246,6 +277,7 @@ impl SessionEvent {
             SessionEvent::MessageUpdated(e) => &e.session_id,
             SessionEvent::StatusChanged(e) => &e.session_id,
             SessionEvent::MetaUpdated(e) => &e.session_id,
+            SessionEvent::SettledChanged(e) => &e.session_id,
             SessionEvent::Deleted(e) => &e.session_id,
         }
     }
@@ -258,6 +290,7 @@ impl SessionEvent {
             SessionEvent::MessageUpdated(e) => serde_json::to_value(e),
             SessionEvent::StatusChanged(e) => serde_json::to_value(e),
             SessionEvent::MetaUpdated(e) => serde_json::to_value(e),
+            SessionEvent::SettledChanged(e) => serde_json::to_value(e),
             SessionEvent::Deleted(e) => serde_json::to_value(e),
         }
         .expect("session event payloads always serialize")
@@ -334,6 +367,9 @@ impl EventEnvelope {
             EventKind::MetaUpdated => {
                 SessionEvent::MetaUpdated(serde_json::from_value(payload).map_err(parse_err)?)
             }
+            EventKind::SettledChanged => {
+                SessionEvent::SettledChanged(serde_json::from_value(payload).map_err(parse_err)?)
+            }
             EventKind::Deleted => {
                 SessionEvent::Deleted(serde_json::from_value(payload).map_err(parse_err)?)
             }
@@ -368,7 +404,7 @@ where
     );
 }
 
-/// Register the six event functions and the internal
+/// Register the seven event functions and the internal
 /// [`STORE_ON_EVENTS_FN`] feed. Both are registered whatever the adapter, so
 /// a bridge <-> fs hot-reload needs no registration; only an fs-mode
 /// instance calls the feed.
@@ -406,6 +442,14 @@ pub fn register_event_functions(iii: &IIIClient) {
         "A session's title/description/metadata or harness changed. Observe it with filters on \
          input.session_id and input.session_metadata.<key>.",
     );
+    register_event_function::<SettledChangedEvent>(
+        iii,
+        ON_SETTLED_CHANGED_FN,
+        "A conversation counts as settled now (`settled` true) or as open again, as session::list \
+         counts it: one that is settled while something in it works is told of when that is \
+         through. Observe it with filters on input.session_id, input.settled and \
+         input.session_metadata.<key>.",
+    );
     register_event_function::<SessionDeletedEvent>(
         iii,
         ON_DELETED_FN,
@@ -418,7 +462,7 @@ pub fn register_event_functions(iii: &IIIClient) {
         RegisterFunction::new(|envelope: EventEnvelope| Ok::<_, Error>(envelope))
             .description(
                 "Internal: the event-envelope feed bridged session-manager instances observe. \
-                 Called by an fs-mode instance once per event. Observe the six session::on-* \
+                 Called by an fs-mode instance once per event. Observe the seven session::on-* \
                  functions instead.",
             )
             .metadata(json!({ "internal": true, "trace_hidden": true }))
@@ -779,6 +823,7 @@ mod tests {
                 "session::on-message-updated",
                 "session::on-status-changed",
                 "session::on-meta-updated",
+                "session::on-settled-changed",
                 "session::on-deleted",
             ]
         );
@@ -844,7 +889,11 @@ mod tests {
                     description: "d".into(),
                     status: SessionStatus::Idle,
                     forked_from: Some("s_0".into()),
-                    harness: Some("iii".into()),
+                    harness: Some("codex".into()),
+                    earlier_harnesses: Some(vec![EarlierHarness {
+                        harness: "iii".into(),
+                        message_count: 2,
+                    }]),
                     created_at: 7,
                 }),
                 session_metadata: Some(map(json!({ "owner": "u_1" }))),

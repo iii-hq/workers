@@ -31,8 +31,9 @@ use session_manager::functions::{
     Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
     ensure, fork, get, get_attachment, get_message, groups_assign, groups_delete, groups_list,
     groups_save, list, list_attachments, mark_read, mark_unread, mention, messages, messages_range,
-    messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft, set_harness,
-    set_meta, set_status, sizes, snooze, unarchive, unsnooze, update_message, upload_abort,
+    messages_tail, patch_meta, put_attachment, reopen, search, set_active_leaf, set_draft,
+    set_harness, set_meta, set_status, settle, sizes, snooze, unarchive, unsnooze, update_message,
+    upload_abort,
     upload_chunk, upload_finish, upload_start, upload_status,
 };
 use session_manager::service::SessionService;
@@ -291,6 +292,8 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
+        "session::settle" => out(settle::handle(deps, parse(payload)?).await),
+        "session::reopen" => out(reopen::handle(deps, parse(payload)?).await),
         "session::snooze" => out(snooze::handle(deps, parse(payload)?).await),
         "session::unsnooze" => out(unsnooze::handle(deps, parse(payload)?).await),
         "session::groups::list" => out(groups_list::handle(deps, parse(payload)?).await),

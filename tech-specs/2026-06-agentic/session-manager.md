@@ -215,6 +215,7 @@ type MetaUpdatedEvent = {
   description: string;
   metadata?: Record<string, unknown>;
   harness?: string;
+  earlier_harnesses?: { harness: string; message_count: number }[];
   timestamp: number;
 };
 ```

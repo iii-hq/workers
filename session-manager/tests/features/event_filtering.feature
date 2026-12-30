@@ -1,7 +1,7 @@
 @pure
 Feature: observer filters — what each observer of a session event receives
 
-  Contract (session-manager.md § Reactivity model): the six session::on-*
+  Contract (session-manager.md § Reactivity model): the seven session::on-*
   event functions take no args. iii applies each observer's filters to
   every call: input.session_id, input.message.role (message events) and
   input.session_metadata.<key>. Every event carries session_metadata, the

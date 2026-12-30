@@ -4,7 +4,7 @@ Durable, reactive store for conversations. A session is an append-only
 log of typed message entries (user, assistant, function_result, custom
 — with optional fork branches) plus a small metadata record (title,
 description, coarse status, app-defined metadata). Any worker or client
-appends and reads over the bus; every mutation calls one of six event
+appends and reads over the bus; every mutation calls one of seven event
 functions that consumers observe, so a chat UI, bot, or dashboard renders
 live with no polling and no separate publish call. It runs no agent logic —
 it is the conversation database the [harness](https://github.com/iii-hq/workers/tree/main/harness) family drives, and
@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (45 `session::*` functions: lifecycle,
+The full function surface (47 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -148,6 +148,29 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
 
+A conversation is settled while its root session has `metadata.settled: { at,
+by? }` (`at` in epoch ms): it is done, and still there. `session::settle {
+session_id, by? }` sets the mark, with who did it as the caller says (`person`,
+`agent`: the conversation's own, `other_agent`, `rule`), and `session::reopen { session_id }` takes it off, both as the archive
+does: a root only, under the session's write lock, without bumping
+`updated_at`. It touches no transcript and no file. What goes on outranks the
+mark, so nobody has to check anything first:
+
+- While the conversation, a sub-agent or a side chat has the status `working`
+  it counts as open. An agent can settle its own conversation in the middle of
+  its turn; it is settled once the turn is through.
+- The mark goes by itself when somebody writes in it (a user message without an
+  `origin`, also into a turn that runs), when a turn begins (the status goes to
+  `working`) and when one fails (`error`).
+- Settling ends a snooze, and a snooze opens it: done and later are two things.
+  An archived conversation can't be settled, one that comes back from the
+  archive is open, and `session::fork` drops the key.
+
+Settling knows no conditions. Whoever has one ("once these pull requests are
+merged") calls the function when it holds. `session::on-settled-changed` follows
+what `session::list` counts, not the mark: `settled: true` comes once nothing in
+the conversation works, and `false` when something in it begins again.
+
 A conversation is asleep while its root session has `metadata.snoozed: { at,
 until?, woke_at? }` (epoch ms) and `until` lies ahead; without `until` it sleeps
 until somebody wakes it. `session::snooze { session_id, until? }` sets it
@@ -195,9 +218,10 @@ The first turn that comes to its end writes the key, so a conversation without
 it counts as read. Only these write it, as with `archived_at`, and
 `session::fork` drops it.
 
-`session::list` also takes `snoozed: "exclude" | "only" | "any"` (default
-`any`), `grouped: true` (only sessions in a group) and `order: "snoozed_asc"`
-(the first to wake first, then those without a time).
+`session::list` also takes `settled` and `snoozed`, each `"exclude" | "only" |
+"any"` (default `any`), `grouped: true` (only sessions in a group), `order:
+"settled_desc"` (the last settled first) and `order: "snoozed_asc"` (the first to
+wake first, then those without a time).
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
@@ -246,6 +270,27 @@ removes the `unset` metadata keys as `patch-meta` does (a switch removes
 `model`, `thinking_level` and `speed`), bumps `updated_at`, calls
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
+
+The same write records the harness it replaces in `earlier_harnesses`, so a
+chat list can show a handoff without reading the transcript: `[{ harness,
+message_count }]`, each harness once, in the order they last ran the session
+(oldest first), at most 8 (the oldest is dropped). `message_count` is the
+session's when it left that harness, which is how the next move knows
+whether the current one ran: with no message added since, it is not
+recorded, so neither picking another harness for an empty chat nor passing
+through one is a handoff. A session without a recorded harness records what
+it read as (`metadata.agent`, then `iii`). A session that came back to a
+harness has the current one in the list too; leave it out when you show the
+earlier ones. `session::list`, `session::get`, `session::on-created` and
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
 
 `session::set-status { session_id, status: "error", reason?, failure? }` says
 why a turn failed twice: `reason` in words, and `failure` as `{ code,
@@ -400,11 +445,12 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason or failure changes | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | none; filter on `input.session_id`, `input.settled`, `input.session_metadata.<key>` | A conversation counts as settled (marked, and nothing in it works), or as open again | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
@@ -576,13 +622,14 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
-925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
-64 MB and 1.3-1.6 s at 16 MB.
+`session::search` keeps per session: its list of words, and the text of its
+user and assistant messages, compressed. Past the cap the texts of the
+sessions that changed longest ago are dropped. Their lists of words stay, so a
+search reads only those of them again that hold every word it looks for; whole
+sessions are dropped last. A lowered cap applies on the next search. On a
+1,263-session data dir (111 MB of text) warm searches of every session took
+1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
+after a start reads the transcripts, four at a time.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

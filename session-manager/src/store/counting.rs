@@ -1,9 +1,9 @@
 //! Test support: a store that counts its listings, the sizes it stats and
 //! what it is asked of attachments, and fails to write one session's metadata
-//! on demand.
+//! or to list any on demand.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 
@@ -18,6 +18,7 @@ pub(crate) struct CountingStore {
     list_entries: AtomicUsize,
     sized: AtomicUsize,
     broken: Mutex<Option<String>>,
+    lists_fail: AtomicBool,
     attachment_reads: Mutex<Vec<&'static str>>,
 }
 
@@ -29,6 +30,7 @@ impl CountingStore {
             list_entries: AtomicUsize::new(0),
             sized: AtomicUsize::new(0),
             broken: Mutex::default(),
+            lists_fail: AtomicBool::new(false),
             attachment_reads: Mutex::default(),
         }
     }
@@ -36,6 +38,11 @@ impl CountingStore {
     /// From now on `put_meta` fails for this session, or for none.
     pub(crate) fn fail_meta_of(&self, session_id: Option<&str>) {
         *self.broken.lock().unwrap() = session_id.map(str::to_owned);
+    }
+
+    /// Whether `list_metas` fails from now on.
+    pub(crate) fn fail_lists(&self, fail: bool) {
+        self.lists_fail.store(fail, Ordering::SeqCst);
     }
 
     /// The attachment reads since the last time, by the name of each call.
@@ -77,6 +84,9 @@ impl SessionStore for CountingStore {
     }
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError> {
         self.list_metas.fetch_add(1, Ordering::SeqCst);
+        if self.lists_fail.load(Ordering::SeqCst) {
+            return Err(StoreError("disk full".into()));
+        }
         self.inner.list_metas().await
     }
     async fn get_entry(

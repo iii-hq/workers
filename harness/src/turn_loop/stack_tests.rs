@@ -1518,6 +1518,216 @@ async fn a_conversations_limits_come_after_the_hooks() {
     }
 }
 
+/// A call from the connection `id` of the worker `name`, as the engine stamps it.
+fn called_by(id: Option<&str>, name: &str, activation: bool) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: crate::functions::FUNCTION_RESOLVE_ID.into(),
+        invocation_id: "inv-1".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_id: id.map(str::to_string),
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: activation.then(|| iii_sdk::protocol::Activation {
+            observer_id: "obs-1".into(),
+            activation_id: Some("act-1".into()),
+        }),
+        observe_depth: u32::from(activation),
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// The engine's record of the one connected worker: `conn-gate`, whose
+/// function `test::gate` holds [`held_call`].
+fn gate_connected() -> Value {
+    json!({"engine::workers::info": {"worker": {"id": "conn-gate"},
+        "functions": [{"function_id": "test::gate"}]}})
+}
+
+/// Each way to settle `call_hold` over the wire: release it, release it with
+/// one more folder, and give its result.
+fn wire_resolves() -> [crate::functions::function_resolve::FunctionResolveRequest; 3] {
+    let mut widened = resolve_request("call_hold", "execute");
+    widened.fs_scope = Some(crate::functions::function_resolve::ResolveFsScope {
+        grants: vec!["/once".into()],
+    });
+    let mut delivered = resolve_request("call_hold", "deliver");
+    delivered.content = Some(vec![ContentBlock::text("a result")]);
+    [resolve_request("call_hold", "execute"), widened, delivered]
+}
+
+/// `caller` settles `call_hold`, which `holder` holds, over the wire.
+async fn resolve_over_the_wire(
+    caller: iii_sdk::InvocationCtx,
+    holder: &str,
+    request: crate::functions::function_resolve::FunctionResolveRequest,
+) -> (
+    Result<crate::functions::function_resolve::FunctionResolveResponse, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    let mut held = held_call();
+    held["held_by"] = json!(holder);
+    run_on_fake_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        gate_connected(),
+        |deps| async move {
+            let resolved = crate::functions::function_resolve::handle(&deps, request);
+            iii_sdk::scope(caller, Box::pin(resolved)).await
+        },
+    )
+    .await
+}
+
+/// `caller` is refused every way, and the call stays as it was: pending, not
+/// run, with no result.
+async fn assert_not_the_holder(caller: iii_sdk::InvocationCtx, holder: &str) {
+    for request in wire_resolves() {
+        let case = format!("{holder}: {:?} by {caller:?}", request.action);
+        let (result, calls, turn) = resolve_over_the_wire(caller.clone(), holder, request).await;
+        assert_eq!(
+            result.unwrap_err().rejected_code().as_deref(),
+            Some("function.resolve_not_holder"),
+            "{case}"
+        );
+        assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{case}");
+        assert!(
+            !calls
+                .iter()
+                .any(|(f, _)| f == "test::hold" || f == "session::append" || f == "harness::turn"),
+            "{case}: {calls:?}"
+        );
+    }
+}
+
+/// What a worker's hook holds waits for that worker's decision: another
+/// connection neither runs the call, nor widens it, nor gives its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_holders_connection_settles_a_held_call() {
+    for caller in [
+        called_by(Some("conn-other"), "other", false),
+        // The holder's name on another connection.
+        called_by(Some("conn-other"), "gate", false),
+        // An observer's activation is not the holder's own call.
+        called_by(Some("conn-gate"), "gate", true),
+        // No connection stamped.
+        called_by(None, "gate", false),
+    ] {
+        assert_not_the_holder(caller, "test::gate").await;
+    }
+    for request in wire_resolves() {
+        let runs = request.action.as_deref() == Some("execute");
+        let gate = called_by(Some("conn-gate"), "gate", false);
+        let (result, calls, turn) = resolve_over_the_wire(gate, "test::gate", request).await;
+        assert!(result.unwrap().resolved);
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done");
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, runs, "{calls:?}");
+    }
+}
+
+/// A holder that says yes twice at once releases its own hold: the hold a
+/// later hook put on the call meanwhile waits for that hook's worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_release_leaves_the_next_holders_hold() {
+    for second in ["execute", "deliver"] {
+        let mut engine = gate_connected();
+        engine["harness::hook::on-pre-call"] =
+            json!({"decision": "hold", "targets": ["test::gate", "test::next"]});
+        let ((first, second), calls, turn) = run_on_fake_engine(
+            json!({"call_hold": held_call()}),
+            json!([]),
+            None,
+            engine,
+            |deps| async move {
+                // The lock is fair: each reads the holder before either settles.
+                let settle = |action| {
+                    let request = resolve_request("call_hold", action);
+                    let deps = deps.clone();
+                    let resolved = async move {
+                        crate::functions::function_resolve::handle(&deps, request).await
+                    };
+                    let gate = called_by(Some("conn-gate"), "gate", false);
+                    iii_sdk::scope(gate, Box::pin(resolved))
+                };
+                tokio::join!(settle("execute"), settle(second))
+            },
+        )
+        .await;
+        assert!(first.unwrap().resolved);
+        assert!(!second.unwrap().resolved);
+        let call = &turn["calls"]["call_hold"];
+        assert_eq!(call["state"], "pending", "{call}");
+        assert_eq!(call["held_by"], "test::next", "{call}");
+        assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+    }
+}
+
+/// What the harness itself holds, for a conversation's card or a side chat's,
+/// is settled from inside it only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_harness_itself_holds_is_not_settled_from_outside() {
+    for holder in [
+        crate::limits::HOLDER,
+        crate::side_chat::consult::judge::HOLDER,
+    ] {
+        assert_not_the_holder(called_by(Some("conn-gate"), "gate", false), holder).await;
+        let mut held = held_call();
+        held["held_by"] = json!(holder);
+        let (result, _, turn) = run_on_fake_engine(
+            json!({"call_hold": held}),
+            json!([]),
+            None,
+            json!({}),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "deliver")).await
+            },
+        )
+        .await;
+        assert!(result.unwrap().resolved, "{holder}");
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{holder}");
+    }
+}
+
+/// A holder can decide before the step that got its hold has stored it. That
+/// step has the session's lock: the decision waits for it and is not lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_that_arrives_before_the_hold_is_stored_waits_for_it() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        None,
+        gate_connected(),
+        |deps| async move {
+            let step = deps.locks.guard("s").await;
+            let release = crate::functions::function_resolve::handle(
+                &deps,
+                resolve_request("call_hold", "execute"),
+            );
+            let gate = called_by(Some("conn-gate"), "gate", false);
+            let stores_the_hold = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let stored = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await;
+                let mut record = stored.unwrap().unwrap();
+                let held = serde_json::from_value(held_call()).unwrap();
+                record.calls.insert("call_hold".into(), held);
+                crate::state::put_turn(&deps.iii, &record, 2_000)
+                    .await
+                    .unwrap();
+                drop(step);
+            };
+            tokio::join!(iii_sdk::scope(gate, Box::pin(release)), stores_the_hold).0
+        },
+    )
+    .await;
+    assert!(result.unwrap().resolved);
+    assert!(calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+}
+
 /// The controls this harness answers itself wait for the person too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversations_limits_hold_a_spawn_and_an_observe() {

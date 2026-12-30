@@ -27,7 +27,7 @@ Integration is always some subset of the same triangle:
 
 1. **Write** through `session::*` mutations (create/ensure, append, update,
    set_status, ...).
-2. **Render** by observing the six event functions with your handlers and
+2. **Render** by observing the seven event functions with your handlers and
    reconciling by `revision` + parent chain.
 3. **Read back** (`messages`, `get`, `list`) for initial load, recovery, or
    non-streaming consumers.
@@ -108,6 +108,9 @@ type SessionMeta = {
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
                                           // creation, changed only by session::set-harness;
                                           // absent = metadata.agent, else "iii"
+  earlier_harnesses?: { harness: string; message_count: number }[];
+                                          // the harnesses that ran it before a set-harness, each once,
+                                          // last run last, at most 8; may name the current one
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
@@ -148,13 +151,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, snoozed?, grouped?, include_size?, include_totals? }
+  archived?, settled?, snoozed?, grouped?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
 //          | "snoozed_asc" (own metadata.snoozed, the first to wake first, then without a time,
 //            then the others; then id)
+//          | "settled_desc" (own metadata.settled newest first, then as archived_desc)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
@@ -165,6 +169,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //             metadata.archived_at
 //   snoozed: "exclude" | "only" | "any" (default); a session is asleep when it or an ancestor has
 //            metadata.snoozed whose until lies ahead of now or is absent
+//   settled: "exclude" | "only" | "any" (default); a session is settled when it or an ancestor has
+//            metadata.settled and nothing in that conversation has the status "working"
 //   grouped: true keeps sessions with metadata.chat_group
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
@@ -176,7 +182,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, .snoozed, .chat_group and .read_at, which keep their stored values (only
+// metadata.archived_at, .settled, .snoozed, .chat_group and .read_at, which keep their stored values (only
 // their own functions write them; create, ensure, patch-meta and set-harness refuse them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
@@ -193,6 +199,16 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::settle / session::reopen — set or remove a ROOT conversation's
+// metadata.settled = { at, by? } (epoch ms), as archive does: write lock, updated_at kept, a child is
+// session/invalid_request, and so is settling an archived one. Settled: done, still there; no
+// file is touched. The mark also goes with a user message without an origin, with a status that
+// goes to "working" or "error", with snooze and with unarchive; settle ends a snooze.
+// by: "person" | "agent" (the conversation's own) | "other_agent" | "rule", as the caller says;
+// it decides nothing here. Calls session::on-meta-updated only when changed, and
+// session::on-settled-changed when what session::list counts changes.
+{ session_id, by? } -> { meta, changed: boolean }     // reopen: { session_id }
 
 // session::snooze / session::unsnooze — set or remove a ROOT conversation's
 // metadata.snoozed = { at, until?, woke_at? } (epoch ms), as archive does: write lock, updated_at kept,
@@ -234,6 +250,8 @@ session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// Records the harness it replaces in earlier_harnesses when messages were added since the last
+// recorded move.
 { session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
@@ -534,7 +552,7 @@ copies its original and `delete-attachment` refuses it.
 
 ## 5. Reactive integration
 
-### The six event functions
+### The seven event functions
 
 Every mutation calls the event function for what changed. Each one is
 private (only session-manager calls it) and its handler returns the event it
@@ -563,11 +581,12 @@ match.
 
 | Function | Called when | Filter on | Event |
 |---|---|---|---|
-| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason or failure) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | a conversation counts as settled (marked, and nothing in it works), or as open again | `input.session_id`, `input.settled`, `input.session_metadata.<key>` | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):
