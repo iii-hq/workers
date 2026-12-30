@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. reach production is asked for on one of the person's screens and takes two calls: the hand-off starts at prepare, and the same screen sends the answer's `confirm` back with handoff::reach, within 60 seconds and once (after handoff::bind, when the page opens the chat). `reach_note` says when nobody knows yet whether its chat can use it. kind auto with `session_id` gives it to a chat that is already open, at prepare: only from a screen (PERSON_ONLY else), never for production (PRODUCTION_IS_THE_PERSONS), and not while another chat's agent is at work in that environment (AGENT_BUSY). Agents never call it.",
+  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. reach production is asked for on one of the person's screens and takes two calls: the hand-off starts at prepare, and the same screen sends the answer's `confirm` back with handoff::reach, within 60 seconds and once (after handoff::bind, when the page opens the chat). `reach_note` says when nobody knows yet whether its chat can use it. Agents never call it.",
   "function_id": "iii-cloud::handoff",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -426,14 +426,6 @@
         ],
         "default": null,
         "description": "How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks."
-      },
-      "session_id": {
-        "default": null,
-        "description": "For `auto`, where it is not production: the chat the person is in. Its own agent gets the hand-off, instead of a new chat, and may deploy there while it works on it. Only from a screen, and never further than `prepare`.",
-        "type": [
-          "string",
-          "null"
-        ]
       },
       "text": {
         "default": null,

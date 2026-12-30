@@ -509,60 +509,6 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     Ok(out)
 }
 
-/// The chat the person is in, when it is the one they give this hand-off to. It gives that chat's agent the power to
-/// deploy, so a screen of the person's says it, as with production; and it is never power over production.
-async fn given_chat(
-    ctx: &Ctx,
-    request: &mut HandoffRequest,
-    sel: &crate::home::Site,
-    caller: &crate::power::Caller,
-) -> Res<Option<String>> {
-    let Some(session) = request.session_id.as_deref().map(str::trim) else {
-        return Ok(None);
-    };
-    if session.is_empty() {
-        return Err(CloudError::invalid("session_id is empty"));
-    }
-    if request.kind != HandoffKind::Auto {
-        return Err(CloudError::invalid(
-            "session_id is for `auto`: any other hand-off finds its own chat",
-        ));
-    }
-    let prepare = crate::power::Reach::Prepare;
-    if *request.reach.get_or_insert(prepare) != prepare {
-        return Err(CloudError::invalid(
-            "a chat that is already open goes as far as `prepare`: production is given to a hand-off with its own chat",
-        ));
-    }
-    if sel.env.production {
-        return Err(crate::power::production_is_theirs());
-    }
-    crate::screen::on_a_screen(ctx, caller).await?;
-    let read = ctx
-        .plat
-        .call("session::get", json!({ "session_id": session }))
-        .await
-        .map_err(|_| chat_not_reached())?;
-    if read.get("meta").is_none_or(Value::is_null) {
-        return Err(chat_not_reached());
-    }
-    Ok(Some(session.to_string()))
-}
-
-fn chat_not_reached() -> CloudError {
-    CloudError::new(
-        "CHAT_NOT_REACHED",
-        "iii could not reach this chat, so it can't deploy: nothing changed. Try again.",
-    )
-}
-
-/// What the person's press says in their chat.
-fn chat_words(env: &str) -> String {
-    format!(
-        "You may deploy to {env} from this chat now, until this work is done. Check the commit on this hand-off, then deploy it with `iii-cloud::auto::deploy`. Never push to the branch {env} deploys from: every push there is a deployment that nobody checked. Production stays mine.\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud"
-    )
-}
-
 /// `production`: the screen that asked for it.
 async fn make(
     ctx: &Arc<Ctx>,
@@ -623,9 +569,8 @@ async fn make(
     if !asks && request.kind != HandoffKind::Import && sel.home.checkout.is_none() {
         return Err(crate::home::no_folder(&sel.home));
     }
-    let caller = crate::power::Caller::asking(ctx).await;
-    let chat = given_chat(ctx, &mut request, sel, &caller).await?;
     let reach = crate::power::asked(&request)?;
+    let caller = crate::power::Caller::asking(ctx).await;
     // Power over production is asked for on a screen. First of all: nothing is stopped or made for a call that is not.
     if reach == Some(crate::power::Reach::Production) {
         *production = Some(crate::screen::on_a_screen(ctx, &caller).await?);
@@ -638,7 +583,7 @@ async fn make(
     }
     let moment = crate::live::moment_of(&request, &secrets)?;
     // Held to the end: a second click waits here, and finds the first one's hand-off.
-    let _starting = match live_fix || chat.is_some() {
+    let _starting = match live_fix {
         true => Some(crate::live::STARTING.lock().await),
         false => None,
     };
@@ -774,25 +719,6 @@ async fn make(
     if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach) {
         return Err(crate::live::busy(&sel.env.name));
     }
-    // Given to one chat, it never goes into another's: that agent has its own work, and its person didn't say this to it.
-    if let Some(chat) = &chat
-        && let Some(h) = ctx.store.read(|s| {
-            let at_work = |h: &&Handoff| {
-                h.environment_id == sel.env.id
-                    && h.kind != HandoffKind::Ask
-                    && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
-            };
-            s.handoffs.iter().find(at_work).cloned()
-        })
-    {
-        if h.live.chat.as_ref() != Some(chat) {
-            return Err(crate::live::busy(&sel.env.name));
-        }
-        // Pressed twice. Another kind, in this same chat, gives way to what the person says now.
-        if h.kind == HandoffKind::Auto && h.live.reach.is_some() {
-            return Ok(standing(h));
-        }
-    }
     let apart = |h: &Handoff| live_fix || crate::live::apart(ctx, h, reach);
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
@@ -910,7 +836,7 @@ async fn make(
     let same = same
         .or(idle)
         .or(asking)
-        .filter(|_| request.kind != HandoffKind::Ask && chat.is_none());
+        .filter(|_| request.kind != HandoffKind::Ask);
     if let Some(h) = same {
         // A real ask of the agent's is open: deliver nothing (the page's own sentence would read as
         // the answer to it).
@@ -1088,7 +1014,6 @@ async fn make(
             });
             Some(crate::live::failed_words(&place, number))
         }
-        HandoffKind::Auto if chat.is_some() => Some(chat_words(&sel.env.name)),
         _ => None,
     };
     let text = request.text.as_deref().or(first_words.as_deref()).map(|t| {
@@ -1118,17 +1043,6 @@ async fn make(
         // One that was only found by its words is nobody's to say whose it is.
         handoff.live.chat = own.then(|| session.clone());
         delivered_to = Some(session);
-    }
-    if let (Some(session), Some(text)) = (&chat, text.as_deref()) {
-        let message = format!("{marker}\n{text}");
-        // Nothing is kept of one its chat never heard of.
-        if !deliver(ctx, session, &message, &id, &handoff.workspace_path, intent).await {
-            return Err(chat_not_reached());
-        }
-        handoff.agent.session_id = Some(session.clone());
-        handoff.bound_session = Some(session.clone());
-        handoff.live.chat = Some(session.clone());
-        delivered_to = Some(session.clone());
     }
     // A first question gets its chat from the worker, so even its first turn runs read-only; a fix of the item
     // the person is on, under the fix's policy.
@@ -1672,7 +1586,6 @@ pub(crate) fn fix_anew(
         environment_id: Some(h.environment_id.clone()),
         moment,
         reach: None,
-        session_id: None,
         device: Default::default(),
     }))
 }

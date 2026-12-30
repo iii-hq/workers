@@ -148,7 +148,6 @@ fn ready_req() -> HandoffRequest {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     }
 }
@@ -374,7 +373,6 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
@@ -419,7 +417,6 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     assert_eq!(
@@ -440,7 +437,6 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     assert_eq!(
@@ -747,7 +743,6 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             environment_id: None,
             moment: None,
             reach: None,
-            session_id: None,
             device: Default::default(),
         },
     )
@@ -775,7 +770,6 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 environment_id: None,
                 moment: None,
                 reach: None,
-                session_id: None,
                 device: Default::default(),
             }
         )
@@ -928,7 +922,6 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             environment_id: None,
             moment: None,
             reach: None,
-            session_id: None,
             device: Default::default(),
         },
     )
@@ -988,7 +981,6 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     let brief_path = || async {
@@ -1882,7 +1874,6 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     create(&h.ctx, req).await.unwrap();
@@ -1936,7 +1927,6 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     // The first one is over; the follow-up goes into its chat.
@@ -2023,7 +2013,6 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     h.ctx
@@ -2064,7 +2053,6 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     let b = create(&h.ctx, other).await.unwrap();
@@ -4083,7 +4071,6 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             environment_id: None,
             moment: None,
             reach: None,
-            session_id: None,
             device: Default::default(),
         },
     )
@@ -4139,7 +4126,6 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
@@ -4192,7 +4178,6 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 environment_id: None,
                 moment: None,
                 reach: None,
-                session_id: None,
                 device: Default::default(),
             }
         }),
@@ -4322,7 +4307,6 @@ fn fix_req() -> HandoffRequest {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     }
 }
@@ -5759,7 +5743,6 @@ fn ask_req(text: &str, context: Option<ChatContext>) -> HandoffRequest {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     }
 }

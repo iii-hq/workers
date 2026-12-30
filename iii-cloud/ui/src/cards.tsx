@@ -2,7 +2,6 @@ import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/c
 import { Button, Card, MetaRow } from '@iii-dev/console-ui'
 import { KeyRound, Rocket, ShieldCheck, ShieldQuestion } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { ChatMayDeploy } from './ChatMayDeploy'
 import { failureTitle } from './FailureCard'
 import { useRecord, useStatusSnapshot } from './hub'
 import {
@@ -45,7 +44,7 @@ type CardView = {
   action?: { label: string; open: Route }
 }
 
-function Shell({ host, view, children }: { host: Host; view: CardView; children?: ReactNode }) {
+function Shell({ host, view }: { host: Host; view: CardView }) {
   return (
     <Card className="iii-cloud-fcard">
       <div className="iii-cloud-fc-head">
@@ -76,7 +75,6 @@ function Shell({ host, view, children }: { host: Host; view: CardView; children?
           </Button>
         </div>
       ) : null}
-      {children}
     </Card>
   )
 }
@@ -238,17 +236,7 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
 
 const isRec = (v: Record<string, unknown>, ...keys: string[]) => keys.every((k) => typeof v[k] === 'string')
 
-function CallCard({
-  host,
-  fid,
-  initial,
-  sessionId,
-}: {
-  host: Host
-  fid: string
-  initial: Record<string, unknown>
-  sessionId?: string
-}) {
+function CallCard({ host, fid, initial }: { host: Host; fid: string; initial: Record<string, unknown> }) {
   const kind =
     fid === 'iii-cloud::connect'
       ? 'connection'
@@ -271,11 +259,7 @@ function CallCard({
         : kind === 'secret'
           ? secretView(record as unknown as SecretRequest, env)
           : deployView(record as unknown as Deploy, fid, env)
-  return (
-    <Shell host={host} view={view}>
-      {kind === 'check' ? <ChatMayDeploy host={host} check={record as unknown as Check} sessionId={sessionId} /> : null}
-    </Shell>
-  )
+  return <Shell host={host} view={view} />
 }
 
 const isProposal = (d: Record<string, unknown>) =>
@@ -300,7 +284,7 @@ function render(host: Host, m: FunctionCallMessage): ReactNode | null {
         : m.functionId === 'iii-cloud::secret'
           ? isRec(d, 'id', 'name', 'state')
           : isRec(d, 'id', 'created_at') && Array.isArray(d.stages)
-  return ok ? <CallCard host={host} fid={m.functionId} initial={d} sessionId={m.sessionId} /> : null
+  return ok ? <CallCard host={host} fid={m.functionId} initial={d} /> : null
 }
 
 export function createCloudRenderer(host: Host): FunctionCallRenderer {

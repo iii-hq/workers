@@ -547,10 +547,6 @@ pub struct HandoffRequest {
     /// How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks.
     #[serde(default)]
     pub reach: Option<crate::power::Reach>,
-    /// For `auto`, where it is not production: the chat the person is in. Its own agent gets the hand-off, instead of a
-    /// new chat, and may deploy there while it works on it. Only from a screen, and never further than `prepare`.
-    #[serde(default)]
-    pub session_id: Option<String>,
     /// A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes
     /// `given.known_device` true, when the same device gives production later. The worker keeps a hash of it and answers it to nobody.
     #[serde(default, skip_serializing)]

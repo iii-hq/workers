@@ -94,7 +94,6 @@ fn ready_req() -> HandoffRequest {
         environment_id: None,
         moment: None,
         reach: None,
-        session_id: None,
         device: Default::default(),
     }
 }

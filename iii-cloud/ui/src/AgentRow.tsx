@@ -45,7 +45,7 @@ export function AgentBar({
 }
 
 /** Stop, which asks first: the agent's commits so far stay where they are. */
-export function StopButton({
+function StopButton({
   host,
   agent,
   branch,
