@@ -1025,14 +1025,40 @@ async fn a_text_saved_right_after_the_turn_stays() {
     assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
 
     // A sub-agent still at work then: what its file function wrote is the turn's.
-    let work = new().await;
-    let file = work.at("run.sh");
-    let edit = || work.write("run.sh", "the agent's\n");
-    work.call("s", &work.root(), "coder::update-file", &file, edit)
-        .await;
-    let out = work.undo(None).await;
-    assert_eq!(out.failed, 0, "{:?}", out.results);
-    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    // Where it doesn't say what it wrote, somebody else can have written there since.
+    for (says, left) in [(true, "old\n"), (false, "the agent's\n")] {
+        let work = new().await;
+        let file = work.at("run.sh");
+        let (read, wrote) = (
+            content_revision(b"old\n"),
+            content_revision(b"the agent's\n"),
+        );
+        let result = match says {
+            true => {
+                serde_json::json!({ "success": true, "read_revision": read, "revision": wrote })
+            }
+            false => serde_json::json!({ "success": true }),
+        };
+        let input = |details| HookInput {
+            call: Some(HookCall {
+                id: "c".into(),
+                function_id: "coder::update-file".into(),
+                arguments: serde_json::json!({ "files": [{ "path": file }] }),
+            }),
+            result: Some(HookResult {
+                is_error: false,
+                details,
+            }),
+            ..turn_hook("s", "t", &work.root())
+        };
+        work.log.on_pre_call(input(serde_json::Value::Null)).await;
+        work.write("run.sh", "the agent's\n");
+        let answer = serde_json::json!({ "results": [result] });
+        work.log.on_post_call(input(answer)).await;
+        let out = work.undo(None).await;
+        assert_eq!(out.failed, usize::from(!says), "{:?}", out.results);
+        assert_eq!(fs::read_to_string(&file).unwrap(), left, "says: {says}");
+    }
 }
 
 /// The turn changed the text alone. Who took the permission away since wants it so.
@@ -1049,6 +1075,9 @@ async fn undoing_a_text_leaves_the_permission_alone() {
     };
     work.turn(act, &[("kept.sh", "modified"), ("gone.sh", "modified")])
         .await;
+    // Saved once more right after the turn, which the watch still counts to it.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    work.saw(&[("kept.sh", "modified")]).await;
     set_mode(&work.at("kept.sh"), 0o644);
     fs::remove_file(work.at("gone.sh")).unwrap();
 
@@ -1137,6 +1166,20 @@ async fn a_call_that_still_runs_counts_in_its_own_folder() {
     assert!(work.listed().await.is_empty());
     let why = work.undo(None).await.unlisted;
     assert_eq!(why.as_deref(), Some(NOT_ALONE));
+}
+
+/// A name can be as long as the disk takes: what an undo writes first is shorter.
+#[tokio::test]
+async fn a_file_with_a_long_name_comes_back() {
+    let work = Work::new().await;
+    let name = "n".repeat(250);
+    work.write(&name, "old\n");
+    let act = || work.write(&name, "new\n");
+    work.turn(act, &[(&name, "modified")]).await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at(&name)).unwrap(), "old\n");
 }
 
 /// What an undo writes first has a name of its own.

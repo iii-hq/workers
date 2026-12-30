@@ -164,6 +164,10 @@ pub struct FileRecord {
     /// revision that the last of them says it wrote. Undo removes nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<String>,
+    /// The revision that the last tool to write it says it wrote. None when it doesn't say:
+    /// what is on the disk after its call can be somebody else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -776,6 +780,7 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         if !adopted {
             existing.after_revision = change.after_revision;
             existing.made = change.made;
+            existing.said = change.said;
         }
         existing.kind = match (existing.kind.as_str(), change.kind.as_str()) {
             (_, "deleted") => "deleted".to_string(),
@@ -882,6 +887,7 @@ pub fn record_observed(
         after: None,
         older: None,
         made: None,
+        said: None,
     });
 }
 
@@ -1985,6 +1991,7 @@ impl TurnLog {
                         after: None,
                         older: None,
                         made: None,
+                        said: None,
                     },
                 );
             }
@@ -2120,6 +2127,7 @@ impl TurnLog {
                 after: None,
                 older: found,
                 made: None,
+                said: wrote.revision(),
             };
             changes.push(Seen {
                 change,
@@ -3454,14 +3462,15 @@ impl TurnLog {
                 continue;
             };
             let stale = snapshot.after_at.is_none_or(|at| file.last_seen > at);
-            if !stale && after.mode == entry.mode && entry.mode != LINK {
+            // Also when it was seen again since: that a permission changed, nobody tells.
+            if after.mode == entry.mode && entry.mode != LINK {
                 before.runs_as_before.insert(file.path.clone());
             }
             // Seen again after the photo: what came since is somebody else's, as it can be
             // the person's, unless it is what a file function of the turn wrote.
             let is_tools = async || {
                 let now = disk::held(&file.path).await.map(|(_, now)| now);
-                now.is_some() && now == file.after_revision
+                now.is_some() && now == file.said
             };
             if after.oid == entry.oid && !(stale && is_tools().await) {
                 let runs_changed = !stale && after.mode != entry.mode;
@@ -3614,6 +3623,7 @@ mod tests {
                 after: None,
                 older: None,
                 made: None,
+                said: None,
             }],
         };
         record_observed(&mut turn, "/w/a.txt".into(), "/w", "modified", 9, None);
@@ -3759,6 +3769,7 @@ mod tests {
             after: None,
             older: None,
             made: None,
+            said: None,
         };
         record_file(&mut turn, change("created", None, 1));
         record_file(&mut turn, change("modified", Some(before.clone()), 2));
@@ -4397,6 +4408,7 @@ mod tests {
             after: None,
             older: None,
             made: None,
+            said: None,
         }
     }
 

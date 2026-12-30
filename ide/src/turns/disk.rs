@@ -16,8 +16,11 @@ pub async fn replace(path: &str, body: &[u8], mode: Option<u32>) -> Result<(), S
             .await
             .map_err(|e| format!("create parent failed: {e}"))?;
     }
-    // A name of its own: nobody else's file is there.
-    let tmp = format!("{path}.iii-revert.{}.tmp", uuid::Uuid::new_v4().simple());
+    // A name of its own, so nobody else's file is there, and a short one: a name can be as
+    // long as the disk takes already.
+    let tmp = format!(".iii-revert.{}.tmp", uuid::Uuid::new_v4().simple());
+    let tmp = Path::new(path).with_file_name(tmp);
+    let tmp = tmp.to_string_lossy().into_owned();
     let outcome = match write(&tmp, body, mode, path).await {
         Ok(())
             if tokio::fs::symlink_metadata(path)
