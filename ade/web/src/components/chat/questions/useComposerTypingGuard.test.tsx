@@ -73,6 +73,15 @@ it('holds a question until the person pauses, and draws nothing at a letter', as
   expect(guard.seen.has('q')).toBe(true)
 })
 
+// Prevents: the last letters of a message in the answer, in a chat just opened.
+it('counts typing in a box that had the caret before anybody listened', async () => {
+  await fire('#field', 'keydown', { key: 't' })
+  await arrive('q')
+  expect(held()).toEqual(['q'])
+  await pass(1500)
+  expect(held()).toEqual([])
+})
+
 it('is not kept up by typing in another chat, nor by the send key', async () => {
   await type()
   await fire('#other', 'keydown', { key: 'x' })

@@ -118,6 +118,9 @@ export function useComposerTypingGuard(
       return
     }
     choosingFile.current = false
+    // A box that took the caret as it was drawn did so before anybody here
+    // listened. What is typed in it says that it has the focus.
+    dispatch({ type: 'focus' })
     if (event.type === 'compositionstart') composing.current = true
     if (event.type === 'compositionend') composing.current = false
     if (event.type !== 'keydown') return typed()

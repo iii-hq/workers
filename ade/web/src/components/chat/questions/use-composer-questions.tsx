@@ -95,6 +95,7 @@ const filesStamp = (files: readonly Attachment[] = []) =>
   files.map((file) => file.id).join()
 
 const CHOOSE = 'Choose an option above'
+const ASIDE = 'The agent asks. Press Tab to answer.'
 
 function placeholderFor(question: AskQuestion, sending: boolean): string {
   if (sending) return 'Submitting…'
@@ -154,6 +155,7 @@ export function useComposerQuestions(
   }, [offered, sessionId, known])
 
   const [reseeds, setReseeds] = useState(0)
+  const hasMessage = useStableCallback(() => isWritten(options.getMessage()))
   const { shown, read, waiting } = useShownQuestion({
     entries,
     enabled,
@@ -163,6 +165,7 @@ export function useComposerQuestions(
     generation,
     reseeds,
     touch: options.touch,
+    hasMessage,
   })
   // For a box that was replaced: its own `read` goes by what was asked then.
   const readNow = useStableCallback(read)
@@ -175,7 +178,7 @@ export function useComposerQuestions(
     chatRef,
     guard,
     closedHere,
-    hasMessage: () => isWritten(options.getMessage()),
+    hasMessage,
   })
   const messageKept = useMessageKept(options.getMessage, questionId, generation)
 
@@ -343,11 +346,11 @@ export function useComposerQuestions(
     [messageFilesChanged, shown, generation],
   )
 
-  // The box of a question without words of one's own takes no caret. The
-  // composer around it has the focus then: no key answers from there, and the
-  // options are one step back.
+  // The box of a question without words of one's own takes no caret, nor does
+  // one that came over a message. The composer around it has the focus then: no
+  // key answers from there, and the options are one step back.
   useLayoutEffect(() => {
-    if (!shown.focus || !shown.locked || shown.sending) return
+    if (shown.sending || !(shown.aside || (shown.focus && shown.locked))) return
     if (document.activeElement !== document.body) return
     const shell = chatRef.current?.querySelector<HTMLElement>(
       'footer .composer-shell',
@@ -355,7 +358,7 @@ export function useComposerQuestions(
     if (!shell) return
     shell.tabIndex = -1
     shell.setAttribute('role', 'group')
-    shell.setAttribute('aria-label', CHOOSE)
+    shell.setAttribute('aria-label', shown.aside ? ASIDE : CHOOSE)
     shell.focus({ preventScroll: true })
   }, [shown, chatRef])
 

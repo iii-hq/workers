@@ -43,6 +43,7 @@ import {
   show,
   state,
   strike,
+  tree,
   type,
 } from './chat-for-tests'
 
@@ -188,6 +189,59 @@ describe('somebody who types on without looking', () => {
     expect(footer()).toContain('The question closed. Press Enter again')
     await press('Enter', 600)
     expect(appended).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Prevents: letters that land in the answer although they were meant for the
+// message, and an Enter that sends them.
+describe('a question that comes over a written message', () => {
+  const shell = () => document.querySelector('.composer-shell')
+
+  it('waits in a chat just opened, whose box had the caret from the start', async () => {
+    await show()
+    await press('t')
+    await arrives(ask())
+    expect(panels()).toHaveLength(0)
+    await type('half a thought, and the rest')
+    expect(state.draft).toBe('half a thought, and the rest')
+    await pause(1500)
+    expect(panels()).toHaveLength(1)
+  })
+
+  it('leaves the caret out of its box until they go there', async () => {
+    await show()
+    field().focus()
+    await arrives(ask({ questions: [tree, place] }))
+    expect(panels()).toHaveLength(1)
+    expect(document.activeElement).toBe(shell())
+    expect(shell()?.getAttribute('aria-label')).toMatch(/^The agent asks/)
+    // Drawn anew, it still waits.
+    await rings()
+    expect(document.activeElement).toBe(shell())
+    field().focus()
+    await type('a fig')
+    await click('Next question')
+    await settled()
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('gives the caret back with the message when it closes elsewhere', async () => {
+    await show()
+    field().focus()
+    await arrives(ask())
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    await settled()
+    expect(field().textContent).toBe('half a thought')
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('takes the caret when there is no message', async () => {
+    state.draft = ''
+    await show()
+    field().focus()
+    await arrives(ask())
+    expect(document.activeElement).toBe(field())
   })
 })
 
@@ -427,6 +481,7 @@ describe('a question that arrives while the person types', () => {
   }
 
   it('takes the caret when they were on the way to a button beside the box', async () => {
+    state.draft = ''
     await show()
     await strike('t')
     await arrives(ask())

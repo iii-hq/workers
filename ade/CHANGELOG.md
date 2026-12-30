@@ -24,7 +24,8 @@
   row folds away. A message you were writing is set aside and comes back afterwards, with anything
   you typed as an answer and didn't send. While iii's own agent waits for an answer, no message goes
   out by itself: it would be taken for one. A question that arrives while you type waits until you
-  pause or press send; if you type on after it came, the first Enter sends nothing and says why.
+  pause or press send. One that comes over a message you had begun leaves the caret out of its box
+  until you click it or press Tab, so what you type on doesn't become the answer.
   What a page hands to the chat meanwhile (a picked element, a file) joins your message, not the
   answer. Files and pictures can go with an answer where the agent takes them. Questions from Claude
   Code and other agents show there too; a sub-agent's only once the agent above it has passed it on.

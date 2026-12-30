@@ -14,7 +14,7 @@ import {
   shownIndex,
   subscribeDrafts,
 } from './answer-drafts'
-import { isAboveBox, isInComposer } from './question-keys'
+import { isAboveBox, isAnswerBox, isInComposer } from './question-keys'
 import type { ComposerTypingGuard } from './useComposerTypingGuard'
 
 /** The question on screen, and what its answer box starts with. */
@@ -28,6 +28,9 @@ export interface ShownQuestion {
   /** Whether the composer that comes now takes the caret; `undefined` leaves
    *  it to the chat. */
   focus: boolean | undefined
+  /** It came over a message somebody was writing. Its box waits for a click or
+   *  the Tab key: what they type on is not their answer. */
+  aside: boolean
   /** The message this began with: one written into since has a composer of its
    *  own, and `focus` isn't about that. */
   generation: number
@@ -44,6 +47,7 @@ const NOTHING: ShownQuestion = {
   sending: false,
   seed: {},
   focus: undefined,
+  aside: false,
   generation: 0,
   here: false,
   locked: false,
@@ -76,6 +80,7 @@ export function useShownQuestion({
   generation,
   reseeds,
   touch,
+  hasMessage,
 }: {
   entries: readonly AskEntry[] | null
   enabled: boolean
@@ -88,6 +93,8 @@ export function useShownQuestion({
   reseeds: number
   /** A caret brings up a keyboard here. */
   touch: boolean
+  /** Whether the chat has an unsent message. */
+  hasMessage: () => boolean
 }): {
   shown: ShownQuestion
   read: () => ShownQuestion
@@ -123,17 +130,37 @@ export function useShownQuestion({
     const index = shownIndex(draft, questions)
     const { sending, seed } = draft
     const stamp = JSON.stringify([questionId, index, sending, seed, reseeds])
-    return view.show(stamp, (before) => ({
-      stamp,
-      questionId,
-      index,
-      sending,
-      seed: draft.answers[index] ?? {},
-      generation,
-      locked: sending || !questions[index].freeText,
-      ...focusAfter(before, chatRef.current, false, touch),
-    }))
-  }, [first, seen, held, sessionId, chatRef, generation, reseeds, touch, view])
+    return view.show(stamp, (before) => {
+      const chat = chatRef.current
+      const locked = sending || !questions[index].freeText
+      const after = focusAfter(before, chat, false, touch)
+      const aside =
+        !locked && after.here && staysAside(before, chat, hasMessage)
+      return {
+        stamp,
+        questionId,
+        index,
+        sending,
+        seed: draft.answers[index] ?? {},
+        generation,
+        locked,
+        ...after,
+        aside,
+        focus: after.focus && !aside,
+      }
+    })
+  }, [
+    first,
+    seen,
+    held,
+    sessionId,
+    chatRef,
+    generation,
+    reseeds,
+    touch,
+    view,
+    hasMessage,
+  ])
   const shown = useSyncExternalStore(subscribeDrafts, read, () => NOTHING)
 
   // One question at a time meets the guard: one behind another arrives when
@@ -145,6 +172,25 @@ export function useShownQuestion({
     [next, onRequests],
   )
   return { shown, read, waiting: next !== null && held.has(next) }
+}
+
+/** Whether the answer box that comes leaves the caret alone. */
+function staysAside(
+  before: ShownQuestion,
+  chat: Element | null,
+  hasMessage: () => boolean,
+): boolean {
+  const active = document.activeElement
+  if (before.questionId !== null) {
+    // Until they go to the question themselves.
+    return (
+      before.aside &&
+      (active === document.body || !!active?.matches('.composer-shell'))
+    )
+  }
+  // The box may not have handed over its last letters yet.
+  const words = isAnswerBox(active, chat) ? active?.textContent : ''
+  return hasMessage() || Boolean(words?.trim())
 }
 
 /**
