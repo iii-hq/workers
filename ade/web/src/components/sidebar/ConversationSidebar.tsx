@@ -40,7 +40,6 @@ import {
   ARCHIVED_GROUP_KEY,
   type ConversationGrouping,
   capProjectRoots,
-  countConversations,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
@@ -665,9 +664,7 @@ export function ConversationSidebar({
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.chatProject
-                  ? group.roots.length
-                  : countConversations(group.roots),
+                : group.roots.length,
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? []

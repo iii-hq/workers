@@ -126,6 +126,33 @@ describe('conversation loading feedback', () => {
     ])
   })
 
+  it('does not bring back a chat found missing while its page was read', async () => {
+    const older = { ...meta, session_id: 'older-chat', updated_at: 1 }
+    let answer!: (page: SessionMeta[]) => void
+    vi.mocked(loadMoreSessions).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await mount()
+    let loading!: Promise<void>
+    await act(async () => {
+      loading = api.loadMoreConversations()
+    })
+    vi.mocked(getSession).mockResolvedValue(null)
+    await act(async () => {
+      api.watchConversation('older-chat')
+    })
+    await vi.waitFor(() =>
+      expect(api.missingConversationIds.has('older-chat')).toBe(true),
+    )
+    await act(async () => {
+      answer([older])
+      await loading
+    })
+    expect(api.conversations.some((c) => c.id === 'older-chat')).toBe(false)
+  })
+
   it('distinguishes a pending read from a successfully empty directory', async () => {
     let resolve!: (value: SessionMeta[]) => void
     vi.mocked(listSessions).mockReturnValue(

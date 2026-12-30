@@ -16,20 +16,32 @@ import {
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
 describe('listSessions', () => {
-  const store = (rows: { id: string; parent?: string }[]) => {
+  // As session-manager does it: `roots` leaves out only what is marked
+  // `spawned_by`, and a workflow's sub-agents are not.
+  const store = (
+    rows: { id: string; parent?: string; workflow?: boolean }[],
+  ) => {
     const call = vi.fn(
       async (_fn: string, req: { roots?: boolean; cursor?: string }) => {
-        const kept = rows.filter((row) => !req.roots || !row.parent)
-        const start = req.cursor ? Number(req.cursor) : 0
+        const kept = rows.filter(
+          (row) => !req.roots || !row.parent || row.workflow,
+        )
+        // A cursor names the last row read, not how many were.
+        const start = kept.findIndex((row) => row.id === req.cursor) + 1
         const end = start + 200
         return {
           sessions: kept.slice(start, end).map((row) => ({
             session_id: row.id,
             metadata: row.parent
-              ? { parent_session_id: row.parent, spawned_by: 'agent' }
+              ? {
+                  parent_session_id: row.parent,
+                  ...(row.workflow
+                    ? { workflow_run_id: 'run' }
+                    : { spawned_by: 'agent' }),
+                }
               : {},
           })),
-          next_cursor: end < kept.length ? String(end) : null,
+          next_cursor: end < kept.length ? kept[end - 1].id : null,
         }
       },
     )
@@ -94,6 +106,36 @@ describe('listSessions', () => {
     expect(count(await listSessions(), 'chat-')).toBe(400)
     expect(await loadMoreSessions()).toHaveLength(50)
     expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('fills every page with conversations when a workflow ran sub-agents between them', async () => {
+    store(
+      chats(450).flatMap((chat) => [
+        ...[1, 2, 3].map((n) => ({
+          id: `node-${chat.id}-${n}`,
+          parent: 'chat-0',
+          workflow: true,
+        })),
+        chat,
+      ]),
+    )
+    expect(count(await listSessions(), 'chat-')).toBe(200)
+    const second = await loadMoreSessions()
+    expect(count(second, 'chat-')).toBe(200)
+    expect(count(second, 'node-')).toBe(0)
+    expect(count(await listSessions(), 'chat-')).toBe(400)
+    expect(await loadMoreSessions()).toHaveLength(50)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('does not move Load more on for a caller that shows only some rows', async () => {
+    store(chats(450))
+    await listSessions()
+    // Nine listed chats went: the first page would now end nine further on.
+    store(chats(450).slice(9))
+    await listSessions({ keepPosition: true })
+    store(chats(450))
+    expect((await loadMoreSessions())[0].session_id).toBe('chat-200')
   })
 
   it('keeps its place when a page fails', async () => {
