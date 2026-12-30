@@ -356,6 +356,38 @@ async fn only_what_an_agent_does_is_a_step() {
     assert_eq!(steps(&shop).await, [Value::Null; 0]);
 }
 
+/// A whole page's picture has the page at another size, and elsewhere: what is named
+/// is what the click then was on.
+#[tokio::test]
+async fn what_was_clicked_is_named_right_while_a_picture_is_taken() {
+    let page = "<!doctype html><style>body{margin:0}button{display:block;width:100%;height:100px}\
+        </style><script>for (let n = 0; n < 60; n++) document.write(`<button>Row ${n}</button>`);\
+        addEventListener('click', (event) => { heard = event.target.textContent })</script>";
+    let Some(shop) = Shop::of(page, "  max_sessions: 40\n", &[]).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let agent = Agent(&shop, "s_1");
+    let person = async |expression: &str| {
+        let script = json!({ "expression": expression });
+        shop.person("browser::evaluate", script).await["value"].clone()
+    };
+    for turn in 0..24 {
+        person("heard = '', scrollTo(0, 2000)").await;
+        let picture = agent.calls("browser::screenshot", json!({ "full_page": true }));
+        let click = async {
+            sleep(Duration::from_millis(turn * 3)).await;
+            act(&agent, json!({ "action": "click", "x": 60, "y": 50 })).await
+        };
+        tokio::join!(picture, click);
+        let heard = person("heard").await;
+        let steps = steps(&shop).await;
+        let clicked = steps.iter().find(|step| step["kind"] == "click").unwrap();
+        let said = format!("Pressed “{}”", heard.as_str().unwrap());
+        assert_eq!(clicked["text"], said, "turn {turn}");
+    }
+}
+
 #[tokio::test]
 async fn a_run_is_told_by_its_acts_and_never_by_its_goal() {
     let page = "<!doctype html><title>Sign in</title><style>body{height:3000px}</style>\

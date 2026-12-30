@@ -1405,6 +1405,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
                 let engine = session.engine();
+                let density = (!full_page).then(|| session.asked_ratio());
+                let posing = session.pose(density).await;
                 let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
                 } else if session.one_ratio().is_some() {
@@ -1423,10 +1425,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if full_page && engine == crate::config::BrowserEngine::Chromium {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
+                drop(posing);
                 drop(emulation);
-                if session.one_ratio().is_some() {
-                    session.painted_again().await;
-                }
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
@@ -1939,12 +1939,20 @@ async fn perform(
     step: Option<&Act>,
 ) -> Result<String, Error> {
     session.fields.acted(by);
+    let at_a_place = matches!(req.action.as_str(), "click" | "hover" | "scroll" | "drag");
+    let acting = match at_a_place {
+        true => Some(session.act_at_a_place().await),
+        false => None,
+    };
+    // What is there is looked up as the page stands for the act, too.
     let pointed = match step {
         Some(_) => steps::pointed_at(session, req).await,
         None => None,
     };
     let group = object_group();
     let done = perform_in(session, req, &group).await;
+    // A picture of the page waits for the act alone, not for what follows.
+    drop(acting);
     let settled = async {
         match req.action.as_str() {
             "type" if done.is_ok() => settle(session, true).await,
