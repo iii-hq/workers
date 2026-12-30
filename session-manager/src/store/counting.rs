@@ -15,6 +15,8 @@ pub(crate) struct CountingStore {
     inner: FsStore,
     list_metas: AtomicUsize,
     list_entries: AtomicUsize,
+    /// Held to stop every read of entries where it begins.
+    entries: tokio::sync::RwLock<()>,
     sized: AtomicUsize,
     attachment_reads: Mutex<Vec<&'static str>>,
 }
@@ -25,6 +27,7 @@ impl CountingStore {
             inner,
             list_metas: AtomicUsize::new(0),
             list_entries: AtomicUsize::new(0),
+            entries: tokio::sync::RwLock::new(()),
             sized: AtomicUsize::new(0),
             attachment_reads: Mutex::default(),
         }
@@ -37,6 +40,11 @@ impl CountingStore {
 
     fn read_attachments(&self, call: &'static str) {
         self.attachment_reads.lock().unwrap().push(call);
+    }
+
+    /// Reads of entries are counted, then wait until this is dropped.
+    pub(crate) async fn hold_entries(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.entries.write().await
     }
 
     /// How many session ids `stored_sizes` was asked for so far.
@@ -90,6 +98,7 @@ impl SessionStore for CountingStore {
     }
     async fn list_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>, StoreError> {
         self.list_entries.fetch_add(1, Ordering::SeqCst);
+        let _go = self.entries.read().await;
         self.inner.list_entries(session_id).await
     }
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {

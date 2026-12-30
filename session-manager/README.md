@@ -196,6 +196,27 @@ removes the `unset` metadata keys as `patch-meta` does (a switch removes
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 
+The same write records the harness it replaces in `earlier_harnesses`, so a
+chat list can show a handoff without reading the transcript: `[{ harness,
+message_count }]`, each harness once, in the order they last ran the session
+(oldest first), at most 8 (the oldest is dropped). `message_count` is the
+session's when it left that harness, which is how the next move knows
+whether the current one ran: with no message added since, it is not
+recorded, so neither picking another harness for an empty chat nor passing
+through one is a handoff. A session without a recorded harness records what
+it read as (`metadata.agent`, then `iii`). A session that came back to a
+harness has the current one in the list too; leave it out when you show the
+earlier ones. `session::list`, `session::get`, `session::on-created` and
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
+
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
@@ -215,27 +236,34 @@ and sends no `start_offset`, which is how a caller knows it read from the
 root.
 
 `session::search` finds chats by what was said in them: every query word
-must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed, and a Markdown
-link counts by its words, not by the address behind them, a picture by its
-description and file name, and a line that only names an address, `[1]: https://…`,
-not at all), as a whole word, a word's start, or a typo away
-(one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
-holding the words as a phrase, then a message holding them all, then looser
-matches, newest first within each; each carries the title's matched ranges
-and, for a message match, a snippet of the best message with its matched
-words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A number never matches with a typo. Accents don't
-count (`cafe` finds `café` and the other way round), an umlaut may be spelled
-out (`ueber` finds `über`; all of a word's umlauts the same way), and a word in Chinese, Japanese or Thai is found
-anywhere in a run of text, and only its places are marked. A typo doesn't count
-together with another spelling. A query is at most 256 characters and 16 words;
-longer is `session/invalid_request`. The per-session text is cached and
+must land in the session's title or the text of its user/assistant messages,
+as a whole word, a word's start, or a typo away (one edit from four letters,
+two from eight, first letter fixed; a number never matches with a typo).
+Function calls, their results and thinking are not indexed. A Markdown link
+counts by its words, not by the address behind them, a picture by its
+description and file name, and a line that only names an address,
+`[1]: https://…`, not at all.
+
+Accents don't count (`cafe` finds `café` and the other way round), and an
+umlaut may be spelled out (`ueber` finds `über`; all of a word's umlauts the
+same way). A typo doesn't count together with another spelling. A word in
+Chinese, Japanese or Thai is found anywhere in a run of text, and only its
+places are marked.
+
+Hits rank title matches first, then a message holding the words as a phrase,
+then a message holding them all, then looser matches, newest first within
+each; each carries the title's matched ranges and, for a message match, a
+snippet of the best message with its matched words marked (UTF-16 ranges).
+`kinds` defaults to `["user"]`; `roots: true` leaves sub-agents out. A query
+is at most 256 characters and 16 words; longer is `session/invalid_request`.
+
+What a search needs of a session is cached (see **Search cache** below) and
 rebuilt when the session's `updated_at` or `message_count` moves or this
-instance writes to its transcript. Searches at the same time share
-what one of them builds. A search box that asks on every letter names itself with
+instance writes to its transcript. Searches at the same time share what one of
+them builds. A search box that asks on every letter names itself with
 `searcher`: its newer search then ends the older one, which answers no results
-and `superseded: true`.
+and `superseded: true`. The transcripts the older one is reading by then are
+read to their end, for the newer one.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
@@ -339,11 +367,11 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
@@ -515,13 +543,16 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
-925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
-64 MB and 1.3-1.6 s at 16 MB.
+`session::search` keeps per session: its list of words, and the text of its
+user and assistant messages, compressed. Past the cap the texts of the
+sessions that changed longest ago are dropped. Their lists of words stay, so a
+search reads only those of them again that hold every word it looks for, in any
+spelling; whole sessions are dropped last. A lowered cap applies on the next
+search. On a 1,263-session data dir (111 MB of text) warm searches of every
+session took 1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB
+(measured before accents were matched, which adds work for each word that isn't
+plain ASCII). The first search after a start reads the transcripts, four at a
+time for all searches together.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

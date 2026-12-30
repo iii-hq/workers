@@ -1,6 +1,6 @@
 {
   "function_id": "browser::frame",
-  "description": "Internal: newest screencast frame, or nothing when since_frame is still current. No capture round-trip: a viewer reads it once for its first paint, then frames arrive on browser::on-frame-event. Not an agent function.",
+  "description": "Internal: newest screencast frame, or nothing when since_frame is still current (captured now while nobody watches). A viewer reads it once for its first paint, then frames arrive on browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture that viewer was not given yet, so a slow network never queues them. Not an agent function.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "FrameInput",
@@ -14,6 +14,24 @@
       },
       "since_frame": {
         "description": "Frame cursor from the previous read; the response omits `frame` while the newest frame still has this seq.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "viewer_id": {
+        "description": "Asks as this viewer of `browser::screencast::start`: the answer is the newest picture, never one it was already given, and `active: false` once it holds no lease (start again).",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "wait_ms": {
+        "description": "How long to wait for that picture (ms, with `viewer_id`; 0..25000, default 0). The response omits `frame` when none came in time. Keep a few calls waiting (at most 4) and each picture arrives as soon as it is drawn; one that comes while none waits gives way to the next.",
         "default": null,
         "type": [
           "integer",
@@ -37,11 +55,11 @@
     ],
     "properties": {
       "active": {
-        "description": "False when no screencast is running (call screencast::start first).",
+        "description": "False when no screencast is running, or the `viewer_id` holds no lease (call screencast::start first).",
         "type": "boolean"
       },
       "frame": {
-        "description": "Base64 JPEG of the newest frame; absent when `since_frame` is still current or no frame has arrived yet.",
+        "description": "Base64 JPEG of the newest frame; absent when `since_frame` is still current, no frame has arrived yet, or none came within `wait_ms`.",
         "type": [
           "string",
           "null"
