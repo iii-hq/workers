@@ -6,7 +6,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
-import type { GitChange, GitFileStatus } from './git'
+import { type GitChange, type GitFileStatus, READ_ONLY } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
 
@@ -19,6 +19,32 @@ interface ExecResponse {
   stderr_truncated: boolean
 }
 
+/** The reads sent through `git`, which go out as `READ_ONLY`: the worker then
+    starts none of the programs the repository's settings name. */
+const READS = new Set([
+  'check-attr',
+  'diff',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'reflog',
+  'rev-list',
+  'rev-parse',
+  'show',
+])
+
+/** The verbs sent through `git` that write files on disk in the folder it runs in. */
+const WRITES_FILES = new Set(['apply', 'merge', 'pull', 'rebase', 'restore', 'revert', 'stash', 'switch'])
+
+function isRead(args: string[]): boolean {
+  let at = 0
+  while (args[at] === '-c') at += 2
+  return READS.has(args[at])
+}
+
 /** `git` in `cwd`. `stdin` is fed to it; `env` adds to its environment. */
 export async function git(
   host: Host,
@@ -27,11 +53,11 @@ export async function git(
   timeoutMs = 30_000,
   options: { stdin?: string; env?: Record<string, string> } = {},
 ): Promise<ExecResponse> {
-  return host.iii.call<ExecResponse>(
+  const out = await host.iii.call<ExecResponse>(
     'shell::exec',
     {
       command: 'git',
-      args,
+      args: isRead(args) ? [READ_ONLY, ...args] : args,
       cwd,
       timeout_ms: timeoutMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
@@ -40,6 +66,47 @@ export async function git(
     // The bus must outwait the command: a push can take the whole cap.
     { timeoutMs: timeoutMs + 10_000 },
   )
+  if (WRITES_FILES.has(args[0])) await settleFiltered(host, cwd)
+  return out
+}
+
+/** Sees to it that a file with a filter, as with Git LFS, shows as changed
+    only when it is. A read runs no filter, so one written in the same second
+    as the index looks changed, until an ordinary git compares it in a later
+    second and notes in the index that it is not. */
+export async function settleFiltered(host: Host, cwd: string): Promise<void> {
+  try {
+    const filtered = await git(host, cwd, ['ls-files', '-m', '-z', '--', ':/', ':(top,exclude,attr:!filter)'])
+    if (filtered.exit_code !== 0 || filtered.stdout === '') return
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await git(host, cwd, ['update-index', '-q', '--refresh'], 120_000)
+  } catch {
+    // What was done stands; such a file may show as changed.
+  }
+}
+
+/** The value of git attribute `name` for each of `paths`; null when git did
+    not answer for every one. */
+export async function gitAttribute(
+  host: Host,
+  cwd: string,
+  name: string,
+  paths: readonly string[],
+): Promise<string[] | null> {
+  const out = await git(host, cwd, ['check-attr', '-z', '--stdin', name], undefined, { stdin: paths.join('\0') })
+  // `<path> NUL <name> NUL <value> NUL` for each path, or it was not all read.
+  const fields = out.stdout.split('\0')
+  if (out.exit_code !== 0 || fields.length !== paths.length * 3 + 1) return null
+  return paths.map((_, i) => fields[i * 3 + 2])
+}
+
+/** Those of `paths` a filter rewrites on their way into a commit. A read runs
+    no filter, so its diff has such a file as it is on disk, with whatever the
+    filter keeps out of commits: nothing to hand on. */
+export async function gitFiltered(host: Host, root: string, paths: readonly string[]): Promise<string[]> {
+  const values = await gitAttribute(host, root, 'filter', paths)
+  if (values === null) throw new Error('git did not say which files have a filter')
+  return paths.filter((_, i) => !['unspecified', 'unset', 'set'].includes(values[i]))
 }
 
 /** Another git process (an agent's, another editor's) holding `index.lock`. */
@@ -364,13 +431,22 @@ export async function gitLocalPatch(
   if (untracked.length > PATCH_UNVERSIONED_LIMIT) {
     throw new Error(`${untracked.length} unversioned files are too many for one patch`)
   }
+  const [filtered, ...more] = await gitFiltered(host, root, [...tracked, ...untracked])
+  if (filtered !== undefined) {
+    const what = more.length === 0 ? filtered : `${filtered} and ${more.length} more`
+    throw new Error(
+      `leave out ${what}: a git filter changes such a file on commit, and a patch would have it as on disk`,
+    )
+  }
   const parts: string[] = []
   const take = (out: ExecResponse) => {
     if (out.stdout_truncated) throw new Error('the changes are too large to use here')
     parts.push(out.stdout)
   }
   if (tracked.length > 0) {
-    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...tracked]
+    // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
+    const paths = tracked.map((path) => `:(literal)${path}`)
+    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...paths]
     take(await run(host, root, args, 'git diff'))
   }
   for (const path of untracked) {
