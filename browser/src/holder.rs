@@ -34,6 +34,11 @@ const BACK: Duration = Duration::from_secs(2 * 60);
 /// long.
 const MAX_ENDED: usize = 200;
 const ENDED: Duration = Duration::from_secs(60 * 60);
+/// An agent whose turn goes on hears of a page that is free by what it calls. Its
+/// conversation gets no message about it any more once this long has passed.
+const NEWS: Duration = Duration::from_secs(10 * 60);
+/// Agents that hear of one hold's end.
+const MAX_STOPPED: usize = 16;
 /// Agents whose last answer on a page is remembered.
 const MAX_SEEN: usize = 32;
 
@@ -247,6 +252,52 @@ impl Page {
     }
 }
 
+/// An agent that a person keeps from a page: it asked for something there, waits
+/// for the page, or an act of its own was not done.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Stopped {
+    conversation: String,
+    tab: String,
+    /// What it has not heard yet: that what it asked for is done, or how an
+    /// earlier hold of the page ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    how: Option<How>,
+}
+
+impl From<Free> for Stopped {
+    fn from(free: Free) -> Self {
+        Self {
+            conversation: free.conversation,
+            tab: free.tab,
+            how: Some(free.how),
+        }
+    }
+}
+
+impl Hold {
+    fn new(now: Now) -> Self {
+        Self {
+            taken: None,
+            requests: Vec::new(),
+            from: None,
+            stopped: Vec::new(),
+            went: None,
+            said_by: None,
+            touched: now.at,
+        }
+    }
+}
+
+/// The same once the page is free.
+#[derive(Debug, Clone)]
+struct Owed {
+    hold: u64,
+    free: Free,
+    /// See `Hold::said_by`.
+    said_by: Who,
+    at: Instant,
+}
+
 /// A person's time with a page, and with the windows that it opened meanwhile.
 /// Never empty.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +310,17 @@ struct Hold {
     /// Whose page it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Who,
+    /// Who hears once it is over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stopped: Vec<Stopped>,
+    /// `GivenBack` or `Left`, for the person who is there or was. None: nobody
+    /// came to what was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    went: Option<How>,
+    /// The agent that said that it is done, as the person had told it so: it
+    /// knows.
+    #[serde(skip)]
+    said_by: Who,
     /// The person's last touch or key.
     #[serde(skip, default = "clock")]
     touched: Instant,
@@ -305,7 +367,8 @@ pub struct Kept {
 }
 
 /// How a person's time with a page ended, or a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum How {
     GivenBack,
     /// Nobody said so: they went away, or did nothing any more.
@@ -335,6 +398,16 @@ pub struct Ended {
     at: Instant,
 }
 
+/// A page is free again, for the agent that a person kept from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Free {
+    /// The agent's, which may be a sub-agent's.
+    pub conversation: String,
+    pub tab: String,
+    /// `Confirmed`: what it asked for is done. `GivenBack`, or `Left`.
+    pub how: How,
+}
+
 /// Why no agent acts in a page now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -356,6 +429,8 @@ pub enum Untold {
         since: i64,
     },
     Ended(Ended),
+    /// This hold is over, and agents that it stopped are to hear (`Holds::owed`).
+    Free(u64),
 }
 
 /// Who has each page.
@@ -368,6 +443,9 @@ pub struct Holds {
     last: u64,
     ended: VecDeque<Ended>,
     untold: Vec<Untold>,
+    /// Calls that wait for a page, by its tab: who makes them hears by them.
+    waiting: Vec<(String, Who)>,
+    owed: Vec<Owed>,
     /// Tabs whose hold ended.
     freed: Vec<String>,
     /// Goes up with every change of what `Kept` has.
@@ -396,11 +474,12 @@ impl Holds {
             }
         };
         self.page(tab).hold = Some(key);
+        // Whoever has not heard yet that the last one is over hears after this.
+        let owed = self.owed.extract_if(.., |owed| owed.free.tab == tab);
+        let stopped: Vec<Stopped> = owed.map(|owed| owed.free.into()).collect();
         self.holds.entry(key).or_insert_with(|| Hold {
-            taken: None,
-            requests: Vec::new(),
-            from: None,
-            touched: now.at,
+            stopped,
+            ..Hold::new(now)
         })
     }
 
@@ -481,7 +560,9 @@ impl Holds {
 
     /// Nothing ends by itself.
     pub fn is_idle(&self) -> bool {
-        self.holds.is_empty() && self.pages.values().all(|page| page.agent.is_none())
+        self.holds.is_empty()
+            && self.owed.is_empty()
+            && self.pages.values().all(|page| page.agent.is_none())
     }
 
     #[cfg(test)]
@@ -527,6 +608,7 @@ impl Holds {
         if let Some(held) = self.held(tab) {
             return Err(held);
         }
+        self.owed.retain(|owed| owed.free.tab != tab);
         self.last += 1;
         let turn = self.last;
         let page = self.page(tab);
@@ -546,6 +628,40 @@ impl Holds {
             turn,
             times: page.times,
         })
+    }
+
+    /// A person keeps this agent from the page, by `held`: its conversation hears
+    /// once that is over. One that names none can't.
+    pub fn stops(&mut self, tab: &str, who: &Who, held: &str, now: Now) {
+        let Some(conversation) = who else {
+            return;
+        };
+        let stopped = |how| Stopped {
+            conversation: conversation.clone(),
+            tab: tab.to_string(),
+            how,
+        };
+        let key = self.pages.get(tab).and_then(|page| page.hold);
+        if let Some(hold) = key.and_then(|key| self.holds.get_mut(&key)) {
+            let is_it = |other: &Stopped| other.conversation == *conversation && other.tab == tab;
+            if !hold.stopped.iter().any(is_it) && hold.stopped.len() < MAX_STOPPED {
+                hold.stopped.push(stopped(None));
+                self.rev += 1;
+            }
+            return;
+        }
+        // It ended while the agent's answer was written.
+        let how = match self.ended(held).map(|ended| ended.how) {
+            Some(How::Left) => How::Left,
+            Some(How::GivenBack | How::Confirmed | How::InPage) => How::GivenBack,
+            _ => return,
+        };
+        self.last += 1;
+        let over = Hold {
+            stopped: vec![stopped(Some(how))],
+            ..Hold::new(now)
+        };
+        self.owe(self.last, over, now);
     }
 
     /// `turn`: that of the act.
@@ -568,6 +684,7 @@ impl Holds {
     /// What the person did on a page since the last answer to this agent, which
     /// is told of it once.
     pub fn news(&mut self, tab: &str, who: &Who) -> Deeds {
+        self.hears(tab, who);
         let page = self.page(tab);
         let before = page.sees(who);
         before.map_or_else(Deeds::default, |before| page.deeds.since(before))
@@ -609,6 +726,10 @@ impl Holds {
         let hold = page.hold.and_then(|key| self.holds.get_mut(&key));
         if let Some(hold) = hold.filter(|_| deed != Deed::Automatic) {
             hold.touched = now.at;
+            if hold.went.is_none() {
+                hold.went = Some(How::Left);
+                self.rev += 1;
+            }
         }
     }
 
@@ -619,6 +740,7 @@ impl Holds {
         let agent = self.page(tab).agent.take().and_then(|agent| agent.who);
         let hold = self.begin(tab, now);
         hold.touched = now.at;
+        hold.went = Some(How::Left);
         if let Some(taken) = &mut hold.taken {
             taken.viewer_id = viewer_id.to_string();
             taken.shown = now.at;
@@ -643,10 +765,16 @@ impl Holds {
     }
 
     fn end_taken(&mut self, key: u64, how: How, now: Now) -> bool {
-        let taken = self.holds.get_mut(&key).and_then(|hold| hold.taken.take());
-        let Some(taken) = taken else {
+        let Some(hold) = self.holds.get_mut(&key) else {
             return false;
         };
+        let Some(taken) = hold.taken.take() else {
+            return false;
+        };
+        if how != How::Closed {
+            hold.went = Some(how);
+        }
+        hold.said_by = None;
         self.rev += 1;
         self.end(Ended {
             id: taken.id,
@@ -677,13 +805,104 @@ impl Holds {
         if !self.holds.get(&key).is_some_and(is_over) {
             return;
         }
-        self.holds.remove(&key);
+        let hold = self.holds.remove(&key);
         for (tab, page) in self.pages.iter_mut().filter(|(_, p)| p.hold == Some(key)) {
             self.freed.push(tab.clone());
             page.hold = None;
             page.back = Some(now.at);
             page.deeds.had = page.deeds.had.saturating_add(1);
         }
+        if let Some(hold) = hold {
+            self.owe(key, hold, now);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Who hears that a page is free
+
+    /// This agent has an answer that says how it is with the page now.
+    pub fn hears(&mut self, tab: &str, who: &Who) {
+        let is_it = |on: &str, of: &String| on == tab && who.as_ref() == Some(of);
+        self.owed
+            .retain(|Owed { free, .. }| !is_it(&free.tab, &free.conversation));
+        let key = self.pages.get(tab).and_then(|page| page.hold);
+        if let Some(hold) = key.and_then(|key| self.holds.get_mut(&key)) {
+            for stopped in &mut hold.stopped {
+                if stopped.how.is_some() && is_it(&stopped.tab, &stopped.conversation) {
+                    stopped.how = None;
+                    self.rev += 1;
+                }
+            }
+        }
+    }
+
+    /// This hold is over. Nobody hears when no person ever came: whoever asked
+    /// would ask again, each time that its request ends by itself.
+    fn owe(&mut self, key: u64, hold: Hold, now: Now) {
+        let before = self.owed.len();
+        for stopped in hold.stopped {
+            let Stopped {
+                conversation,
+                tab,
+                how,
+            } = stopped;
+            let how = match how {
+                Some(How::Confirmed) => how,
+                _ => hold.went.or(how),
+            };
+            // One for all the pages of a hold.
+            let is_owed = |owed: &Owed| owed.hold == key && owed.free.conversation == conversation;
+            if hold.said_by.as_ref() == Some(&conversation) || self.owed.iter().any(is_owed) {
+                continue;
+            }
+            self.owed.extend(how.map(|how| Owed {
+                hold: key,
+                free: Free {
+                    conversation,
+                    tab,
+                    how,
+                },
+                said_by: hold.said_by.clone(),
+                at: now.at,
+            }));
+        }
+        if self.owed.len() > before {
+            self.untold.push(Untold::Free(key));
+        }
+    }
+
+    /// Who may hear now that this hold is over: not yet who has a call that waits
+    /// for the page, and hears by it. None: nobody is left. Whoever calls for
+    /// something on the page knows (`news`), and once an agent acts there it is
+    /// nobody else's (`acts`). A person who has it again takes them along
+    /// (`begin`).
+    pub fn owed(&self, hold: u64) -> Option<Vec<Free>> {
+        let of_hold = self.owed.iter().filter(|owed| owed.hold == hold);
+        let all: Vec<&Free> = of_hold.map(|owed| &owed.free).collect();
+        let waits = |free: &&Free| {
+            let mut waiting = self.waiting.iter();
+            waiting.any(|(tab, who)| *tab == free.tab && who.as_ref() == Some(&free.conversation))
+        };
+        let ready = all.iter().filter(|free| !waits(free));
+        (!all.is_empty()).then(|| ready.map(|free| (**free).clone()).collect())
+    }
+
+    /// It is told now, in `conversation`, and never again. False: not any more, not
+    /// yet, or that one knows.
+    pub fn tells(&mut self, hold: u64, free: &Free, conversation: &str) -> bool {
+        if !self.owed(hold).is_some_and(|ready| ready.contains(free)) {
+            return false;
+        }
+        let is_it = |owed: &mut Owed| owed.hold == hold && owed.free == *free;
+        let Some(owed) = self.owed.extract_if(.., is_it).next() else {
+            return false;
+        };
+        let page = self.pages.get(&free.tab);
+        let seen = page.and_then(|page| page.seen.get(&Some(conversation.to_string())));
+        let knows = seen
+            .zip(page)
+            .is_some_and(|(seen, page)| seen.had == page.deeds.had);
+        !knows && owed.said_by.as_deref() != Some(conversation)
     }
 
     // -----------------------------------------------------------------------
@@ -727,9 +946,13 @@ impl Holds {
             waiting: 0,
             waited: now.at,
         });
+        // What it asked for before may be done, and this is not.
+        hold.stopped
+            .retain(|other| other.tab != tab || who.as_ref() != Some(&other.conversation));
         for request in gone {
             self.end_request(request, How::Replaced, now);
         }
+        self.stops(tab, who, &id, now);
         self.untold.push(Untold::Asked {
             tab: tab.to_string(),
             asked: Asked {
@@ -785,6 +1008,10 @@ impl Holds {
         all.find(|request| request.id == id)
     }
 
+    pub fn tab_of(&mut self, id: &str) -> Option<String> {
+        self.request(id).map(|request| request.tab.clone())
+    }
+
     pub fn is_open(&mut self, id: &str) -> bool {
         self.request(id).is_some()
     }
@@ -798,27 +1025,33 @@ impl Holds {
         self.ended.iter().find(|ended| ended.id == id)
     }
 
-    /// A call waits for a request, until `waited`.
-    pub fn waits(&mut self, id: &str) {
-        if let Some(request) = self.request(id) {
+    /// A call of this agent waits for a page, until `waited`. `id`: for a request.
+    pub fn waits(&mut self, tab: &str, who: &Who, id: Option<&str>) {
+        self.waiting.push((tab.to_string(), who.clone()));
+        if let Some(request) = id.and_then(|id| self.request(id)) {
             request.waiting += 1;
         }
     }
 
-    pub fn waited(&mut self, id: &str, now: Now) {
-        if let Some(request) = self.request(id) {
+    pub fn waited(&mut self, tab: &str, who: &Who, id: Option<&str>, now: Now) {
+        let mut waiting = self.waiting.iter();
+        if let Some(at) = waiting.position(|(on, of)| on == tab && of == who) {
+            self.waiting.swap_remove(at);
+        }
+        if let Some(request) = id.and_then(|id| self.request(id)) {
             request.waiting = request.waiting.saturating_sub(1);
             request.waited = now.at;
         }
     }
 
-    /// It is done: a request, by its id, or the oldest of a tab. `by_person`:
-    /// they said so themselves, and that gives the page back too.
+    /// It is done: a request, by its id, or the oldest of a tab. `by`: the agent
+    /// that the person told so. None: they said so themselves, and that gives the
+    /// page back too.
     pub fn confirm(
         &mut self,
         id: Option<&str>,
         tab: Option<&str>,
-        by_person: bool,
+        by: Option<&Who>,
         how: How,
         now: Now,
     ) -> Option<String> {
@@ -832,10 +1065,19 @@ impl Holds {
             Some((*key, at))
         });
         let (key, at) = found.next()?;
-        let request = self.holds.get_mut(&key)?.requests.remove(at);
+        let hold = self.holds.get_mut(&key)?;
+        let request = hold.requests.remove(at);
         let done = request.id.clone();
+        hold.went = Some(How::GivenBack);
+        hold.said_by = by.cloned().flatten();
+        let is_news = by.is_none_or(|by| *by != request.who);
+        for of in hold.stopped.iter_mut().filter(|_| is_news) {
+            if of.tab == request.tab && request.who.as_ref() == Some(&of.conversation) {
+                of.how = Some(How::Confirmed);
+            }
+        }
         self.end_request(request, how, now);
-        if by_person {
+        if by.is_none() {
             self.end_taken(key, How::GivenBack, now);
         }
         self.settle(key, now);
@@ -847,6 +1089,7 @@ impl Holds {
 
     /// The tab is closed.
     pub fn gone(&mut self, tab: &str, now: Now) {
+        self.owed.retain(|owed| owed.free.tab != tab);
         let key = self.pages.remove(tab).and_then(|page| page.hold);
         let Some((key, hold)) = key.and_then(|key| Some((key, self.holds.get_mut(&key)?))) else {
             return;
@@ -855,6 +1098,7 @@ impl Holds {
             .requests
             .extract_if(.., |request| request.tab == tab)
             .collect();
+        hold.stopped.retain(|stopped| stopped.tab != tab);
         for request in gone {
             self.end_request(request, How::Closed, now);
         }
@@ -868,6 +1112,7 @@ impl Holds {
     /// End what ends by itself. `shown`: the tabs whose page is on a screen.
     pub fn pass(&mut self, shown: &HashSet<String>, now: Now) {
         let past = |at: Instant, time| now.at.saturating_duration_since(at) >= time;
+        self.owed.retain(|owed| !past(owed.at, NEWS));
         for page in self.pages.values_mut() {
             let rests = |agent: &Agent| agent.under_way == 0 && past(agent.last, RESTS);
             if page.agent.as_ref().is_some_and(rests) {

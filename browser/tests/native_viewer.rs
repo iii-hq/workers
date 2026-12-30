@@ -23,6 +23,8 @@ use tokio::time::{sleep, timeout};
 mod asking;
 #[path = "native_viewer/holder.rs"]
 mod holder;
+#[path = "native_viewer/messages.rs"]
+mod messages;
 #[path = "support/page_ratio.rs"]
 mod page_ratio;
 #[path = "support/private_home.rs"]

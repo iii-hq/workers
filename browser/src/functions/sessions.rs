@@ -65,8 +65,9 @@ pub struct StartInput {
     pub preview: Option<bool>,
     /// The conversation this tab belongs to: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself, and
-    /// that wins. It says whose page this is to whoever watches it, never what
-    /// may be done with it.
+    /// that wins. It says whose page this is to whoever watches it, and which
+    /// conversation hears once a person is done with it, never what may be done
+    /// with it.
     #[serde(default)]
     pub conversation_id: Option<String>,
 }

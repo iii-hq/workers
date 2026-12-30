@@ -539,6 +539,7 @@ rules:
   - '!browser::field::step'
   - '!browser::ask::file'
   - '!browser::on-config-change'
+  - '!browser::on-turn-over'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
   # build page URLs from it instead of assuming port 3111.

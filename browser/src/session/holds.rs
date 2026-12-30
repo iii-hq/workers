@@ -24,7 +24,9 @@ pub(super) struct Holding {
     /// No other lock is taken while this one is held. What begins for a tab
     /// begins with the lock of the tabs around it (`Sessions::of_tab`).
     holds: Mutex<Holds>,
-    changed: watch::Sender<()>,
+    pub changed: watch::Sender<()>,
+    /// A conversation rests that `message` waits for.
+    pub turns: watch::Sender<()>,
     names: Arc<Names>,
     /// Kept while a tab's state is read and told, so that an older one is never
     /// told last.
@@ -39,6 +41,8 @@ struct Told {
     rev: u64,
     /// The same as `tabs.json` has it.
     saved: u64,
+    /// Holds that are over, whose agents wait to hear so.
+    over: Vec<u64>,
 }
 
 /// An agent's act, until this is gone.
@@ -209,7 +213,21 @@ impl Sessions {
                 None => Owner::Another,
             },
         };
-        words::refused(tab, held, &owner, now_ms())
+        // Any other is told to go elsewhere.
+        if matches!(owner, Owner::Yours | Owner::Nobody) {
+            self.stops(tab, who, &held.id);
+        }
+        words::refused(tab, held, &owner, who.is_some(), now_ms())
+    }
+
+    /// See `Holds::hears`.
+    pub fn hears(&self, tab: &str, who: &Who) {
+        self.of_tab(tab, |holds, _| holds.hears(tab, who));
+    }
+
+    /// See `Holds::stops`.
+    pub fn stops(&self, tab: &str, who: &Who, held: &str) {
+        self.change_of_tab(tab, |holds, now| holds.stops(tab, who, held, now));
     }
 
     // -----------------------------------------------------------------------
@@ -307,10 +325,10 @@ impl Sessions {
         &self,
         handoff_id: Option<&str>,
         tab: Option<&str>,
-        by_person: bool,
+        by: Option<&Who>,
         how: How,
     ) -> Option<String> {
-        self.change(|holds, now| holds.confirm(handoff_id, tab, by_person, how, now))
+        self.change(|holds, now| holds.confirm(handoff_id, tab, by, how, now))
     }
 
     /// Read what a person has, for as long as `wait` takes: back once `over`
@@ -331,12 +349,15 @@ impl Sessions {
         read(&mut self.holds())
     }
 
-    /// A call waits for a request as long as what this returns is kept.
-    pub fn waits_for(self: &Arc<Self>, handoff_id: &str) -> Waits {
-        self.holds().waits(handoff_id);
+    /// A call of this agent waits for a page as long as what this returns is kept.
+    /// `handoff_id`: for a request.
+    pub fn waits_for(self: &Arc<Self>, tab: &str, who: &Who, handoff_id: Option<&str>) -> Waits {
+        self.holds().waits(tab, who, handoff_id);
         Waits {
             sessions: self.clone(),
-            handoff_id: handoff_id.to_string(),
+            tab: tab.to_string(),
+            who: who.clone(),
+            handoff_id: handoff_id.map(str::to_string),
         }
     }
 
@@ -443,7 +464,17 @@ impl Sessions {
             self.holding.changed.send_replace(());
         }
         for untold in untold {
-            self.tell(untold).await;
+            match untold {
+                Untold::Free(hold) => told.over.push(hold),
+                untold => self.tell(untold).await,
+            }
+        }
+        // A worker that starts again must not find a hold whose agents were told
+        // that it is over, and tell them again.
+        if told.saved == rev {
+            for hold in told.over.drain(..) {
+                self.write_to_the_stopped(hold);
+            }
         }
         let tabs = self.list_tabs();
         let mut ids = Vec::new();
@@ -484,8 +515,8 @@ impl Sessions {
                     .emit(EventKind::HandoffRequested, &tab, &requested)
                     .await;
             }
-            // A conversation whose turn is over does not hear of it here, nor
-            // that a page is its again: nobody is told who does not ask.
+            // Told in the conversation (`session::message`), or by what it calls.
+            Untold::Free(_) => {}
             Untold::Ended(ended) => {
                 let resolved = HandoffResolvedEvent {
                     session_id: ended.tab.clone(),
@@ -505,12 +536,16 @@ impl Sessions {
 /// See `Sessions::waits_for`.
 pub struct Waits {
     sessions: Arc<Sessions>,
-    handoff_id: String,
+    tab: String,
+    who: Who,
+    handoff_id: Option<String>,
 }
 
 impl Drop for Waits {
     fn drop(&mut self) {
-        self.sessions.holds().waited(&self.handoff_id, Now::read());
+        let id = self.handoff_id.as_deref();
+        self.sessions
+            .change(|holds, now| holds.waited(&self.tab, &self.who, id, now));
     }
 }
 
@@ -643,6 +678,39 @@ mod tests {
         std::fs::remove_dir(&tmp).unwrap();
         tokio::time::sleep(TICK + Duration::from_millis(500)).await;
         assert!(is_kept());
+    }
+
+    // Prevents: a worker that starts again finds what is over still held, and
+    // writes to its agent a second time once it ends there.
+    #[tokio::test]
+    async fn nobody_is_told_of_an_end_that_is_not_on_disk() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let who = Some("s_1".to_string());
+        assert!(sessions.take(&tab, "phone"));
+        let held = sessions.agent_acts(&tab.id, &who).err().expect("held");
+        sessions.stops(&tab.id, &who, &held.id);
+        let round = Duration::from_millis(100);
+        tokio::time::sleep(round).await;
+        let mut told = Told {
+            saved: sessions.holds().rev(),
+            ..Told::default()
+        };
+        // Nothing can be written there.
+        let tmp = sessions.store_path().with_extension("json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let given = {
+            let mut holds = sessions.holds();
+            holds.give_back(&tab.id, Now::read()).then_some(())
+        };
+        assert!(given.is_some());
+        sessions.keep_holds(&mut told).await;
+        assert_eq!(told.over.len(), 1);
+        assert!(registry(&dir).is_held(&tab.id));
+        std::fs::remove_dir(&tmp).unwrap();
+        sessions.keep_holds(&mut told).await;
+        assert!(told.over.is_empty() && !registry(&dir).is_held(&tab.id));
     }
 
     // Prevents: a tab whose time was over long ago closes as the worker starts

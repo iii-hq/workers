@@ -1,0 +1,265 @@
+//! The one message to a conversation whose turn is over when a page is free that
+//! a person kept its agent from (`Holds::owed`). An agent in a turn hears by what
+//! it calls. A call that names no conversation, and whose tab names none, is of an
+//! agent that nobody can write to.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{CallRequest, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
+
+use super::Sessions;
+use crate::caller::MAX_PARENTS;
+use crate::holder::{Free, words};
+
+/// Called when a conversation that is waited for rests.
+const TURN_OVER_FN: &str = "browser::on-turn-over";
+
+/// From the end of a hold until its agents are looked at. An answer that is on
+/// its way arrives, and an observer of the agent's own has begun its turn.
+const GRACE: Duration = Duration::from_secs(2);
+/// A turn whose end was not heard is looked at again after this long.
+const AGAIN: Duration = Duration::from_secs(60);
+/// The harness answers a send once the turn has begun.
+const SEND_MS: u64 = 30_000;
+const ASK_MS: u64 = 10_000;
+/// An observer that takes longer is left to become active by itself.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// What a conversation does, and those above it that a sub-agent is part of.
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    /// All of it rests: this one gets the message, which is the agent's own or
+    /// that of the agent that began it.
+    Over(String),
+    /// This one goes on.
+    Runs(String),
+    /// Nobody is to be written to: a person stopped it, or it is not known.
+    Stopped,
+}
+
+/// `ask`: calls a function of another worker.
+async fn turn_of<F: Future<Output = Result<Value, Error>>>(
+    conversation: &str,
+    ask: impl Fn(&'static str, Value) -> F,
+) -> Result<Turn, Error> {
+    let mut id = conversation.to_string();
+    for _ in 0..MAX_PARENTS {
+        let whose = json!({ "session_id": id });
+        let status = ask("harness::status", whose.clone()).await?;
+        match status["status"].as_str() {
+            Some("completed" | "failed") => {}
+            Some("running" | "awaiting_functions") => return Ok(Turn::Runs(id)),
+            _ => return Ok(Turn::Stopped),
+        }
+        let session = ask("session::get", whose).await?;
+        // A side chat is its own to write to. A sub-agent that is written to
+        // answers nobody.
+        let parent = session.pointer("/meta/metadata/parent_session_id");
+        match parent.and_then(Value::as_str).filter(|id| !id.is_empty()) {
+            Some(parent) => id = parent.to_string(),
+            None => return Ok(Turn::Over(id)),
+        }
+    }
+    Ok(Turn::Stopped)
+}
+
+/// The conversations whose rest is listened for.
+struct Rests<'a> {
+    sessions: &'a Sessions,
+    observers: Vec<(String, ObserverHandle)>,
+}
+
+impl Rests<'_> {
+    /// True when it was not listened for until now: it may rest already.
+    async fn listen(&mut self, conversation: &str) -> bool {
+        if self.observers.iter().any(|(id, _)| id == conversation) {
+            return false;
+        }
+        let rests = json!({
+            "input.session_id": { "$eq": conversation },
+            "input.status": { "$ne": "working" },
+        });
+        let source = Source::function("session::on-status-changed").filters(rests);
+        let observer = self.sessions.iii.observe(source, TURN_OVER_FN);
+        let _ = tokio::time::timeout(PATIENCE, observer.ready()).await;
+        self.observers.push((conversation.to_string(), observer));
+        true
+    }
+
+    async fn end(self) {
+        for (_, observer) in self.observers {
+            let _ = observer.dispose().await;
+        }
+    }
+}
+
+impl Sessions {
+    pub fn register_turn_over(self: &Arc<Self>) {
+        let sessions = self.clone();
+        self.iii.register_function(
+            TURN_OVER_FN,
+            RegisterFunction::new(move |_: Value| {
+                sessions.holding.turns.send_replace(());
+                Ok::<_, Error>(json!({ "ok": true }))
+            })
+            .description(
+                "Internal: a conversation rests that may hear of a page a person gave back.",
+            )
+            .metadata(json!({ "internal": true })),
+        );
+    }
+
+    /// Tell those whom this hold kept from a page that it is free, each once its
+    /// turn is over. This ends when nobody is left to tell (`Holds::owed`): after
+    /// ten minutes, or with the tab, or as a person or another agent has the page.
+    pub(super) fn write_to_the_stopped(self: &Arc<Self>, hold: u64) {
+        let sessions = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(GRACE).await;
+            let mut changed = sessions.holding.changed.subscribe();
+            let mut turns = sessions.holding.turns.subscribe();
+            let mut rests = Rests {
+                sessions: &sessions,
+                observers: Vec::new(),
+            };
+            let mut seen = Vec::new();
+            while let Some(free) = sessions.read_holds(|holds| holds.owed(hold)) {
+                // Another tab's change is no reason to ask the harness again.
+                if free != seen {
+                    turns.borrow_and_update();
+                    for free in &free {
+                        sessions.write_to(hold, free, &mut rests).await;
+                    }
+                    seen = free;
+                    continue;
+                }
+                tokio::select! {
+                    _ = changed.changed() => {}
+                    _ = turns.changed() => seen.clear(),
+                    () = tokio::time::sleep(AGAIN) => seen.clear(),
+                }
+            }
+            rests.end().await;
+        });
+    }
+
+    async fn write_to(&self, hold: u64, free: &Free, rests: &mut Rests<'_>) {
+        let (agent, tab) = (free.conversation.as_str(), free.tab.as_str());
+        let ask = |function, payload| self.ask(function, payload, ASK_MS);
+        let mut turn = turn_of(agent, ask).await;
+        while let Ok(Turn::Runs(id)) = &turn
+            && rests.listen(id).await
+        {
+            turn = turn_of(agent, ask).await;
+        }
+        let told = match turn {
+            Ok(Turn::Runs(_)) => return,
+            Ok(Turn::Over(to)) => self.send(hold, free, &to).await,
+            Ok(Turn::Stopped) => {
+                self.read_holds(|holds| holds.tells(hold, free, agent));
+                return;
+            }
+            Err(error) => {
+                self.read_holds(|holds| holds.tells(hold, free, agent));
+                Err(error)
+            }
+        };
+        if let Err(error) = told {
+            tracing::warn!(session_id = tab, conversation = agent, %error,
+                "its conversation was not told that the page is free");
+        }
+    }
+
+    async fn send(&self, hold: u64, free: &Free, to: &str) -> Result<(), Error> {
+        let Some(place) = self.tab(&free.tab).map(|tab| tab.place()) else {
+            return Ok(());
+        };
+        // Once at most, so it counts as told before it is.
+        if !self.read_holds(|holds| holds.tells(hold, free, to)) {
+            return Ok(());
+        }
+        // Without a key: the harness takes a send that has one for the person's
+        // own, which answers a question that it asks them. So a send that gets no
+        // answer isn't tried again.
+        let message = json!({
+            "session_id": to,
+            "message": words::free(free, &place, to != free.conversation),
+            "options": { "require_existing_session": true },
+        });
+        self.ask("harness::send", message, SEND_MS).await?;
+        tracing::info!(session_id = %free.tab, conversation = to, "told that the page is free");
+        Ok(())
+    }
+
+    fn ask(
+        &self,
+        function: &'static str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> impl Future<Output = Result<Value, Error>> + use<> {
+        let iii = self.iii.clone();
+        async move {
+            let call = CallRequest {
+                timeout_ms: Some(timeout_ms),
+                ..CallRequest::new(function, payload)
+            };
+            iii.call(call).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the harness and session-manager say of each conversation.
+    async fn said(conversation: &str) -> Result<Turn, Error> {
+        turn_of(conversation, |function, payload| async move {
+            let id = payload["session_id"].as_str().unwrap_or_default();
+            let (status, metadata) = match id {
+                "chat" => ("completed", Value::Null),
+                "ended_badly" => ("failed", json!({ "parent_session_id": "" })),
+                "side" => ("completed", json!({ "side_chat_of": "chat" })),
+                "agent" => ("completed", json!({ "parent_session_id": "chat" })),
+                "asks" => ("awaiting_functions", Value::Null),
+                "agent_of_asks" => ("completed", json!({ "parent_session_id": "asks" })),
+                "agent_at_work" => ("running", json!({ "parent_session_id": "chat" })),
+                "stopped" => ("cancelled", Value::Null),
+                "agent_of_stopped" => ("completed", json!({ "parent_session_id": "stopped" })),
+                "loop" => ("completed", json!({ "parent_session_id": "loop" })),
+                "away" => return Err(Error::NotConnected),
+                _ => return Ok(Value::Null),
+            };
+            Ok(match function {
+                "harness::status" => json!({ "session_id": id, "status": status }),
+                _ => json!({ "meta": { "title": id, "metadata": metadata } }),
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_conversation_that_rests_with_all_above_it_is_written_to() {
+        let over = |id: &str| Turn::Over(id.to_string());
+        let runs = |id: &str| Turn::Runs(id.to_string());
+        for (conversation, turn) in [
+            ("chat", over("chat")),
+            ("ended_badly", over("ended_badly")),
+            ("side", over("side")),
+            ("agent", over("chat")),
+            ("asks", runs("asks")),
+            ("agent_of_asks", runs("asks")),
+            ("agent_at_work", runs("agent_at_work")),
+            ("stopped", Turn::Stopped),
+            ("agent_of_stopped", Turn::Stopped),
+            ("unknown", Turn::Stopped),
+            ("loop", Turn::Stopped),
+        ] {
+            assert_eq!(said(conversation).await.unwrap(), turn, "{conversation}");
+        }
+        assert!(said("away").await.is_err());
+    }
+}

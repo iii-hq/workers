@@ -19,14 +19,14 @@ const SHOP: &str = "<!doctype html><title>Cart</title><meta name=viewport conten
 const HURRY: &[(&str, &str)] = &[("BROWSER_TEST_HOLDS_FASTER", "60")];
 
 /// One engine: those who call are told apart by what their calls carry.
-struct Shop {
+pub struct Shop {
     h: Harness,
-    client: IIIClient,
-    id: String,
+    pub client: IIIClient,
+    pub id: String,
 }
 
 /// The agent of a conversation, as the harness makes its calls.
-struct Agent<'a>(&'a Shop, &'static str);
+pub struct Agent<'a>(pub &'a Shop, pub &'static str);
 
 impl Shop {
     async fn with(seed: &str, env: &[(&str, &str)]) -> Option<Self> {
@@ -36,12 +36,12 @@ impl Shop {
         Some(Self { h, client, id })
     }
 
-    async fn new() -> Option<Self> {
+    pub async fn new() -> Option<Self> {
         Self::with("  max_sessions: 40\n", &[]).await
     }
 
     /// Time goes sixty times as fast: seconds for minutes.
-    async fn in_a_hurry() -> Option<Self> {
+    pub async fn in_a_hurry() -> Option<Self> {
         Self::with(
             "  max_sessions: 40\n",
             &[("BROWSER_TEST_HOLDS_FASTER", "60")],
@@ -50,7 +50,7 @@ impl Shop {
     }
 
     /// The worker stops, as for its update, and comes back.
-    async fn start_again(&mut self) {
+    pub async fn start_again(&mut self) {
         let worker = &mut self.h.worker;
         // SAFETY: plain libc call on the child pid we spawned.
         unsafe { libc::kill(worker.id() as i32, libc::SIGTERM) };
@@ -82,13 +82,13 @@ impl Shop {
     }
 
     /// What a screen of the worker's own calls.
-    async fn person(&self, function: &str, args: Value) -> Value {
+    pub async fn person(&self, function: &str, args: Value) -> Value {
         let mut payload = self.on(&self.id, args);
         payload["by"] = json!("person");
         call(&self.client, function, payload).await
     }
 
-    async fn watch(&self, id: &str, viewer: &str) {
+    pub async fn watch(&self, id: &str, viewer: &str) {
         let start =
             json!({ "session_id": id, "viewer_id": viewer, "lease_ms": 60_000, "scale": 1.0 });
         call(&self.client, "browser::screencast::start", start).await;
@@ -99,14 +99,14 @@ impl Shop {
         call(&self.client, "browser::screencast::stop", stop).await;
     }
 
-    async fn take(&self) {
+    pub async fn take(&self) {
         let taken = self
             .person("browser::sessions::take", json!({ "viewer_id": "phone" }))
             .await;
         assert_eq!(taken["holder"]["kind"], "person", "{taken}");
     }
 
-    async fn give_back(&self) {
+    pub async fn give_back(&self) {
         let given = self.person("browser::sessions::give_back", json!({})).await;
         assert_eq!(given["ok"], true, "{given}");
     }
@@ -120,7 +120,7 @@ impl Shop {
     }
 
     /// The holder's kind, once it is as wanted.
-    async fn is_held_by(&self, id: &str, kind: Value, within: Duration) {
+    pub async fn is_held_by(&self, id: &str, kind: Value, within: Duration) {
         let start = Instant::now();
         loop {
             let row = self.row(id).await;
@@ -181,11 +181,11 @@ impl Agent<'_> {
         called.unwrap_or_else(|error| panic!("{function}: {error}"))
     }
 
-    async fn calls(&self, function: &str, args: Value) -> Value {
+    pub async fn calls(&self, function: &str, args: Value) -> Value {
         self.on(&self.0.id, function, args).await
     }
 
-    async fn clicks(&self, what: &str) -> Value {
+    pub async fn clicks(&self, what: &str) -> Value {
         let elements = self.calls("browser::elements", json!({})).await;
         let mut all = elements["elements"].as_array().expect("elements").iter();
         let found = all.find(|element| element["label"] == what);
@@ -252,7 +252,8 @@ async fn no_agent_acts_in_a_page_that_a_person_has() {
     shop.watch(&shop.id, "phone").await;
     shop.take().await;
     let to_wait = format!(
-        "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{}\"}}`.",
+        "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{}\"}}`, or end your \
+         turn: the conversation gets a message once they are done.",
         shop.id
     );
     for (function, args) in acts() {
