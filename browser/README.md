@@ -129,7 +129,12 @@ visited pages, back/forward stack) and come back after a worker restart.
   `ok`/`error`, not thrown. An `https://` url on localhost, `*.localhost`, or
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
-  downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+  downgrade. A certificate error (`ERR_CERT_*`) is reported too, and never
+  retried over `http://`. The worker's own Chromium takes a self-signed
+  certificate on localhost, `*.localhost` and loopback addresses; any other
+  host needs one Chromium trusts. When a person chooses to proceed on
+  Chromium's warning page, the profile remembers it for that host. Pages see
+  a plain Chrome user agent, never `HeadlessChrome`.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -203,7 +208,21 @@ download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
-Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
+Chrome ships the profile and keeps its sandbox.
+
+The [scraping functions](#fetching-sessions-and-crawl) start Chromium in its
+sandbox too. They go without it in the case above, as root on Linux, and when
+Chromium finds at its start that it has none. That can be a configured or system
+one, or any where `chroot`, PID or network namespaces are denied, as by a
+container's seccomp profile or a systemd unit; the worker then starts it once
+more with `--no-sandbox`, before any page is open in it. Each such start writes a
+warning to the worker's log, and `browser::doctor` lists an issue for scraping,
+in the last case once a start has failed. Where the machine denies user
+namespaces to every program, the next starts of that Chromium go without the
+sandbox straight away until the worker restarts; elsewhere each one tries the
+sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
+
+When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
@@ -542,7 +561,8 @@ one, so it reaches the real profile with its logins and extensions. It opens
 a fresh tab the session owns, or adopts an existing tab by URL substring and
 releases it untouched on stop; `browser::tabs::list` enumerates a running
 browser's tabs. Attach reaches logged-in state, so it is off unless
-`allow_attach` is set in config, and adoption is exclusive per tab.
+`allow_attach` is set in config, and adoption is exclusive per tab. An
+attached browser follows its own certificate rules, on localhost too.
 
 `browser::handoff` asks a human for a step only they can do (CAPTCHA, 2FA,
 payment, sign-in). The Browser page shows `instructions` in a bar above the
@@ -926,7 +946,7 @@ Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 |---|---|---|
 | `fetch` | safe: reqwest/rustls; compat: frozen curl-impersonate | static pages, APIs — no browser, fastest |
 | `dynamic-fetch` | frozen Chrome over raw CDP | the page needs JavaScript to render |
-| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence | the site sniffs for automation |
+| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence, in its sandbox where the machine gives it one | the site sniffs for automation |
 
 ```bash
 iii call browser::fetch --json '{
@@ -1106,7 +1126,8 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences. Persistent browser sessions, proxy rotation, remote CDP,
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is
 no silent fallback from compat to safe.

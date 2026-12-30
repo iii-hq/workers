@@ -2747,6 +2747,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let recording_issue = doctor::recording_issue(&cfg).await;
                 let recording_available = recording_issue.is_none();
                 issues.extend(recording_issue);
+                issues.extend(doctor::scraping_sandbox_issue(&cfg));
 
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
