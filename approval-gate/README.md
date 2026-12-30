@@ -369,8 +369,9 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   registered, marked `read_only: true` and not `private`, that no `needs_human`,
   `never`, `always_ask` or `deny` rule covers. Where a `policy` function is
   configured and no `allow` rule covers the second function, the gate asks it
-  about that one too, and only its `allow` counts. That time is part of the two
-  seconds. The harness's rules and other `on-pre-call` hooks aren't asked. To keep
+  about that one too, and only its `allow` counts; with `judged_only` it doesn't.
+  Where `always_judge` lists the second function, the policy has to allow it in
+  any case. That time is part of the two seconds. The harness's rules and other `on-pre-call` hooks aren't asked. To keep
   the gate from asking, use `never` or a `deny` rule. Otherwise, and without
   an answer within two seconds, the call waits without the sentence.
   It is the worker's word: the gate doesn't check it, and it can contain what

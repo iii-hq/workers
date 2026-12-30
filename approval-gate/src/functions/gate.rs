@@ -1036,6 +1036,7 @@ mod tests {
             config.policy = Some(crate::config::PolicyConfig {
                 function_id: "test-policy::check".into(),
                 timeout_ms: 1_000,
+                judged_only: false,
             });
             // The operator's own line stands above the policy.
             config.rules.push(json!("ruled::describe"));
@@ -1054,6 +1055,65 @@ mod tests {
                 let expected = usize::from(summary == "Send 10 €");
                 assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
             }
+        })
+        .await;
+    }
+
+    // Prevents: a describer that `always_judge` lists running because a rule
+    // allows it, and the policy being asked about one it is not there for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_judged_describer_is_asked_only_with_the_policys_allow() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let reply = json!({ "summary": "Send 10 €" });
+            let logs = ["open", "ruled", "rest"]
+                .map(|worker| register_described(&stack.iii, &stack.iii, worker, reply.clone(), 0));
+            let consulted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = consulted.clone();
+            stack.iii.register_function(
+                "test-policy::check",
+                iii_sdk::RegisterFunction::new_async(move |req: serde_json::Value| {
+                    let log = log.clone();
+                    async move {
+                        let id = req["function_id"].as_str().unwrap_or_default().to_string();
+                        let decision = if id == "open::describe" {
+                            "allow"
+                        } else {
+                            "deny"
+                        };
+                        log.lock().unwrap().push((id, req["judged"] == json!(true)));
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": decision }))
+                    }
+                }),
+            );
+            settle().await;
+            let mut config = (**stack.config.read().await).clone();
+            config.policy = Some(crate::config::PolicyConfig {
+                function_id: "test-policy::check".into(),
+                timeout_ms: 1_000,
+                judged_only: true,
+            });
+            config.always_judge = vec!["open::describe".into(), "ruled::describe".into()];
+            config.rules.push(json!("ruled::describe"));
+            *stack.config.write().await = std::sync::Arc::new(config);
+            for (worker, asked, summary) in [
+                ("open", &logs[0], "Send 10 €"),
+                ("ruled", &logs[1], "Sends money."),
+                // Not listed, so this policy has no say about it.
+                ("rest", &logs[2], "Send 10 €"),
+            ] {
+                let input = test_hook_input("s_1", worker, &format!("{worker}::send"));
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{worker}")).await;
+                assert_eq!(record["summary"], json!(summary), "{worker}");
+                let expected = usize::from(summary == "Send 10 €");
+                assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
+            }
+            let judged = |id: &str| (id.to_string(), true);
+            assert_eq!(
+                *consulted.lock().unwrap(),
+                [judged("open::describe"), judged("ruled::describe")]
+            );
         })
         .await;
     }
