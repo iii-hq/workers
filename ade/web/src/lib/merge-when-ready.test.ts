@@ -335,6 +335,18 @@ describe('mergeWhenReady', () => {
     }
   })
 
+  it('merges nothing at once while nobody says how its checks stand', async () => {
+    const answers = github({ ...open, mergeStateStatus: 'CLEAN' })
+    const gh: GhRunner = async (args) =>
+      args[1] === 'checks'
+        ? { exitCode: 1, stdout: '', stderr: 'timeout' }
+        : answers(args)
+    expect(await mergeWhenReady(gh, pr, { ...asked, status: 'CLEAN' })).toBe(
+      'Its checks could not be read. Nothing was merged. Try again.',
+    )
+    expect(merges(answers)).toEqual([])
+  })
+
   it.each([
     ['merged', { ...open, mergeStateStatus: 'CLEAN', state: 'MERGED' }],
     ['not read again', null],

@@ -855,9 +855,13 @@ export function ChatContextPanel({
       ),
   )
   // One that is linked has its row, dismissed or not.
-  const linkedPrKeys = new Set(linkedPullRequests(linked).map(pullRequestKey))
   const dismissedPrs = (onRestorePullRequest ? [...dismissed] : [])
-    .filter((key) => !linkedPrKeys.has(key))
+    .filter((key) => {
+      const [repo = '', number] = key.split('#')
+      return !linkedPrIds.has(
+        githubPullRequestId({ repo, number: Number(number) }),
+      )
+    })
     .map((key) => ({
       key,
       title: [...pullRequests, ...engineRows].find(
@@ -1236,12 +1240,21 @@ export function ChatContextPanel({
   useEffect(() => {
     dismiss.current = onDismissPullRequest
   }, [onDismissPullRequest])
-  /** Take an item off; a pull request also where the conversation names it. */
+  /** Take an item off; a pull request also where the conversation or the
+   * branch has it. Any other one is gone with its link. */
   const unlink = async (id: string, pr: PullRequestRef | null) => {
     setPrNotice(null)
     try {
       await unlinkItem(conversation.id, id)
-      if (pr) dismiss.current?.(pullRequestKey(pr))
+      const key = pr && pullRequestKey(pr)
+      const stays =
+        [...(items?.pull_requests ?? parsed?.pullRequests ?? [])].some(
+          (named) => pullRequestKey(named) === key,
+        ) ||
+        pullRequests.some(
+          (row) => !row.mentioned && pullRequestKey(row) === key,
+        )
+      if (key && stays) dismiss.current?.(key)
     } catch (error) {
       setPrNotice({
         key: id,
@@ -1261,9 +1274,11 @@ export function ChatContextPanel({
     !!expanded.files,
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
-  const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
+  const failingPrs = listedPrs.filter(
+    (pr) => pr.checks === 'fail' && !checksUnread(pr),
+  ).length
   const runningPrs = listedPrs.filter(
-    (pr) => pr.checks === 'pending' && !pr.checksOld,
+    (pr) => pr.checks === 'pending' && !checksUnread(pr),
   )
 
   const tracking = useContextTracking({
@@ -2636,7 +2651,7 @@ const ARMED = 'merge when ready'
 
 /** The counts, or one word where only the state is known. */
 function checksText(pr: PullRequestRow): string | null {
-  const { counts, checks, checksOld } = pr
+  const { counts, checks } = pr
   // Not "none": nobody knows.
   if (!checks) return checksUnread(pr) ? 'Checks unavailable' : null
   const text = counts
@@ -2646,7 +2661,7 @@ function checksText(pr: PullRequestRow): string | null {
       : checks === 'pending'
         ? 'checks running'
         : 'checks passed'
-  return checksOld ? `last known: ${text}` : text
+  return checksUnread(pr) ? `last known: ${text}` : text
 }
 
 function PullRequestFacts({
@@ -2657,6 +2672,7 @@ function PullRequestFacts({
   linked: boolean
 }) {
   const checks = checksText(pr)
+  const unread = checksUnread(pr)
   return (
     <>
       {/* First: the line is cut at its end, and this is what changes. Only
@@ -2666,7 +2682,7 @@ function PullRequestFacts({
           {pr.checks ? (
             <StatusDot
               tone={
-                pr.checksOld
+                unread
                   ? 'ghost'
                   : pr.checks === 'fail'
                     ? 'alert'
@@ -2675,7 +2691,7 @@ function PullRequestFacts({
                       : 'ok'
               }
               pulse={
-                !pr.checksOld &&
+                !unread &&
                 (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
               }
             />

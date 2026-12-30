@@ -88,7 +88,7 @@
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **One button for what comes next on a pull request.** Its row in a chat's side panel offers
   "Resolve" for conflicts, "Ready" for a draft, "Fix" for failing checks and "Merge" once they
-  passed. "Fix" and "Resolve" write the task into the composer and send nothing. "Merge" asks first
+  passed, or where none ran. "Fix" and "Resolve" write the task into the composer and send nothing. "Merge" asks first
   and merges only the commit it named; what is in the way makes it grey and says why. A dismissed
   pull request comes back from "Show dismissed", and "merge when ready" stays readable in a narrow
   panel.
@@ -107,6 +107,8 @@
   panel, and a click ends the watch. On one that isn't watched, "Watch for changes" in the row's
   menu writes the request into the composer and sends nothing. Needs a GitHub worker with
   `github::pr::watch`.
+- **What a chat is watching has one row under Observers.** It says how that stands, has a switch
+  that turns the watch off, and after it ended says why.
 
 ### Fixed
 

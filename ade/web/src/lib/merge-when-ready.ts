@@ -351,6 +351,7 @@ export async function mergeWhenReady(
   const other = otherStep(asked, now, now.blocked)
   if (other) return other
   const does = stepOf(asked)
+  if (does === 'merge' && !now.checks) return `${now.blocked} ${NOT_KNOWN}`
   const error = await runGh(gh, [
     'pr',
     'merge',

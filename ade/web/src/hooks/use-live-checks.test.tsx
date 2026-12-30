@@ -213,6 +213,28 @@ describe('useLiveChecks', () => {
     expect(settled).toHaveBeenCalledTimes(2)
   })
 
+  it('looks again at one that GitHub blocks without a reason, once its checks ended', async () => {
+    read.mockResolvedValue(answer(0))
+    const merge = {
+      mergeable: 'MERGEABLE',
+      status: 'BLOCKED',
+      review: '',
+      base: 'main',
+      head: 'c0ffee1',
+    }
+    const ended = { checks: 'pass', counts: counts(0) } as const
+    await render([pr({ ...ended, merge })])
+    await rounds(SLOW_ROUND)
+    expect(settled).toHaveBeenCalledTimes(1)
+    settled.mockClear()
+    // A missing review doesn't come by itself.
+    await render([
+      pr({ ...ended, merge: { ...merge, review: 'REVIEW_REQUIRED' } }),
+    ])
+    await rounds(SLOW_ROUND)
+    expect(settled).not.toHaveBeenCalled()
+  })
+
   it('reads nothing while off, hidden, behind a tab or once merged', async () => {
     await render([pr()], false)
     await rounds(SLOW_ROUND)

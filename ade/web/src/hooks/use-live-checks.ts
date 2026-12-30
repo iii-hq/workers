@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { type PullRequestRow, pullRequestKey } from '@/lib/chat-aside'
+import { isBlockedForNoReason } from '@/lib/pull-request-button'
 import {
   type CheckBucket,
   type CheckCounts,
@@ -112,7 +113,9 @@ export function useLiveChecks({
         const next = checks.length > 0 ? countChecks(checks) : null
         got[key] = next
         const ended = row.counts?.running && !next?.running
-        if (ended || (slow && row.autoMerge)) settled = true
+        const mayBeFree =
+          !next?.running && row.merge && isBlockedForNoReason(row.merge)
+        if (ended || (slow && (row.autoMerge || mayBeFree))) settled = true
       })
       latest.current.onCounts(got)
       if (settled) latest.current.onSettled()

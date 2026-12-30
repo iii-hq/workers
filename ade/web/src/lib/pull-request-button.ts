@@ -91,6 +91,18 @@ function isUnknown({
   return mergeable !== 'MERGEABLE' || status === 'UNKNOWN' || !status
 }
 
+/**
+ * GitHub blocks it and doesn't say why. Right after the last check passed that
+ * can be over a moment later.
+ */
+export const isBlockedForNoReason = ({
+  status,
+  review,
+}: Pick<MergeFacts, 'status' | 'review'>): boolean =>
+  status === 'BLOCKED' &&
+  review !== 'REVIEW_REQUIRED' &&
+  review !== 'CHANGES_REQUESTED'
+
 /** Why it can't be merged now, in words; null when it can. */
 export function whyNoMerge(
   merge: Omit<MergeFacts, 'head'>,

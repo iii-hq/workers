@@ -357,6 +357,16 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(onDismissPullRequest).toHaveBeenCalledWith('acme/web#482')
     act(() => root?.unmount())
     container?.remove()
+    onDismissPullRequest.mockClear()
+    // Only its link had it here: nothing is left to hide, or to show again.
+    await choose(
+      await render([pull], { onDismissPullRequest }),
+      'acme/web#482',
+      'Unlink',
+    )
+    expect(onDismissPullRequest).not.toHaveBeenCalled()
+    act(() => root?.unmount())
+    container?.remove()
     mocks.call.mockClear()
     await choose(await render([], extra), 'acme/web#482', 'Dismiss')
     expect(mocks.call).not.toHaveBeenCalledWith(

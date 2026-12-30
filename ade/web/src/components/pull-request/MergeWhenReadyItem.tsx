@@ -4,7 +4,12 @@ import { type MouseEvent, useId, useRef } from 'react'
 import { DropdownMenuCheckboxItem } from '@/components/ui/DropdownMenu'
 import type { PullRequestRow } from '@/lib/chat-aside'
 import { mergeQuestion } from '@/lib/merge-when-ready'
-import { buildsOn, nothingMissing, whyOld } from '@/lib/pull-request-button'
+import {
+  buildsOn,
+  checksUnread,
+  nothingMissing,
+  whyOld,
+} from '@/lib/pull-request-button'
 import { PressAgain } from './PressAgain'
 import { SOONEST_MS, useSecondClick } from './use-second-click'
 
@@ -45,9 +50,12 @@ export function MergeWhenReadyItem({
     if (pr.autoMerge) return null
     if (onTopOf !== undefined) return buildsOn(onTopOf)
     if (!pr.merge) return pr.problem ?? 'reading…'
+    if (!nothingMissing(pr.merge)) return null
+    // It would merge now, and nobody knows whether one of them fails.
+    if (checksUnread(pr)) return 'checks unavailable'
     // GitHub would not wait any more. The row's button is for that; where it is
     // another one, as with a failing check nobody requires, this merges now.
-    return canMerge && nothingMissing(pr.merge) ? 'ready: use Merge' : null
+    return canMerge ? 'ready: use Merge' : null
   }
   const reason = whyNot()
   const asks =
