@@ -415,3 +415,49 @@ async fn files_chosen_in_a_profile_are_private_and_open_in_no_tab() {
     sessions.stop_all().await;
     assert!(!folder.exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sites_window_runs_in_the_openers_profile_from_its_first_document() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = made_up(&scratch);
+    let work = sessions.profiles.create("Work", false, 0).unwrap();
+    let free = scratch.0.join("free.html");
+    let own = scratch.data_dir().join("own.html");
+    std::fs::write(&free, "<title>Allowed</title>").unwrap();
+    std::fs::write(&own, "<script>opener.postMessage('read', '*')</script>").unwrap();
+    let other = open(&sessions, None, address(&free)).await;
+    let tab = open(&sessions, Some("Work"), address(&free)).await;
+    let open_window = |file: &Path| {
+        let expression = format!("window.open({}); 0", json!(address(file)));
+        let script = EvaluateParams::builder().expression(expression).user_gesture(true).build().unwrap();
+        tab.page.evaluate(script)
+    };
+    tab.page.evaluate_expression("onmessage = () => document.title = 'read'; 0").await.unwrap();
+    open_window(&own).await.unwrap();
+    open_window(&free).await.unwrap();
+    let child = timeout(Duration::from_secs(20), async {
+        loop {
+            for candidate in sessions.list_tabs() {
+                if candidate.window.as_ref().is_some_and(|w| w.opener == tab.id)
+                    && candidate.url() == address(&free)
+                    && let Some(live) = sessions.get(&candidate.id)
+                {
+                    return live;
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the ordinary window became a tab");
+    assert!(sessions.until_windows_came(&tab).await);
+    assert_eq!(title(&tab).await, "Allowed");
+    assert_eq!(child.tab.profile_id(), work.id);
+    assert!(!sessions.open_to_agents(&child.tab));
+    let browser = child.shared_browser().unwrap();
+    assert!(Arc::ptr_eq(&browser, &tab.shared_browser().unwrap()));
+    assert!(!Arc::ptr_eq(&browser, &other.shared_browser().unwrap()));
+    assert!(sessions.hidden_from_agents("browser::on-session-started", &json!({"session_id": child.id})));
+    sessions.stop_all().await;
+}

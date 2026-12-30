@@ -1928,7 +1928,8 @@ Both draw on, and neither covers the other.
 
 Limits:
 
-- The first request of a window leaves before the worker reaches it, so a phone
+- Chromium asks about local files and control pages before a window starts.
+  Its first request still precedes phone emulation and the site's origin check, so a phone
   gets what the site gives a computer, at the size of a phone. A reload asks
   again as a phone. With a Chromium of a provider, and on Windows, that request
   may say `HeadlessChrome`, which some sites refuse. One to a site that the

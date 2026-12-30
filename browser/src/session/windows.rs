@@ -416,7 +416,7 @@ impl Sessions {
     }
 
     /// The tab whose page has this id, while it is awake.
-    fn session_of(&self, target: &str) -> Option<Arc<Session>> {
+    pub(super) fn session_of(&self, target: &str) -> Option<Arc<Session>> {
         let mut live = self.live_sessions().into_iter();
         live.find(|session| session.has_target(target))
     }
