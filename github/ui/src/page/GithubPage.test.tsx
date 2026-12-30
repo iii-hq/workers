@@ -40,7 +40,7 @@ it('keeps the selected commit, rechecks the graph and observes once on return', 
   const log = { exit_code: 0, stdout: ['123abc', '', 'main', 'Jo', '0', 'First'].join('\u001f') }
   let pending: Promise<typeof log> | undefined
   const call = vi.fn(async (_id: string, request: { args: string[] }) =>
-    request.args[0] === 'log' && pending ? pending : log,
+    request.args.includes('log') && pending ? pending : log,
   )
   const host = {
     iii: {
@@ -78,6 +78,7 @@ it('keeps the selected commit, rechecks the graph and observes once on return', 
     })
     await show('visible')
     expect([handlers.size, observers]).toEqual([1, 1])
+    expect(call.mock.calls.filter(([, request]) => request.args.includes('log'))).toHaveLength(2)
     expect(container.textContent).toContain('Updating…')
     expect(container.querySelector('.gh-ui-graph-row')?.getAttribute('aria-pressed')).toBe('true')
     await act(async () => finish({ ...log, stdout: log.stdout.replace('First', 'Second') }))
