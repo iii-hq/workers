@@ -1516,9 +1516,9 @@ defineApp({ messages: [report], pages: { root: Root } })
   need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
   the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
   foot.
-- **A `Video` plays in a message**, and one without a `poster` shows its first frame: once the message has been on
-  screen for a moment, the app reads the start of the file and its index, `limits.maxCoverBytes` (6 MiB) at most, and
-  keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
+- **A `Video` plays in a message**, and one without a `poster` shows its key frame nearest to 1 s: once the message
+  has been on screen for a moment, the app reads the file up to there and its index, `limits.maxCoverBytes` (6 MiB) at
+  most, and keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
   worker has them: then nothing is read before the play button. A file larger than `limits.maxFileBytes` (100 MiB) can't
   play here: show its name and a way to open it.
 - **By itself it changes nothing.** A message starts because somebody reads a

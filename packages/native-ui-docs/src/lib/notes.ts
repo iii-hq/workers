@@ -351,7 +351,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
 - \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
-- **In a [message](/message)** it plays too, and one without a \`poster\` shows its first frame, which the app reads from the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
+- **In a [message](/message)** it plays too, and one without a \`poster\` shows its key frame nearest to 1 s, for which the app reads the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
 `,
   HtmlView: `
 - **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
