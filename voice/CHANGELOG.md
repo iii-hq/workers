@@ -157,9 +157,6 @@
 
 ### Fixed
 
-- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
-  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
-  later one that was started with the mouse.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when
@@ -174,6 +171,9 @@
   also when another page or a dialog covers its chat.
 - **Finish and Discard of a recording no longer lose a tap.** They cancelled the press,
   and WebKit then sends no click.
+- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
+  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
+  later one that was started with the mouse.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
