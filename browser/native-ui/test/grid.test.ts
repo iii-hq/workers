@@ -88,9 +88,13 @@ describe('a cell', () => {
     expect(ops.length).toBeLessThan(8)
   })
 
-  it('more tabs than one Tiles takes are all there', async () => {
+  it('more tabs than one Tiles takes are all there, some at a time', async () => {
     const many = Array.from({ length: 130 }, (_, i) => ({ session_id: `m${i}`, url: 'https://shop.acme.example/' }))
     const { host } = await start({ tabs: many })
+    // Never as many in one turn as an app would end the script for.
+    const made = host.messages.map((m) => m.split('"picture:m').length - 1)
+    expect(Math.max(...made)).toBeLessThanOrEqual(20)
+    for (let i = 0; i < 8; i++) await host.tick(0)
     expect(ids(host)).toHaveLength(130)
     expect(host.findAll('cells').map((n) => (n.props?.ids as string[]).length)).toEqual([60, 60, 10])
     expect(host.failed).toBeNull()
@@ -121,11 +125,14 @@ describe('the order', () => {
     expect(props(host, 'why:s2').text).toBe('Checkout redesign waits for you')
     expect(props(host, 'waits:s2').tone).toBe('attention')
     // A site's own question too, and it is said as what it is.
-    fake.tabs[3].asks = 1
+    Object.assign(fake.tabs[3], { asks: 1, holder: { kind: 'agent', since: 7 } })
     fake.tabs[1].holder = { kind: 'asked', conversation: CHECKOUT, since: 1, request }
     await host.tick(150)
     expect(ids(host)).toEqual(['s2', 's4', 's1', 's3'])
     expect(props(host, 'why:s4').text).toBe('The page asks you something')
+    // Since when, only where the worker says it: a holder's moment is not the question's.
+    expect(props(host, 'since:s2').at).toBe(1)
+    expect(exists(host, 'since:s4')).toBe(false)
     await host.press('open:s4')
     expect(props(host, 'screen').session).toBe('s4')
   })

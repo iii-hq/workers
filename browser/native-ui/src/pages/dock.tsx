@@ -43,7 +43,7 @@ export interface Say {
   ago?: boolean
   button?: { tag: string; text: string; enabled?: boolean; loading?: boolean; press: () => void }
   dismiss?: () => void
-  /** The person is asked for something: it can't be put aside, and its button is the widest. */
+  /** The person is asked for something: it can't be put aside, and its button comes first. */
   asks?: boolean
 }
 
@@ -66,10 +66,11 @@ export function When(props: { at: number; ago?: boolean; testTag?: string }) {
   )
 }
 
-/** The line, and what the agent did once the line was tapped. */
-export function Line(props: { tab: OpenTab; say: Say; open: boolean; onToggle: () => void }) {
+/** The line, and what the agent did once the line was tapped. `flat`: there is room for any button beside the words. */
+export function Line(props: { tab: OpenTab; say: Say; flat: boolean; open: boolean; onToggle: () => void }) {
   const s = () => props.say
   const steps = () => props.tab.steps()
+  const under = () => s().asks === true && !props.flat
   return (
     <Column testTag="line">
       <Column testTag={s().tag} gap={10} padding={[10, 10, 10, 14]}>
@@ -78,7 +79,14 @@ export function Line(props: { tab: OpenTab; say: Say; open: boolean; onToggle: (
             {(name: () => string) => <Icon name={name()} tone={s().tone ?? 'secondary'} size={20} />}
           </Show>
           <Column weight={1} gap={2}>
-            <Text testTag="line-title" role="strong" maxLines={3} text={s().title} onPress={props.onToggle} />
+            <Text
+              testTag="line-title"
+              width={-1}
+              role="strong"
+              maxLines={3}
+              text={s().title}
+              onPress={props.onToggle}
+            />
             <Show when={s().sub || s().at}>
               <Row gap={4}>
                 <Show when={s().sub}>
@@ -97,15 +105,15 @@ export function Line(props: { tab: OpenTab; say: Say; open: boolean; onToggle: (
               </Row>
             </Show>
           </Column>
-          <Show when={!s().asks}>
+          <Show when={!under()}>
             <LineButton say={s()} />
           </Show>
           <Show when={s().dismiss}>
             <IconButton testTag="load-dismiss" icon="x" label="Dismiss" onPress={() => s().dismiss?.()} />
           </Show>
         </Row>
-        <Show when={s().asks}>
-          <LineButton say={s()} />
+        <Show when={under()}>
+          <LineButton say={s()} width={-1} />
         </Show>
       </Column>
       <Show when={props.open && steps().length > 0}>
@@ -116,14 +124,15 @@ export function Line(props: { tab: OpenTab; say: Say; open: boolean; onToggle: (
   )
 }
 
-function LineButton(props: { say: Say }) {
+function LineButton(props: { say: Say; width?: number }) {
   return (
     <Show when={props.say.button}>
       {(b: () => NonNullable<Say['button']>) => (
         <Button
           testTag={b().tag}
+          width={props.width}
           kind={props.say.asks ? 'primary' : 'secondary'}
-          small={!props.say.asks}
+          small={props.width === undefined}
           enabled={b().enabled ?? true}
           loading={b().loading ?? false}
           onPress={() => b().press()}

@@ -413,7 +413,9 @@ export function TabPage(props: TabPageProps) {
   )
   const line = () => (
     <Show when={say()}>
-      {(s: () => Say) => <Line tab={tab} say={s()} open={steps.open()} onToggle={steps.toggle} />}
+      {(s: () => Say) => (
+        <Line tab={tab} say={s()} flat={wide() && !over} open={steps.open()} onToggle={steps.toggle} />
+      )}
     </Show>
   )
   const loading = <Progress testTag="loading" visible={tab.loading() && !tab.closed()} tone="accent" />
@@ -550,7 +552,14 @@ export function TabPage(props: TabPageProps) {
 
   return (
     <Column testTag="tab" weight={1}>
-      <Show when={!tab.closed()} fallback={closed()}>
+      <Show
+        when={!tab.closed()}
+        fallback={
+          <Box weight={1} width={-1} contentAlign="center">
+            {closed()}
+          </Box>
+        }
+      >
         <Show when={kind === 'desk'}>
           {bars}
           <Divider />

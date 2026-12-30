@@ -11,6 +11,7 @@ import {
   Card,
   Chip,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   EmptyState,
@@ -22,6 +23,7 @@ import {
   List,
   ListRow,
   type NodeRef,
+  onCleanup,
   RemoteScreen,
   Row,
   Scroll,
@@ -69,6 +71,8 @@ export interface GridProps {
 
 /** As many cells as one Tiles takes (limits.maxTiles). */
 const CHUNK = 60
+/** Cells made in one turn of the script. */
+const AT_A_TIME = 20
 /** Pictures at once where an iii app doesn't stop those out of sight (before catalogue 9). */
 const AT_ONCE = 12
 
@@ -114,9 +118,17 @@ export function Grid(props: GridProps) {
 
 /** Cells of tabs, as many side by side as fit. */
 function Cells(props: GridProps & { ids: string[] }) {
+  // The first ones at once, the others a turn at a time: an iii app ends a script that takes 250 ms for one.
+  const [room, setRoom] = createSignal(AT_A_TIME)
+  createEffect(() => {
+    if (props.ids.length <= room()) return
+    const timer = setTimeout(() => setRoom((n) => n + AT_A_TIME), 0)
+    onCleanup(() => clearTimeout(timer))
+  })
   const chunks = createMemo(() => {
     const out: string[][] = []
-    for (let i = 0; i < props.ids.length; i += CHUNK) out.push(props.ids.slice(i, i + CHUNK))
+    const ids = props.ids.slice(0, room())
+    for (let i = 0; i < ids.length; i += CHUNK) out.push(ids.slice(i, i + CHUNK))
     return out
   })
   return (
@@ -240,10 +252,19 @@ export function Waits(props: { id: string; picture: boolean }) {
   const asked = () => s()?.holder?.request ?? s()?.handoffs?.[0]
   const why = () =>
     asked() || s()?.holder?.kind === 'asked' ? `${nameOf(s()?.holder)} waits for you` : 'The page asks you something'
-  const at = () => asked()?.timestamp ?? s()?.holder?.since
+  // Since when a page's own question waits, nobody says.
+  const at = () => asked()?.timestamp ?? (s()?.holder?.kind === 'asked' ? s()?.holder?.since : undefined)
   const open = () => select(props.id)
+  /** It is what is open, beside this. */
+  const here = () => selected() === props.id
   return (
-    <Card testTag={`waits:${props.id}`} tone={since(3) ? 'attention' : undefined} padding={[12, 12]} onPress={open}>
+    <Card
+      testTag={`waits:${props.id}`}
+      tone={since(3) ? 'attention' : undefined}
+      selected={here()}
+      padding={[12, 12]}
+      onPress={open}
+    >
       <Row gap={14} align="stretch">
         <Show when={props.picture}>
           <Box width={104} height={128}>
@@ -251,13 +272,17 @@ export function Waits(props: { id: string; picture: boolean }) {
             <Text width={-1} height={-1} text="" onPress={open} />
           </Box>
         </Show>
-        <Column weight={1} gap={2}>
-          <Text role="strong" maxLines={2} text={titleOf(props.id)} />
-          <Text testTag={`why:${props.id}`} role="small" tone="attention" maxLines={2} text={why()} />
-          <Show when={at()}>{(ms: () => number) => <When at={ms()} ago />}</Show>
-          <Button testTag={`open:${props.id}`} kind="primary" onPress={open}>
-            Open it
-          </Button>
+        <Column weight={1} gap={10}>
+          <Column gap={2}>
+            <Text role="strong" maxLines={2} text={titleOf(props.id)} />
+            <Text testTag={`why:${props.id}`} role="small" tone="attention" maxLines={2} text={why()} />
+            <Show when={at()}>{(ms: () => number) => <When testTag={`since:${props.id}`} at={ms()} ago />}</Show>
+          </Column>
+          <Show when={!here()}>
+            <Button testTag={`open:${props.id}`} width={-1} kind="primary" onPress={open}>
+              Open it
+            </Button>
+          </Show>
         </Column>
       </Row>
     </Card>

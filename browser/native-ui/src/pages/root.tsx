@@ -6,6 +6,7 @@
  */
 
 import {
+  Box,
   Button,
   Column,
   createEffect,
@@ -235,16 +236,18 @@ export function RootPage() {
 
 function Nothing() {
   return (
-    <EmptyState
-      testTag="no-tab-open"
-      icon="globe"
-      title="No tab open"
-      description="Pick a tab, or open a new one."
-      actions={
-        <Button testTag="open-new" icon="plus" enabled={iii.env.online} onPress={() => openNew()}>
-          New tab
-        </Button>
-      }
-    />
+    <Box weight={1} width={-1} contentAlign="center">
+      <EmptyState
+        testTag="no-tab-open"
+        icon="globe"
+        title="No tab open"
+        description="Pick a tab, or open a new one."
+        actions={
+          <Button testTag="open-new" icon="plus" enabled={iii.env.online} onPress={() => openNew()}>
+            New tab
+          </Button>
+        }
+      />
+    </Box>
   )
 }
