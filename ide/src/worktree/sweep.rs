@@ -50,13 +50,19 @@ pub struct Kept {
     pub path: String,
     /// One sentence for the person.
     pub why: String,
+    /// It was not used for `unused_days`: only what would be lost keeps it, and
+    /// `shell::worktree::free` can take what a build makes again. Left out
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unused: bool,
 }
 
 struct Rule {
-    /// As [`comparable`] gives them.
     in_use: Vec<PathBuf>,
     unused_days: u32,
     now: SystemTime,
+    /// See [`on_the_way`].
+    led_to: Vec<PathBuf>,
     remotes: Remotes,
     terminals: Option<PtyManager>,
     dry_run: bool,
@@ -83,8 +89,9 @@ async fn sweep_at(
             "in_use: {folder:?} is not an absolute path"
         )));
     }
-    let rule = Rule {
+    let mut rule = Rule {
         in_use: req.in_use.iter().map(PathBuf::from).collect(),
+        led_to: Vec::new(),
         unused_days: req.unused_days.get(),
         now,
         remotes: Remotes::default(),
@@ -107,6 +114,8 @@ async fn sweep_at(
     }
     let marks = Marks::read(&common);
 
+    // As they lead now: once a worktree went, those through it lead nowhere.
+    rule.led_to = on_the_way(&rule.in_use).collect();
     let mut answer = SweepResponse::default();
     for wt in &all {
         let folder = real(&wt.path);
@@ -115,17 +124,18 @@ async fn sweep_at(
         }
         let _one_at_a_time = hold(&folder).await;
         // What is wrong with one is no reason to leave the others.
-        let why = match look_at(repo, &common, &folder, &rule).await {
+        let (why, unused) = match look_at(repo, &common, &folder, &rule).await {
             Ok(None) => continue,
             Ok(Some(Fate::Goes(removed))) => {
                 answer.removed.push(removed);
                 continue;
             }
-            Ok(Some(Fate::Stays(why))) => why,
-            Err(e) => e.message,
+            Ok(Some(Fate::Stays(why))) => (why, false),
+            Ok(Some(Fate::Unused(why))) => (why, true),
+            Err(e) => (e.message, false),
         };
         let path = wt.path.to_string_lossy().into_owned();
-        answer.kept.push(Kept { path, why });
+        answer.kept.push(Kept { path, why, unused });
     }
     Ok(answer)
 }
@@ -152,8 +162,9 @@ async fn look_at(
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.
     // Looked up only now: a link into this one leads nowhere while it is aside.
-    let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
-    let in_use = || rule.in_use.iter().any(is_here);
+    let is_here = |folder: &PathBuf| folder.starts_with(&here);
+    let in_use =
+        || rule.led_to.iter().any(is_here) || on_the_way(&rule.in_use).any(|f| is_here(&f));
     if in_use() {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
@@ -193,8 +204,19 @@ async fn look_at(
         nobody_there: false,
         dry_run: rule.dry_run,
     };
-    let fate = take_away(repo, &all, wt, &marked, &order).await?;
-    Ok(Some(fate))
+    Ok(Some(
+        match take_away(repo, &all, wt, &marked, &order).await? {
+            Fate::Stays(why) => Fate::Unused(why),
+            fate => fate,
+        },
+    ))
+}
+
+/// Where these lead, and every folder on the way there: one of them can be in
+/// one worktree and lead into another.
+fn on_the_way(in_use: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    let on_the_way = in_use.iter().flat_map(|used| used.ancestors());
+    on_the_way.map(comparable)
 }
 
 /// Without links, and in lower case: on many disks two spellings are the same

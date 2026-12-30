@@ -9,9 +9,24 @@ use super::place::{self, Made};
 use crate::jobs::now_ms;
 
 /// What ended longer ago is forgotten at the next start.
-const REMEMBERED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub(super) const REMEMBERED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 impl Clones {
+    /// For the worker's start, once: a record that cannot be read is in no
+    /// list, and nothing of it is deleted by guess. So the person is told.
+    pub fn name_unreadable(&self) {
+        for (note, error) in note::unreadable(&self.0.dir) {
+            let note = note.display();
+            tracing::warn!(
+                %note,
+                %error,
+                "a clone was noted here, but the note cannot be read, so the clone is in no list. \
+                 If it was not done, a folder .iii-cloning-… is left beside where it was to go: \
+                 delete that and the note by hand"
+            );
+        }
+    }
+
     /// For the worker's start: reads what is noted. What was running when a
     /// worker died is interrupted now, or done when only the last note was
     /// missing. Gives what is to be deleted, and whether another worker that
@@ -27,20 +42,35 @@ impl Clones {
             let long_ago = now_ms().saturating_sub(REMEMBERED_MS);
             let old = record.status.ended_at.is_some_and(|at| at < long_ago);
             if old && record.made.is_none() {
-                note::forget(dir, &id);
+                if let Err(error) = note::forget(dir, &id) {
+                    tracing::warn!(%id, %error, "the note of an old clone could not be deleted");
+                }
                 continue;
             }
             if record.status.state.is_active() {
+                // Without the lock another worker can still be at it.
                 let _held = match note::lock(dir, &id) {
+                    Ok(held) => held,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         busy = true;
                         continue;
                     }
-                    held => held,
+                    Err(error) => {
+                        tracing::warn!(%id, %error, "whether a clone still runs cannot be told");
+                        continue;
+                    }
                 };
-                note::ended_without_us(&mut record);
-                if let Err(error) = note::save(dir, &record) {
-                    tracing::warn!(%id, %error, "how a clone ended could not be noted");
+                // It can have ended since the notes were read.
+                let Ok(now) = note::one(dir, &id) else {
+                    note::unlock(dir, &id);
+                    continue;
+                };
+                record = now;
+                if record.status.state.is_active() {
+                    note::ended_without_us(&mut record);
+                    if let Err(error) = note::save(dir, &record) {
+                        tracing::warn!(%id, %error, "how a clone ended could not be noted");
+                    }
                 }
                 note::unlock(dir, &id);
             }

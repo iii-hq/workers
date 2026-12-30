@@ -19,6 +19,7 @@ use super::asker::only_the_person;
 use super::event::Feed;
 use super::follow::Stop;
 use super::guard::Through;
+use super::hosts;
 use super::note::{self, Record};
 use super::place;
 use super::relay::Calls;
@@ -113,6 +114,7 @@ impl Clones {
         account: Option<Account>,
     ) -> Result<CloneResponse, FsError> {
         let address = Address::parse(&req.url)?;
+        hosts::typed(&address, &cfg).map_err(refuse)?;
         // First of all: the folder is taken by the very clone a second call
         // asks for.
         if let Some(clone) = same_key(&self.entries(), &req)? {
@@ -212,12 +214,16 @@ impl Clones {
     }
 
     /// `shell::repository::stop`: answers once git has ended and its folder is
-    /// gone. One that has ended stays as it is.
+    /// gone. One that has ended stays as it is. An error when that takes long.
     pub async fn stop(&self, id: &str) -> Result<CloneStatus, FsError> {
         let stop = known(&self.entries(), id)?.stop.clone();
         if let Some(stop) = stop {
             let _ = stop.send(Some(Stop::Asked));
-            let _ = tokio::time::timeout(ENDING, stop.closed()).await;
+            if tokio::time::timeout(ENDING, stop.closed()).await.is_err() {
+                let message = "the clone was told to stop, but what it fetched is still being \
+                               deleted: its status says when that is done";
+                return Err(FsError::new("S216", message));
+            }
         }
         self.one(id)
     }
@@ -245,6 +251,7 @@ impl Clones {
     ) -> Result<CloneStatus, FsError> {
         let status = self.one(id)?;
         let address = Address::parse(&status.url)?;
+        hosts::typed(&address, &cfg).map_err(refuse)?;
         let target = place::target(&status.path, &cfg, &self.0.own)?;
         if !status.state.is_active() && status.state != State::Done {
             place::check(&address, &target, &cfg).await?;
@@ -306,7 +313,9 @@ impl Clones {
             if entry.is_some_and(|entry| entry.record.status.state.is_active()) {
                 return Err(running());
             }
-            note::forget(&self.0.dir, id);
+            // Or the next start would have it again.
+            note::forget(&self.0.dir, id)
+                .map_err(|e| FsError::new("S216", format!("it stays on the list: {e}")))?;
             entries.remove(id).is_some()
         };
         self.0.feed.forget(id);

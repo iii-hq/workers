@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::git::{At, LOOK_LIMIT, git};
+use super::git::{At, LOOK_LIMIT, look};
 use super::list::gone;
 use crate::fs::error::FsError;
 
@@ -15,28 +15,16 @@ use crate::fs::error::FsError;
 const COMPARED: u64 = 4 << 20;
 /// So many entries are looked at in the folders git names. Usually the first
 /// file decides.
-const ENTRIES: usize = 20_000;
+pub const ENTRIES: usize = 20_000;
 /// The first line of a `CACHEDIR.TAG`, see <https://bford.info/cachedir/>.
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// One of them, as the rest of a sentence that starts with "it". `main` is
 /// the main checkout.
 pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, FsError> {
-    let args = [
-        "ls-files",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--directory",
-        "-z",
-    ];
-    let out = git(worktree, &args, LOOK_LIMIT).await?;
-    // A folder ends with a slash. It is named even when all in it may go, as
-    // in one that only has a `node_modules`.
-    let names = out.all()?.split_terminator('\0');
-    let names: Vec<String> = names.map(|n| n.trim_end_matches('/').into()).collect();
+    let names = names_of_ignored(worktree).await?;
     let (folder, main) = (worktree.dir.to_path_buf(), main.to_path_buf());
-    let look = move || {
+    let search = move || {
         let mut left = ENTRIES;
         names.iter().find_map(|name| {
             // One that is not UTF-8 cannot be looked up.
@@ -46,7 +34,7 @@ pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, Fs
             only_here(&folder, &main, Path::new(name), &mut left)
         })
     };
-    let found = tokio::task::spawn_blocking(look)
+    let found = tokio::task::spawn_blocking(search)
         .await
         .map_err(|e| FsError::new("S216", format!("looking at ignored files failed: {e}")))?;
     Ok(found.map(|file| {
@@ -55,6 +43,24 @@ pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, Fs
             file.display()
         )
     }))
+}
+
+/// Every file git ignores there, and every folder with nothing of git's in it,
+/// by its name alone.
+pub async fn names_of_ignored(worktree: At<'_>) -> Result<Vec<String>, FsError> {
+    let args = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+    ];
+    let out = look(worktree, &args, LOOK_LIMIT).await?;
+    // A folder ends with a slash. It is named even when all in it may go, as
+    // in one that only has a `node_modules`.
+    let names = out.all()?.split_terminator('\0');
+    Ok(names.map(|n| n.trim_end_matches('/').into()).collect())
 }
 
 /// The first file at or below `path` that would be lost. What cannot be read
@@ -76,8 +82,10 @@ fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Optio
             this()
         };
     }
-    if path.file_name().is_some_and(|name| name == "node_modules") || is_cache(&at) {
-        return None;
+    if can_be_made_again(&at) {
+        // But not a clone in there, with commits of its own perhaps.
+        let clone = repository_in(&at)?;
+        return Some(clone.strip_prefix(folder).unwrap_or(path).to_path_buf());
     }
     let Ok(entries) = at.read_dir() else {
         return this();
@@ -90,6 +98,33 @@ fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Optio
         let found = only_here(folder, main, &path.join(entry.file_name()), left);
         if found.is_some() {
             return found;
+        }
+    }
+    None
+}
+
+/// A folder a build fills anew.
+pub fn can_be_made_again(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == "node_modules") || is_cache(dir)
+}
+
+/// A clone somebody keeps in there, or a package they work on. A folder that
+/// cannot be read says neither, and counts as one.
+pub fn repository_in(folder: &Path) -> Option<PathBuf> {
+    let mut open = vec![folder.to_path_buf()];
+    while let Some(folder) = open.pop() {
+        let Ok(entries) = folder.read_dir() else {
+            return Some(folder);
+        };
+        for entry in entries {
+            // Of a link only the link is in there.
+            let kind = entry.and_then(|entry| Ok((entry.file_type()?, entry)));
+            match kind {
+                Ok((_, entry)) if entry.file_name() == ".git" => return Some(folder),
+                Ok((kind, entry)) if kind.is_dir() => open.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => return Some(folder),
+            }
         }
     }
     None

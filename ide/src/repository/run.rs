@@ -6,11 +6,13 @@ use serde::{Deserialize, Serialize};
 use super::account::in_its_words;
 use super::address::Address;
 use super::failure::{Failure, Reason};
-use super::follow::{Follow, Note, Stopped, Tell};
-use super::guard::{Goal, Guard, Through, is_here};
+use super::follow::{Ended, Follow, Note, Stopped, Tell};
+use super::guard::{Guard, Through, is_here};
+use super::hosts;
 use super::lines::ADDRESS;
 use super::place::Made;
 use super::progress::{Stage, step};
+use super::redirect::{HOPS, next, refused};
 use super::relay::Relay;
 use super::text::shown;
 use crate::config::ShellConfig;
@@ -47,6 +49,10 @@ pub struct Found {
     /// a new name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_to: Option<String>,
+    /// This computer's login could not see it over https, but its ssh key can:
+    /// the repository's address is the one for ssh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_ssh: bool,
 }
 
 pub struct Job<'a> {
@@ -75,7 +81,7 @@ pub async fn run(
     let fetched = fetch(job, through.or(job.through), at, &mut follow, tell).await;
     let mut renamed_to = None;
     // However it ended, and before anything else runs here.
-    let (led_to, goal) = match relay {
+    let from = match relay {
         Some(relay) => {
             relay.open.close().await;
             renamed_to = relay.renamed_to;
@@ -87,7 +93,12 @@ pub async fn run(
     // Anew: the person can have settings for repositories in some folders,
     // which count from now on. And files are written without anything of a
     // relay's around.
-    let guard = Guard::new(at, job.address, None).await?;
+    let mut guard = Guard::new(at, job.address, None).await?;
+    // Files can still come from there, when older ones come later.
+    guard.goal(at, &from.address).await;
+    if job.through.is_none() {
+        guard.may_go(at, &from.address).await?;
+    }
     let whole = guard.command(at, &["rev-parse", "--git-dir"])?;
     if !is_here(follow.answer(whole).await?.as_deref()) {
         return Err(Failure::failed("what git made cannot be read"));
@@ -97,15 +108,14 @@ pub async fn run(
     let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
     let head = follow.answer(guard.command(at, &head)?).await?;
     // A mirror's new name says nothing about the address that was asked for.
-    let typed = goal.is_some_and(|goal| !goal.rewritten);
-    let led_to = led_to
-        .filter(|new| typed && !new.same_as(job.address))
-        .map(|new| new.to_string());
+    let led_to =
+        (!from.rewritten && !from.address.same_as(job.address)).then(|| from.address.to_string());
     let renamed_to = renamed_to.or(led_to).filter(|new| new.len() <= ADDRESS);
     let mut found = Found {
         branch: branch.map(|name| shown(name.trim(), SHOWN)),
         empty: head.is_none(),
         renamed_to,
+        over_ssh: from.over_ssh,
         ..Found::default()
     };
     if !found.empty {
@@ -119,7 +129,15 @@ pub async fn run(
         .await?;
         let checkout = ["checkout", "--force", "--progress", "HEAD", "--"];
         let checkout = guard.command(at, &checkout)?;
-        follow.counters(checkout, tell, None).await?;
+        follow.counters(checkout, tell, false).await?;
+    }
+    if from.address != *job.address && !from.over_ssh {
+        // As git itself does it: it can lead somewhere else tomorrow.
+        let typed = job.address.to_string();
+        let origin = guard.command(at, &["config", "remote.origin.url", &typed])?;
+        if follow.answer(origin).await?.is_none() {
+            return Err(Failure::failed("its address could not be written down"));
+        }
     }
     tell(step(Stage::Finishing));
     let large = ["ls-files", "-z", "--", ":(attr:filter=lfs)"];
@@ -128,34 +146,96 @@ pub async fn run(
     Ok(found)
 }
 
-/// The first step: everything but the files. Where git was led to, and where
-/// it was to go.
+/// Where the repository was in the end.
+struct Source {
+    address: Address,
+    /// A rule of the person's led there, so nothing of it is shown.
+    rewritten: bool,
+    over_ssh: bool,
+}
+
+/// From the address, and once more over ssh when this computer's login cannot see
+/// it there: many have a key and no login for https. Never with an account.
 async fn fetch(
     job: &Job<'_>,
     through: Option<&Through>,
     at: At<'_>,
     follow: &mut Follow<'_>,
     tell: &Tell<'_>,
-) -> Result<(Option<Address>, Option<Goal>), Failure> {
-    let guard = Guard::new(at, job.address, through).await?;
-    let address = job.address.to_string();
-    let mut args = vec![
-        "clone",
-        "--progress",
-        "--no-checkout",
-        "--no-recurse-submodules",
-        "--template=",
-        "--origin",
-        "origin",
-    ];
-    if job.older_files_later {
-        args.push("--filter=blob:none");
+) -> Result<Source, Failure> {
+    let unseen = match fetch_from(job.address, job, through, at, follow, tell).await {
+        Err(why) if why.reason == Reason::NotFound && through.is_none() => why,
+        done => return done,
+    };
+    let ssh = job.address.over_ssh();
+    let Some(ssh) = ssh.filter(|ssh| hosts::typed(ssh, job.cfg).is_ok()) else {
+        return Err(unseen);
+    };
+    match fetch_from(&ssh, job, None, at, follow, tell).await {
+        Ok(from) => Ok(Source {
+            over_ssh: true,
+            ..from
+        }),
+        // Without a key it is as it was. Anything else is about the clone itself.
+        Err(why) => Err(match why.reason {
+            Reason::NotFound | Reason::UnknownHost | Reason::NoNetwork | Reason::Failed => unseen,
+            _ => why,
+        }),
     }
-    args.extend(["--", &address, "."]);
-    let goal = guard.goal(at, job.address).await;
-    let clone = guard.command(at, &args)?;
-    let led_to = follow.counters(clone, tell, goal.as_ref()).await?;
-    Ok((led_to, goal))
+}
+
+/// Fetches everything, and no file is written yet. When the server leads on, git
+/// says so and ends, and the next address is asked anew.
+async fn fetch_from(
+    address: &Address,
+    job: &Job<'_>,
+    through: Option<&Through>,
+    at: At<'_>,
+    follow: &mut Follow<'_>,
+    tell: &Tell<'_>,
+) -> Result<Source, Failure> {
+    let mut guard = Guard::new(at, address, through).await?;
+    let mut from = Source {
+        address: address.clone(),
+        rewritten: false,
+        over_ssh: false,
+    };
+    for _ in 0..=HOPS {
+        let address = from.address.to_string();
+        let mut args = vec![
+            "clone",
+            "--progress",
+            "--no-checkout",
+            "--no-recurse-submodules",
+            "--template=",
+            "--origin",
+            "origin",
+        ];
+        if job.older_files_later {
+            args.push("--filter=blob:none");
+        }
+        args.extend(["--", &address, "."]);
+        // A relay is on this computer. The typed address was looked at before.
+        if through.is_none() {
+            guard.may_go(at, &from.address).await?;
+        }
+        let goal = guard.goal(at, &from.address).await;
+        let clone = guard.command(at, &args)?;
+        let ended = follow.counters(clone, tell, goal.is_some()).await?;
+        let Some(mut goal) = goal else {
+            return Ok(from);
+        };
+        goal.rewritten |= from.rewritten;
+        from.rewritten = goal.rewritten;
+        if ended == Ended::Whole {
+            return Ok(from);
+        }
+        let said = follow.location(guard.look(at, &address)?).await?;
+        from.address = next(said.as_deref(), &goal)?;
+    }
+    Err(refused(
+        "The server leads from one address to the next, and that comes to no end.",
+    ))
 }
 
 /// Before any file is written: a few folders that hold each other many times

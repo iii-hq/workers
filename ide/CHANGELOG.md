@@ -4,6 +4,36 @@
 
 ### Added
 
+- **The person sees and stops what an agent left running** (chat-activity D8).
+  `shell::background::list|read|stop|on-changed` (internal) give the harness a
+  session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
+  any byte offset while it runs, how it ended, and a stop that ends its whole
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). What a finished
+  command left running in that group (`npm run dev &`) stays there to see and to
+  stop, and `shell::kill` and `harness::stop` end it too; the agent hears of its
+  command's end as before. `shell::exec_bg`
+  takes an optional `description` ("Dev server"). A job's record and its
+  `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
+  `agent`, `timeout`), and, when the person did, a `note` that it did not fail
+  and is not to be started again unless they ask. Agents cannot call the four.
+  A command line still never appears in `shell::list`. Whose Chat shows a job comes
+  from the harness alone (1.13.0 or later, by the call's metadata). With an older
+  one these four show nothing, and `harness::stop` ends the session's jobs as
+  before: the two workers update in any order.
+
+- **A worktree that has to stay gives its space back:
+  `shell::worktree::free`.** Each `node_modules` goes, and each folder a build
+  tool tagged as its cache, where git ignores them. Everything else stays, `.env`
+  and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
+  any more (`unused`), and `list` what came free last (`freed`).
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
 - **The worker clones repositories: `shell::repository::clone`.** It answers
   at once and goes on in the background, with progress
   (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
@@ -24,6 +54,15 @@
   the github worker has no login of its own, nothing is cloned. New reasons
   `login_refused` and `other_repository`. It answers the person's screens
   alone, and so does `retry` of such a clone.
+- **A private repository is cloned over ssh when https can't see it.** At
+  GitHub, GitLab.com, Bitbucket and Codeberg, with the key this computer has.
+  `found.over_ssh` says so, and the repository keeps that address.
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
@@ -31,6 +70,12 @@
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
   made in a repository and when each was last used, `shell::worktree::usage`
   what removing one would free.
+- **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
+  It makes the worktree again in the same place and on the branch it was on,
+  also when that branch went with it: `remove` and `sweep` now leave a ref
+  under `refs/iii/worktrees` at its last commit. A folder that was deleted by
+  hand is filled again with what was staged. `dry_run` only says whether it
+  can.
 - **The worker removes worktrees it made: `shell::worktree::remove` and
   `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
   and only a worktree with this worker's own mark is ever removed, with its
@@ -46,12 +91,19 @@
   does that for all of a repository's worktrees unused for `unused_days`,
   except those in the required list `in_use`. `dry_run` only says what would
   happen. Where the system does not tell what runs in a folder (neither Linux
-  nor macOS), `remove` needs `nobody_there: true`. The checks follow T3 Code's (MIT).
+  nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
+  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  without the programs the repository's settings name. The checks follow T3
+  Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
   three are kept per repository, and those of a repository unused for 30 days
   go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
+  takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
+  its steps, with the percent of the files git writes, and `::cancel` stops it
+  and takes back what it made.
 - **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
   used to run the git commands itself, so nothing else could make the same
   worktree. The page now calls the function. A new branch without a start
@@ -243,6 +295,19 @@
 
 ### Changed
 
+- **An agent's file calls leave the permission settings and the chat projects
+  alone.** Only a person changes them, in the console. Every `coder::*` and
+  `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
+  an agent, whatever folders its chat was granted: in `config/` the entries
+  `approval-gate`, `harness` and `harness-chat` (by file name or by the `id`
+  inside), and in `data/` the chat projects, the saved folders, `state/`,
+  `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
+  chmod of `config/`, `data/` or the whole project folder is refused as well,
+  and a recursive `sed` that would reach one of them changes nothing and asks for
+  a narrower `path` or an `include_glob`. The answer is `C220`/`S220`, opens no
+  card and tells the agent what to ask the person.
+  Other settings files, reads and what a person does in the IDE page stay as
+  they were.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
@@ -327,6 +392,32 @@
 
 ### Fixed
 
+- **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
+  The job stayed `running` for up to 10 s after its command ended, while the kill
+  answered `killed: true` and signalled nothing. The process group is signalled
+  now, and a kill that reaches nothing says `killed: false`.
+- **A git read in a folder runs git and nothing else.** The page's status,
+  diff, log and file reads, the turn snapshots, the file watch's check of what
+  is ignored and the templates cache no longer start the file watcher, hooks,
+  filters, merge drivers, diff tools or signature programs set up in a
+  repository, and no longer fetch the objects a partial clone lacks. A turn
+  snapshot still records a repository inside the folder at its commit, and no
+  longer runs git in there. Staging, committing, checking out, merging and
+  pushing work as before. So a Git LFS file can show as changed until an
+  ordinary `git status` has run in the folder; the page sees to that itself
+  after its own checkouts, merges and rollbacks and in a new worktree, which
+  can take a second. Changes inside a submodule do not mark it, and a partial
+  clone shows git's own message for an object it does not have. A diff has a
+  file with a filter as it is on disk, so Generate gives the model only its
+  name, and Copy as patch and Create patch ask to leave it out. All three take
+  a selected name as it is, so `[id].tsx` no longer brings in an edited
+  `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
+  into the old one. The file watch goes on after ten seconds when git does not
+  say what is ignored.
+- **Removing a worktree names the files git ignores.** `git worktree remove`
+  deletes an `.env` or a local database without a word, and so did the IDE page
+  when nothing else was uncommitted. The page now asks first and names them.
+  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,

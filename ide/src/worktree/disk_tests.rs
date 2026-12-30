@@ -85,7 +85,7 @@ async fn without_room_nothing_is_fetched_or_written() {
     let known = sh(&r.repo, &["rev-parse", "origin/main"]);
     commit(&r.remote, "new.txt", "new on the remote");
     let full = keeping(u64::MAX);
-    let err = create(ask(&r.repo, Some("a")), full.clone(), None)
+    let err = create(ask(&r.repo, Some("a")), full.clone(), None, None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "S227", "{}", err.message);
@@ -95,7 +95,7 @@ async fn without_room_nothing_is_fetched_or_written() {
     assert_eq!(sh(&r.repo, &["rev-parse", "origin/main"]), known);
 
     // One that is there takes nothing more.
-    let again = create(ask(&r.repo, Some("there")), full.clone(), None)
+    let again = create(ask(&r.repo, Some("there")), full.clone(), None, None)
         .await
         .unwrap();
     assert_eq!(Path::new(&again.path), there);
@@ -104,12 +104,14 @@ async fn without_room_nothing_is_fetched_or_written() {
     let bare = r.repo.with_file_name("bare.git");
     let to = bare.to_string_lossy();
     sh(&r.remote, &["clone", "-q", "--bare", ".", &to]);
-    let err = create(ask(&bare, Some("a")), full, None).await.unwrap_err();
+    let err = create(ask(&bare, Some("a")), full, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(err.code, "S227", "{}", err.message);
     assert!(err.message.contains("nobody can tell"), "{}", err.message);
 
     // With room it goes on.
-    create(ask(&r.repo, Some("a")), keeping(1), None)
+    create(ask(&r.repo, Some("a")), keeping(1), None, None)
         .await
         .unwrap();
 }
@@ -129,14 +131,19 @@ async fn the_answer_says_what_the_files_take() {
     };
     let before = need(at(&r.repo), at(&r.repo), beside, Some(&*cache)).await;
     assert_eq!(before, Some(BLOCK));
-    let first = create(ask(&r.repo, Some("a")), cfg.clone(), Some(cache.clone()))
-        .await
-        .unwrap();
+    let first = create(
+        ask(&r.repo, Some("a")),
+        cfg.clone(),
+        Some(cache.clone()),
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.disk, Some(ordinary));
     cache.remember(Path::new(&first.path), &cfg).await;
 
     let before = need(at(&r.repo), at(&r.repo), beside, Some(&*cache)).await;
-    let second = create(ask(&r.repo, Some("b")), cfg.clone(), Some(cache))
+    let second = create(ask(&r.repo, Some("b")), cfg.clone(), Some(cache), None)
         .await
         .unwrap();
     let disk = second.disk.unwrap();

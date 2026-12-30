@@ -3,7 +3,9 @@
 
 //! The fast checkout against what plain `git worktree add` writes, on real
 //! repositories. Without copy-on-write (`TMPDIR` on ext4, say) the tests that
-//! need a clone skip themselves; those for the way back to plain git run.
+//! need a clone skip themselves; those for the way back to plain git run. With
+//! `III_TEST_MUST_CLONE` set, as in CI, a skip is a failure, and the
+//! disk space is measured too.
 #![cfg(unix)]
 
 use std::fs;
@@ -63,6 +65,27 @@ fn copy_on_write(dir: &Path) -> bool {
     done.is_ok_and(|out| out.status.success())
 }
 
+fn must_clone() -> bool {
+    std::env::var_os("III_TEST_MUST_CLONE").is_some()
+}
+
+/// How many KiB of the disk `make` takes, and how long. Asks `df`: a clone shows
+/// its full size everywhere else.
+async fn cost(dir: &Path, make: impl Future<Output = ()>) -> (i64, Duration) {
+    let free = || {
+        assert!(Command::new("sync").status().unwrap().success());
+        let out = Command::new("df").arg("-kP").arg(dir).output().unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        let free = out.lines().last().unwrap().split_whitespace().nth(3);
+        free.unwrap().parse::<i64>().unwrap()
+    };
+    let before = free();
+    let start = Instant::now();
+    make.await;
+    let took = start.elapsed();
+    (before - free(), took)
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     top: PathBuf,
@@ -112,6 +135,7 @@ impl Fixture {
 
     /// `false`, and says so, where the disk cannot clone.
     fn can_clone(&self) -> bool {
+        assert!(self.clones || !must_clone(), "no copy-on-write here");
         if !self.clones {
             eprintln!("skipped: no copy-on-write in {}", self.top.display());
         }
@@ -142,7 +166,7 @@ impl Fixture {
     /// A filled worktree that is what plain git makes.
     async fn assert_fills(&self, name: &str) -> PathBuf {
         let (path, filled) = self.fill(name).await;
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         self.assert_like_plain(&path, name);
         path
     }
@@ -268,6 +292,9 @@ async fn an_older_checkout_is_moved_to_the_new_tree() {
         // Close enough to the kept one: no second checkout.
         f.cache.remember(&f.top.join("fast"), &cfg()).await;
         assert_eq!(f.entries().len(), 1);
+        // One file is new and one has other content: they share nothing.
+        let (_, filled) = f.fill("again").await;
+        assert_eq!(filled, Filled::Yes { own: 2 * 4096 });
     }
 }
 
@@ -421,7 +448,7 @@ async fn names_that_differ_only_in_case_never_mix() {
         let mut kept = buckets.flat_map(|name| names(&other.join(name)));
         assert!(!kept.any(|name| !name.starts_with('.')));
     } else {
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         f.assert_like_plain(&path, "fast");
     }
 }
@@ -454,7 +481,7 @@ async fn no_hook_of_the_repository_runs() {
         // `git worktree add` itself runs that one.
         fs::remove_file(f.repo.join(".git/hooks/reference-transaction")).unwrap();
         let (_, filled) = f.fill("fast").await;
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
     }
 }
@@ -514,4 +541,49 @@ async fn nothing_half_done_stays_behind() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(!names(&f.kept).iter().any(|name| name.starts_with('.')));
+}
+
+/// The budget: a quarter of the disk space a plain checkout takes. The time is
+/// only printed, a busy machine says too little about it.
+#[tokio::test]
+async fn takes_a_quarter_of_the_disk_space_at_most() {
+    // Others write to the same disk, so only where somebody asks for it.
+    if !must_clone() {
+        return;
+    }
+    let f = Fixture::new();
+    assert!(f.can_clone());
+    // 64 MiB no disk can compress.
+    let mut noise = 0x9e37_79b9_7f4a_7c15_u64;
+    for n in 0..1024 {
+        let mut bytes = Vec::with_capacity(64 * 1024);
+        while bytes.len() < 64 * 1024 {
+            noise ^= noise << 13;
+            noise ^= noise >> 7;
+            noise ^= noise << 17;
+            bytes.extend(noise.to_le_bytes());
+        }
+        let folder = f.repo.join(format!("data/{}", n % 32));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(n.to_string()), bytes).unwrap();
+    }
+    f.commit();
+    f.remember_main().await;
+    let (mut plain, mut fast) = (Vec::new(), Vec::new());
+    for n in 0..3 {
+        let make = async { drop(f.plain(&format!("plain-{n}"))) };
+        plain.push(cost(&f.top, make).await);
+        let make = async {
+            let filled = f.fill(&format!("fast-{n}")).await.1;
+            assert!(matches!(filled, Filled::Yes { .. }), "{filled:?}");
+        };
+        fast.push(cost(&f.top, make).await);
+    }
+    eprintln!("KiB and time, plain: {plain:?}, fast: {fast:?}");
+    // The middle one of three: something else may have written meanwhile.
+    plain.sort();
+    fast.sort();
+    let (plain, fast) = (plain[1].0, fast[1].0);
+    assert!(plain > 60 * 1024, "plain took {plain} KiB");
+    assert!(fast * 4 < plain, "fast {fast} KiB, plain {plain} KiB");
 }

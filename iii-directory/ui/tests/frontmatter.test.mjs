@@ -4,9 +4,11 @@ import {
   frontmatterBody,
   frontmatterFieldIsSimpleBoolean,
   readFrontmatterField,
+  readFrontmatterStringList,
   restoreFrontmatterFields,
   setFrontmatterBody,
   setFrontmatterField,
+  setFrontmatterStringList,
   withoutFrontmatterFields,
 } from '../src/page/frontmatter.ts'
 
@@ -223,4 +225,32 @@ test('hiding a block-list field never orphans its item lines', () => {
   assert.equal(field.raw, 'skills:\n  - a\n  - b')
   const restored = restoreFrontmatterFields(source, [field])
   assert.ok(restored.includes('skills:\n  - a\n  - b'))
+})
+
+test('a list written at the margin belongs to its field', () => {
+  const file = (yaml) => `---\nname: X\n${yaml}color: blue\n---\nBody.\n`
+  const source = file('skills:\n- a\n# why\n- b\nfunctions:\n- c::d\n# The look\n')
+  assert.deepEqual(readFrontmatterStringList(source, 'skills').values, ['a', 'b'])
+  assert.deepEqual(readFrontmatterStringList(source, 'functions').values, ['c::d'])
+  assert.equal(
+    setFrontmatterStringList(source, 'functions', []),
+    file('skills:\n- a\n# why\n- b\n# The look\n'),
+  )
+  assert.equal(
+    setFrontmatterStringList(source, 'skills', ['a']),
+    file('skills: [a]\nfunctions:\n- c::d\n# The look\n'),
+  )
+  const field = readFrontmatterField(source, ['skills'])
+  const without = withoutFrontmatterFields(source, ['skills', 'functions'])
+  assert.equal(without, file('# The look\n'))
+  assert.match(restoreFrontmatterFields(without, [field]), /^skills:\n- a\n# why\n- b$/m)
+  // Indented items around a comment at the margin, and a field that is no list.
+  assert.equal(
+    withoutFrontmatterFields(file('skills:\n  - a\n# why\n  - b\n'), ['skills']),
+    file(''),
+  )
+  assert.equal(
+    withoutFrontmatterFields(file('description: |\n  - a\n# why\n'), ['description']),
+    file('# why\n'),
+  )
 })

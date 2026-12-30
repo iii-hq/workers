@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::follow::interrupted;
@@ -23,13 +24,47 @@ pub struct Record {
     pub made: Option<Made>,
 }
 
-/// Every record in `dir` that can be read.
-pub fn all(dir: &Path) -> Vec<Record> {
+fn notes(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let notes = fs::read_dir(dir).into_iter().flatten().flatten();
     let notes = notes.map(|entry| entry.path());
-    let notes = notes.filter(|path| path.extension().is_some_and(|end| end == "json"));
-    notes
-        .filter_map(|note| serde_json::from_slice(&fs::read(note).ok()?).ok())
+    notes.filter(|path| path.extension().is_some_and(|end| end == "json"))
+}
+
+/// What a note says. An error only names the place: the parser's own words can
+/// quote what is there, such as an address.
+pub fn parsed<T: DeserializeOwned>(note: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(note).map_err(|e| {
+        let place = format!("line {}, column {}", e.line(), e.column());
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("not readable at {place}"),
+        )
+    })
+}
+
+fn read(note: &Path) -> io::Result<Record> {
+    parsed(&fs::read(note)?)
+}
+
+/// Every record in `dir` that can be read.
+pub fn all(dir: &Path) -> Vec<Record> {
+    notes(dir).filter_map(|note| read(&note).ok()).collect()
+}
+
+/// The one record, as it is by now.
+pub fn one(dir: &Path, id: &str) -> io::Result<Record> {
+    read(&note_of(dir, id))
+}
+
+/// The records in `dir` that cannot be read, and why.
+pub fn unreadable(dir: &Path) -> Vec<(PathBuf, io::Error)> {
+    let failed = notes(dir).filter_map(|note| {
+        let error = read(&note).err()?;
+        Some((note, error))
+    });
+    // One can go in this very moment.
+    failed
+        .filter(|(_, error)| error.kind() != io::ErrorKind::NotFound)
         .collect()
 }
 
@@ -51,7 +86,7 @@ pub fn ended_without_us(record: &mut Record) {
     status.failure = Some(interrupted());
 }
 
-fn note_of(dir: &Path, id: &str) -> PathBuf {
+pub fn note_of(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
@@ -59,11 +94,14 @@ fn lock_of(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.lock"))
 }
 
-/// In one step: a crash leaves the note from before.
 pub fn save(dir: &Path, record: &Record) -> io::Result<()> {
-    let note = note_of(dir, &record.status.id);
+    write(&note_of(dir, &record.status.id), record)
+}
+
+/// In one step: a crash leaves the note from before.
+pub fn write(note: &Path, what: &impl Serialize) -> io::Result<()> {
     let new = note.with_extension("new");
-    fs::write(&new, serde_json::to_vec(record)?)?;
+    fs::write(&new, serde_json::to_vec(what)?)?;
     fs::rename(new, note)
 }
 
@@ -82,7 +120,10 @@ pub fn unlock(dir: &Path, id: &str) {
     let _ = fs::remove_file(lock_of(dir, id));
 }
 
-pub fn forget(dir: &Path, id: &str) {
-    let _ = fs::remove_file(note_of(dir, id));
-    unlock(dir, id);
+pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
+    match fs::remove_file(note_of(dir, id)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => unlock(dir, id),
+    }
+    Ok(())
 }

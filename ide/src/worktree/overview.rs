@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::list::{Repository, gone, real};
-use super::mark::Marks;
+use super::mark::{self, FreedNote, Marks};
 use super::named::named;
 use super::sweep::last_use;
 use crate::config::ShellConfig;
@@ -41,6 +41,9 @@ pub struct MadeWorktree {
     /// Its folder was deleted, and git still lists it. Left out otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folder_gone: bool,
+    /// When `shell::worktree::free` was there last, and what came free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freed: Option<FreedNote>,
 }
 
 /// Asks git once and looks at a few times per worktree, at none of its files.
@@ -57,6 +60,7 @@ pub async fn list(req: ListRequest, cfg: Arc<ShellConfig>) -> Result<ListRespons
             branch: wt.branch.clone(),
             last_used_at: used.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
             folder_gone: gone(&wt.path),
+            freed: mark::freed(&marked.admin),
         })
     });
     Ok(ListResponse {

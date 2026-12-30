@@ -3,7 +3,9 @@
 //! continuously (`Page.startScreencast`); the worker calls
 //! `browser::on-frame-event` with each one (observed with `{ session_id }`
 //! args, it reaches that tab's viewers only) and keeps the newest in memory,
-//! which `browser::frame` hands out for a viewer's first paint. All three are
+//! which `browser::frame` hands out for a viewer's first paint, and to a
+//! viewer that asks for each picture (`viewer_id` with `wait_ms`, see
+//! `crate::pull`) instead of observing. All three are
 //! internal console-UI plumbing, not agent surface — agents read pages with
 //! `browser::snapshot` and `browser::screenshot`.
 //!
@@ -114,12 +116,48 @@ pub struct FrameInput {
     /// the newest frame still has this seq.
     #[serde(default)]
     pub since_frame: Option<u64>,
+    /// Asks as this viewer of `browser::screencast::start`: the answer is
+    /// the newest picture, never one it was already given, and
+    /// `active: false` once it holds no lease (start again).
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+    /// How long to wait for that picture (ms, with `viewer_id`; 0..25000,
+    /// default 0). The response omits `frame` when none came in time. Keep a
+    /// few calls waiting (at most 4) and each picture arrives as soon as it
+    /// is drawn; one that comes while none waits gives way to the next.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+}
+
+/// A viewer's validated ask for a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullRequest {
+    pub viewer_id: String,
+    pub wait: std::time::Duration,
+}
+
+impl FrameInput {
+    /// The viewer this call asks as: None for a plain read.
+    pub fn pull(&self) -> Result<Option<PullRequest>, String> {
+        let Some(viewer_id) = &self.viewer_id else {
+            return match self.wait_ms {
+                Some(wait) if wait > 0 => Err("wait_ms needs a viewer_id".to_string()),
+                _ => Ok(None),
+            };
+        };
+        Ok(Some(PullRequest {
+            viewer_id: super::stream::viewer_id(viewer_id)?,
+            wait: std::time::Duration::from_millis(
+                self.wait_ms.unwrap_or(0).min(crate::pull::MAX_WAIT_MS),
+            ),
+        }))
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FrameOutput {
     /// Base64 JPEG of the newest frame; absent when `since_frame` is still
-    /// current or no frame has arrived yet.
+    /// current, no frame has arrived yet, or none came within `wait_ms`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
     /// Page-viewport width the frame maps to (input coordinate space).
@@ -128,7 +166,8 @@ pub struct FrameOutput {
     pub height: u32,
     pub frame_seq: u64,
     pub timestamp: i64,
-    /// False when no screencast is running (call screencast::start first).
+    /// False when no screencast is running, or the `viewer_id` holds no lease
+    /// (call screencast::start first).
     pub active: bool,
 }
 

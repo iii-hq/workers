@@ -4,13 +4,14 @@
 //! What would be lost with a worktree. Whatever cannot be told counts as a
 //! loss, or is an error: both keep the worktree.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
 use super::elsewhere::{Known, left_behind, only_here, stash};
-use super::git::{At, LOOK_LIMIT, QUICK, git};
+use super::git::{At, LOOK_LIMIT, QUICK, git, look};
 use super::ignored::ignored;
-use super::list::{Listed, gone, real};
+use super::list::{Listed, gone, listed, real};
 use crate::fs::error::FsError;
 
 /// What git leaves in the worktree's own folder of it until it is done.
@@ -27,18 +28,9 @@ const UNFINISHED: [(&str, &str); 9] = [
     ("BISECT_START", "bisect"),
 ];
 
-/// Lists untracked files even where `status.showUntrackedFiles=no`, asks the
-/// disk and no file watcher, and leaves the index alone.
-const STATUS: [&str; 8] = [
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-    "status",
-    "--porcelain",
-    "-z",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-];
+/// Lists untracked files even where `status.showUntrackedFiles=no`. A submodule
+/// that is checked out keeps the worktree whatever is in it, see [`in_folder`].
+const STATUS: [&str; 4] = ["status", "--porcelain", "-z", "--untracked-files=normal"];
 
 /// Each as the rest of a sentence that starts with "it". Empty when nothing
 /// gets lost. `all` are the repository's worktrees, `admin` is git's own
@@ -57,13 +49,7 @@ pub async fn losses(
         lost.push("is locked".to_string());
     }
     lost.extend(at_work(admin));
-    let inside = |other: &&Listed| real(&other.path).starts_with(&folder) && !gone(&other.path);
-    if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(inside) {
-        lost.push(format!(
-            "has another worktree inside it, {}",
-            other.path.display()
-        ));
-    }
+    lost.extend(inside(all, &folder, &folder));
     let twin = |other: &&Listed| other.branch.is_some() && other.branch == wt.branch;
     if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(twin) {
         lost.push(format!(
@@ -77,6 +63,7 @@ pub async fn losses(
     };
     if gone(&wt.path) {
         lost.extend(without_folder(repo, &folder, admin).await?);
+        lost.extend(submodule_kept(admin));
     } else {
         let worktree = At {
             dir: &wt.path,
@@ -126,6 +113,8 @@ pub async fn last_look(
 ) -> Result<Vec<String>, FsError> {
     let worktree = At { dir: place, ..repo };
     let mut lost = at_work(admin);
+    // Git lists one that came into it by the folder's old name.
+    lost.extend(inside(&listed(repo).await?, &real(&wt.path), place));
     lost.extend(in_folder(worktree, repo.dir, admin).await?);
     let head = git(worktree, &["rev-parse", "--verify", "HEAD"], QUICK).await?;
     if head.line() != wt.head.as_deref() {
@@ -137,8 +126,19 @@ pub async fn last_look(
     Ok(lost)
 }
 
+/// Another worktree inside `folder`, which is at `place` now.
+pub fn inside(all: &[Listed], folder: &Path, place: &Path) -> Option<String> {
+    let is_in = |other: &&Listed| {
+        let path = real(&other.path);
+        let within = path.strip_prefix(folder).ok();
+        within.is_some_and(|rest| !rest.as_os_str().is_empty() && !gone(&place.join(rest)))
+    };
+    let other = all.iter().find(is_in)?.path.display();
+    Some(format!("has another worktree inside it, {other}"))
+}
+
 /// What git has begun there and not ended.
-fn at_work(admin: &Path) -> Vec<String> {
+pub fn at_work(admin: &Path) -> Vec<String> {
     let mut lost = Vec::new();
     if let Some((_, what)) = UNFINISHED.iter().find(|(file, _)| !gone(&admin.join(file))) {
         lost.push(format!("has a {what} in progress"));
@@ -170,41 +170,34 @@ async fn without_folder(
         "HEAD",
         "--",
     ];
-    let staged = !git(repo, &args, LOOK_LIMIT).await?.yes()?;
+    let staged = !look(repo, &args, LOOK_LIMIT).await?.yes()?;
     Ok(staged.then(|| "has staged changes, although its folder is gone".into()))
 }
 
 async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<String>, FsError> {
-    let other = || Ok(vec!["is no longer the folder git made for it".to_string()]);
-    // Not through a link: git would empty the folder behind it.
-    if !worktree.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return other();
+    if let Some(why) = is_another(worktree, admin).await? {
+        return Ok(vec![why]);
     }
-    let own = git(worktree, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
-    if own.line().map(|dir| real(Path::new(dir))) != Some(real(admin)) {
-        return other();
-    }
-    // With a `core.worktree` of its own git looks at another folder, and says
-    // nothing of what is in this one.
-    let looks_at = git(worktree, &["rev-parse", "--show-toplevel"], QUICK).await?;
-    let looks_at = looks_at.stdout.trim_end_matches(['\r', '\n']);
-    if looks_at.is_empty() || real(Path::new(looks_at)) != real(worktree.dir) {
-        let why = "has a core.worktree setting, so git does not look at its files";
-        return Ok(vec![why.to_string()]);
-    }
-
     let mut lost = Vec::new();
-    let status = git(worktree, &STATUS, LOOK_LIMIT).await?;
+    let status = look(worktree, &STATUS, LOOK_LIMIT).await?;
     let mut files = status.all()?.split_terminator('\0');
-    if files.clone().any(|file| !file.starts_with("?? ")) {
-        lost.push("has uncommitted changes".to_string());
+    let mut changed = files.clone().filter(|file| !file.starts_with("?? "));
+    if changed.clone().next().is_some() {
+        let unwritten = filtered_unwritten(worktree).await?;
+        let only_its_filter = |file: &str| {
+            let path = file.strip_prefix(" M ");
+            path.is_some_and(|path| unwritten.contains(path))
+        };
+        if !changed.all(only_its_filter) {
+            lost.push("has uncommitted changes".to_string());
+        }
     }
     if files.any(|file| file.starts_with("?? ")) {
         lost.push("has untracked files".into());
     }
     lost.extend(ignored(worktree, main).await?);
 
-    let index = git(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
+    let index = look(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
     let (mut hidden, mut submodule) = (None, None);
     for (info, name) in index
         .all()?
@@ -232,11 +225,79 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
     }
     if let Some(name) = submodule {
         lost.push(format!("has a submodule checked out, {name}"));
-    } else if !gone(&admin.join("modules")) {
-        // Outlives the submodule's files, and can hold commits.
-        lost.push("has the repository of a submodule".into());
+    } else {
+        lost.extend(submodule_kept(admin));
     }
     Ok(lost)
+}
+
+/// The files git takes for modified only because their filter is off, as with
+/// Git LFS: it compares a file again that was written in the second its index
+/// was. The size and times the index has for it, to the nanosecond, say that
+/// nobody wrote it since. The worktree worker's status does the same.
+#[cfg(unix)]
+async fn filtered_unwritten(worktree: At<'_>) -> Result<HashSet<String>, FsError> {
+    use std::os::unix::fs::MetadataExt;
+    let with_filter = ":(exclude,attr:!filter)";
+    let args = ["ls-files", "-m", "--debug", "-z", "--", with_filter];
+    let out = look(worktree, &args, LOOK_LIMIT).await?;
+    let mut unwritten = HashSet::new();
+    // An older git does not know the pathspec: then they count as changed.
+    let mut rest = out.all().unwrap_or_default();
+    // After each path come five lines: ctime, mtime, two more, and the size.
+    while let Some((path, noted)) = rest.split_once('\0') {
+        let lines: Vec<&str> = noted.splitn(6, '\n').collect();
+        let [ctime, mtime, _, _, size, next] = lines[..] else {
+            break;
+        };
+        rest = next;
+        let Ok(file) = worktree.dir.join(path).symlink_metadata() else {
+            continue;
+        };
+        let same = file.is_file()
+            && ctime == format!("  ctime: {}:{}", file.ctime(), file.ctime_nsec())
+            && mtime == format!("  mtime: {}:{}", file.mtime(), file.mtime_nsec())
+            && size.starts_with(&format!("  size: {}\t", file.size()));
+        if same {
+            unwritten.insert(path.to_string());
+        }
+    }
+    Ok(unwritten)
+}
+
+/// The index has no such times there: a filtered file can keep the worktree.
+#[cfg(not(unix))]
+async fn filtered_unwritten(_: At<'_>) -> Result<HashSet<String>, FsError> {
+    Ok(HashSet::new())
+}
+
+/// Whether git works on another folder than this one, whatever the reason: then
+/// what it says is not about the files in here.
+pub async fn is_another(worktree: At<'_>, admin: &Path) -> Result<Option<String>, FsError> {
+    let other = || Ok(Some("is no longer the folder git made for it".to_string()));
+    // Not through a link: git would empty the folder behind it.
+    if !worktree.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return other();
+    }
+    let own = git(worktree, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
+    if own.line().map(|dir| real(Path::new(dir))) != Some(real(admin)) {
+        return other();
+    }
+    // With a `core.worktree` of its own git looks at another folder, and says
+    // nothing of what is in this one.
+    let looks_at = git(worktree, &["rev-parse", "--show-toplevel"], QUICK).await?;
+    let looks_at = looks_at.stdout.trim_end_matches(['\r', '\n']);
+    if looks_at.is_empty() || real(Path::new(looks_at)) != real(worktree.dir) {
+        let why = "has a core.worktree setting, so git does not look at its files";
+        return Ok(Some(why.to_string()));
+    }
+    Ok(None)
+}
+
+/// Outlives the submodule's files, and can hold commits.
+fn submodule_kept(admin: &Path) -> Option<String> {
+    let kept = !gone(&admin.join("modules"));
+    kept.then(|| "has the repository of a submodule".into())
 }
 
 /// No such folder, or nothing in it: a submodule that is not checked out.

@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::super::create::create;
 use super::super::elsewhere::Remotes;
 use super::super::list::listed;
-use super::super::remove::{self, Order};
+use super::super::remove::{self, AFTER_THE_LOOK, Order};
 use super::super::testing::*;
 use super::*;
 
@@ -39,6 +39,45 @@ fn is_back(r: &Repos, folder: &Path) {
     );
 }
 
+// Prevents: a full disk that no worktree can be removed from.
+#[tokio::test]
+async fn on_a_full_disk_it_gives_up_what_was_kept_for_that() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let admin = admin(&folder);
+    let reserve = admin.join(mark::RESERVE);
+    assert_eq!(reserve.metadata().unwrap().len(), 16 << 10);
+    FULL.set(true);
+    let aside = Aside::put(&folder, &admin).unwrap();
+    assert!(!folder.exists() && !reserve.exists());
+    // It has one again when it comes back.
+    aside.back().unwrap();
+    is_back(&r, &folder);
+    assert!(reserve.exists());
+    drop(aside);
+    FULL.set(false);
+    goes(&folder).await;
+}
+
+// Prevents: a link in git's folder that makes this worker write somewhere else.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_written_through_a_link() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let admin = admin(&folder);
+    let elsewhere = r.repo.with_file_name("elsewhere");
+    for name in [mark::RESERVE, mark::FILE] {
+        fs::remove_file(admin.join(name)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, admin.join(name)).unwrap();
+    }
+    mark::reserve(&admin);
+    let (dir, cfg) = (folder.as_path(), cfg());
+    let mark = mark::Mark::new("a".into(), None, Default::default());
+    mark::write(At { dir, cfg: &cfg }, &mark).await;
+    assert!(gone(&elsewhere));
+}
+
 #[tokio::test]
 async fn what_appears_after_the_first_look_keeps_it() {
     let r = repos();
@@ -58,6 +97,17 @@ async fn what_appears_after_the_first_look_keeps_it() {
     assert!(found[0].ends_with("such as .env"), "{found:?}");
     is_back(&r, &folder);
     fs::remove_file(&env).unwrap();
+
+    // Git's status says nothing of this one, nor of what is in it.
+    ignore(&r, "node_modules/\n");
+    let inner = folder.join("node_modules/inner");
+    let path = inner.to_string_lossy();
+    let add = ["worktree", "add", "-q", "-b", "inner", &path];
+    let found = delete_after(&r, &folder, || drop(sh(&r.repo, &add))).await;
+    let why = "has another worktree inside it";
+    assert!(found.iter().any(|lost| lost.starts_with(why)), "{found:?}");
+    assert!(inner.join("base.txt").exists());
+    sh(&r.repo, &["worktree", "remove", &path]);
 
     sh(&folder, &["switch", "-q", "--detach"]);
     let late = || drop(commit(&folder, "late.txt", "late"));
@@ -140,7 +190,9 @@ async fn one_that_was_left_aside_comes_back() {
     made(&r, "b").await;
     is_back(&r, &folder);
     die(&r, &folder);
-    let again = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let again = create(ask(&r.repo, Some("a")), cfg(), None, None)
+        .await
+        .unwrap();
     assert_eq!((again.created, Path::new(&again.path)), (false, &*folder));
     is_back(&r, &folder);
 
@@ -230,63 +282,57 @@ async fn nobody_brings_back_what_is_being_removed() {
     goes(&folder).await;
 }
 
-/// A filter git runs for the last look leaves a program behind.
+/// Somebody starts one in the folder by its new name, once its files were looked at.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_program_that_starts_during_the_last_look_keeps_it() {
     let r = repos();
     let folder = made(&r, "a").await;
-    let pid = r.repo.with_file_name("pid");
-    let attributes = r.repo.join(".git/info/attributes");
-    write(&attributes, "base.txt filter=leaves\n");
-    let clean = format!(
-        "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '{}'; cat",
-        pid.display()
-    );
-    sh(&r.repo, &["config", "filter.leaves.clean", &clean]);
-    // The same content with another time: git has to read it.
-    write(&folder.join("base.txt"), "base");
+    let place = place_of(&folder);
+    let started = std::rc::Rc::new(std::cell::Cell::new(None));
+    let program = started.clone();
+    AFTER_THE_LOOK.set(Some(Box::new(move || {
+        let mut sleep = std::process::Command::new("sleep");
+        program.set(Some(sleep.arg("60").current_dir(place).spawn().unwrap()));
+    })));
     let found = delete_after(&r, &folder, || {}).await;
-    let left = fs::read_to_string(&pid).unwrap();
-    let ended = std::process::Command::new("kill").arg(left.trim()).status();
-    assert!(ended.unwrap().success());
+    let mut program = started.take().unwrap();
+    program.kill().unwrap();
+    program.wait().unwrap();
     let seen = |why: &String| why.starts_with("has a process running in it, sleep");
     assert!(found.iter().any(seen), "{found:?}");
     is_back(&r, &folder);
 }
 
 /// A program changes a file git has just looked at, and ends: git's status
-/// says nothing of it. A filter for the next file makes that the same every
-/// time.
+/// says nothing of it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_program_that_ends_during_the_last_look_is_seen() {
     let r = repos();
-    commit(&r.remote, "a.txt", "a");
     let folder = made(&r, "a").await;
     let looked = r.repo.with_file_name("looked");
-    let done = r.repo.with_file_name("done");
-    let (looked, done) = (looked.display(), done.display());
-    let attributes = r.repo.join(".git/info/attributes");
-    write(&attributes, "base.txt filter=wait\n");
-    let clean = format!("touch '{looked}'; while [ ! -e '{done}' ]; do sleep 0.02; done; cat");
-    sh(&r.repo, &["config", "filter.wait.clean", &clean]);
-    // The same content with another time: git has to read it.
-    write(&folder.join("base.txt"), "base");
     let edit = format!(
-        "while [ ! -e '{looked}' ]; do sleep 0.02; done; printf edited > a.txt; touch '{done}'"
+        "while [ ! -e '{}' ]; do sleep 0.02; done; printf edited > base.txt",
+        looked.display()
     );
     let mut program = std::process::Command::new("sh")
         .args(["-c", &edit])
         .current_dir(&folder)
         .spawn()
         .unwrap();
+    AFTER_THE_LOOK.set(Some(Box::new(move || {
+        write(&looked, "");
+        program.wait().unwrap();
+    })));
     let found = delete_after(&r, &folder, || {}).await;
-    program.wait().unwrap();
     let seen = |why: &String| why.starts_with("has a process running in it, ");
     assert!(found.iter().any(seen), "{found:?}");
     is_back(&r, &folder);
-    assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "edited");
+    assert_eq!(
+        fs::read_to_string(folder.join("base.txt")).unwrap(),
+        "edited"
+    );
 }
 
 #[tokio::test]

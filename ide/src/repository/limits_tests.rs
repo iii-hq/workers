@@ -2,7 +2,7 @@ use std::fs;
 
 use super::super::failure::Reason;
 use super::super::follow::room;
-use super::super::note::{lock, save};
+use super::super::note::{lock, save, unreadable};
 use super::super::place::Made;
 use super::super::progress::Stage;
 use super::super::testing::*;
@@ -174,6 +174,51 @@ async fn left_behind(w: &World, name: &str) -> (String, Made) {
     (id, made)
 }
 
+// Prevents: another worker's clone taken for interrupted because its lock could
+// not be asked, and an empty folder deleted that only has the name.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_cannot_be_told_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    let (id, made) = left_behind(&w, "theirs").await;
+    let lock = w.notes.join(format!("{id}.lock"));
+    fs::write(&lock, "").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+    // Whoever may do everything can open it all the same.
+    if fs::File::options().write(true).open(&lock).is_err() {
+        let next = Clones::new(w.data.clone(), Feed::new(None));
+        let (left, busy) = next.read_back();
+        assert!(left.is_empty() && !busy);
+        let note = super::super::note::one(&w.notes, &id).unwrap();
+        assert_eq!(note.status.state, State::Running);
+    }
+
+    let elsewhere = w.top.join("elsewhere");
+    fs::rename(&made.place, &elsewhere).unwrap();
+    fs::create_dir(&made.place).unwrap();
+    made.remove().unwrap();
+    assert!(made.place.exists() && elsewhere.join("half.txt").exists());
+}
+
+// Prevents: a link deleted that only has the folder's name.
+#[test]
+fn a_link_in_its_place_stays() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let dir = tempfile::tempdir().unwrap();
+    let mut made = Made::planned(&dir.path().join("app"));
+    made.make().unwrap();
+    fs::rename(&made.place, dir.path().join("ours")).unwrap();
+    let theirs = dir.path().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    link(&theirs, &made.place).unwrap();
+    assert!(made.remove().is_err());
+    assert!(made.place.symlink_metadata().is_ok() && theirs.exists());
+}
+
 #[tokio::test]
 async fn a_restart_clears_what_was_left_and_offers_another_try() {
     let w = world();
@@ -211,6 +256,32 @@ async fn a_restart_clears_what_was_left_and_offers_another_try() {
     };
     tokio::time::timeout(limit, ended).await.unwrap();
     assert!(w.projects.join("half/base.txt").exists());
+}
+
+/// Neither lost without a word nor in the way of the others.
+#[tokio::test]
+async fn a_record_that_cannot_be_read_is_named_and_stays() {
+    let w = world();
+    let (half, made) = left_behind(&w, "half").await;
+    let broken = w.notes.join("broken.json");
+    write(&broken, r#"{ "status": "private.example/web" }"#);
+    let named = unreadable(&w.notes);
+    let [(note, error)] = &named[..] else {
+        panic!("{named:?}");
+    };
+    assert_eq!(note, &broken);
+    // Where it breaks, but nothing of what is in it.
+    let error = error.to_string();
+    assert!(
+        error.contains("line 1") && !error.contains("private"),
+        "{error}"
+    );
+
+    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let (left, busy) = next.read_back();
+    assert_eq!(status(&next, &half).state, State::Interrupted);
+    next.clone().clear(left, busy).await;
+    assert!(broken.exists() && !made.place.exists());
 }
 
 /// The one before can still be ending when the next one starts.

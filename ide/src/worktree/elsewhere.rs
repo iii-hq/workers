@@ -8,7 +8,7 @@ use tokio::sync::{Mutex, OnceCell};
 use super::base::{FETCH_LIMIT, default_branch, exists};
 use super::clone_dir::is_hex;
 use super::fast_checkout::digest;
-use super::git::{At, LOOK_LIMIT, QUICK, git};
+use super::git::{At, LOOK_LIMIT, QUICK, git, look};
 use crate::fs::error::FsError;
 
 /// The commits each remote has a branch at, right now, by the digest of its
@@ -134,7 +134,7 @@ async fn missing(repo: At<'_>, tip: &str, elsewhere: &[String]) -> Result<u64, F
     args.extend(elsewhere.iter().map(String::as_str));
     // In a bare repository `refs/heads/main` is a file as well.
     args.push("--");
-    let out = git(repo, &args, LOOK_LIMIT).await?;
+    let out = look(repo, &args, LOOK_LIMIT).await?;
     let count = out.line().and_then(|count| count.parse().ok());
     count.ok_or_else(|| out.failure())
 }
@@ -157,7 +157,7 @@ pub async fn left_behind(
         "HEAD",
         "--",
     ];
-    let log = git(repo, &args, LOOK_LIMIT).await?;
+    let log = look(repo, &args, LOOK_LIMIT).await?;
     // From a branch it has the branch's name there.
     let left = log.all()?.lines().filter_map(|entry| {
         let from = entry.strip_prefix("checkout: moving from ")?;
@@ -167,11 +167,14 @@ pub async fn left_behind(
     let left: BTreeSet<&str> = left.collect();
     for commit in left {
         // Git deleted it already, a while after it was left.
-        if !git(repo, &["cat-file", "-e", commit], QUICK).await?.yes()? {
+        if !look(repo, &["cat-file", "-e", commit], QUICK)
+            .await?
+            .yes()?
+        {
             continue;
         }
         let args = ["rev-list", "--count", commit, "--not", "--branches", "--"];
-        let out = git(repo, &args, LOOK_LIMIT).await?;
+        let out = look(repo, &args, LOOK_LIMIT).await?;
         if out.all()?.trim() != "0" && only_here(repo, commit, remotes).await? > 0 {
             let short = &commit[..10];
             return Ok(Some(format!(
@@ -201,7 +204,7 @@ pub async fn stash(
         "refs/stash",
         "--",
     ];
-    let out = git(repo, &args, QUICK).await?;
+    let out = look(repo, &args, QUICK).await?;
     for line in out.all()?.lines() {
         let Some((parents, message)) = line.split_once('\t') else {
             continue;
@@ -224,7 +227,7 @@ pub async fn stash(
                     "refs/heads",
                     "refs/remotes",
                 ];
-                let there = git(repo, &args, LOOK_LIMIT).await?;
+                let there = look(repo, &args, LOOK_LIMIT).await?;
                 let commits = remotes.commits(repo).await?;
                 let holds = |line: &str| match line.split_once(' ') {
                     Some((name, commit)) => {
@@ -248,13 +251,16 @@ async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
     let Some(name) = default_branch(repo).await? else {
         return Ok(Vec::new());
     };
-    let name = name.strip_prefix("origin/").unwrap_or(&name);
+    // Not of a local branch that is called so itself.
+    let local = exists(repo, &format!("refs/heads/{name}")).await?;
+    let remote = name.strip_prefix("origin/").filter(|_| !local);
+    let name = remote.unwrap_or(&name);
     let (here, remote) = (
         format!("refs/heads/{name}"),
         format!("refs/remotes/*/{name}"),
     );
     let args = ["for-each-ref", "--format=%(refname)", &here, &remote];
-    let out = git(repo, &args, QUICK).await?;
+    let out = look(repo, &args, QUICK).await?;
     if !out.ok() {
         return Err(out.failure());
     }
@@ -266,13 +272,13 @@ async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
 async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> {
     // Only where git's own merge decides, and before it does: a driver such as
     // `merge=ours` drops the branch's side and would pass for merged.
-    let bases = git(repo, &["merge-base", "--all", target, tip], QUICK).await?;
+    let bases = look(repo, &["merge-base", "--all", target, tip], QUICK).await?;
     // Several would be merged with each other first, other files than these.
     let Some(base) = bases.line().filter(|all| all.lines().count() == 1) else {
         return Ok(false);
     };
     let how = ["diff-tree", "-r", "--name-only", "-z", "--no-renames"];
-    let changed = git(repo, &[&how[..], &[base, tip]].concat(), LOOK_LIMIT).await?;
+    let changed = look(repo, &[&how[..], &[base, tip]].concat(), LOOK_LIMIT).await?;
     if !changed.ok() {
         return Ok(false);
     }
@@ -282,10 +288,16 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
         return Ok(false);
     }
     let files: Vec<&str> = changed.split_terminator('\0').collect();
+    // What git says of an attribute without a value, a driver can be called too.
+    let called_so = "^merge\\.(set|unspecified)\\.";
+    let ask = ["config", "--name-only", "--get-regexp", called_so];
+    if git(repo, &ask, QUICK).await?.yes()? {
+        return Ok(false);
+    }
     // As many as fit on any system's command line.
     for files in files.chunks(100) {
         let ask = ["check-attr", "-z", "merge", "--"];
-        let out = git(repo, &[&ask[..], files].concat(), QUICK).await?;
+        let out = look(repo, &[&ask[..], files].concat(), QUICK).await?;
         // `<file> merge <value>`, for each file or it was not all read.
         let fields: Vec<&str> = out.stdout.split_terminator('\0').collect();
         let by_git = |value: &&str| matches!(*value, "unspecified" | "set");
@@ -308,9 +320,9 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
         "merge-tree",
         "--write-tree",
     ];
-    let merge = git(repo, &[&plain[..], &[target, tip]].concat(), LOOK_LIMIT).await?;
+    let merge = look(repo, &[&plain[..], &[target, tip]].concat(), LOOK_LIMIT).await?;
     let tree = format!("{target}^{{tree}}");
-    let tree = git(repo, &["rev-parse", &tree], QUICK).await?;
+    let tree = look(repo, &["rev-parse", &tree], QUICK).await?;
     Ok(merge.ok() && tree.line().is_some() && merge.stdout.lines().next() == tree.line())
 }
 

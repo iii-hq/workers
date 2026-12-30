@@ -64,6 +64,8 @@ async fn unused_worktrees_go_and_the_others_say_why_not() {
     assert!(!clean.exists() && dirty.join("new.txt").exists());
     // One without the mark is not even named.
     assert!(by_hand.join("base.txt").exists());
+    // Nobody uses it any more; the one before was too young to say so.
+    assert!(answer.kept[0].unused && !early.kept[0].unused);
 }
 
 #[tokio::test]
@@ -147,7 +149,9 @@ async fn whatever_a_use_leaves_behind_counts() {
         .unwrap();
     assert_eq!(paths(&answer.removed), [folder.as_path()]);
     assert_eq!(last_use(&folder, &admin), Some(long_ago));
-    let again = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let again = create(ask(&r.repo, Some("a")), cfg(), None, None)
+        .await
+        .unwrap();
     assert!(!again.created);
     let answer = sweep(unused(&r.repo, &[], false), cfg(), None)
         .await
@@ -283,6 +287,24 @@ async fn one_in_use_through_a_link_stays_after_a_removal_that_broke_off() {
     let answer = sweep_in(31, unused(&r.repo, &[&link], false)).await;
     assert_eq!(only_kept(&answer), (folder.as_path(), "it is in use"));
     assert!(folder.join("web/app.txt").exists());
+}
+
+/// The link is in one worktree and leads into another, which comes later.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_in_use_through_another_worktree_keeps_both() {
+    let r = repos();
+    ignore(&r, "node_modules/\n");
+    let (a, b) = (made(&r, "a").await, made(&r, "b").await);
+    let link = a.join("node_modules/link");
+    fs::create_dir(a.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let answer = sweep_in(31, unused(&r.repo, &[&link], false)).await;
+    assert!(answer.removed.is_empty(), "{answer:?}");
+    assert!(answer.kept.iter().all(|kept| kept.why == "it is in use"));
+    // Without it, both go.
+    let answer = sweep_in(31, unused(&r.repo, &[], false)).await;
+    assert_eq!(paths(&answer.removed), [a.as_path(), b.as_path()]);
 }
 
 /// The link is in another worktree, and that one is aside.

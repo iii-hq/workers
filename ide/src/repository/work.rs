@@ -51,7 +51,11 @@ impl Clones {
             status.ended_at = Some(now_ms());
             status.now_at(None);
             match result {
-                Ok(()) => (status.state, status.failure) = (State::Done, None),
+                Ok(()) => {
+                    (status.state, status.failure) = (State::Done, None);
+                    // Only now: with it a restart knows that the clone is whole.
+                    entry.record.made = None;
+                }
                 Err(failure) => {
                     status.state = match failure.reason {
                         Reason::Stopped => State::Stopped,
@@ -148,16 +152,14 @@ impl Clones {
                 }
             }
         };
-        let deleted = match result {
-            Ok(()) => Ok(()),
-            Err(_) => place::delete(made).await,
-        };
-        match deleted {
-            // Ended, and nothing beside it any more.
-            Ok(()) => {
-                let _ = self.change(id, How::Noted, |entry| entry.record.made = None);
+        if result.is_err() {
+            match place::delete(made).await {
+                // Ended, and nothing beside it any more.
+                Ok(()) => {
+                    let _ = self.change(id, How::Noted, |entry| entry.record.made = None);
+                }
+                Err(error) => tracing::warn!(%id, %error, "what is left of a clone stays for now"),
             }
-            Err(error) => tracing::warn!(%id, %error, "what is left of a clone stays for now"),
         }
         result
     }

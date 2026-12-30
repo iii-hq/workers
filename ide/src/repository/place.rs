@@ -11,11 +11,16 @@ use super::address::Address;
 use super::follow::room;
 use super::process::Process;
 use super::text::is_unseen;
+#[cfg(windows)]
+use super::windows::on_disk;
+#[cfg(windows)]
+pub use super::windows::plain;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::worktree::create::allowed;
 use crate::worktree::git::{At, QUICK, git};
 use crate::worktree::list::{gone, real, refuse};
+#[cfg(not(windows))]
 use crate::worktree::usage::OnDisk;
 
 /// What this worker gives a folder git fills, and [`crate::worktree`] one it
@@ -34,8 +39,16 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     };
     let folder = parent.canonicalize();
     let folder = folder.map_err(|e| FsError::from_io(&parent.to_string_lossy(), e))?;
+    let folder = plain(folder);
     let target = folder.join(name);
-    allowed(&target, cfg)?;
+    may_go(&target, cfg, own)?;
+    Ok(target)
+}
+
+/// Whether a repository may go to `target`, a path without links. Nothing of
+/// it has to be there.
+pub fn may_go(target: &Path, cfg: &ShellConfig, own: &Path) -> Result<(), FsError> {
+    allowed(target, cfg)?;
     for part in target.iter().map(|part| part.to_string_lossy()) {
         let ours = |start: &&str| part.to_lowercase().starts_with(*start);
         if part.chars().any(char::is_control) || is_git(&part) || OURS.iter().any(ours) {
@@ -45,16 +58,17 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     // Its files would be git's own settings and hooks there. Not only below
     // git's own names: a folder `origin` with a file `main` in it is
     // `origin/main` to git.
-    if folder.ancestors().any(holds_a_repository) {
+    if target.ancestors().skip(1).any(holds_a_repository) {
         return Err(refuse(
             "this folder is inside a bare repository, where git would take files of the new one \
              for its own: choose a folder outside of it",
         ));
     }
-    if target.starts_with(real(own)) {
+    // Both ways, as not every path has a short form.
+    if target.starts_with(plain(real(own))) || real(target).starts_with(real(own)) {
         return Err(refuse("this folder is the worker's own"));
     }
-    Ok(target)
+    Ok(())
 }
 
 /// Whether git, or some disk, takes `name` for `.git`: with other letters,
@@ -98,8 +112,12 @@ pub async fn check(address: &Address, target: &Path, cfg: &ShellConfig) -> Resul
         let message = format!("{shown} is there already, and not an empty folder");
         return Err(FsError::new("S213", message));
     }
-    let parent = target.parent().unwrap_or(target);
-    room(parent, cfg).map_err(|full| FsError::new("S227", full.message))
+    has_room(target.parent().unwrap_or(target), cfg)
+}
+
+/// S227 when the disk of `folder` is too full for another repository.
+pub fn has_room(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+    room(folder, cfg).map_err(|full| FsError::new("S227", full.message))
 }
 
 async fn is_clone_of(address: &Address, folder: &Path, cfg: &ShellConfig) -> bool {
@@ -134,6 +152,12 @@ pub struct Made {
     pub git: Option<Process>,
 }
 
+#[cfg(not(windows))]
+pub fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(not(windows))]
 fn on_disk(path: &Path) -> Option<(u64, u64)> {
     let meta = path.symlink_metadata().ok().filter(|meta| meta.is_dir())?;
     let on_disk = OnDisk::of(&meta);
@@ -141,22 +165,34 @@ fn on_disk(path: &Path) -> Option<(u64, u64)> {
 }
 
 impl Made {
+    /// `place` itself, for what is not renamed at the end.
+    pub fn of(place: PathBuf) -> Self {
+        Self {
+            place,
+            is: None,
+            git: None,
+        }
+    }
+
     /// Beside `target`, so that the last step is a rename. To be noted before
     /// [`Self::make`].
     pub fn planned(target: &Path) -> Self {
         // Another name each time: something of the last attempt may still
         // write to its own.
         let new = uuid::Uuid::new_v4().simple();
-        Self {
-            place: target.with_file_name(format!("{}{new}", OURS[0])),
-            is: None,
-            git: None,
-        }
+        Self::of(target.with_file_name(format!("{}{new}", OURS[0])))
     }
 
     pub fn make(&mut self) -> io::Result<()> {
         fs::create_dir(&self.place)?;
         self.is = on_disk(&self.place);
+        if self.is.is_none() {
+            // It could not be told from another one later. Only takes an empty
+            // folder.
+            let _ = fs::remove_dir(&self.place);
+            let why = "this drive does not tell its folders apart";
+            return Err(io::Error::other(why));
+        }
         Ok(())
     }
 
@@ -170,7 +206,7 @@ impl Made {
     pub fn finish(&self, target: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
         let same = target.parent().is_some_and(|parent| {
             let real = parent.canonicalize();
-            real.is_ok_and(|real| real == parent)
+            real.is_ok_and(|real| plain(real) == parent)
         });
         if !same || !self.is_at(&self.place) {
             return Err(refuse("the folder it was to go to was moved meanwhile"));
@@ -200,7 +236,15 @@ impl Made {
             }
             if !self.is_at(&self.place) {
                 // Never noted as made: it can only be empty.
-                return fs::remove_dir(&self.place);
+                if self.is.is_none() {
+                    return fs::remove_dir(&self.place);
+                }
+                // Another folder has the name by now, and ours is elsewhere.
+                if on_disk(&self.place).is_some() {
+                    return Ok(());
+                }
+                // A link, a file, or a drive that does not say.
+                return Err(io::Error::other("something else has its name"));
             }
             if fs::remove_dir_all(&self.place).is_ok() {
                 return Ok(());

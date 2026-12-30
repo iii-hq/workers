@@ -11,9 +11,11 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { quoteShellArg } from '../lib/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
-import { git, run } from './git-actions'
+import { READ_ONLY } from './git'
+import { git, gitAttribute, run, settleFiltered } from './git-actions'
 import { basename } from './paths'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
@@ -394,6 +396,7 @@ export async function createWorktree(
     { path: main.path, branch: name, ...(from === undefined ? {} : { base: from, from_remote: false }) },
     { timeoutMs: CREATE_TIMEOUT_MS },
   )
+  await settleFiltered(host, made.path)
   return {
     path: made.path,
     branch: made.branch,
@@ -406,8 +409,30 @@ export async function createWorktree(
   }
 }
 
+/** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
+    plain `git worktree remove` deletes them without a word. Null when there
+    are none. Packages (`node_modules`) and folders tagged as a cache
+    (`CACHEDIR.TAG`, as Cargo's `target`) don't count. */
+async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
+  const list = [READ_ONLY, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'] as const
+  // A folder that is ignored as a whole is one entry, with a slash at its end.
+  const all = await run(host, wt, [...list, '--directory', '--no-empty-directory'], 'git ls-files')
+  const entries = all.stdout.split('\0').filter((entry) => entry !== '' && basename(entry) !== 'node_modules')
+  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `:(literal)${folder}CACHEDIR.TAG`)
+  const tagged = new Set<string>()
+  // As many as fit on any system's command line.
+  for (let at = 0; at < tags.length; at += 100) {
+    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
+    for (const tag of found.stdout.split('\0')) tagged.add(tag)
+  }
+  const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
+  if (kept.length === 0) return null
+  const more = kept.length > 3 ? ` and ${kept.length - 3} more` : ''
+  return `files git ignores (${kept.slice(0, 3).join(', ')}${more})`
+}
+
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
-    words. Uncommitted or untracked files throw an error marked
+    words. Uncommitted, untracked or ignored files throw an error marked
     `dirty: true`, which only `force` gets past, so the caller can ask
     before they are deleted. Git's list and status are read afresh: a lock,
     a nested worktree or an edit can be newer than `list`. */
@@ -418,7 +443,9 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const worktrees = await readWorktrees(host, main.path)
   const now = worktrees.find((other) => other.path === wt.path)
   if (!now) throw new Error(`${name} is no longer a worktree`)
-  if (now.locked) throw new Error(`${name} is locked; unlock it first with git worktree unlock ${wt.path}`)
+  if (now.locked) {
+    throw new Error(`${name} is locked; unlock it first with git worktree unlock ${quoteShellArg(wt.path)}`)
+  }
   // `git worktree remove` deletes the whole folder, worktrees inside it too.
   const nested = worktrees.find((other) => other !== now && !other.prunable && isInside(other.path, wt.path))
   if (nested) {
@@ -427,12 +454,23 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       `${where} (${nested.branch ?? 'detached'}) is a worktree inside ${name}; removing ${name} would delete it too`,
     )
   }
-  if (force || now.prunable) return
+  if (now.prunable) return
+  // Nor with force: whoever confirmed it was told nothing of these files. Git
+  // answers this itself, as paths can differ through links.
+  const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')
+  if (here.stdout.trim() !== 'true') {
+    throw new Error(
+      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${quoteShellArg(wt.path)} config --worktree --unset core.worktree`,
+    )
+  }
+  if (force) return
   // Each of these is lost with the folder, and only --force takes them. They
   // are named together, so a forced removal is confirmed knowing all of it.
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
-  if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  let changed = status.stdout.trim() !== ''
+  const ignored = await ignoredFiles(host, wt.path)
+  if (ignored !== null) lost.push(ignored)
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])
@@ -455,7 +493,9 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
     const top = await git(host, dir, ['rev-parse', '--show-toplevel']).catch(() => null)
     if (top?.exit_code === 0 && top.stdout.trim() === dir) {
       populated = true
-      break
+      // The status above says nothing of edits inside a submodule.
+      changed ||= (await run(host, dir, STATUS, 'git status')).stdout.trim() !== ''
+      if (changed) break
     }
   }
   const modules = await git(host, wt.path, ['rev-parse', '--path-format=absolute', '--git-path', 'modules'])
@@ -466,6 +506,7 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       () => false,
     ))
   if (populated || kept) lost.push('submodule repositories')
+  if (changed) lost.unshift('uncommitted changes')
   if (lost.length > 0) {
     const listed = lost.length === 1 ? lost[0] : `${lost.slice(0, -1).join(', ')} and ${lost[lost.length - 1]}`
     throw Object.assign(new Error(`${name} has ${listed}`), { dirty: true })
@@ -529,7 +570,8 @@ async function integrated(host: Host, cwd: string, branch: string, target: strin
   const ancestor = await git(host, cwd, ['merge-base', '--is-ancestor', theirs, ours])
   if (ancestor.exit_code === 0) return true
   // `merge.default` would name a driver for paths without the attribute.
-  const merged = await git(host, cwd, ['-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs])
+  const args = [READ_ONLY, '-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs]
+  const merged = await git(host, cwd, args)
   if (merged.exit_code !== 0) return false
   const tree = await git(host, cwd, ['rev-parse', `${ours}^{tree}`])
   if (tree.exit_code !== 0 || merged.stdout.split('\n')[0] !== tree.stdout.trim()) return false
@@ -540,11 +582,8 @@ async function integrated(host: Host, cwd: string, branch: string, target: strin
   const changed = await git(host, cwd, ['diff', '--name-only', '-z', '--no-renames', base.stdout.trim(), theirs])
   if (changed.exit_code !== 0 || changed.stdout_truncated) return false
   const paths = changed.stdout.split('\0').filter(Boolean)
-  const attrs = await git(host, cwd, ['check-attr', '-z', '--stdin', 'merge'], undefined, { stdin: paths.join('\0') })
-  // `<path> NUL merge NUL <value> NUL` for each path, or it was not all read.
-  const fields = attrs.stdout.split('\0')
-  if (attrs.exit_code !== 0 || fields.length !== paths.length * 3 + 1) return false
-  return fields.every((value, i) => i % 3 !== 2 || value === 'unspecified' || value === 'set' || value === 'text')
+  const values = await gitAttribute(host, cwd, 'merge', paths)
+  return values?.every((value) => value === 'unspecified' || value === 'set' || value === 'text') ?? false
 }
 
 /** The subjects a squash would fold together, oldest first. This is the
@@ -585,6 +624,7 @@ export async function mergeWorktree(
     const pending = await git(host, cwd, ['rev-parse', '--quiet', '--verify', ref])
     if (pending.exit_code === 0) throw new Error(`finish the ${ref.split('_')[0].toLowerCase()} in progress first`)
   }
+  if (!options.squash) await settleFiltered(host, cwd)
   const status = await run(host, cwd, STATUS, 'git status')
   if (/^(?:U.|.U|AA|DD) /m.test(status.stdout)) throw new Error('resolve the conflicted files first')
   if (options.squash) {

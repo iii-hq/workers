@@ -17,16 +17,19 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
 
 use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
-use super::git::{At, command, hooks_of};
+use super::disk::on_disk;
+use super::git::{At, PART, Pipe, command, hooks_of};
 use super::index_stat::{Index, os_path};
 use super::list::listed;
 use crate::config::ShellConfig;
+use crate::exec::host::kill_process_group;
 
 /// Moving a clone over fewer files than this is cheaper than keeping, and
 /// later deleting, one more checkout.
@@ -51,8 +54,9 @@ const QUIET: [&str; 2] = ["core.hooksPath=/dev/null", "submodule.recurse=false"]
 /// Whether [`CheckoutCache::fill`] did the checkout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filled {
-    /// Every file is there and git's index matches.
-    Yes,
+    /// Every file is there and git's index matches. So many bytes are the
+    /// worktree's own, as the kept checkout had these files otherwise.
+    Yes { own: u64 },
     /// The worktree is unusable now: take it back and use plain git.
     No,
 }
@@ -103,7 +107,7 @@ impl CheckoutCache {
     /// the caller's.
     pub async fn fill(&self, worktree: &Path, cfg: &ShellConfig) -> Filled {
         match self.try_fill(At { dir: worktree, cfg }).await {
-            Some(()) => Filled::Yes,
+            Some(own) => Filled::Yes { own },
             None => Filled::No,
         }
     }
@@ -128,7 +132,7 @@ impl CheckoutCache {
             .join(digest([common.as_os_str().as_encoded_bytes()]))
     }
 
-    async fn try_fill(&self, worktree: At<'_>) -> Option<()> {
+    async fn try_fill(&self, worktree: At<'_>) -> Option<u64> {
         // Never a main checkout, whose `.git` is the repository.
         if !worktree.dir.join(".git").symlink_metadata().ok()?.is_file() {
             return None;
@@ -146,7 +150,7 @@ impl CheckoutCache {
             return None;
         }
         let Some(changes) = changes else {
-            return Some(());
+            return Some(0);
         };
         if clashes_before(worktree.dir, &staged.index, &changes.added)
             || writes_with_filter(worktree, &changes.written).await?
@@ -156,7 +160,12 @@ impl CheckoutCache {
         let mut args: Vec<&str> = QUIET.iter().flat_map(|set| ["-c", *set]).collect();
         args.extend(["read-tree", "-m", "-u", &base.tree, &target.tree]);
         git(worktree, &args, None, None).await?;
-        (!target.hook.exists() && !clash_after(worktree.dir, &changes.added)).then_some(())
+        if target.hook.exists() || clash_after(worktree.dir, &changes.added) {
+            return None;
+        }
+        let files = changes.written.iter().map(|path| os_path(path));
+        let files = files.filter_map(|path| worktree.dir.join(path).symlink_metadata().ok());
+        Some(files.map(|file| on_disk(file.len())).sum())
     }
 
     async fn keep(&self, worktree: At<'_>) -> Option<()> {
@@ -454,31 +463,78 @@ async fn git<S: AsRef<OsStr>>(
     index: Option<&Path>,
     input: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let (code, answer) = run(at, args, index, input).await?;
-    (code == 0).then_some(answer)
+    let (code, answer, said) = run(at, args, index, input).await?;
+    if code != 0 {
+        let step = step(args);
+        tracing::warn!(code, said = %printable(&said), "fast checkout: git {step} failed");
+        return None;
+    }
+    Some(answer)
 }
 
 /// For a question that git may have no answer to, which it says with 1:
-/// `Some(None)`. `None` when it could not be asked.
+/// `Some(None)`. `None` when it could not be asked, as an older git does not
+/// know every question.
 async fn asked(at: At<'_>, args: &[&str]) -> Option<Option<Vec<u8>>> {
     match run(at, args, None, None).await? {
-        (0, answer) => Some(Some(answer)),
-        (1, _) => Some(None),
-        _ => None,
+        (0, answer, _) => Some(Some(answer)),
+        (1, ..) => Some(None),
+        (code, _, said) => {
+            let step = step(args);
+            tracing::debug!(code, said = %printable(&said), "fast checkout: git {step} has no answer");
+            None
+        }
     }
 }
 
+/// Git's own name for what it was told to do.
+fn step<S: AsRef<OsStr>>(args: &[S]) -> String {
+    let words = args.iter().map(|arg| arg.as_ref().to_string_lossy());
+    let mut words = words.filter(|word| !word.starts_with('-') && !word.contains('='));
+    words.next().unwrap_or_default().into_owned()
+}
+
+/// What git said, for the log. A line with an address stays out: that can hold
+/// a password, and a partial clone asks its remote for files. The rest can hold
+/// a file's name, which can be anything.
+fn printable(said: &str) -> String {
+    let lines = said.lines().map(str::trim);
+    let lines =
+        lines.filter(|line| !line.is_empty() && !line.contains("://") && !line.contains('@'));
+    let shown = |line: &str| {
+        let mut shown = String::new();
+        for c in line.chars().take(300) {
+            match c {
+                '\'' | '"' => shown.push(c),
+                c => shown.extend(c.escape_debug()),
+            }
+        }
+        shown
+    };
+    lines.take(5).map(shown).collect::<Vec<_>>().join("; ")
+}
+
+/// Git's exit code and answer, and what it said when it failed.
 async fn run<S: AsRef<OsStr>>(
     at: At<'_>,
     args: &[S],
     index: Option<&Path>,
     input: Option<&[u8]>,
-) -> Option<(i32, Vec<u8>)> {
+) -> Option<(i32, Vec<u8>, String)> {
     let mut command = command(at).ok()?;
+    command.args(args);
+    run_for(GIT_LIMIT, command, index, input).await
+}
+
+async fn run_for(
+    limit: Duration,
+    mut command: Command,
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Option<(i32, Vec<u8>, String)> {
     command
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -486,21 +542,78 @@ async fn run<S: AsRef<OsStr>>(
         command.env("GIT_INDEX_FILE", index);
     }
     let mut child = command.spawn().ok()?;
-    let stdin = child.stdin.take();
-    // Both at once: git answers while it still reads.
+    let pid = child.id();
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
+    let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
+    // Nobody waits for its end: an ssh that git started for a partial clone can
+    // stay for the next connection, and holds it open.
+    let said = Pipe::read(child.stderr.take(), PART);
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             let _ = stdin.write_all(input).await;
         }
     };
-    let ended = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let out = tokio::time::timeout(GIT_LIMIT, ended).await.ok()?.ok()?;
-    Some((out.status.code()?, out.stdout))
+    let answer = async {
+        let mut answer = Vec::new();
+        // Both at once: git answers while it still reads.
+        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut answer));
+        read.ok()?;
+        // Only now: the number of a git that was waited for can be another's.
+        Some((child.wait().await.ok()?.code()?, answer))
+    };
+    if let Ok(answer) = tokio::time::timeout(limit, answer).await {
+        let (code, answer) = answer?;
+        let said = match code {
+            0 => String::new(),
+            _ => said.text().await,
+        };
+        return Some((code, answer, said));
+    }
+    // With what git started, such as a file watcher.
+    kill_process_group(pid);
+    #[cfg(windows)]
+    if let Some(tree) = tree {
+        tree.end();
+    }
+    // Where there are no groups, at least git itself.
+    let _ = child.start_kill();
+    // One that hangs in the system, on a drive that is gone, never ends.
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    let args: Vec<&OsStr> = command.as_std().get_args().collect();
+    tracing::warn!("fast checkout: git {} took too long", step(&args));
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a file watcher that goes on writing after git was given up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_git_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let mut git = command(at).unwrap();
+        git.args([
+            "-c",
+            "alias.w=!echo $PPID > git; sh -c 'sleep 2; echo late > late' & wait",
+            "w",
+        ]);
+        let limit = Duration::from_millis(500);
+        assert!(run_for(limit, git, None, None).await.is_none());
+        let git = std::fs::read_to_string(dir.path().join("git")).unwrap();
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(git.trim().parse().unwrap(), 0) } == 0;
+        assert!(!there, "git was not waited for");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!dir.path().join("late").exists());
+    }
 
     #[test]
     fn only_git_that_names_its_attributes_files_is_used() {
@@ -514,6 +627,44 @@ mod tests {
         ] {
             assert_eq!(new_enough(version), enough, "{version}");
         }
+    }
+
+    #[test]
+    fn a_failure_is_named_without_any_address() {
+        let args = ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u"];
+        assert_eq!(step(&args), "read-tree");
+        let said = "warning: one\n\nfatal: unable to access 'https://me:secret@example.com/r.git/': no\ngit@example.com: denied\nerror: 'two'\n";
+        assert_eq!(printable(said), "warning: one; error: 'two'");
+        assert_eq!(
+            printable("a\u{1b}[31mred\u{202e}b"),
+            r"a\u{1b}[31mred\u{202e}b"
+        );
+        let many = "fatal: again\n".repeat(1000);
+        assert_eq!(printable(&many).matches("again").count(), 5);
+        assert_eq!(printable(&"x".repeat(1000)).len(), 300);
+    }
+
+    // Prevents: ten minutes of waiting for a stream that what git started keeps.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_git_leaves_behind_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let began = std::time::Instant::now();
+        for code in [0, 3] {
+            // Only the error stream stays open.
+            let left = format!(
+                "alias.left=!sleep 60 </dev/null >/dev/null & echo answer; echo said >&2; exit {code}"
+            );
+            let (ended, answer, said) = run(at, &["-c", &left, "left"], None, None).await.unwrap();
+            assert_eq!((ended, &answer[..]), (code, &b"answer\n"[..]));
+            assert_eq!(said.trim(), if code == 0 { "" } else { "said" });
+        }
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

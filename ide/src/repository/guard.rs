@@ -11,6 +11,7 @@ use url::{Host, Url};
 
 use super::address::Address;
 use super::failure::{Failure, Reason};
+use super::hosts;
 use crate::worktree::git::{At, QUICK, command};
 
 /// Another address git goes to instead, for one process: a relay another
@@ -40,7 +41,7 @@ impl Through {
 }
 
 /// Where git goes for an address, by the person's own rules (`insteadOf`), if
-/// that is `https`: only there git itself says of a redirect.
+/// that is `https`: only there git itself says that the server leads elsewhere.
 pub struct Goal {
     pub address: Address,
     /// It is another than the one that was asked for. A rule can have a login
@@ -62,7 +63,7 @@ pub struct Guard {
 
 /// From the worker's own environment, where that is passed on: they lead git
 /// somewhere else.
-const FORGOTTEN: [&str; 4] = [
+pub(super) const FORGOTTEN: [&str; 4] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_CURL_VERBOSE",
     "GIT_OBJECT_DIRECTORY",
@@ -91,9 +92,8 @@ impl Guard {
             ("fetch.uriProtocols", ""),
             ("core.askPass", ""),
             ("credential.interactive", "false"),
-            // To another name of the repository. Another host is not followed
-            // either: that is seen when git says so.
-            ("http.followRedirects", "initial"),
+            // Where a server leads is looked at first, see `redirect`.
+            ("http.followRedirects", "false"),
             // No name in it stands for `.git` on any system.
             ("core.protectHFS", "true"),
             ("core.protectNTFS", "true"),
@@ -118,14 +118,7 @@ impl Guard {
             ("GIT_ASKPASS", String::new()),
             ("SSH_ASKPASS_REQUIRE", "never".into()),
             ("GCM_INTERACTIVE", "never".into()),
-            // Fails where it would ask, also for a key it does not know.
-            (
-                "GIT_SSH_COMMAND",
-                format!(
-                    "{ssh} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
-                     -o PermitLocalCommand=no"
-                ),
-            ),
+            ("GIT_SSH_COMMAND", guarded(ssh)),
             ("GIT_LFS_SKIP_SMUDGE", "1".into()),
             ("GIT_PROGRESS_DELAY", "0".into()),
             ("LC_ALL", "C".into()),
@@ -151,7 +144,6 @@ impl Guard {
                 ("http.extraHeader".into(), String::new()),
                 (format!("http.{there}.extraHeader"), through.header.clone()),
                 (format!("http.{there}.proxy"), String::new()),
-                ("http.followRedirects".into(), "false".into()),
                 // The relay has the login.
                 ("credential.helper".into(), String::new()),
             ] {
@@ -186,8 +178,20 @@ impl Guard {
         Some(to.trim().to_string())
     }
 
-    pub async fn goal(&self, at: At<'_>, address: &Address) -> Option<Goal> {
+    /// Whether git may go there, by `repositories.hosts`.
+    pub async fn may_go(&self, at: At<'_>, address: &Address) -> Result<(), Failure> {
+        hosts::led(self.goes_to(at, address).await.as_deref(), at.cfg)
+    }
+
+    /// From now on git follows no redirect there.
+    pub async fn goal(&mut self, at: At<'_>, address: &Address) -> Option<Goal> {
         let to = self.goes_to(at, address).await?;
+        // By the whole address: a setting of the person's for that server would
+        // win over one for all.
+        if to.starts_with("http") {
+            let key = format!("http.{to}.followRedirects");
+            self.settings.push((key, "false".into()));
+        }
         let goal = Address::parse(&to).ok().filter(Address::is_https)?;
         Some(Goal {
             address: goal,
@@ -221,6 +225,17 @@ impl Guard {
         Ok(command)
     }
 
+    /// Asks the server once more, only to see where it leads: git prints its
+    /// answers, but not their content and no login.
+    pub fn look(&self, at: At<'_>, address: &str) -> Result<Command, Failure> {
+        let mut command = self.command(at, &["ls-remote", "--", address, "HEAD"])?;
+        command
+            .env("GIT_TRACE_CURL", "1")
+            .env("GIT_TRACE_CURL_NO_DATA", "1")
+            .env("GIT_TRACE_REDACT", "1");
+        Ok(command)
+    }
+
     /// What a successful git printed.
     pub async fn ask(&self, at: At<'_>, args: &[&str]) -> Option<String> {
         let (code, text) = printed(self.command(at, args).ok()?).await.ok()?;
@@ -246,6 +261,39 @@ async fn printed(mut command: Command) -> io::Result<(Option<i32>, String)> {
     let ran = tokio::time::timeout(QUICK, run).await;
     let (code, text) = ran.unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))?;
     Ok((code, String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// `ssh` as the person has it, but it fails where it would ask, also for a key it
+/// does not know, and hands neither their login nor a port on to anybody. Of what
+/// it is told twice it keeps the first, so this comes right behind the program.
+/// Only `-A` and `-K` count wherever they stand, until `-a` and `-k`.
+fn guarded(ssh: &str) -> String {
+    const OURS: &str = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
+                        -o GSSAPIDelegateCredentials=no -o ClearAllForwardings=yes \
+                        -o PermitLocalCommand=no";
+    // A program of another name does with them what it wants.
+    let (program, rest) = ssh.split_at(end_of_ssh(ssh).unwrap_or(ssh.len()));
+    format!("{program} {OURS}{rest} -a -k")
+}
+
+/// Where the word ends that names the program `ssh`, as a shell reads it.
+fn end_of_ssh(command: &str) -> Option<usize> {
+    let (mut word, mut quote) = (String::new(), None);
+    for (at, c) in command.char_indices().chain([(command.len(), ' ')]) {
+        match quote {
+            Some(end) if c == end => quote = None,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None if c.is_whitespace() => {
+                let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+                if matches!(&*name.to_ascii_lowercase(), "ssh" | "ssh.exe") {
+                    return Some(at);
+                }
+                word.clear();
+            }
+            _ => word.push(c),
+        }
+    }
+    None
 }
 
 fn allowed(through: Option<&Through>) -> &'static str {
@@ -282,11 +330,13 @@ async fn asked(at: At<'_>, args: &[&str]) -> Result<Option<String>, Failure> {
 }
 
 #[cfg(not(test))]
-fn person(_: &mut Command) {}
+pub(super) fn person(_: &mut Command) {}
 
 #[cfg(test)]
 thread_local! {
     static PERSON: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// For a test on a computer without git.
+    pub static NO_GIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Git settings a test wants the person to have, instead of the real ones.
@@ -296,7 +346,12 @@ pub fn set_person(settings: std::path::PathBuf) {
 }
 
 #[cfg(test)]
-fn person(command: &mut Command) {
+pub(super) fn person(command: &mut Command) {
+    if NO_GIT.get() {
+        command.env("PATH", "/nowhere");
+    }
+    // Every computer can make an address up now, so none depends on its names.
+    command.env("EMAIL", "made-up@example.com");
     let settings = PERSON.with(|person| person.borrow().clone());
     command.env("GIT_CONFIG_NOSYSTEM", "1");
     command.env("GIT_CONFIG_GLOBAL", settings.unwrap_or("/dev/null".into()));
@@ -312,6 +367,36 @@ mod tests {
         let all = command.as_std().get_envs();
         all.filter_map(|(key, value)| Some((text(key), text(value?))))
             .collect()
+    }
+
+    // Prevents: a setting of the person's for ssh that wins over the clone's.
+    #[test]
+    fn what_ssh_is_told_for_a_clone_comes_first() {
+        for (ssh, program, rest) in [
+            ("ssh", "ssh", ""),
+            (
+                "ssh -A -o StrictHostKeyChecking=no",
+                "ssh",
+                " -A -o StrictHostKeyChecking=no",
+            ),
+            (
+                "env A='b c' /usr/bin/ssh -v",
+                "env A='b c' /usr/bin/ssh",
+                " -v",
+            ),
+            (
+                r#""C:\Program Files\OpenSSH\ssh.exe" -v"#,
+                r#""C:\Program Files\OpenSSH\ssh.exe""#,
+                " -v",
+            ),
+            // Not a word of its own, and a program nobody knows.
+            ("my-ssh -i ~/.ssh/id", "my-ssh -i ~/.ssh/id", ""),
+        ] {
+            let told = guarded(ssh);
+            let ours = format!("{program} -o BatchMode=yes -o StrictHostKeyChecking=yes ");
+            assert!(told.starts_with(&ours), "{told}");
+            assert!(told.ends_with(&format!("=no{rest} -a -k")), "{told}");
+        }
     }
 
     #[tokio::test]
@@ -335,10 +420,13 @@ mod tests {
             ("0", "")
         );
         let ssh = &env["GIT_SSH_COMMAND"];
-        assert!(ssh.starts_with("ssh -i mine -o BatchMode=yes"), "{ssh}");
+        assert!(ssh.starts_with("ssh -o BatchMode=yes"), "{ssh}");
+        assert!(ssh.ends_with(" -i mine -a -k"), "{ssh}");
         for no in [
             "StrictHostKeyChecking=yes",
             "ForwardAgent=no",
+            "GSSAPIDelegateCredentials=no",
+            "ClearAllForwardings=yes",
             "PermitLocalCommand=no",
         ] {
             assert!(ssh.contains(no), "{ssh}");
@@ -453,8 +541,12 @@ mod tests {
         set_person(person);
         let goal = async |text: &str| {
             let address = Address::parse(text).unwrap();
-            let guard = Guard::new(at, &address, None).await.unwrap();
+            let mut guard = Guard::new(at, &address, None).await.unwrap();
             let goal = guard.goal(at, &address).await;
+            // For the very address, or a setting for that server would win.
+            let all = guard.settings.iter().filter(|(_, value)| value == "false");
+            let own = all.filter(|(key, _)| key.ends_with("/web.followRedirects"));
+            assert_eq!(own.count(), usize::from(goal.is_some()), "{text}");
             goal.map(|goal| (goal.address.to_string(), goal.rewritten))
         };
         let mirror = ("https://mirror.test/gh/acme/web".to_string(), true);

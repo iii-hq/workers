@@ -5,10 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::fast_checkout::digest;
@@ -17,6 +19,8 @@ use super::list::real;
 use crate::fs::error::FsError;
 
 pub const FILE: &str = "iii-worktree.json";
+/// See [`reserve`].
+pub const RESERVE: &str = "iii-reserve";
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Mark {
@@ -90,9 +94,81 @@ pub async fn write(worktree: At<'_>, mark: &Mark) {
 }
 
 async fn try_write(worktree: At<'_>, mark: &Mark) -> Result<(), FsError> {
-    let file = admin_dir(worktree).await?.join(FILE);
+    let admin = admin_dir(worktree).await?;
+    let file = admin.join(FILE);
     let text = serde_json::to_vec(mark).map_err(|e| FsError::new("S216", e.to_string()))?;
-    fs::write(&file, text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))
+    write_new(&file, &text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))?;
+    reserve(&admin);
+    Ok(())
+}
+
+/// Only where nothing is yet, not even a link: that could lead anywhere. Whole
+/// or not at all.
+fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = fs::File::create_new(file)?.write_all(bytes);
+    written.inspect_err(|_| {
+        let _ = fs::remove_file(file);
+    })
+}
+
+/// Its branch has another name now, and is still this worker's.
+pub fn renamed(marked: &Marked, branch: &str) {
+    let mark = Mark {
+        branch: branch.into(),
+        start: marked.mark.start.clone(),
+        owner: marked.mark.owner.clone(),
+        remotes: marked.mark.remotes.clone(),
+    };
+    let file = marked.admin.join(FILE);
+    let new = marked.admin.join("iii-worktree.new");
+    let _ = fs::remove_file(&new);
+    // In one step: there is always one that can be read.
+    let written = serde_json::to_vec(&mark)
+        .map_err(io::Error::from)
+        .and_then(|text| write_new(&new, &text))
+        .and_then(|()| fs::rename(&new, &file));
+    if let Err(error) = written {
+        tracing::warn!(%error, "a branch's new name could not be noted; the branch stays when its worktree goes");
+    }
+}
+
+/// Some space on the worktree's own disk, beside its mark. Its removal has to
+/// write two small files first, and gives this up for them when the disk is
+/// full: that is when a removal is wanted most.
+pub fn reserve(admin: &Path) {
+    // 16 KiB that no disk can press together.
+    let bytes = (0..1024).flat_map(|_| uuid::Uuid::new_v4().into_bytes());
+    let _ = write_new(&admin.join(RESERVE), &bytes.collect::<Vec<u8>>());
+}
+
+/// See `shell::worktree::free`.
+const FREED: &str = "iii-freed.json";
+
+/// What a worktree gave back that a build makes again.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct FreedNote {
+    /// In milliseconds since 1970.
+    pub at: u64,
+    pub bytes: u64,
+}
+
+pub fn note_freed(admin: &Path, bytes: u64) {
+    let file = admin.join(FREED);
+    let note = FreedNote {
+        at: crate::jobs::now_ms(),
+        bytes,
+    };
+    let _ = fs::remove_file(&file);
+    let _ = serde_json::to_vec(&note).map(|note| write_new(&file, &note));
+}
+
+pub fn freed(admin: &Path) -> Option<FreedNote> {
+    serde_json::from_slice(&fs::read(admin.join(FREED)).ok()?).ok()
+}
+
+/// Whether there was a reserve to give up.
+pub fn give_up_reserve(admin: &Path) -> bool {
+    fs::remove_file(admin.join(RESERVE)).is_ok()
 }
 
 /// Somebody got this worktree again, which counts as a use of it.
@@ -101,6 +177,7 @@ pub async fn touch(worktree: At<'_>) {
         && let Ok(file) = fs::File::options().write(true).open(admin.join(FILE))
     {
         let _ = file.set_modified(SystemTime::now());
+        reserve(&admin);
     }
 }
 
@@ -121,19 +198,29 @@ impl Marks {
         Self(served.collect())
     }
 
-    /// The mark of the worktree at `folder` (as [`real`] gives it), also when
-    /// that folder is gone. `None` without a readable one, for one of another
-    /// worker's, and when git has two entries for the folder.
-    pub fn of(&self, folder: &Path) -> Option<Marked> {
+    /// Git's own folder for the worktree at `folder` (as [`real`] gives it), also
+    /// when that folder is gone. `None` when git has two entries for it.
+    fn admin_of(&self, folder: &Path) -> Option<&PathBuf> {
         let mut admins = self.0.iter().filter(|(served, _)| served == folder);
-        let (Some((_, admin)), None) = (admins.next(), admins.next()) else {
-            return None;
-        };
+        match (admins.next(), admins.next()) {
+            (Some((_, admin)), None) => Some(admin),
+            _ => None,
+        }
+    }
+
+    /// The mark of the worktree at `folder`, which [`Self::admin_of`] finds.
+    /// `None` without a readable one, and for one of another worker's.
+    pub fn of(&self, folder: &Path) -> Option<Marked> {
+        let admin = self.admin_of(folder)?.clone();
         let text = fs::read(admin.join(FILE)).ok()?;
         let mark: Mark = serde_json::from_slice(&text).ok()?;
-        let admin = admin.clone();
         (mark.owner.as_deref() == Some(owner())).then_some(Marked { admin, mark })
     }
+}
+
+/// [`Marks::admin_of`] for one worktree, read now.
+pub fn admin_of(common: &Path, folder: &Path) -> Option<PathBuf> {
+    Marks::read(common).admin_of(folder).cloned()
 }
 
 /// [`Marks::of`] for one worktree, read now.

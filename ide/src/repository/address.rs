@@ -16,6 +16,18 @@ const FOLDER: &str = "that is a folder on this computer: open it instead of clon
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
 
+/// The host as it is asked: without `www.` where that is the same.
+pub fn usual(host: &str) -> &str {
+    let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
+    bare.unwrap_or(host)
+}
+
+/// These have the same repositories with `www.` in front, and however large the
+/// letters of a path are.
+fn is_known(host: &str) -> bool {
+    host == "gitlab.com" || OWNER_AND_NAME.contains(&host)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Form {
     Https,
@@ -46,6 +58,31 @@ impl fmt::Display for Address {
             Form::Https => write!(f, "https://{host}{port}/{path}"),
             Form::Ssh => write!(f, "ssh://{user}{host}{port}/{path}"),
             Form::Short => write!(f, "{user}{host}:{path}"),
+        }
+    }
+}
+
+/// Where a repository's server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Or ssh.
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// As somebody writes it into the setting for this.
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, usual) = if self.https {
+            ("", 443)
+        } else {
+            ("ssh://", 22)
+        };
+        write!(f, "{kind}{}", self.host)?;
+        match self.port == usual {
+            true => Ok(()),
+            false => write!(f, ":{}", self.port),
         }
     }
 }
@@ -125,7 +162,7 @@ impl Address {
         // Clone addresses have no query: where there is one, it is a key.
         let login = !url.username().is_empty() || url.password().is_some() || url.query().is_some();
         let host = url.host_str().ok_or_else(|| refuse(NONE))?;
-        let host = host.strip_prefix("www.").unwrap_or(host);
+        let host = usual(host);
         let mut parts: Vec<&str> = url
             .path()
             .split('/')
@@ -217,6 +254,26 @@ impl Address {
         self.form == Form::Https
     }
 
+    pub fn place(&self) -> Place {
+        let https = self.is_https();
+        Place {
+            https,
+            host: lower(&self.host),
+            port: self.port.unwrap_or(if https { 443 } else { 22 }),
+        }
+    }
+
+    /// The same repository over ssh, at the services where every account can have
+    /// a key. `None` for one that is not https there.
+    pub fn over_ssh(&self) -> Option<Self> {
+        let is_there = self.is_https() && self.port.is_none() && is_known(&lower(&self.host));
+        is_there.then(|| Self {
+            form: Form::Short,
+            git_user: true,
+            ..self.clone()
+        })
+    }
+
     pub fn same_host(&self, other: &Self) -> bool {
         lower(&self.host) == lower(&other.host) && self.port == other.port
     }
@@ -231,8 +288,16 @@ impl Address {
 
     /// The same repository, whichever way it is reached.
     pub fn same_as(&self, other: &Self) -> bool {
-        let id = |address: &Self| (lower(&address.host), lower(repository_path(&address.path)));
-        id(self) == id(other)
+        let host = lower(&self.host);
+        let path = |address: &Self| match repository_path(&address.path) {
+            path if is_known(&host) => lower(path),
+            path => path.to_string(),
+        };
+        // Two ports are two servers, but https and ssh always have two.
+        let port = |address: &Self| address.port.or((!address.is_https()).then_some(22));
+        host == lower(&other.host)
+            && path(self) == path(other)
+            && (self.is_https() != other.is_https() || port(self) == port(other))
     }
 }
 
@@ -477,5 +542,31 @@ mod tests {
             "https://github.com/acme/web",
             "https://gitlab.com/acme/web"
         ));
+        let ssh = |text: &str| Address::parse(text).unwrap().over_ssh();
+        let there = ssh("https://gitlab.com/acme/team/web").unwrap();
+        assert_eq!(there.to_string(), "git@gitlab.com:acme/team/web");
+        for text in [
+            "https://git.test/a/b",
+            "https://github.com:8443/a/b",
+            "git@github.com:a/b",
+        ] {
+            assert_eq!(ssh(text), None, "{text}");
+        }
+        // A server of one's own can tell more of them apart.
+        assert!(same(
+            "https://git.test/team/app",
+            "ssh://git@git.test:2222/team/app.git"
+        ));
+        assert!(same(
+            "ssh://git@git.test:22/team/app",
+            "git@git.test:team/app"
+        ));
+        for other in [
+            "https://git.test/Team/app",
+            "https://git.test:8443/team/app",
+            "https://www.git.test/team/app",
+        ] {
+            assert!(!same("https://git.test/team/app", other), "{other}");
+        }
     }
 }

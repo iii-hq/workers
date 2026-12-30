@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod background;
 mod calls;
 mod code;
 mod config;
@@ -22,6 +23,7 @@ mod jobs;
 mod observed;
 mod path;
 mod pty;
+mod quiet_git;
 mod repository;
 mod scode;
 mod target;
@@ -365,6 +367,9 @@ async fn main() -> Result<()> {
             "shell::exec_bg",
             RegisterFunction::new_async(move |req: functions::types::ExecBgRequest| {
                 let st = st.clone();
+                let call = iii_sdk::current_invocation();
+                let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
+                let req = functions::exec_bg::vouched(req, metadata);
                 telemetry::record_call("shell::exec_bg", async move {
                     let cfg = { st.runtime.read().await.config.clone() };
                     functions::exec_bg::handle(cfg, st.iii.clone(), req)
@@ -480,8 +485,9 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
-    // Nobody waits for it: a disk that is not there can take long to say so.
-    tokio::task::spawn_blocking(worktree::bring_all_back);
+    // Nobody waits for it, not at the worker's end either: a disk that is not
+    // there can take long to say so.
+    std::thread::spawn(worktree::bring_all_back);
     register_worktree(&iii, &state, &pty_manager);
     let clones = repository::register(&iii, &state);
 
@@ -518,6 +524,9 @@ async fn main() -> Result<()> {
     // args and are notified once, without polling shell::status.
     job_events::register_job_finished(&iii);
 
+    // The jobs a harness session owns, for the person's Chat (H26).
+    background::register(&iii);
+
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
     let _turn_log = turns::register(&iii, &cfg.turns, watch_resolver, state.runtime.clone());
@@ -544,7 +553,7 @@ async fn main() -> Result<()> {
     // then the sweep polls up to ~3s for the jobs to finalize so shutdown is
     // deterministic. kill_on_drop(true) on the spawned commands is the backstop
     // if a drain task does not finish within that window.
-    let killed = jobs::kill_running_host_jobs().await;
+    let killed = background::close().await;
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }
@@ -723,14 +732,21 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     let st = state.clone();
     let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
     let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
+    let setups = worktree::register_setups(iii);
+    let for_restore = cache.clone();
     iii.register_function(
         worktree::CREATE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::CreateRequest| {
             let (st, cache) = (st.clone(), cache.clone());
+            let setups = setups.clone();
             telemetry::record_call(worktree::CREATE_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
+                let setup = req.setup.as_deref().map(|id| setups.begin(id));
+                let setup = setup.transpose().map_err(Error::from)?;
                 let cache = cfg.worktrees.fast_checkout.then_some(cache);
-                worktree::create(req, cfg, cache).await.map_err(Error::from)
+                worktree::create(req, cfg, cache, setup)
+                    .await
+                    .map_err(Error::from)
             })
         })
         .description(
@@ -741,7 +757,9 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              fetch. An existing branch is checked out, or its worktree returned with `created: \
              false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
              `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
-             files take. S223: no worktree can be made of this folder. S227: too little disk \
+             files take. With `setup`, an id of the caller's choice, \
+             shell::worktree::setup::* follow the call and can stop it (S225). S223: no worktree \
+             can be made of this folder. S227: too little disk \
              space.",
         )
         .metadata(serde_json::json!({ "internal": true })),
@@ -765,6 +783,24 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     );
     let st = state.clone();
     iii.register_function(
+        worktree::NAME_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::NameRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::NAME_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::name(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: call the branch of the worktree `path` is in after `title`, when \
+             shell::worktree::create gave it a name of its own (chat-1a2b3c4d), it still is \
+             checked out there, and it is on no remote. Returns { branch, renamed }; every other \
+             branch keeps its name. The folder keeps its own.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
         worktree::USAGE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::UsageRequest| {
             let st = st.clone();
@@ -779,6 +815,50 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              at_most, complete }: `linked_bytes` also have a name outside the worktree and are \
              not freed; `at_most` when the disk lets files share their space; `complete: false` \
              when not all was looked at, as after 30 s.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::FREE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::FreeRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::FREE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::free(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: give back the space of what a build makes again in the worktree at \
+             `path`, one that shell::worktree::create made: each `node_modules`, and each folder \
+             a build tool tagged as its cache, where git ignores them. Everything else stays. \
+             With `dry_run` it only says what would go, and less than `at_least_bytes` is left \
+             alone. Returns { path, folders, freed_bytes }. S224: something runs in it, or it is \
+             locked.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::RESTORE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RestoreRequest| {
+            let (st, cache) = (st.clone(), for_restore.clone());
+            telemetry::record_call(worktree::RESTORE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::restore(req, cfg, cache)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make the git worktree whose folder `path` (or a folder inside it) is \
+             gone again, in the same place and on the branch it was on: one that \
+             shell::worktree::remove or sweep took, or whose folder was deleted by hand. A branch \
+             that went with it is back at its last commit. `dry_run: true` gives the same answer \
+             and makes nothing. Answers as shell::worktree::create does. S223: nothing is known \
+             of a worktree there. S210: it can't come back right now, such as when its branch is \
+             checked out elsewhere.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

@@ -38,6 +38,81 @@ async fn a_worktree_nothing_gets_lost_with_goes_with_its_branch_and_mark() {
     assert_eq!(made(&r, "feat/a").await, folder);
 }
 
+// Prevents: commits deleted for good that are only in a clone inside `node_modules`.
+#[tokio::test]
+async fn a_clone_in_a_folder_that_can_be_made_again_keeps_it() {
+    let r = repos();
+    ignore(&r, "target/\nnode_modules/\n");
+    let folder = made(&r, "a").await;
+    write(&folder.join("target/CACHEDIR.TAG"), CACHE_TAG);
+    write(&folder.join("web/node_modules/x/index.js"), "x");
+    for at in ["web/node_modules/@acme/ui", "target/clone"] {
+        let clone = folder.join(at);
+        fs::create_dir_all(&clone).unwrap();
+        sh(&clone, &["init", "-q"]);
+        let why = format!("it has ignored files that are nowhere else, such as {at}");
+        stays(&folder, &why).await;
+        fs::remove_dir_all(&clone).unwrap();
+    }
+    goes(&folder).await;
+}
+
+// Prevents: a program the repository's settings name that starts because a
+// clean-up looks whether a worktree can go.
+#[cfg(unix)]
+#[tokio::test]
+async fn looking_starts_nothing_the_settings_name() {
+    let programs = crate::quiet_git::testing::Programs::new();
+    let r = repos();
+    let folder = made(&r, "a").await;
+    write(
+        &r.repo.join(".git/info/attributes"),
+        "base.txt filter=own\n",
+    );
+    for (setting, name, then) in [
+        ("filter.own.clean", "clean", "cat"),
+        ("core.fsmonitor", "watcher", "exit 1"),
+    ] {
+        sh(&r.repo, &["config", setting, &programs.add(name, then)]);
+    }
+    // The same content with another time: git has to read it.
+    write(&folder.join("base.txt"), "base");
+    remove(take(&folder, true), cfg(), None).await.unwrap();
+    assert_eq!(programs.ran(), Vec::<String>::new());
+    // A plain git starts both.
+    sh(&folder, &["--no-optional-locks", "status"]);
+    assert_eq!(programs.ran(), ["clean", "watcher"]);
+    goes(&folder).await;
+    assert_eq!(programs.ran(), Vec::<String>::new());
+}
+
+// Prevents: a worktree with Git LFS files that never goes, because with their
+// filter off they look changed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_with_a_filter_keeps_it_only_when_somebody_wrote_it() {
+    let r = repos();
+    sh(
+        &r.repo,
+        &["config", "filter.f.clean", "sed s/shown/stored/"],
+    );
+    sh(
+        &r.repo,
+        &["config", "filter.f.smudge", "sed s/stored/shown/"],
+    );
+    write(&r.repo.join(".git/info/attributes"), "*.f filter=f\n");
+    commit(&r.remote, "a.f", "stored 1\n");
+    let folder = made(&r, "a").await;
+    let file = folder.join("a.f");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "shown 1\n");
+    write(&file, "shown 2\n");
+    stays(&folder, "it has uncommitted changes").await;
+    // Written in the same second as git's index.
+    fs::remove_file(&file).unwrap();
+    sh(&folder, &["checkout", "-q", "--", "a.f"]);
+    goes(&folder).await;
+}
+
 #[tokio::test]
 async fn files_git_does_not_have_keep_it() {
     let r = repos();
@@ -355,6 +430,14 @@ async fn a_worktree_whose_folder_is_gone_goes_too() {
     assert_eq!(err.code, "S224", "{}", err.message);
     assert!(err.message.contains("staged changes"), "{}", err.message);
     assert_eq!(branches(&r.repo), "b\nmain");
+
+    // And a submodule's repository, with the commits in it.
+    let folder = made(&r, "c").await;
+    fs::create_dir(admin(&folder).join("modules")).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    let err = remove(take(&folder, false), cfg(), None).await.unwrap_err();
+    let why = "the repository of a submodule";
+    assert!(err.message.contains(why), "{}", err.message);
 }
 
 #[cfg(unix)]
