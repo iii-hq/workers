@@ -15,7 +15,6 @@ import {
   Download,
   Keyboard,
   LayoutGrid,
-  Link,
   type LucideIcon,
   Moon,
   PanelLeft,
@@ -38,10 +37,8 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
-import { chatLink } from '@/lib/chat-link'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { becomeWindow } from '@/lib/chat-window-target'
-import { copyTextToClipboard } from '@/lib/clipboard'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -455,19 +452,6 @@ export function PaletteHost({
           openScreen('chat')
         },
       },
-      ...(active && !active.draft
-        ? [
-            {
-              id: 'action:copy-chat-link',
-              kind: 'action' as const,
-              title: 'Copy link to this chat',
-              detail: active.title || 'untitled chat',
-              keywords: ['address', 'url', 'share'],
-              icon: Link,
-              run: () => void copyTextToClipboard(chatLink(active.id)),
-            },
-          ]
-        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -568,7 +552,6 @@ export function PaletteHost({
     // `enabled` is re-asked each time the palette opens.
     open,
     conversations,
-    active,
     openChat,
     createNew,
     openScreen,

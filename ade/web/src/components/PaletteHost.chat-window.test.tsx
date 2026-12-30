@@ -115,14 +115,3 @@ it('opens a chat in the chat pane of a main window, as before', async () => {
   expect(openScreen).toHaveBeenCalledWith('chat')
   expect(mocks.open).not.toHaveBeenCalled()
 })
-
-it('copies the link to the chat that is open, once it exists', async () => {
-  const writeText = vi.fn(async () => {})
-  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
-  vi.stubGlobal('isSecureContext', true)
-  const entry = await palette(null, chat('s_1'))
-  entry('action:copy-chat-link')?.run()
-  expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/#/chat/s_1`)
-  const draft = await palette(null, { ...chat('new'), draft: true })
-  expect(draft('action:copy-chat-link')).toBeUndefined()
-})
