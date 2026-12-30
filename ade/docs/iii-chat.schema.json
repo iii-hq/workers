@@ -1,9 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "iii-chat",
-  "description": "One chat exported from the ADE (json/ in the zip of Export all chats). Version 1. A field may be added within a version; one that changes its meaning or goes away raises it. What a worker keeps out of its raw view is replaced by that worker before the export, so an input or output can differ from what was sent.",
+  "description": "One chat exported from the ADE (json/ in the zip of Export all chats). Version 1. A field may be added within a version, so ignore the ones you don't know; one that changes its meaning or goes away raises it. What a worker keeps out of its raw view is replaced by that worker before the export, so an input or output can differ from what was sent.",
   "type": "object",
-  "additionalProperties": false,
   "required": [
     "format",
     "version",
@@ -84,7 +83,6 @@
     },
     "attachment": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["name", "type", "size"],
       "properties": {
         "name": {
@@ -107,7 +105,6 @@
     "user": {
       "type": "object",
       "description": "What was said to the agent.",
-      "additionalProperties": false,
       "required": ["role", "text", "created_at"],
       "properties": {
         "role": {
@@ -136,7 +133,6 @@
     "assistant": {
       "type": "object",
       "description": "Text of a reply.",
-      "additionalProperties": false,
       "required": ["role", "text", "created_at"],
       "properties": {
         "role": {
@@ -164,7 +160,6 @@
     "thinking": {
       "type": "object",
       "description": "What the model thought before it went on.",
-      "additionalProperties": false,
       "required": ["role", "text", "created_at"],
       "properties": {
         "role": {
@@ -181,7 +176,6 @@
     "function_call": {
       "type": "object",
       "description": "A function the agent called, with its answer.",
-      "additionalProperties": false,
       "required": ["role", "function", "created_at"],
       "properties": {
         "role": {
@@ -209,7 +203,6 @@
     "system": {
       "type": "object",
       "description": "A note of the ADE or iii: a folder change, a failed turn, a compaction.",
-      "additionalProperties": false,
       "required": ["role", "text", "created_at"],
       "properties": {
         "role": {

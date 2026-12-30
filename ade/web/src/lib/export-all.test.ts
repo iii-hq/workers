@@ -276,16 +276,27 @@ describe('exportAllChats', () => {
 })
 
 describe('iii-chat JSON', () => {
-  const schema = JSON.parse(
-    readFileSync(
-      new URL('../../../docs/iii-chat.schema.json', import.meta.url),
-      'utf8',
+  const source = readFileSync(
+    new URL('../../../docs/iii-chat.schema.json', import.meta.url),
+    'utf8',
+  )
+  const schema = JSON.parse(source)
+  const compile = (from: object) =>
+    new Ajv({
+      allErrors: true,
+      formats: {
+        'date-time': /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
+      },
+    }).compile(from)
+  // A reader lets a field pass that a later export adds. What is written
+  // today has none the schema does not name.
+  const validate = compile(
+    JSON.parse(source, (_, value) =>
+      value?.type === 'object' && value.properties
+        ? { ...value, additionalProperties: false }
+        : value,
     ),
   )
-  const validate = new Ajv({
-    allErrors: true,
-    formats: { 'date-time': /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/ },
-  }).compile(schema)
   const check = (chat: unknown) => {
     validate(chat)
     return validate.errors ?? []
@@ -378,10 +389,18 @@ describe('iii-chat JSON', () => {
     expect(messagesToMarkdown([task])).toContain(text)
   })
 
-  it('has an example that keeps to it too, and refuses what is not in it', () => {
+  it('has an example that keeps to it, and lets a later field pass', () => {
     expect(schema.examples).toHaveLength(1)
     expect(check(schema.examples[0])).toEqual([])
-    expect(check({ ...schema.examples[0], extra: true })).not.toEqual([])
+    const [example] = schema.examples
+    const later = {
+      ...example,
+      extra: true,
+      messages: example.messages.map((m: object) => ({ ...m, extra: true })),
+    }
+    expect(compile(schema)(later)).toBe(true)
+    expect(check(later)).not.toEqual([])
+    expect(compile(schema)({ ...example, version: 2 })).toBe(false)
   })
 })
 
