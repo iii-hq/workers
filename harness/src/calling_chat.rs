@@ -124,10 +124,6 @@ pub(crate) async fn named(deps: &Deps, session_id: &str) -> Sender {
 /// The session a call is proven to be made for. Every way to prove one is
 /// tried here, so its users never learn how.
 async fn proven(deps: &Deps, ctx: &InvocationCtx) -> Option<String> {
-    // The second way goes here: `caller.context.session_id`, which the engine
-    // fills in from a chat's own key (a call from a shell, or from another
-    // harness's agent). It is not in a released engine yet, and the key has to
-    // be compared with the one this harness gave that chat.
     stamped(deps, ctx).await
 }
 
