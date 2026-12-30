@@ -2367,9 +2367,7 @@ async fn finish_step(
             pictures = refused_pictures.len(),
             "the provider refused a picture; retrying without it"
         );
-        record
-            .refused_pictures
-            .add(refused_pictures, &outcome);
+        record.refused_pictures.add(refused_pictures, &outcome);
         return Box::pin(advance(deps, &mut record)).await;
     }
     // A provider that will not take the native JSON schema (Anthropic refuses

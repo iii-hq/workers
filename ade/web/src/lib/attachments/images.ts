@@ -18,7 +18,6 @@
 
 import { shrinksPictures } from '@/lib/picture-size'
 import type { Attachment } from '@/types/chat'
-import { isOffset, type PlacedImageBlock } from './placement'
 import {
   type Downscaler,
   downscaleInBrowser,
@@ -31,6 +30,7 @@ import {
   type PictureCheck,
   sniffImageMime,
 } from './image-bytes'
+import { isOffset, type PlacedImageBlock } from './placement'
 import {
   type AttachmentFailure,
   type AttachmentReadSummary,

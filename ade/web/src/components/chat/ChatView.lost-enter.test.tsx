@@ -82,6 +82,7 @@ const ctx = {
     mocks.draft.text = text
   },
   getDraftAttachments: () => mocks.draft.attachments,
+  takeDraftUploads: async (attachments: Attachment[]) => attachments,
   setDraftAttachments: (_id: string, attachments: Attachment[]) => {
     mocks.draft.attachments = attachments
   },
