@@ -163,6 +163,8 @@ async fn no_idea_is_kept_and_a_missing_worker_is_asked_again() {
         (Ok(draft("-")), 1),
         (Err("writing/bad_answer".to_string()), 1),
         (Err("function_not_found".to_string()), 2),
+        (Err("invocation_stopped".to_string()), 2),
+        (Err("writing/unknown_kind".to_string()), 2),
     ] {
         let fake = fake(answer.clone()).await;
         for _ in 0..2 {

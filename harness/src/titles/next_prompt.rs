@@ -217,9 +217,13 @@ async fn ask(deps: &Deps, summary: &SessionSummary, text: &str) -> Result<String
         }
         // Never its message, which may quote the conversation.
         Err(iii_sdk::errors::Error::Remote { code, .. }) => {
-            // Without the worker no model was asked, and it can be back any
-            // moment. `writing/no_model` is also what a slow model ends in.
-            if code != "function_not_found" {
+            // Without the worker, or before it knows this kind of text, no
+            // model failed, and it can be ready any moment.
+            // `writing/no_model` is also what a slow model ends in.
+            if !matches!(
+                code.as_str(),
+                "function_not_found" | "invocation_stopped" | "writing/unknown_kind"
+            ) {
                 deps.next_prompts.rest();
             }
             return Err(format!("{DRAFT_ID}: {code}"));
