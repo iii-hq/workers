@@ -64,6 +64,9 @@
   agents", with the failed ones counted. One with a chat still at work under it stays above. No row
   moves while the pointer or the keyboard is in the list; a chat that arrives meanwhile waits
   under "Show 1 new".
+- **One line adds up a chat's sub-agents.** With two or more, "Related chats" starts with
+  "5 helpers: 1 needs you, 3 at work, 1 done". It counts folded ones and those further down
+  too, and says how many this tab has not loaded.
 - **A sub-agent's row says which harness runs it.** The harness's logo carries the state as a dot.
 - **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
   effort and speed, its state, its branch or folder if it is another one, and the last thing it
