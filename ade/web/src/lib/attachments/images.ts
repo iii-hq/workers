@@ -18,6 +18,7 @@
 
 import { shrinksPictures } from '@/lib/picture-size'
 import type { Attachment } from '@/types/chat'
+import { isOffset, type PlacedImageBlock } from './placement'
 import {
   type Downscaler,
   downscaleInBrowser,
@@ -32,7 +33,6 @@ import {
 } from './image-bytes'
 import {
   type AttachmentFailure,
-  type AttachmentImageBlock,
   type AttachmentReadSummary,
   extensionOf,
   failureBlock,
@@ -71,7 +71,7 @@ export const MAX_FULL_SIZE_BYTES = 12 * 1024 * 1024
 
 export interface ExpandedImages {
   /** Native image content blocks for the outgoing message. */
-  images: AttachmentImageBlock[]
+  images: PlacedImageBlock[]
   /** Blocks explaining any image that could NOT be sent as a picture. */
   blocks: string[]
   read: AttachmentReadSummary[]
@@ -209,7 +209,7 @@ export async function expandImageAttachments(
   if (candidates.length === 0)
     return { images: [], blocks: [], read: [], failures: [] }
 
-  const images: AttachmentImageBlock[] = []
+  const images: PlacedImageBlock[] = []
   const blocks: string[] = []
   const read: AttachmentReadSummary[] = []
   const failures: AttachmentFailure[] = []
@@ -287,6 +287,7 @@ export async function expandImageAttachments(
       ...(attachment.attachmentId
         ? { attachment_id: attachment.attachmentId }
         : {}),
+      ...(isOffset(attachment.offset) ? { offset: attachment.offset } : {}),
     })
     read.push({
       id: attachment.id,
