@@ -15,6 +15,7 @@ pub mod bgproc;
 pub mod cards;
 pub mod catalog;
 pub mod chat;
+pub mod check;
 pub mod config;
 pub mod delegated;
 pub mod edit;

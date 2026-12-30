@@ -476,11 +476,13 @@
   flex-shrink: 0;
   overflow: hidden;
   background: var(--nui-hairline);
+  border-radius: 999px;
 }
 
 .nui-root .nui-progress-bar {
   position: absolute;
   inset: 0 auto 0 0;
+  border-radius: 999px;
   transition: width 200ms var(--nui-ease-out);
 }
 

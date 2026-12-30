@@ -21,6 +21,15 @@ trigger does the same, or its jobs join `LIGHT_JOBS` in
 Re-running a run repeats the event that started it: one that started on a draft
 stays a draft's. How agents work with this: [`AGENTS.md`](../../AGENTS.md).
 
+## Pull request size
+
+[`pr-size.yml`](../../.github/workflows/pr-size.yml) labels every open pull
+request `size:XS` to `size:XXL` by its changed lines, twice an hour. Test files
+don't count unless there is nothing else, and lock files never do; Rust tests
+inside a source file do. The limits are in
+[`pr_size.py`](../../.github/scripts/pr_size.py). A pull request that stands on
+others counts their lines too, until they are merged.
+
 ## Discovery
 
 `discover` runs `discover_changed_workers.py` comparing a PR to its base or a
@@ -187,7 +196,7 @@ prove that this metadata is present or typed.
    observer in state `error` (a `pending` observer whose target is not
    registered is a warning)
 
-**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `lsp`).
+**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `acp`).
 The release compiler records this as `interface_capture: skipped`; only that
 explicit immutable policy permits empty `functions` in Registry.
 
@@ -209,7 +218,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
-| `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+| `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 
 The suites with live models
 ([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`

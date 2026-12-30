@@ -103,6 +103,18 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
      (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the \
      conversation's Claude Code permission mode) and directories (its added folders).";
 
+pub const PERMISSIONS_CHECK_ID: &str = "claude-code::permissions::check";
+pub const PERMISSIONS_CHECK_DESC: &str = "Internal, read-only: whether a claude-code conversation \
+     could make a call now without asking (chat-harnesses H38), for the iii side chat that consults \
+     it. { session_id, tool: Bash | Read | Grep | Glob | Edit | WebFetch, input: Bash { argv: the \
+     words the program gets, cwd? }, Read, Grep, Glob and Edit { file_path }, WebFetch { url }, \
+     allow?: rules the person gave that side chat } answers { decision: allow | deny | ask, reads: \
+     it changes nothing, reason?, card?: the permission object of a card (ask), rule?: the rule \
+     that would allow this call alone from now on (ask), leaves_out?: files and folders (`…/`) a \
+     Grep must leave out, runs?: the words a Bash must run in place of its own }. In Claude Code's \
+     order (deny, ask, allow, mode); what it cannot tell, a hook's answer or the auto mode's \
+     classifier, is ask.";
+
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
 pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
      claude-code::permissions::list named. A local rule leaves settings.local.json at once \
@@ -285,6 +297,23 @@ pub struct PermissionsListRequest {
     pub session_id: String,
 }
 
+/// `claude-code::permissions::check`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PermissionsCheckRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// Bash | Read | Grep | Glob | Edit | WebFetch
+    pub tool: String,
+    /// The tool's input: `{ argv, cwd? }` (the words the program gets, with
+    /// no shell between), `{ file_path }` or `{ url }` (a plain GET that
+    /// follows no redirect).
+    pub input: Value,
+    /// Rules the person gave the asker, beside the conversation's
+    /// (`Bash(npm test)`).
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
 /// `claude-code::permissions::remove`'s request.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PermissionsRemoveRequest {
@@ -347,6 +376,26 @@ pub mod permissions_shape {
         /// default | acceptEdits | plan | auto | bypassPermissions
         pub mode: String,
         pub directories: Vec<String>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct CheckAnswer {
+        /// allow | deny | ask
+        pub decision: String,
+        /// It changes nothing.
+        pub reads: bool,
+        /// Why not allow.
+        pub reason: Option<String>,
+        /// ask: the permission object of a card.
+        pub card: Option<serde_json::Value>,
+        /// ask: the rule that would allow this call alone from now on.
+        pub rule: Option<String>,
+        /// Grep: files and folders (`…/`) under the folder that the
+        /// conversation may not read. The search runs only without them.
+        pub leaves_out: Option<Vec<String>>,
+        /// Bash: the words that must run in place of its own: the same
+        /// command, with what it would read or run besides turned off.
+        pub runs: Option<Vec<String>>,
     }
 
     #[derive(JsonSchema)]
@@ -414,6 +463,10 @@ pub struct Capabilities {
     /// person's own conversations (`cli/delegated.rs`). The harness starts a
     /// sub-agent only in a harness that declares it.
     pub delegation: bool,
+    /// Its conversations have side chats, iii sessions that may do what the
+    /// conversation may (`claude-code::permissions::check`, chat-harnesses
+    /// H34, H38).
+    pub side_chats: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -868,6 +921,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<PermissionsListRequest, permissions_shape::ListAnswer>(
             PERMISSIONS_LIST_ID,
             PERMISSIONS_LIST_DESC,
+        ),
+        spec::<PermissionsCheckRequest, permissions_shape::CheckAnswer>(
+            PERMISSIONS_CHECK_ID,
+            PERMISSIONS_CHECK_DESC,
         ),
         spec::<PermissionsRemoveRequest, permissions_shape::RemoveAnswer>(
             PERMISSIONS_REMOVE_ID,

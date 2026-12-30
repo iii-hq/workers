@@ -189,7 +189,10 @@ describe('all it knows', () => {
     expect(host.prop('table', 'selected')).toBe(rows()[0].key)
   })
 
-  it('a page made again over no rows: the first to come takes no edit’s place', async () => {
+  it.each([
+    ['nothing typed', false],
+    ['words begun', true],
+  ])('a page made again over no rows, %s: the first to come takes no edit’s place', async (_, begun) => {
     const said = 'Releases leave on Fridays, before 16:00.'
     const words = 'Releases leave on Thursdays.'
     const w = world()
@@ -199,6 +202,7 @@ describe('all it knows', () => {
     await host.press(`show:${SHOP}`)
     await host.select('table', `${SHOP}/s7`)
     await host.press(`change:${SHOP}/s7`)
+    if (begun) await host.type('draft', words)
     await host.press(`show:${SITE}`)
     expect(rows()).toEqual([])
     // Too narrow for a table, and wide again.
@@ -207,8 +211,10 @@ describe('all it knows', () => {
     await host.env({ width: 1368 })
     expect(rows()).toEqual([])
     expect(read(host, 'pane-text')).toEqual([said])
-    await host.press(`change:${SHOP}/s7`)
-    await host.type('draft', words)
+    if (!begun) {
+      await host.press(`change:${SHOP}/s7`)
+      await host.type('draft', words)
+    }
     // The other one that says the same.
     await host.press(`show:${YOU}`)
     expect(rows().map((r) => r.key)).toEqual([`${YOU}/b1`])

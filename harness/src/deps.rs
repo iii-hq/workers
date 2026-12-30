@@ -77,6 +77,12 @@ pub struct Deps {
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// Which sessions are side chats that consult another harness's
+    /// conversation, as read so far; see [`crate::side_chat::consult`].
+    pub consults: crate::side_chat::consult::Consults,
+    /// The spoken messages whose person stopped speaking; see
+    /// [`crate::side_chat::consult::talk`].
+    pub settled: crate::side_chat::consult::talk::Settled,
 }
 
 impl Deps {
@@ -119,6 +125,8 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            consults: crate::side_chat::consult::Consults::default(),
+            settled: crate::side_chat::consult::talk::Settled::default(),
         }
     }
 

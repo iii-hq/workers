@@ -361,6 +361,31 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "session_id": WORDS, "output_function_id": "app::voice-call" }),
             "harness_missing",
         ),
+        (
+            "voice::talk::push",
+            json!({ "talk_id": "k_0", "talk_token": WORDS, "seq": 1, "pcm16_base64": sound }),
+            "talk_not_found",
+        ),
+        (
+            "voice::talk::push",
+            json!({ "talk_id": "k_0", "talk_token": WORDS, "seq": sound, "pcm16_base64": "" }),
+            "`seq` is not valid",
+        ),
+        (
+            "voice::talk::hush",
+            json!({ "talk_id": WORDS, "talk_token": WORDS }),
+            "talk_id",
+        ),
+        (
+            "voice::talk::stop",
+            json!({ "talk_id": WORDS, "talk_token": WORDS }),
+            "talk_id",
+        ),
+        (
+            "voice::talk::start",
+            json!({ "session_id": WORDS, "output_function_id": "app::talk" }),
+            "harness_missing",
+        ),
         ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
         ("voice::doctor", json!({}), "keeps"),
     ];
@@ -378,7 +403,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     {
         // Ten spans a second would bury the rest of a trace page.
         let registered = engine.registered.lock().unwrap();
-        for push in ["voice::call::push", "voice::dictation::push"] {
+        for push in [
+            "voice::call::push",
+            "voice::talk::push",
+            "voice::dictation::push",
+        ] {
             assert_eq!(registered[push]["metadata"]["trace_hidden"], true, "{push}");
         }
         assert_ne!(registered["voice::speak"]["metadata"]["trace_hidden"], true);
@@ -395,6 +424,9 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         }
         for id in ["start", "push", "cut", "stop"] {
             assert!(sealed(&format!("voice::call::{id}")), "{id}");
+        }
+        for id in ["start", "push", "hush", "stop"] {
+            assert!(sealed(&format!("voice::talk::{id}")), "{id}");
         }
         for id in ["voice::on-transcript", "voice::on-call", "voice::doctor"] {
             assert!(!sealed(id), "{id}");
@@ -439,6 +471,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         (
             "voice::call::start",
             json!({ "session_id": "s_0", "output_function_id": "app::voice-call" }),
+            true,
+        ),
+        (
+            "voice::talk::start",
+            json!({ "session_id": "s_0", "output_function_id": "app::talk" }),
             true,
         ),
         // The text would go to the speech service; the sound stays here.
