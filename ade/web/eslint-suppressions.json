@@ -206,25 +206,9 @@
       "count": 3
     }
   },
-  "src/components/chat/SessionAddonsPicker.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 28
-    }
-  },
   "src/components/chat/SystemNotice.tsx": {
     "shadcn/no-restyle": {
       "count": 13
-    }
-  },
-  "src/components/chat/SystemPromptPicker.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 27
     }
   },
   "src/components/chat/TimelineActivityTrail.tsx": {

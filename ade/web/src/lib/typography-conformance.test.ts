@@ -47,11 +47,7 @@ const humanFacingPrimitives = [
   'Tabs.tsx',
 ]
 
-const globalSelectorChrome = [
-  'ade/web/src/components/chat/ModelPicker.tsx',
-  'ade/web/src/components/chat/SessionAddonsPicker.tsx',
-  'ade/web/src/components/chat/SystemPromptPicker.tsx',
-]
+const globalSelectorChrome = ['ade/web/src/components/chat/ModelPicker.tsx']
 
 describe('Console typography contract', () => {
   it('keeps case transforms inside the Eyebrow recipe only', () => {

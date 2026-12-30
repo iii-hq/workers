@@ -4,15 +4,12 @@ import {
   AGENT_CHOICE_PREFIX,
   agentIdForSend,
   agentIdFromSystemPrompt,
-  choiceToValue,
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptState,
   selectionForSend,
   skillSelectionForSend,
-  toggleSkillSelection,
   toSelection,
   turnEstablishedFrom,
-  valueToChoice,
   withAgentChoice,
   withoutAgentChoice,
 } from './system-prompt-selection'
@@ -220,25 +217,7 @@ describe('turnEstablishedFrom', () => {
   })
 })
 
-describe('choice codec', () => {
-  it('round-trips every choice through the select value string', () => {
-    for (const choice of ['default', 'custom', { named: 'pirate' }] as const) {
-      expect(valueToChoice(choiceToValue(choice))).toEqual(choice)
-    }
-    expect(choiceToValue({ named: 'pirate' })).toBe('named:pirate')
-  })
-})
-
 describe('skill selection', () => {
-  it('treats undefined as all, creates subsets, and resets after clearing the last id', () => {
-    expect(toggleSkillSelection(undefined, 'review')).toEqual(['review'])
-    expect(toggleSkillSelection(['review'], 'release')).toEqual([
-      'review',
-      'release',
-    ])
-    expect(toggleSkillSelection(['review'], 'review')).toBeUndefined()
-  })
-
   it('sends a non-empty subset only before the session is established', () => {
     const firstTurn = { turnEstablished: false, willQueue: false }
     expect(skillSelectionForSend(undefined, firstTurn)).toBeUndefined()
