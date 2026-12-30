@@ -357,7 +357,7 @@ describe('the preview', () => {
 
   it('draws the sidebar’s own rows, laid out as the layout is stored', async () => {
     const dialog = await openEditor()
-    expect(samples(dialog)).toHaveLength(7)
+    expect(samples(dialog)).toHaveLength(8)
     expect(samples(dialog)[0].textContent).toMatch(/^acme-shopWorking/)
     await press('ArrowDown', chip('time'))
     expect(samples(dialog)[0].textContent).toMatch(/^acme-shopAdd dynamic/)
@@ -394,6 +394,20 @@ describe('the preview', () => {
     ).toBeTruthy()
   })
 
+  it('gives every wrapped preview title the same weight', async () => {
+    const dialog = await openEditor()
+    act(() =>
+      saveSidebarRowLayout(
+        resolveSidebarRowLayout({ middle: ['title:wrap'] }),
+      ),
+    )
+    for (const sample of samples(dialog)) {
+      const title = sample.querySelector('[data-row-title]')
+      expect(title?.classList.contains('line-clamp-2')).toBe(true)
+      expect(title?.classList.contains('font-normal')).toBe(true)
+      expect(title?.classList.contains('font-medium')).toBe(false)
+    }
+  })
   it('lets nothing on a sample act', async () => {
     const dialog = await openEditor()
     const sample = samples(dialog)[0]
