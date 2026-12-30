@@ -1535,7 +1535,10 @@ their way read as places in it. So its document waits until it is known where
 the frame is and those touches are in the page, some milliseconds; under a tap
 or a pinch, and while the page does not show the frame, until the fingers leave.
 Without a finger on the page none waits. If the host page goes or hangs under a
-finger, the worker opens another, and what waited comes in.
+finger, the worker opens another, and what waited comes in. On a Chromium older
+than 152, a frame that loaded hidden and is shown under a moving finger can
+still make the page jump: until then Chromium itself read the touches as places
+in that frame.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
