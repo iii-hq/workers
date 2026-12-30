@@ -4,70 +4,10 @@
  * Dock, where the page's foot is; elsewhere it is a menu.
  */
 
-import { Card, Column, createSignal, Icon, IconButton, Row, Text, TextField } from '@iii-dev/native-ui'
-import type { Picked } from '../api'
-import { askWords } from '../chat'
+import { Card, Column, createSignal, Icon, IconButton, Row, Show, Spinner, Text, TextField } from '@iii-dev/native-ui'
+import { asking, askWords } from '../chat'
+import type { Held } from '../part'
 import type { OpenTab } from '../state'
-
-export interface Held {
-  name: string
-  selector: string
-  /** What Copy takes. */
-  text: string
-  html: string
-  bounds: Picked['bounds']
-  /** Where the finger was, on the page. */
-  x: number
-  y: number
-}
-
-const KINDS: Record<string, string> = {
-  img: 'A picture',
-  svg: 'A picture',
-  picture: 'A picture',
-  canvas: 'A picture',
-  video: 'A video',
-  button: 'A button',
-  a: 'A link',
-  input: 'A field',
-  textarea: 'A field',
-  select: 'A list to choose from',
-}
-
-const short = (text: string, most: number) => (text.length > most ? `${text.slice(0, most).trimEnd()}…` : text)
-
-export function heldOf(e: Picked, x: number, y: number): Held {
-  const { id, alt, title, placeholder } = e.attributes
-  const words = e.attributes['aria-label'] || alt || e.text || title || placeholder || ''
-  const name = e.attributes.class?.split(/\s+/).find(Boolean)
-  return {
-    name: words ? short(words, 80) : (KINDS[e.tag] ?? 'A part of the page'),
-    selector: `${e.tag}${id ? `#${id}` : name ? `.${name}` : ''}`,
-    text: e.text || words || e.attributes.src || e.html,
-    html: e.html,
-    bounds: e.bounds,
-    x,
-    y,
-  }
-}
-
-/** Its place in a picture of `width` by `height` px of the page, as a fraction of it; null: it is out of view. */
-export function markOf(held: Held, width: number, height: number): [number, number, number, number] | null {
-  if (!held.bounds || !(width > 0 && height > 0)) return null
-  const [x, y, w, h] = held.bounds
-  const left = Math.max(0, x)
-  const top = Math.max(0, y)
-  const right = Math.min(width, x + w)
-  const bottom = Math.min(height, y + h)
-  if (right <= left || bottom <= top) return null
-  return [left / width, top / height, (right - left) / width, (bottom - top) / height]
-}
-
-/** What goes to the Chat: what is held, and what the person wants of it. */
-export function toChange(url: string, tab: string, held: Held, wish: string): string {
-  const what = `On ${url} (browser tab ${tab}), “${held.name}” (${held.selector})`
-  return `${what}:\n\n${wish || 'Change this: '}${held.html ? `\n\nIts HTML: ${short(held.html, 600)}` : ''}`
-}
 
 /** A small tile: an icon, and a word under it. */
 export function Tile(props: { testTag: string; icon: string; text: string; enabled?: boolean; onPress: () => void }) {
@@ -125,9 +65,18 @@ export function HeldCard(props: {
           placeholder={askWords(props.tab.id, 'change it')}
           value={wish()}
           onChange={setWish}
+          imeAction="send"
           onSubmit={send}
         />
-        <IconButton testTag="held-send" icon="arrow-up" label="To the chat" enabled={!!wish().trim()} onPress={send} />
+        <Show when={!asking()} fallback={<Spinner testTag="held-busy" size={18} padding={9} />}>
+          <IconButton
+            testTag="held-send"
+            icon="arrow-up"
+            label="To the chat"
+            enabled={!!wish().trim()}
+            onPress={send}
+          />
+        </Show>
       </Row>
     </Column>
   )

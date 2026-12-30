@@ -355,8 +355,8 @@ const SIZED_MS = 1500
 
 /**
  * `sessions::start`, then the new tab opens and goes to `url`. False when
- * there is none. `from`: the closed tab whose place it takes; without one it
- * takes the new tab's screen, where the person still is.
+ * there is none. `from`: the tab that it is opened from, or in place of;
+ * without one it takes the new tab's screen, where the person still is.
  */
 export async function openAt(url: string, incognito: boolean, from?: OpenTab): Promise<boolean> {
   if (starting()) return false

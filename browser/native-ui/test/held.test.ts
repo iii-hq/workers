@@ -1,0 +1,358 @@
+/** A part of the page that the person holds: what it is, what is done with it, and the line for an agent. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { describe, expect, it } from 'vitest'
+import type { Picked } from '../src/api'
+import { heldOf, linkOf, markOf, toChange } from '../src/part'
+import { callsOf, choose, exists, FakeBrowser, type FakeTab, openTab, start, subsOf, tabObserver } from './fake'
+
+const LAMP: FakeTab = {
+  session_id: 's1',
+  url: 'https://shop.acme.example/lamp',
+  title: 'Desk lamp, brass',
+  conversation: { id: 'c1', name: 'Checkout redesign' },
+}
+const PART = {
+  ref: 'p1',
+  tag: 'h2',
+  attributes: { class: 'product-title big' },
+  outer_html: '<h2 class="product-title big">Desk lamp, brass</h2>',
+  text: 'Desk lamp, brass',
+  bounds: { x: 39, y: 350, width: 195, height: 70 },
+  url: LAMP.url,
+  console_recent: [],
+}
+const picked = (more: Partial<Picked> = {}): Picked => ({
+  tag: 'h2',
+  attributes: {},
+  html: '',
+  text: '',
+  bounds: [39, 350, 195, 70],
+  ...more,
+})
+
+describe('what it is called', () => {
+  it.each<[Partial<Picked>, string, string]>([
+    [{ text: 'Desk lamp, brass', attributes: { class: ' product-title big' } }, 'Desk lamp, brass', 'h2.product-title'],
+    [{ tag: 'img', attributes: { alt: 'The lamp', id: 'hero', class: 'x' } }, 'The lamp', 'img#hero'],
+    [{ tag: 'button', attributes: { 'aria-label': 'Add to cart' }, text: '+' }, 'Add to cart', 'button'],
+    [{ tag: 'svg' }, 'A picture', 'svg'],
+    [{ tag: 'input', attributes: { placeholder: 'Postcode' } }, 'Postcode', 'input'],
+    [{ tag: 'textarea' }, 'A field', 'textarea'],
+    [{ tag: 'div' }, 'A part of the page', 'div'],
+    [
+      { tag: 'main', text: 'acmeOrders184', html: '<main><p>acme</p><h1>Orders</h1><div><b>184</b></div></main>' },
+      'A part of the page',
+      'main',
+    ],
+  ])('%o', (part, name, selector) => {
+    expect(heldOf(picked(part), 1, 2)).toMatchObject({ name, selector, x: 1, y: 2 })
+  })
+
+  it('a long text is cut in the name, and copied whole', () => {
+    const text = 'word '.repeat(60).trim()
+    const h = heldOf(picked({ text }), 0, 0)
+    expect(h.name).toHaveLength(80)
+    expect(h.text).toBe(text)
+  })
+
+  it('Copy takes the words of it, else its address, else its code', () => {
+    expect(heldOf(picked({ tag: 'img', attributes: { src: '/lamp.webp' }, html: '<img>' }), 0, 0).text).toBe(
+      '/lamp.webp',
+    )
+    expect(heldOf(picked({ tag: 'hr', html: '<hr>' }), 0, 0).text).toBe('<hr>')
+  })
+})
+
+describe('where it is marked', () => {
+  const at = (bounds?: Picked['bounds'], w = 390, h = 700) => markOf(heldOf(picked({ bounds }), 0, 0), w, h)
+  it('is a fraction of the picture, of what is in view', () => {
+    expect(at([39, 350, 195, 70])).toEqual([0.1, 0.5, 0.5, 0.1])
+    // It goes on under the page's end, and began above it.
+    expect(at([-10, -70, 410, 1400])).toEqual([0, 0, 1, 1])
+  })
+  it('is none out of view, without a place, or before there is a picture', () => {
+    expect(at([0, 900, 10, 10])).toBeNull()
+    expect(at([-50, 0, 40, 10])).toBeNull()
+    expect(at(undefined)).toBeNull()
+    expect(at([1, 1, 1, 1], 0, 0)).toBeNull()
+  })
+})
+
+it('what goes to the Chat says where, what, and what is wanted', () => {
+  const h = heldOf(picked({ text: 'Desk lamp, brass', html: `<h2>${'x'.repeat(900)}</h2>` }), 0, 0)
+  const text = toChange(LAMP.url, 's1', h, 'Make it bigger')
+  expect(text).toMatch(
+    /^On https:\/\/shop\.acme\.example\/lamp \(browser tab s1\), “Desk lamp, brass” \(h2\):\n\nMake it bigger\n\nIts HTML: <h2>x+…$/,
+  )
+  expect(text.length).toBeLessThan(800)
+})
+
+describe('the link that is held', () => {
+  /** The expression, on a page of a few elements: which is at the finger, and what each is a part of. */
+  const link = (part: Partial<Picked>, page: { at: number | null; html: string[]; hrefs: (string | null)[] }) => {
+    const all = page.html.map((outerHTML, i) => ({
+      outerHTML,
+      closest: () => (page.hrefs[i] === null ? null : { href: page.hrefs[i] }),
+    }))
+    const document = {
+      elementFromPoint: () => (page.at === null ? null : all[page.at]),
+      querySelectorAll: () => all,
+    }
+    return new Function('document', `return ${linkOf(heldOf(picked(part), 5, 6))}`)(document)
+  }
+  const page = { html: ['<b>"One"</b>', '<b>Two</b>', '<b>Two</b>'], hrefs: ['/1', '/2', '/3'] }
+  it('is that of the element at the finger, or of the same one elsewhere on a page that moved', () => {
+    expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...page, at: 2 })).toBe('/3')
+    expect(link({ tag: 'b', html: '<b>"One"</b>' }, { ...page, at: 2 })).toBe('/1')
+    expect(link({ tag: 'b', html: '<b>"One"</b>' }, { ...page, at: null })).toBe('/1')
+  })
+  it('is empty where there is none, or what was held is gone', () => {
+    expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...page, at: 1, hrefs: ['/1', null, '/3'] })).toBe('')
+    expect(link({ tag: 'b', html: '<b>Three</b>' }, { ...page, at: 1 })).toBe('')
+  })
+})
+
+async function opened(options: Parameters<typeof start>[0] = {}, tab: Partial<FakeTab> = {}) {
+  const fake = new FakeBrowser([{ ...LAMP, ...tab }])
+  fake.part = PART
+  const { host } = await start({ fake, ...options })
+  await openTab(host, 's1')
+  await host.emit('screen', 'frame', [390, 700, false])
+  return { host, fake }
+}
+const props = (host: TestHost, tag: string) => host.find(tag).props ?? {}
+const press = (host: TestHost, x: number | string = 60, y: number | null = 380) =>
+  host.emit('screen', 'longPress', [x, y])
+
+describe('on a phone, in the Dock', () => {
+  it('is named, marked, and takes the place of the line', async () => {
+    const { host } = await opened({}, { holder: { kind: 'agent', since: 1 } })
+    expect(exists(host, 'agent')).toBe(true)
+    await press(host)
+    expect(callsOf(host, 'browser::pick::resolve')).toEqual([{ session_id: 's1', x: 60, y: 380 }])
+    expect(props(host, 'held-name').text).toBe('Desk lamp, brass')
+    expect(props(host, 'held-selector').text).toBe('h2.product-title')
+    expect(props(host, 'screen').mark).toEqual([0.1, 0.5, 0.5, 0.1])
+    expect(exists(host, 'agent')).toBe(false)
+    expect(host.menus).toEqual([])
+    // Nothing was done to the page.
+    expect(callsOf(host, 'browser::act')).toEqual([])
+    await host.press('held-close')
+    expect(exists(host, 'held')).toBe(false)
+    expect(props(host, 'screen').mark ?? null).toBeNull()
+    expect(exists(host, 'agent')).toBe(true)
+  })
+
+  it('a request stays in view with it', async () => {
+    const request = { handoff_id: 'h1', instructions: 'Sign in', confirm_label: 'Done' }
+    const { host } = await opened({}, { handoffs: [request] })
+    await press(host)
+    expect(exists(host, 'held')).toBe(true)
+    expect(exists(host, 'handoff')).toBe(true)
+  })
+
+  it('is copied, as words and as code', async () => {
+    const { host } = await opened()
+    await press(host)
+    await host.press('held-copy')
+    await host.press('held-code')
+    expect(host.clipboard).toEqual(['Desk lamp, brass', PART.outer_html])
+    expect(host.toasts.map((t) => t.text)).toEqual(['Copied', 'Its HTML is copied'])
+  })
+
+  it('a link opens in a tab of its own, where the person goes along; what is none says so', async () => {
+    const { host, fake } = await opened({}, { incognito: true })
+    await press(host)
+    await host.press('held-tab')
+    expect(callsOf(host, 'browser::evaluate').at(-1)?.expression).toContain('document.elementFromPoint(60, 380)')
+    expect(host.toasts.at(-1)?.text).toBe('There is no link there')
+    fake.link = 'javascript:void 0'
+    await host.press('held-tab')
+    expect(host.toasts.at(-1)?.text).toBe('Only web addresses open here')
+    expect(callsOf(host, 'browser::sessions::start')).toEqual([])
+
+    fake.link = 'https://shop.acme.example/checkout'
+    await host.press('held-tab')
+    expect(callsOf(host, 'browser::sessions::start')).toEqual([{ incognito: true, preview: false }])
+    expect(props(host, 'screen').session).toBe('n1')
+    await host.emit('screen', 'frame', [390, 700, true])
+    expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 'n1', url: fake.link }])
+  })
+
+  it('goes to the conversation with what the person wants, and is let go', async () => {
+    const { host } = await opened()
+    await press(host)
+    expect(props(host, 'held-wish').placeholder).toBe('Ask Checkout redesign to change it')
+    expect(props(host, 'held-send').enabled).toBe(false)
+    await host.submit('held-wish')
+    expect(host.chats).toEqual([])
+    await host.type('held-wish', ' Make it bigger ')
+    await host.press('held-send')
+    expect(host.chats).toHaveLength(1)
+    const { session, text } = host.chats[0] as { session: string; text: string }
+    expect(session).toBe('c1')
+    expect(text).toContain('“Desk lamp, brass” (h2.product-title):\n\nMake it bigger\n\n')
+    expect(exists(host, 'held')).toBe(false)
+  })
+
+  it('stays, with what was written, where the Chat didn’t open', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const { host } = await opened({ ui: { chat: () => new Promise((resolve) => (answer = resolve)) } })
+    await press(host)
+    await host.type('held-wish', 'Make it bigger')
+    await host.press('held-send')
+    // It may take the engine a while: a second one would be a second text there.
+    expect(exists(host, 'held-busy')).toBe(true)
+    await host.submit('held-wish')
+    expect(host.chats).toHaveLength(1)
+    answer(false)
+    await host.settle()
+    expect(exists(host, 'held-busy')).toBe(false)
+    expect(exists(host, 'held')).toBe(true)
+    expect(host.clipboard[0]).toContain('Make it bigger')
+  })
+
+  it('what the long press did is behind More', async () => {
+    const { host } = await opened({ ui: choose('Right-click here', 'Type here', 'Copy the address') })
+    await press(host)
+    await host.press('held-more')
+    await host.press('held-more')
+    await host.press('held-more')
+    expect(callsOf(host, 'browser::act').map((a) => [a.button, a.x, a.y])).toEqual([
+      ['right', 60, 380],
+      ['left', 60, 380],
+    ])
+    expect(props(host, 'screen').keyboard).toBe(true)
+    expect(host.clipboard).toEqual([LAMP.url])
+  })
+})
+
+describe('the mark goes as the page may have moved', () => {
+  it.each<[string, (host: TestHost) => Promise<unknown>]>([
+    ['a finger scrolls', (host) => host.drag('screen', 'up')],
+    ['the page has another size', (host) => host.emit('screen', 'frame', [390, 420, false])],
+    [
+      'an agent did something',
+      (host) =>
+        host.emitObserved('browser::on-step', {
+          session_id: 's1',
+          step: { id: 1, rev: 1, kind: 'scroll', text: 'Scrolled', began: 1, ended: 2, ok: true },
+        }),
+    ],
+  ])('%s: what is held stays', async (_why, move) => {
+    const { host } = await opened()
+    await press(host)
+    expect(props(host, 'screen').mark).toBeTruthy()
+    await move(host)
+    expect(props(host, 'screen').mark ?? null).toBeNull()
+    expect(exists(host, 'held')).toBe(true)
+  })
+
+  it('another page takes the part with it', async () => {
+    const { host } = await opened()
+    await press(host)
+    await host.emitObserved('browser::on-navigated', {
+      session_id: 's1',
+      url: 'https://shop.acme.example/',
+      timestamp: 1,
+    })
+    expect(exists(host, 'held')).toBe(false)
+  })
+
+  it('and so does a question of the page’s own, which lies where the Dock is', async () => {
+    const { host } = await opened()
+    await press(host)
+    await host.emitObserved('browser::on-session-updated', { session_id: 's1', active: true, asks: 1, timestamp: 1 })
+    expect(exists(host, 'held')).toBe(false)
+    expect(exists(host, 'dock-small')).toBe(true)
+  })
+})
+
+describe('what nobody can tell', () => {
+  it('a worker that doesn’t say what is there leaves the menu of before', async () => {
+    const { host, fake } = await opened({ ui: choose(null, null) })
+    fake.part = null
+    await press(host)
+    const labels = () => (host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)
+    expect(labels()).toEqual(['Right-click here', 'Type here', 'Copy the address'])
+    // Nor does one that is silent.
+    fake.overrides['browser::pick::resolve'] = () => ({ ok: true })
+    await press(host)
+    expect(host.menus).toHaveLength(1)
+    await host.tick(3000)
+    expect(host.menus).toHaveLength(2)
+    expect(exists(host, 'held')).toBe(false)
+  })
+
+  it('of two presses the last is told, and one let go is not', async () => {
+    const { host, fake } = await opened()
+    fake.overrides['browser::pick::resolve'] = () => ({ ok: true })
+    const tell = (text: string) =>
+      host.emitObserved('browser::on-picked', { session_id: 's1', element: { ...PART, text }, timestamp: 1 })
+    await press(host, 1, 1)
+    await press(host, 2, 2)
+    await tell('Second')
+    expect(props(host, 'held-name').text).toBe('Second')
+    await host.tick(3000)
+    expect(host.menus).toEqual([])
+    // Another screen's pick, or a late one, is nobody's here.
+    await tell('Third')
+    expect(props(host, 'held-name').text).toBe('Second')
+    await press(host, 3, 3)
+    await host.press('held-close')
+    await tell('Fourth')
+    expect(exists(host, 'held')).toBe(false)
+  })
+
+  it('a page only to look at is not asked, nor one held at no point', async () => {
+    const { host } = await opened({ ui: choose(null) }, { read_only: true })
+    await press(host)
+    expect(callsOf(host, 'browser::pick::resolve')).toEqual([])
+    expect((host.menus[0] as { actions: unknown[] }).actions).toHaveLength(1)
+    const other = await opened({ ui: choose(null) })
+    await press(other.host, 'abc', null)
+    expect(callsOf(other.host, 'browser::pick::resolve')).toEqual([])
+    expect((other.host.menus[0] as { actions: unknown[] }).actions).toHaveLength(1)
+  })
+
+  it('it observes the picks of its tab alone, while it is in view', async () => {
+    const { host } = await opened()
+    expect(subsOf(host, 'browser::on-picked')).toEqual([tabObserver('s1')])
+    await host.env({ visible: false })
+    expect(subsOf(host, 'browser::on-picked')).toEqual([])
+  })
+})
+
+describe('where there is no Dock it is a menu at the pointer', () => {
+  const WHAT = [
+    'Copy',
+    'Open in a new tab',
+    'Copy its code',
+    'Ask Checkout redesign to change it',
+    'Right-click here',
+    'Type here',
+    'Copy the address',
+  ]
+  it('on a computer, with the mark for as long as it is open', async () => {
+    let answer: (i: number) => void = () => {}
+    const ui = { actionMenu: () => new Promise<number>((resolve) => (answer = resolve)) }
+    const { host } = await opened({ env: { platform: 'macos', windowClass: 'wide' }, ui })
+    await press(host)
+    const menu = host.menus[0] as { title: string; subtitle: string; actions: { label: string }[] }
+    expect([menu.title, menu.subtitle]).toEqual(['Desk lamp, brass', 'h2.product-title'])
+    expect(menu.actions.map((a) => a.label)).toEqual(WHAT)
+    expect(props(host, 'screen').mark).toBeTruthy()
+    expect(exists(host, 'held')).toBe(false)
+    answer(3)
+    await host.settle()
+    expect(props(host, 'screen').mark ?? null).toBeNull()
+    expect((host.chats[0] as { text: string }).text).toContain('Change this: ')
+  })
+
+  it('in an iii app from before the Dock, which marks nothing', async () => {
+    const { host } = await opened({ catalog: 8, ui: choose('Copy for the chat') })
+    await press(host)
+    expect(props(host, 'screen').mark).toBeUndefined()
+    expect(host.clipboard[0]).toContain('“Desk lamp, brass” (h2.product-title)')
+  })
+})

@@ -569,7 +569,7 @@ export const browser = {
       cache: true,
       storage: true,
     }).then((r) => r?.cleared ?? []),
-  click: (session: string, x: number, y: number, button: 'left' | 'right' | 'middle') =>
+  click: (session: string, x: number, y: number, button: 'left' | 'right') =>
     call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
@@ -584,6 +584,8 @@ export const browser = {
     call<{ entries?: unknown }>('wrong::read', { session_id: session }).then((r) => wrongsOf(r?.entries)),
   wrongDetail: (session: string, id: number) =>
     call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
+  evaluate: (session: string, expression: string) =>
+    call<{ value?: unknown }>('evaluate', { session_id: session, expression }).then((r) => r?.value),
   /** Asks what is at a point of the page: {@link EVENT.picked} says it. */
   pick: (session: string, x: number, y: number) =>
     call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }, PICK_TIMEOUT_MS),

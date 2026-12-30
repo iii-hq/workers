@@ -1,6 +1,6 @@
 /** What a person says of a page to the agent that works on it: it goes to the Chat's field, and they send it. */
 
-import { iii } from '@iii-dev/native-ui'
+import { createSignal, iii } from '@iii-dev/native-ui'
 import type { Conversation } from './api'
 import { sessionOf, since } from './state'
 
@@ -21,15 +21,24 @@ export function askWords(id: string, what: string): string {
   return `Ask ${talk ? (talk.name ?? 'its agent') : 'an agent'} to ${what}`
 }
 
+/** Whether a text is on its way there: the app asks the engine for the conversation first. */
+const [asking, setAsking] = createSignal(false)
+
+export { asking }
+
 /** Takes `text` to the Chat. False: it is only copied, for there is nowhere to write it. */
 export async function ask(id: string, text: string): Promise<boolean> {
+  if (asking()) return false
   const talk = talkOf(id)
   const way = wayOf(talk)
+  setAsking(true)
   try {
     if (way === 'open' && talk && (await iii.chat.open(talk.id, { text }))) return true
     if (way === 'start' && (await iii.chat.start(text))) return true
   } catch {
     // The conversation is gone, or nobody can write in it.
+  } finally {
+    setAsking(false)
   }
   // The person left before it opened: nothing of theirs is touched.
   if (!iii.env.visible) return false

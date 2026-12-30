@@ -21,7 +21,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { browser, type Wrong } from '../api'
-import { ask, askWords } from '../chat'
+import { ask, asking, askWords } from '../chat'
 import { readable } from '../format'
 import { type OpenTab, sessionOf } from '../state'
 import { counted, detailed, said, toFix } from '../wrong'
@@ -174,7 +174,7 @@ export function WrongSheet(props: {
         <Show
           when={!all()}
           fallback={
-            <Card gap={0} padding={0}>
+            <Card gap={0} padding={[1, 0]}>
               <ListRow
                 testTag="all-console"
                 icon="terminal"
@@ -202,7 +202,7 @@ export function WrongSheet(props: {
             <Scroll height={360}>{list()}</Scroll>
           </Show>
           <Show when={count() > 0}>
-            <Button testTag="wrong-ask" kind="primary" width={-1} onPress={() => void fix()}>
+            <Button testTag="wrong-ask" kind="primary" width={-1} loading={asking()} onPress={() => void fix()}>
               {askWords(tab.id, 'fix it')}
             </Button>
           </Show>

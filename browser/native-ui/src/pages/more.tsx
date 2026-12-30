@@ -83,11 +83,11 @@ export function MoreSheet(props: {
             onPress={leave(acts.forward)}
           />
         </Row>
-        <Card gap={0} padding={0}>
+        <Card gap={0} padding={[1, 0]}>
           <ListRow
             testTag="more-wrong"
             title="What went wrong"
-            leading={<Icon name="circle-alert" size={20} tone={wrong() ? 'danger' : 'default'} />}
+            leading={<Icon name="circle-alert" size={18} tone={wrong() ? 'danger' : 'default'} />}
             trailing={
               <Show when={wrong()}>
                 <Text testTag="more-wrong-count" role="small" tone="muted" text={String(wrong())} />
@@ -98,21 +98,22 @@ export function MoreSheet(props: {
           <Divider />
           <ListRow testTag="more-visits" icon="history" title="Where this tab was" onPress={leave(acts.visits)} />
         </Card>
-        <Card gap={0} padding={0}>
+        <Card gap={0} padding={[1, 0]}>
           <Show when={!readOnly()}>
             <ListRow
               testTag="more-phone"
               icon="monitor"
               title="Show the site as"
               trailing={
-                <Segmented
-                  testTag="more-phone-as"
-                  width={184}
-                  compact
-                  options={['Phone', 'Computer']}
-                  selected={tab.phone() ? 0 : 1}
-                  onSelect={(i: number) => props.run(() => acts.phone(i === 0))}
-                />
+                <Row>
+                  <Segmented
+                    testTag="more-phone-as"
+                    compact
+                    options={['Phone', 'Computer']}
+                    selected={tab.phone() ? 0 : 1}
+                    onSelect={(i: number) => props.run(() => acts.phone(i === 0))}
+                  />
+                </Row>
               }
             />
             <Divider />
@@ -137,7 +138,7 @@ export function MoreSheet(props: {
             }
           />
         </Card>
-        <Card gap={0} padding={0}>
+        <Card gap={0} padding={[1, 0]}>
           <Show when={!readOnly()}>
             <ListRow testTag="more-type" icon="keyboard" title="Type into the page" onPress={leave(acts.type)} />
             <Divider />

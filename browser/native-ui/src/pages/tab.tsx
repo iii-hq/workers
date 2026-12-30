@@ -29,7 +29,7 @@ import {
   RemoteScreen,
   Show,
 } from '@iii-dev/native-ui'
-import { hostOf, isBlank, isSecure, isWebUrl, tabTitle } from '../address'
+import { hostOf, isBlank, isSecure, isWebUrl, NOT_WEB, tabTitle } from '../address'
 import {
   browser,
   computerWire,
@@ -48,6 +48,7 @@ import {
 } from '../api'
 import { ask, askWords } from '../chat'
 import { readable, stamp } from '../format'
+import { type Held, heldOf, linkOf, markOf, toChange } from '../part'
 import {
   answerHandoff,
   askedOf,
@@ -68,14 +69,13 @@ import {
   readSteps,
   refresh,
   select,
-  selected,
   sessionOf,
   since,
   starting,
 } from '../state'
 import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
-import { type Held, HeldCard, heldOf, markOf, toChange } from './held'
+import { HeldCard } from './held'
 import { type Acts, MoreSheet } from './more'
 import { Middle, Picture } from './tabs'
 import { WrongSheet } from './wrong'
@@ -98,9 +98,6 @@ const DOCK = 456
 const [room, setRoom] = createSignal<{ width: number; height: number } | null>(null)
 /** From this width on a page sees a computer at its own size; a narrower one shows it smaller. */
 const COMPUTER_ROOM = 900
-
-/** How long a link that was asked for has, to open its tab. */
-const LINK_MS = 2500
 
 export interface TabPageProps {
   id: string
@@ -473,13 +470,11 @@ export function TabPage(props: TabPageProps) {
     iii.ui.toast(said)
   }
 
-  /** As a browser does it with the middle button: only the page knows what of it is a link. */
   const openLink = async (h: Held) => {
-    const before = selected()
-    await browser.click(tab.id, h.x, h.y, 'middle')
-    setTimeout(() => {
-      if (selected() === before && iii.env.visible) iii.ui.toast('There is no link there')
-    }, LINK_MS)
+    const url = await browser.evaluate(tab.id, linkOf(h))
+    if (typeof url !== 'string' || !url) iii.ui.toast('There is no link there')
+    else if (!isWebUrl(url)) iii.ui.toast(NOT_WEB, 'error')
+    else await openAt(url, sessionOf(tab.id)?.incognito === true, tab)
   }
 
   const change = async (h: Held, wish: string) => {

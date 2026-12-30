@@ -23,6 +23,7 @@ export interface FakeTab {
   asks?: number
   conversation?: Payload
   last_used_ms?: number
+  wrong?: number
 }
 
 export interface Held {
@@ -45,6 +46,8 @@ export class FakeBrowser {
   details: Record<number, Payload> = {}
   /** What is wherever a page is held. */
   part: Payload | null = null
+  /** Where the link there goes; empty: it is none. */
+  link = ''
   /** The host it answers to, once it runs. */
   host?: TestHost
   zoom = 100
@@ -96,6 +99,7 @@ export class FakeBrowser {
       'wrong::read',
       'wrong::detail',
       'pick::resolve',
+      'evaluate',
       'chromium::status',
       'chromium::install',
     ]
@@ -204,6 +208,8 @@ export class FakeBrowser {
         void this.host?.emitObserved('browser::on-picked', { session_id: p.session_id, element, timestamp: 1 })
         return { ok: true }
       }
+      case 'browser::evaluate':
+        return { ok: true, value: this.link }
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,

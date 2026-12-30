@@ -7,8 +7,11 @@
 import { hostOf } from './address'
 import type { Wrong, WrongDetail } from './api'
 
-/** The end of an address's path: a file's name, for whoever made the page. */
-const fileOf = (path: string | undefined): string => path?.split('/').filter(Boolean).pop() ?? ''
+/** A file's name, for whoever made the page; the path whole where it ends in none. */
+const fileOf = (path = ''): string => {
+  const name = path.split('/').pop() ?? ''
+  return name.includes('.') ? name : path
+}
 
 const times = (n: number): string => (n < 2 ? '' : n === 2 ? 'twice' : `${n} times`)
 const joined = (...parts: (string | undefined)[]): string => parts.filter(Boolean).join(', ')
