@@ -17,6 +17,10 @@
             "description": "Each turn runs on the conversation's Claude Code account: the stream proxy signs its requests.",
             "type": "boolean"
           },
+          "attachment_mentions": {
+            "description": "`@attachment(id=\"…\")` in a message's words is read as the file's name (`cli/attachments/named.rs`).",
+            "type": "boolean"
+          },
           "attachments": {
             "type": "boolean"
           },
@@ -72,6 +76,7 @@
         },
         "required": [
           "accounts",
+          "attachment_mentions",
           "attachments",
           "background",
           "compact",

@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod ask;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -14,6 +15,7 @@ pub mod downloads;
 pub mod elements;
 pub mod evaluate;
 pub mod execute;
+pub mod field;
 pub mod find_in_page;
 pub mod frame;
 pub mod handoff;
@@ -116,9 +118,19 @@ async fn clipped_full_page(
         height: size[1].max(1.0),
         scale: 1.0,
     };
+    capture_clip(page, clip, true, png, quality).await
+}
+
+async fn capture_clip(
+    page: &chromiumoxide::Page,
+    clip: cdp_page::Viewport,
+    beyond_viewport: bool,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
     let mut params = cdp_page::CaptureScreenshotParams::builder()
         .clip(clip)
-        .capture_beyond_viewport(true);
+        .capture_beyond_viewport(beyond_viewport);
     params = if png {
         params.format(CaptureScreenshotFormat::Png)
     } else {
@@ -133,6 +145,60 @@ async fn clipped_full_page(
     STANDARD
         .decode(String::from(shot.result.data))
         .map_err(|e| format!("screenshot data: {e}"))
+}
+
+/// A screenshot in a browser whose pages all have its own pixel ratio
+/// (`chromium::oopif`), at the size chromiumoxide's has in any other: the view
+/// at the ratio the tab was given, the whole page at 1. The caller holds
+/// `emulation`, and puts the tab's own back after a whole page.
+async fn screenshot_scaled_back(
+    session: &Session,
+    full_page: bool,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
+    let page = &session.page;
+    page.activate().await.map_err(|e| e.to_string())?;
+    let metrics = page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let ratio = session.page_ratio();
+    let clip = if full_page {
+        let size = &metrics.css_content_size;
+        let whole = cdp_emulation::SetDeviceMetricsOverrideParams::new(
+            size.width as i64,
+            size.height as i64,
+            ratio,
+            false,
+        );
+        page.execute(whole).await.map_err(|e| e.to_string())?;
+        cdp_page::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+            scale: 1.0 / ratio,
+        }
+    } else {
+        let view = &metrics.css_visual_viewport;
+        let (width, height) = session.viewport();
+        cdp_page::Viewport {
+            x: view.page_x,
+            y: view.page_y,
+            width: f64::from(width) / view.scale,
+            height: f64::from(height) / view.scale,
+            scale: session.asked_ratio() * view.scale / ratio,
+        }
+    };
+    let shot = capture_clip(page, clip, false, png, quality).await;
+    if full_page {
+        // As chromiumoxide does: a watched page repaints more surely after it.
+        let _ = page
+            .execute(cdp_emulation::ClearDeviceMetricsOverrideParams::default())
+            .await;
+    }
+    shot
 }
 
 pub const SNAPSHOT_DESC: &str = "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
@@ -155,7 +221,8 @@ pub const ACT_DESC: &str = "Interact with the page: click (left/right/middle, si
      browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into \
      view first, and a click, type or select on a disabled, hidden or covered element is \
      refused instead of landing on whatever is on top. Typing into an input or textarea by \
-     ref replaces its value. Returns once the page had a moment to react.";
+     ref replaces its value. Returns once the page had a moment to react. `asked` says which \
+     windows the page opened meanwhile (alert, confirm, prompt) and what was answered.";
 pub const RUN_ID: &str = "browser::run";
 pub const RUN_DESC: &str = "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
      step through a wizard): each step reads the visible controls, asks the judge worker which \
@@ -233,11 +300,12 @@ pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
 pub const FRAME_ID: &str = "browser::frame";
-pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
-     capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
-     browser::on-frame-event. Not an agent function.";
+pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current \
+     (captured now while nobody watches). A viewer reads it once for its first paint, then frames arrive on \
+     browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture \
+     that viewer was not given yet, so a slow network never queues them. Not an agent function.";
 pub const STREAM_START_ID: &str = "browser::stream::start";
-pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and \
+pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_video) and \
      return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's \
      input returns on the same connection. Answer with browser::stream::answer, keep it with \
      browser::stream::renew. Console-UI plumbing, not an agent function.";
@@ -250,13 +318,32 @@ pub const STREAM_RENEW_DESC: &str = "Internal: renew a live-view stream's lease 
 pub const STREAM_STOP_ID: &str = "browser::stream::stop";
 pub const STREAM_STOP_DESC: &str =
     "Internal: end a viewer's live-view stream. Idempotent. Not an agent function.";
-pub const RECORDING_START_ID: &str = "browser::recording::start";
-pub const RECORDING_START_DESC: &str = "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on \
-     if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports \
-     whether it is available.";
-pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
-pub const RECORDING_STOP_DESC: &str = "Stop a session's recording, finalize the file, and return its path, duration, and frame \
-     count. Idempotent: stopping when nothing is recording returns ok=false.";
+pub const FIELD_GET_ID: &str = "browser::field::get";
+pub const FIELD_GET_DESC: &str = "Internal: the field of a watched tab that has the focus, as browser::on-field-event \
+     says it: its kind, label, text and selection (a password's length only). field is null \
+     when nothing that takes letters has it. Not an agent function.";
+pub const FIELD_EDIT_ID: &str = "browser::field::edit";
+pub const FIELD_EDIT_DESC: &str = "Internal: write in that field as a phone's keyboard does: stretches replaced, the caret \
+     moved, Enter, Tab or Escape. In order, once for each number of a viewer, and only in the \
+     field they were made in. Returns the state after them. Agents use browser::act. Not an \
+     agent function.";
+pub const FIELD_STEP_ID: &str = "browser::field::step";
+pub const FIELD_STEP_DESC: &str = "Internal: move the focus to the next (1) or previous (-1) field of the page, through its \
+     frames, or leave the field (0). Returns the state after it. Not an agent function.";
+pub const ASK_GET_ID: &str = "browser::ask::get";
+pub const ASK_GET_DESC: &str = "What the page of a tab asks and nobody answered yet, as browser::on-ask-event says it: \
+     alert, confirm, prompt, leaving a page, and, while somebody who can answer is there, a \
+     list, a date, a colour or files. Whoever calls it counts as there for a minute: the page \
+     waits for an answer that long.";
+pub const ASK_ANSWER_ID: &str = "browser::ask::answer";
+pub const ASK_ANSWER_DESC: &str = "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in \
+     the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` \
+     for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. \
+     With nobody there an alert is accepted and the others refused after a second.";
+pub const ASK_FILE_ID: &str = "browser::ask::file";
+pub const ASK_FILE_DESC: &str = "Internal: a piece of a file that a person chose for a page's question, before \
+     browser::ask::answer gives it to the page. Agents use browser::upload. Not an agent \
+     function.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
 pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
@@ -433,13 +520,39 @@ pub fn catalog() -> Vec<FunctionSpec> {
             STREAM_RENEW_DESC,
         ),
         spec::<stream::StreamStopInput, pick::AckOutput>(STREAM_STOP_ID, STREAM_STOP_DESC),
+        spec::<field::FieldGetInput, crate::field::FieldEvent>(FIELD_GET_ID, FIELD_GET_DESC),
+        spec::<field::FieldEditInput, crate::field::FieldEvent>(FIELD_EDIT_ID, FIELD_EDIT_DESC),
+        spec::<field::FieldStepInput, crate::field::FieldEvent>(FIELD_STEP_ID, FIELD_STEP_DESC),
+        spec::<ask::AskGetInput, crate::field::ask::AskEvent>(ASK_GET_ID, ASK_GET_DESC),
+        spec::<ask::AskAnswerInput, ask::AskAnswerOutput>(ASK_ANSWER_ID, ASK_ANSWER_DESC),
+        spec::<ask::AskFileInput, ask::AskAnswerOutput>(ASK_FILE_ID, ASK_FILE_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
-            RECORDING_START_ID,
-            RECORDING_START_DESC,
+            recording::RECORDING_START_ID,
+            recording::RECORDING_START_DESC,
         ),
         spec::<recording::RecordingStopInput, recording::RecordingStopOutput>(
-            RECORDING_STOP_ID,
-            RECORDING_STOP_DESC,
+            recording::RECORDING_STOP_ID,
+            recording::RECORDING_STOP_DESC,
+        ),
+        spec::<recording::RecordingListInput, recording::RecordingListOutput>(
+            recording::RECORDING_LIST_ID,
+            recording::RECORDING_LIST_DESC,
+        ),
+        spec::<recording::RecordingGetInput, recording::RecordingGetOutput>(
+            recording::RECORDING_GET_ID,
+            recording::RECORDING_GET_DESC,
+        ),
+        spec::<recording::RecordingReadInput, recording::RecordingReadOutput>(
+            recording::RECORDING_READ_ID,
+            recording::RECORDING_READ_DESC,
+        ),
+        spec::<recording::RecordingDeleteInput, recording::RecordingDeleteOutput>(
+            recording::RECORDING_DELETE_ID,
+            recording::RECORDING_DELETE_DESC,
+        ),
+        spec::<recording::RecordingKeepInput, recording::RecordingKeepOutput>(
+            recording::RECORDING_KEEP_ID,
+            recording::RECORDING_KEEP_DESC,
         ),
         spec::<hint::PickHintInput, hint::PickHintOutput>(PICK_HINT_ID, PICK_HINT_DESC),
         spec::<pick::PickStartInput, pick::AckOutput>(PICK_START_ID, PICK_START_DESC),
@@ -527,8 +640,9 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
     register_stream(iii, sessions);
-    register_recording_start(iii, sessions);
-    register_recording_stop(iii, sessions);
+    register_field(iii, sessions);
+    register_ask(iii, sessions);
+    recording::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
     register_pick_resolve(iii, sessions);
@@ -585,6 +699,12 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>,
     sessions.activate(id).await.map_err(handler_err)
 }
 
+/// The same for a viewer, who does not wait for the page to load, and for what
+/// brings another page.
+async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    sessions.activate_to_watch(id).await.map_err(handler_err)
+}
+
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
     sessions.tab(id).ok_or_else(|| {
@@ -617,7 +737,7 @@ fn ensure_writable(session: &Session, what: &str) -> Result<(), Error> {
 }
 
 #[derive(Clone, Copy)]
-enum OriginPermission {
+pub(crate) enum OriginPermission {
     Access,
     Downloads,
     Uploads,
@@ -645,7 +765,7 @@ impl OriginPermission {
     }
 }
 
-fn check_origin_permission(
+pub(crate) fn check_origin_permission(
     config: &WorkerConfig,
     url: &str,
     permission: OriginPermission,
@@ -718,6 +838,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             url: url.clone(),
                             headless: session.headless,
                             preview: req.preview.unwrap_or(true),
+                            opener: None,
+                            by: None,
                             timestamp: now_ms(),
                         },
                     )
@@ -790,6 +912,11 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             read_only: tab.read_only,
                             incognito: tab.incognito,
                             active: live.is_some(),
+                            opener: tab
+                                .window
+                                .as_ref()
+                                .map(|window| window.opener.clone())
+                                .filter(|opener| sx.tab(opener).is_some()),
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
@@ -876,6 +1003,8 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             url: url.clone(),
                             headless: session.headless,
                             preview: true,
+                            opener: None,
+                            by: None,
                             timestamp: now_ms(),
                         },
                     )
@@ -913,6 +1042,15 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// The page's title. A page that asks something once it is loaded (`from`:
+/// since then) says none until it is answered.
+async fn title_of(session: &Session, from: tokio::time::Instant) -> Option<String> {
+    tokio::select! {
+        title = session.page.get_title() => title.ok().flatten(),
+        () = session.asks().until_page_waits(from) => None,
+    }
+}
+
 fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -923,16 +1061,30 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
-                let navigation = session
-                    .navigate_like_a_browser(&req.url, allow_http, wait)
-                    .await;
+                let from = tokio::time::Instant::now();
+                let navigation = tokio::select! {
+                    navigation = session.navigate_like_a_browser(&req.url, allow_http, wait) => navigation,
+                    // Asked whether to leave the page of now, or by the next
+                    // one: it goes on once a person answered.
+                    () = session.asks().until_page_waits(from) => {
+                        return Ok(navigate::NavigateOutput {
+                            ok: true,
+                            url: session.tab.url(),
+                            title: None,
+                            timed_out: false,
+                            error: None,
+                            download: None,
+                            asked: session.asks().asked(),
+                        });
+                    }
+                };
                 if let Some(policy_error) = session.take_navigation_error() {
                     return Err(handler_err(policy_error));
                 }
@@ -948,7 +1100,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let title = if timed_out || downloaded {
                     None
                 } else {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
@@ -967,6 +1119,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     timed_out,
                     error,
                     download: outcome.download,
+                    asked: session.asks().asked(),
                 })
             }
         })
@@ -1093,6 +1246,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let engine = session.engine();
                 let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
+                } else if session.one_ratio().is_some() {
+                    screenshot_scaled_back(&session, full_page, png, cfg.screenshot_quality).await
                 } else {
                     session
                         .page
@@ -1108,6 +1263,9 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
+                if session.one_ratio().is_some() {
+                    session.painted_again().await;
+                }
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
@@ -1449,6 +1607,22 @@ async fn dispatch_tap(session: &Session, x: f64, y: f64, count: i64) -> Result<(
     Ok(())
 }
 
+/// A frame of another site is at (x, y). Chromium turns the place of an
+/// injected touch into such a frame's twice, so the tap would click elsewhere
+/// in it, or nothing: a mouse click lands. (The live view's fingers do the
+/// same, see `seeFrames` in live-view/host.js.)
+async fn over_other_site(session: &Session, x: f64, y: f64) -> bool {
+    let ask = async {
+        let page = &session.page;
+        let found = crate::session::node_at(page, x, y).await.ok()?;
+        let node = cdp_dom::DescribeNodeParams::builder().backend_node_id(found);
+        let node = page.execute(node.build()).await.ok()?.node.clone();
+        // An element with a frame, whose document is not in this process.
+        Some(node.frame_id.is_some() && node.content_document.is_none())
+    };
+    ask.await.unwrap_or(false)
+}
+
 async fn dispatch_hover(session: &Session, x: f64, y: f64) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType};
     let moved = DispatchMouseEventParams::builder()
@@ -1529,12 +1703,52 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                // A person acts on what they see, loaded or not.
+                let session = match req.ghost_cursor {
+                    Some(false) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
-                let detail = perform(&session, &req).await?;
+                // It would come to the page once somebody answered, long after.
+                let from = tokio::time::Instant::now();
+                if session.asks().page_waits(None) {
+                    return Ok(act::ActOutput {
+                        ok: false,
+                        detail: "nothing was done: the page asks something (see `asked`) and \
+                                 waits for the person who watches, or for browser::ask::answer"
+                            .to_string(),
+                        asked: session.asks().asked(),
+                        opened: Vec::new(),
+                    });
+                }
+                let by_agent = req.ghost_cursor != Some(false);
+                let acted = session.clone();
+                let mut act = tokio::spawn(async move { perform(&acted, &req).await });
+                let detail = tokio::select! {
+                    done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
+                    // The rest of it comes to the page after the answer.
+                    () = session.asks().until_page_waits(from) => {
+                        "the page asks something (see `asked`) and waits for the person who \
+                         watches, or for browser::ask::answer"
+                            .to_string()
+                    }
+                };
                 session.touch();
-                Ok::<_, Error>(act::ActOutput { ok: true, detail })
+                // Those who watch hear it from browser::on-ask-event, and of
+                // windows from browser::on-session-started.
+                let (mut asked, mut opened, mut came) = (Vec::new(), Vec::new(), true);
+                if by_agent {
+                    came = sx.until_windows_came(&session).await;
+                    session.asks().until_files_are_asked().await;
+                    (asked, opened) = (session.asks().asked(), sx.take_opened(&session));
+                }
+                Ok::<_, Error>(act::ActOutput {
+                    ok: true,
+                    detail: detail + &act::how_to_answer(&asked) + &act::where_to_go(&opened, came),
+                    asked,
+                    opened,
+                })
             }
         })
         .description(ACT_DESC),
@@ -1544,6 +1758,11 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 /// One `browser::act` action; shared with `browser::run`. Page handles the
 /// action takes are released before it returns.
 async fn perform(session: &Session, req: &act::ActInput) -> Result<String, Error> {
+    // The live view's own acts are of the person who watches.
+    match req.ghost_cursor {
+        Some(false) => session.fields.person_acted(),
+        _ => session.fields.agent_acted(),
+    }
     let group = object_group();
     let done = perform_in(session, req, &group).await;
     if req.r#ref.is_some() {
@@ -1598,7 +1817,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             // phone mode (a viewport resize only) keeps the mouse.
             let tap =
                 button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
-            if tap {
+            if tap && !over_other_site(session, x, y).await {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {
                 dispatch_click(session, x, y, button, clicks).await?;
@@ -1998,6 +2217,7 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::evaluate")?;
                 session.touch();
+                session.fields.agent_acted();
                 let cfg = sx.config.load();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
@@ -2036,6 +2256,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::execute")?;
                 session.touch();
+                session.fields.agent_acted();
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -2453,15 +2674,9 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
-                let recording_available = tokio::task::spawn_blocking(doctor::ffmpeg_available)
-                    .await
-                    .unwrap_or(false);
-                if !recording_available {
-                    issues.push(doctor::DoctorIssue {
-                        what: "ffmpeg not found; browser::recording is unavailable".to_string(),
-                        enable_how: "install ffmpeg and put it on PATH".to_string(),
-                    });
-                }
+                let recording_issue = doctor::recording_issue(&cfg).await;
+                let recording_available = recording_issue.is_none();
+                issues.extend(recording_issue);
 
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
@@ -3099,7 +3314,10 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: resize::ResizeInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = match req.fit {
+                    Some(true) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::resize")?;
                 session.touch();
                 let width = resize::clamp(req.width);
@@ -3123,7 +3341,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = cdp_emulation::SetDeviceMetricsOverrideParams::builder()
                     .width(i64::from(width))
                     .height(i64::from(height))
-                    .device_scale_factor(dpr)
+                    .device_scale_factor(session.one_ratio().unwrap_or(dpr))
                     .mobile(mobile)
                     .build()
                     .map_err(handler_err)?;
@@ -3146,6 +3364,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     sx.nudge_screencast(&session).await;
                 }
                 sx.resize_streams(&session).await;
+                session.fields.reveal();
                 Ok::<_, Error>(resize::ResizeOutput {
                     ok: true,
                     width,
@@ -3506,14 +3725,20 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: history::HistoryInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
+                let from = tokio::time::Instant::now();
+                // The page asks whether to leave it, or was told to stay.
+                let stays = || session.asks().until_it_stays(from);
+                let mut stayed = false;
+                let mut sent = None;
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        sent = Some(session.leave_document().await);
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3580,6 +3805,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                sent = Some(session.leave_document().await);
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3597,7 +3823,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
-                                    session.navigate(&url).await.map_err(handler_err)?;
+                                    // It ends with the load, which a page
+                                    // that asks meanwhile holds up.
+                                    tokio::select! {
+                                        there = session.navigate(&url) => {
+                                            there.map_err(handler_err)?;
+                                        }
+                                        () = stays() => stayed = true,
+                                    }
                                     true
                                 }
                                 None => false,
@@ -3612,26 +3845,40 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 let wait = Duration::from_millis(sx.config.load().default_timeout_ms);
-                match (moved, committed.as_mut()) {
+                match (moved && !stayed, committed.as_mut()) {
                     // A back/forward-cache restore commits the page without a
                     // load event, so `wait_for_navigation` would sit out its
                     // whole timeout: wait for the top frame's commit and a
                     // complete document instead, which both kinds reach.
                     (true, Some((frames, within, main))) => {
-                        let _ = timeout(
-                            wait,
-                            history_committed(&session, frames, within, main.as_ref()),
-                        )
-                        .await;
+                        tokio::select! {
+                            _ = timeout(
+                                wait,
+                                history_committed(&session, frames, within, main.as_ref()),
+                            ) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (true, None) => {
-                        let _ = timeout(wait, session.page.wait_for_navigation()).await;
+                        tokio::select! {
+                            _ = timeout(wait, session.page.wait_for_navigation()) => {}
+                            () = stays() => stayed = true,
+                        }
                     }
                     (false, _) => {}
                 }
+                drop(sent);
+                if stayed {
+                    return Ok(history::HistoryOutput {
+                        ok: true,
+                        url: session.tab.url(),
+                        moved: false,
+                        asked: session.asks().asked(),
+                    });
+                }
                 // The url after the title, as in `browser::navigate`.
                 let title = if moved {
-                    session.page.get_title().await.ok().flatten()
+                    title_of(&session, from).await
                 } else {
                     None
                 };
@@ -3647,6 +3894,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     ok: true,
                     url,
                     moved,
+                    asked: session.asks().asked(),
                 })
             }
         })
@@ -3934,18 +4182,10 @@ fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(miss);
                 };
-                let located = match session
-                    .page
-                    .execute(cdp_dom::GetNodeForLocationParams::new(
-                        req.x as i64,
-                        req.y as i64,
-                    ))
-                    .await
-                {
-                    Ok(node) => node,
+                let backend_id = match crate::session::node_at(&session.page, req.x, req.y).await {
+                    Ok(node) => *node.inner(),
                     Err(_) => return Ok::<_, Error>(miss),
                 };
-                let backend_id = *located.backend_node_id.inner();
 
                 // describeNode and getBoxModel both depend only on
                 // backend_id and not on each other; join them so a hint at
@@ -3993,7 +4233,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
                 // Register the viewer as a screencast consumer; the CDP
@@ -4061,7 +4301,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let request = req.request().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 sx.stream_start(&session, &request)
                     .await
                     .map_err(handler_err)
@@ -4134,56 +4374,203 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-fn register_recording_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    // None of them brings a sleeping tab back: it has no field.
     let sx = sessions.clone();
     iii.register_function(
-        RECORDING_START_ID,
-        RegisterFunction::new_async(move |req: recording::RecordingStartInput| {
+        FIELD_GET_ID,
+        RegisterFunction::new_async(move |req: field::FieldGetInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
-                let (format, codec) =
-                    recording::resolve_format(req.format.as_deref()).map_err(handler_err)?;
-                sx.start_recording(&session, &req.path, codec)
-                    .await
-                    .map_err(handler_err)?;
-                Ok::<_, Error>(recording::RecordingStartOutput {
-                    ok: true,
-                    path: req.path,
-                    format: format.to_string(),
-                })
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = viewer_name(req.viewer_id.as_deref())?;
+                match sx.get(&req.session_id) {
+                    Some(session) => session
+                        .field(&sx.emitter, viewer.as_deref())
+                        .await
+                        .map_err(handler_err),
+                    None => Ok(tab.asleep(None, &[])),
+                }
             }
         })
-        .description(RECORDING_START_DESC),
+        .description(FIELD_GET_DESC)
+        // The answer carries what a person writes.
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        FIELD_EDIT_ID,
+        RegisterFunction::new_async(move |req: field::FieldEditInput| {
+            let sx = sx.clone();
+            async move {
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(tab.asleep(Some(&viewer), &req.secret_edits));
+                };
+                ensure_writable(&session, "browser::field::edit")?;
+                session.touch();
+                session
+                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits)
+                    .await
+                    .map_err(handler_err)
+            }
+        })
+        .description(FIELD_EDIT_DESC)
+        // The input carries what a person writes, passwords too.
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        FIELD_STEP_ID,
+        RegisterFunction::new_async(move |req: field::FieldStepInput| {
+            let sx = sx.clone();
+            async move {
+                if !field::is_step(req.step) {
+                    return Err(handler_err(field::STEPS));
+                }
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = viewer_name(req.viewer_id.as_deref())?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(tab.asleep(None, &[]));
+                };
+                ensure_writable(&session, "browser::field::step")?;
+                session.touch();
+                session
+                    .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step)
+                    .await
+                    .map_err(handler_err)
+            }
+        })
+        .description(FIELD_STEP_DESC)
+        .observable(false)
+        .metadata(json!({ "internal": true })),
     );
 }
 
-fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    // Whoever observes a tab's questions can answer them: the page's fields are
+    // asked about before the first of them.
     let sx = sessions.clone();
-    iii.register_function(
-        RECORDING_STOP_ID,
-        RegisterFunction::new_async(move |req: recording::RecordingStopInput| {
+    iii.on_observer_added_for(
+        crate::events::ON_ASK_EVENT_FN,
+        move |observer: iii_sdk::Observer| {
             let sx = sx.clone();
             async move {
-                let output = match sx.stop_recording(&req.session_id).await {
-                    Some((path, duration_ms, frames)) => recording::RecordingStopOutput {
-                        ok: true,
-                        path: Some(path),
-                        duration_ms,
-                        frames,
-                    },
-                    None => recording::RecordingStopOutput {
-                        ok: false,
-                        path: None,
-                        duration_ms: 0,
-                        frames: 0,
-                    },
+                let args = observer.args_value();
+                let live = match args.get("session_id").and_then(serde_json::Value::as_str) {
+                    Some(id) => sx.get(id).into_iter().collect(),
+                    None => sx.live_sessions(),
                 };
-                Ok::<_, Error>(output)
+                let observed = live
+                    .iter()
+                    .map(|session| session.asks_observed(&sx.emitter));
+                futures::future::join_all(observed).await;
+                Ok::<_, iii_sdk::ObserveRejection>(())
+            }
+        },
+    );
+    // None of them brings a sleeping tab back: its page asks nothing.
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_GET_ID,
+        RegisterFunction::new_async(move |req: ask::AskGetInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                match sx.get(&req.session_id) {
+                    Some(session) => session.read_asks(&sx.emitter).await.map_err(handler_err),
+                    None => Ok(crate::field::ask::AskEvent {
+                        session_id: req.session_id,
+                        asks: Vec::new(),
+                    }),
+                }
             }
         })
-        .description(RECORDING_STOP_DESC),
+        // Observers get a copy of a call: none for what is a person's own.
+        .observable(false)
+        .description(ASK_GET_DESC),
     );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_ANSWER_ID,
+        RegisterFunction::new_async(move |req: ask::AskAnswerInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::answer")?;
+                session.touch();
+                let ok = session.answer_ask(&req.ask_id, req.secret_answer).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .observable(false)
+        .description(ASK_ANSWER_DESC),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_FILE_ID,
+        RegisterFunction::new_async(move |req: ask::AskFileInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::file")?;
+                let ok = session.ask_file(&req.ask_id, req.secret_file).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .observable(false)
+        .description(ASK_FILE_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+}
+
+fn viewer_name(raw: Option<&str>) -> Result<Option<String>, Error> {
+    raw.map(stream::viewer_id).transpose().map_err(handler_err)
+}
+
+/// What a viewer's call for a picture answers. Without one, `frame_seq` stays
+/// the viewer's own: it must not take a picture it was not given for seen.
+fn pulled_output(
+    session: &Session,
+    answer: crate::pull::Answer,
+    since: Option<u64>,
+) -> frame::FrameOutput {
+    use crate::pull::Answer;
+    match answer {
+        Answer::Picture(picture) => {
+            let data: &str = picture.frame.data.as_ref();
+            frame::FrameOutput {
+                frame: Some(data.to_string()),
+                width: picture.width(),
+                height: picture.height(),
+                frame_seq: picture.seq,
+                timestamp: picture.timestamp,
+                active: true,
+            }
+        }
+        Answer::Nothing | Answer::Gone => {
+            let (width, height) = session.viewport();
+            frame::FrameOutput {
+                frame: None,
+                width,
+                height,
+                frame_seq: since.unwrap_or(0),
+                timestamp: crate::session::now_ms(),
+                active: matches!(answer, Answer::Nothing),
+            }
+        }
+    }
 }
 
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
@@ -4193,6 +4580,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::FrameInput| {
             let sx = sx.clone();
             async move {
+                let pull = req.pull().map_err(handler_err)?;
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
@@ -4203,32 +4591,29 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         active: false,
                     });
                 };
+                if let Some(pull) = pull {
+                    let issued = session.latest_seq();
+                    let answer = session
+                        .pulls
+                        .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
+                        .await;
+                    return Ok(pulled_output(&session, answer, req.since_frame));
+                }
                 let active = session.screencast_on();
-                // Clone the Arc under the lock and release it before copying
-                // the base64 payload, so the push-rate pump never waits
-                // behind this copy.
-                let latest = {
-                    let slot = session
-                        .latest_frame
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    slot.as_ref()
-                        .map(|l| (l.frame.clone(), l.seq, l.timestamp, l.width(), l.height()))
-                };
-                let output = match latest {
-                    Some((frame, seq, timestamp, width, height)) => {
-                        let unchanged = req.since_frame == Some(seq);
+                let output = match sx.picture(&session).await {
+                    Some(latest) => {
+                        let unchanged = req.since_frame == Some(latest.seq);
                         frame::FrameOutput {
                             frame: if unchanged {
                                 None
                             } else {
-                                let data: &str = frame.data.as_ref();
+                                let data: &str = latest.frame.data.as_ref();
                                 Some(data.to_string())
                             },
-                            width,
-                            height,
-                            frame_seq: seq,
-                            timestamp,
+                            width: latest.width(),
+                            height: latest.height(),
+                            frame_seq: latest.seq,
+                            timestamp: latest.timestamp,
                             active,
                         }
                     }

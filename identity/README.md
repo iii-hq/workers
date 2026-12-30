@@ -54,6 +54,29 @@ iii call identity::team::get                          # the team of this engine
 iii call identity::team::get server=team.example.com  # a team this machine joined
 ```
 
+### One link for everybody
+
+An invite without a name is for the whole team, to post where only the team
+reads it:
+
+```bash
+iii call identity::member::invite
+```
+
+Whoever opens it says what the team calls them and is in. The name has to be new:
+not that of somebody there or of an agent, nor one that reads like it. It works for a week and for up to 100 machines, never makes an admin, and
+stops when an admin takes it back (`identity::member::remove who=<id>`) or
+removes anybody: the person removed may still have it.
+
+With an [`invite_door`](#a-link-to-click) every invite also comes as `link`,
+which opens in a browser. `identity::join` takes either form:
+
+```bash
+iii call identity::join invite='https://team.example.com/#idl_9d2e…' name=bruno
+```
+
+### Leave and remove
+
 `identity::member::remove who=ana` takes her off the team, with all her machines
 and the invites she made that nobody used yet. Whoever used one stays until you
 remove them too. An admin (`identity::member::invite … admin=true`) can invite
@@ -87,10 +110,40 @@ Without the proxy the workers still know who is who, but anybody who reaches
 the port can call every function there. Do that only where everyone who can
 connect may do that already.
 
+### A link to click
+
+Let the same proxy show browsers a page, and tell `identity` its address:
+
+```yaml
+# rbac-proxy, next to the rbac settings above
+page_function_id: identity::invite-page
+```
+
+```yaml
+# identity
+invite_door: https://team.example.com   # or tunnel:<target>
+```
+
+The page has a button that opens the reader's own iii, at `localhost:3113`,
+where they press **Join**; it also says what to do when there is no iii there
+yet. The code is behind the `#` of the link, which a browser sends to no server.
+
+A machine without a public address can use the
+[`tunnel`](https://github.com/iii-hq/workers/tree/main/tunnel) worker with
+`provider: opentunnel`, whose address stays the same after a restart: point a
+target of it at the proxy and set `invite_door: tunnel:<target>`. `identity`
+keeps that tunnel open and makes the links with its address. Give this door a
+proxy of its own, which trusts no caller for coming from the same machine
+(`loopback_auth`): through a tunnel everybody does.
+
+`invite_door` is for people with an invite, and `url` of the team stays the
+address for those a provider vouches for. They can be two doors.
+
 ## Configuration
 
 ```yaml
-provider: ""            # iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
+provider: ""            # on the team's engine: iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
+invite_door: ""         # https://… or tunnel:<target>: makes invites links; empty: they are pasted
 member_functions:       # what a member may call through the proxy: ids, or <worker>::*
   - kanban::team::hello
   - kanban::team::call
@@ -137,6 +190,10 @@ let person = iii.call(CallRequest::new(
   from `rbac-proxy::session` and sends it in its hello; accept only the one of
   the machine you verified.
 
+Where your worker keeps names of its own next to those of people, such as
+agents, register `<worker>::team::names`, which answers `{ "names": ["…"] }`:
+nobody new can pick one of them for themselves.
+
 **On a member's machine** it reads `identity::servers::list`, connects to a
 server's `url`, and asks `identity::token { server }` before every connection
 and every hello. The token goes in `Authorization: Bearer` and in the hello,
@@ -149,6 +206,8 @@ and is kept nowhere else.
 | `SIGN_IN_REQUIRED` | The person has to sign in with the provider |
 | `IDENTITY_UNAVAILABLE` | Nobody can say now; the same call may work later. Also what a join says when the proxy closes the door on an invite that is no good any more: from outside, that looks like a server that is away |
 | `INVITE_REFUSED` | The invite was used, taken back or is older than a week |
+| `NAME_REFUSED` | Somebody has that name, or it cannot be one; the message has one that is free. The invite is not used |
+| `ALREADY_JOINED` | This machine is on that team already; the invite is not used |
 | `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
 | `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may; or the function that asked `identity::verify` can be observed |
 | `PERSON_ONLY` | An agent asked for what only a person does |
@@ -164,8 +223,10 @@ you, so keep that in mind where an agent has one.
 ## Add a provider
 
 A provider is two functions that a worker registers, and `provider` in the
-configuration names it on both machines. A member then joins with the server's
-address instead of an invite: `identity::join url=wss://…`.
+configuration of the team's engine names it. A member then joins with the
+server's address instead of an invite: `identity::join url=wss://…`. Their
+machine takes the one provider whose worker is there; with several, `provider`
+says which. `accounts` in `identity::team::get` tells which one a team takes.
 
 | Function | Runs on | Input | Output |
 |---|---|---|---|
