@@ -7,6 +7,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The list of models shows the context window of each model a chat ran on.**
+  It was known only for the model the agent starts with. A model nobody used
+  yet still shows none.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

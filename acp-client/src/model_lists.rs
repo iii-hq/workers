@@ -88,10 +88,23 @@ impl AgentCache {
         self.model_lists.insert(model, list);
     }
 
+    /// The window of `model`: a turn told it, or the probe, which measured
+    /// that of the current model only.
+    pub(crate) fn window_of(&self, model: &str) -> Option<u64> {
+        let current = || self.model().and_then(|m| m.current);
+        let probed = || {
+            self.context_size
+                .filter(|_| current().as_deref() == Some(model))
+        };
+        self.windows.get(model).copied().or_else(probed)
+    }
+
     /// Takes over from `old` the lists of models this cache has none for, as
     /// long as the agent is the same version and still offers them. Where it
     /// is signed out or failed it says neither, so all stay for the next probe.
     pub(crate) fn keep_model_lists(&mut self, old: &AgentCache) {
+        // No probe asks for these; the next turn on a model tells its own again.
+        self.windows = old.windows.clone();
         let of = old.lists_of.as_ref().or(old.agent_info.as_ref());
         if self.status != ProbeStatus::Ready {
             self.model_lists = old.model_lists.clone();
