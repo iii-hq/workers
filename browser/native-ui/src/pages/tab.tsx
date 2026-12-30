@@ -52,6 +52,7 @@ const CLOSED = new Map<string, string>([
   ['make_room', 'it made room for another profile'],
   ['idle', 'it was idle'],
   ['stopped', 'elsewhere'],
+  ['closed', 'by its page'],
 ])
 
 export function TabPage(props: { id: string }) {

@@ -162,6 +162,7 @@ impl Page {
             frame: Arc::new(frame),
             seq,
             timestamp: 0,
+            density: 1.0,
         }));
     }
 

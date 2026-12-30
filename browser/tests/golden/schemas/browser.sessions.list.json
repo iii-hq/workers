@@ -106,6 +106,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "opener": {
+            "description": "Of a window that a site opened: the tab whose page opened it, while that is there.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "profile": {
             "description": "The browser profile the tab is in; absent for the default one. Without a `name` the profile is gone, and the tab opens no more.",
             "anyOf": [

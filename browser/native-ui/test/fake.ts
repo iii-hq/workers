@@ -18,6 +18,7 @@ export interface FakeTab {
   incognito?: boolean
   read_only?: boolean
   profile?: { id: string; name?: string }
+  opener?: string
   handoffs?: Payload[]
 }
 

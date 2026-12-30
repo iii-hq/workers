@@ -174,8 +174,8 @@ impl Sessions {
         for session in self.live_sessions() {
             let here =
                 matches!(&session.backing, Backing::Shared(its) if Arc::ptr_eq(its, &shared));
-            if here && session.context_id.is_some() {
-                contexts.push(session.context_id.clone());
+            if here && let Some(context) = &session.context {
+                contexts.push(Some(context.id().clone()));
             }
         }
         let guid = guid.to_string();

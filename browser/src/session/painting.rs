@@ -122,7 +122,7 @@ impl Session {
         }
         *minimized = Some(window.window_id);
         // A viewer's seed read must never get the picture from before the rest.
-        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.forget_pictures();
         self.frames.send_replace(None);
     }
 

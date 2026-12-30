@@ -223,8 +223,8 @@ async fn a_download_opens_in_its_own_profile_only() {
     sessions.stop_all().await;
 }
 
-/// What a page's window downloads is in no tab, and lies in the folder of the
-/// profile's downloads all the same, or in the incognito tab's.
+/// Only ordinary files reach the opener's downloads, in its own profile
+/// or incognito context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
     if !private_home::in_child() {
@@ -324,7 +324,15 @@ async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
         for text in [&first, &last] {
             assert_eq!(holding(&binary(text)), 1, "{place}: {text}");
         }
-        assert!(tab.tab.downloads.lock().unwrap().is_empty(), "{place}");
+        {
+            let downloads = tab.tab.downloads.lock().unwrap();
+            assert_eq!(downloads.len(), 2, "{place}: {downloads:?}");
+            for text in [&first, &last] {
+                assert!(downloads.iter().any(|d| {
+                    std::fs::read(folder.join(&d.guid)).is_ok_and(|bytes| bytes == binary(text))
+                }), "{place}: missing {text}");
+            }
+        }
         assert!(sessions.stop(&tab.id, "stopped").await);
         assert!(!sessions.browser_running().await, "{place}");
     }

@@ -50,7 +50,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { approve, sendBack, tell } from '../actions'
-import type { Brief, Summary, Ticket } from '../api'
+import type { Brief, Claim, Summary, Ticket } from '../api'
 import { restoreChoices, setOpened, sides, toggleSide } from '../choices'
 import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
@@ -65,7 +65,7 @@ import { createRowCache, planWords, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
 import { stateSentence } from '../says'
 import { squareOf } from '../stages'
-import { agentOf, columns, meta, named, nameOf, online, projectOf, summaryOf } from '../state'
+import { agentOf, columns, meta, named, online, projectOf, signed, summaryOf } from '../state'
 import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
 import { QuestionCard } from './question'
 
@@ -397,19 +397,25 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
 const STEP_STATES = { done: 'done', doing: 'active', waits: 'blocked', todo: 'pending' } as const
 
 /** What happened to it, and when, in the host's words and the person's timezone. */
-const When = (props: { said: string; at: string }) => (
-  <Row gap={12}>
+const When = (props: { said: string; at: string; testTag?: string }) => (
+  <Row gap={12} testTag={props.testTag}>
     <Text role="small" tone="muted" weight={1}>
       {props.said}
     </Text>
     <Timestamp at={Date.parse(props.at) || null} style="relative" role="small" tone="muted" />
   </Row>
 )
+const by = (id: string, owner?: string | null) => (id === 'user' ? 'you' : signed(id, owner))
 const Born = (props: { ticket: Ticket }) => (
-  <When
-    said={`Created by ${props.ticket.created_by === 'user' ? 'you' : nameOf(props.ticket.created_by)}`}
-    at={props.ticket.created_at}
-  />
+  <When said={`Created by ${by(props.ticket.created_by)}`} at={props.ticket.created_at} />
+)
+/** Who works on it now: they said so, for nobody else to start. */
+const Taken = (props: { ticket: Ticket }) => (
+  <Show when={props.ticket.claim}>
+    {(claim: () => Claim) => (
+      <When testTag="claim" said={`Taken by ${by(claim().by, claim().owner)}`} at={claim().at} />
+    )}
+  </Show>
 )
 
 function About(props: { desk: Desk }) {
@@ -647,6 +653,7 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
         <State />
         <Questions />
       </Show>
+      <Taken ticket={t()} />
       <Show when={d().said()?.ready && !d().deleted()}>
         <Ready desk={d()} ticket={t()} />
       </Show>

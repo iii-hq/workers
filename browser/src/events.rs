@@ -5,7 +5,7 @@
 //! delivers the call to every observer whose filters match, and the emitter
 //! never waits for them.
 //!
-//! `browser::on-frame-event` takes `{ session_id? }` args: an observer with a
+//! The frame, field and question events take `{ session_id? }` args: an observer with a
 //! `session_id` receives that tab's frames only, and the frame pump encodes
 //! nothing for a tab nobody watches. Every other function takes no args;
 //! observers select a tab with a filter on `input.session_id`.
@@ -36,10 +36,13 @@ pub const ON_HANDOFF_RESOLVED_FN: &str = "browser::on-handoff-resolved";
 pub const ON_DOWNLOAD_CHANGED_FN: &str = "browser::on-download-changed";
 pub const ON_RECORDING_CHANGED_FN: &str = "browser::on-recording-changed";
 pub const ON_FRAME_EVENT_FN: &str = "browser::on-frame-event";
+pub const ON_FIELD_EVENT_FN: &str = "browser::on-field-event";
+pub const ON_ASK_EVENT_FN: &str = "browser::on-ask-event";
 pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-progress";
 
-/// The key an observer of `browser::on-frame-event` without a `session_id`
-/// is filed under: every frame call lists it.
+/// The key an observer of `browser::on-frame-event`, `browser::on-field-event`
+/// or `browser::on-ask-event` without a `session_id` is filed under: every call
+/// of them lists it.
 const ALL_SESSIONS: &str = "*";
 /// The same for one that is no screen's, whose keys are apart from theirs.
 const ALL_OPEN_SESSIONS: &str = "others|*";
@@ -58,6 +61,8 @@ pub enum EventKind {
     DownloadChanged,
     RecordingChanged,
     FrameEvent,
+    FieldEvent,
+    AskEvent,
     ChromiumInstallProgress,
 }
 
@@ -77,11 +82,13 @@ impl EventKind {
             EventKind::DownloadChanged => ON_DOWNLOAD_CHANGED_FN,
             EventKind::RecordingChanged => ON_RECORDING_CHANGED_FN,
             EventKind::FrameEvent => ON_FRAME_EVENT_FN,
+            EventKind::FieldEvent => ON_FIELD_EVENT_FN,
+            EventKind::AskEvent => ON_ASK_EVENT_FN,
             EventKind::ChromiumInstallProgress => ON_CHROMIUM_INSTALL_PROGRESS_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 13] {
+    pub fn all() -> [EventKind; 15] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
@@ -95,6 +102,8 @@ impl EventKind {
             EventKind::DownloadChanged,
             EventKind::RecordingChanged,
             EventKind::FrameEvent,
+            EventKind::FieldEvent,
+            EventKind::AskEvent,
             EventKind::ChromiumInstallProgress,
         ]
     }
@@ -102,7 +111,10 @@ impl EventKind {
     /// Whether observers choose the event's session with args
     /// (`{ session_id? }`) rather than with a filter.
     pub fn matched_by_session(&self) -> bool {
-        matches!(self, EventKind::FrameEvent)
+        matches!(
+            self,
+            EventKind::FrameEvent | EventKind::FieldEvent | EventKind::AskEvent
+        )
     }
 
     /// The registration description: what happened, and how to observe it.
@@ -114,7 +126,8 @@ impl EventKind {
                  calls it."
             }
             EventKind::SessionStopped => {
-                "A browser tab closed for good (stopped, idle, expired, crashed, or to make room). Returns the \
+                "A browser tab closed for good (stopped, idle, expired, crashed, to make room, or closed by its \
+                 own page). Returns the \
                  SessionStoppedEvent it is called with. No args; filter on input.session_id. \
                  Private: only the browser worker calls it."
             }
@@ -168,9 +181,26 @@ impl EventKind {
             EventKind::FrameEvent => {
                 "Internal: a live screencast frame of a watched tab (console viewport plumbing, \
                  high volume). Returns the FrameEventPayload it is called with. Args \
-                 { session_id? }: an observer with a session_id receives that tab's frames only; \
-                 observe with max_in_flight: 1 so a slow viewer skips frames. Private: only the \
+                 { session_id? }: an observer with a session_id receives that tab's frames only, \
+                 and every one of them: the engine queues what a slow viewer cannot take, so that \
+                 one pulls instead (browser::frame with viewer_id and wait_ms). Private: only the \
                  browser worker calls it."
+            }
+            EventKind::FieldEvent => {
+                "Internal: the field of a watched tab that has the focus, whole, whenever it \
+                 changes (at most one each 50 ms), so that a phone's keyboard can write in it \
+                 with browser::field::edit. A password's value is never in it. Returns the \
+                 FieldEvent it is called with. Args { session_id? }: an observer with a \
+                 session_id receives that tab's only. Private: only the browser worker calls it."
+            }
+            EventKind::AskEvent => {
+                "What the page of a tab asks and nobody answered yet, whole, whenever it \
+                 changes: alert, confirm, prompt, leaving a page, a list, a date, a colour, \
+                 files. Answer with browser::ask::answer. Observing it says that somebody is \
+                 there to answer: the page then waits for them, ten minutes at most, where the \
+                 worker would answer by itself in a second. Returns the AskEvent it is called \
+                 with. Args { session_id? }: an observer with a session_id receives that tab's \
+                 only. Private: only the browser worker calls it."
             }
             EventKind::ChromiumInstallProgress => {
                 "A browser::chromium::install job moved: a new phase (resolving, downloading, \
@@ -200,6 +230,8 @@ impl EventKind {
             EventKind::FrameEvent => {
                 event_source::<FrameEventPayload>().args_format::<FrameEventArgs>()
             }
+            EventKind::FieldEvent => event_source::<FieldEvent>().args_format::<FieldEventArgs>(),
+            EventKind::AskEvent => event_source::<AskEvent>().args_format::<AskEventArgs>(),
             EventKind::ChromiumInstallProgress => event_source::<ChromiumInstallProgressEvent>(),
         };
         source.description(self.description())
@@ -214,6 +246,27 @@ impl EventKind {
 pub struct FrameEventArgs {
     /// Only this tab's frames. Without it, the observer receives every
     /// watched tab's frames.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Args of a `browser::on-field-event` observer, held like
+/// [`FrameEventArgs`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldEventArgs {
+    /// Only this tab's field. Without it, the observer receives every watched
+    /// tab's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Args of a `browser::on-ask-event` observer, held like [`FrameEventArgs`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskEventArgs {
+    /// Only this tab's questions. Without it, the observer receives every
+    /// tab's, and every tab's page waits for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
@@ -244,11 +297,11 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
 /// this input.
 type Hidden = dyn Fn(&str, &Value) -> bool + Send + Sync;
 
-/// `browser::on-frame-event`: an observer with a `session_id` is filed under
+/// Frames, fields and questions: an observer with a `session_id` is filed under
 /// it, one without under [`ALL_SESSIONS`]; a frame matches both its tab's
 /// key and [`ALL_SESSIONS`]. Observers whose target is no screen's are filed
-/// apart, and a frame that is `hidden` matches none of theirs.
-fn frame_match(hidden: Arc<Hidden>) -> Match {
+/// apart, and an event that is `hidden` matches none of theirs.
+fn session_match(id: &'static str, hidden: Arc<Hidden>) -> Match {
     let others = |session_id: &str| format!("others|{session_id}");
     Match::keys(
         move |obs| {
@@ -264,7 +317,7 @@ fn frame_match(hidden: Arc<Hidden>) -> Match {
             let mut keys = vec![ALL_SESSIONS.to_string()];
             let session = call.input.get("session_id").and_then(Value::as_str);
             keys.extend(session.map(str::to_string));
-            if !hidden(ON_FRAME_EVENT_FN, &call.input) {
+            if !hidden(id, &call.input) {
                 keys.push(ALL_OPEN_SESSIONS.to_string());
                 keys.extend(session.map(others));
             }
@@ -283,15 +336,19 @@ pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
             .upgrade()
             .is_none_or(|sessions| sessions.hidden_from_agents(function_id, input))
     });
-    iii.on_observation_match_for(ON_FRAME_EVENT_FN, frame_match(hidden.clone()));
-    let events = EventKind::all().into_iter().map(|kind| kind.function_id());
+    let events = EventKind::all().into_iter().filter_map(|kind| {
+        let id = kind.function_id();
+        if kind.matched_by_session() {
+            iii.on_observation_match_for(id, session_match(id, hidden.clone()));
+            None
+        } else {
+            Some(id)
+        }
+    });
     let functions = crate::functions::catalog()
         .into_iter()
         .map(|spec| spec.function_id);
-    for id in events
-        .chain(functions)
-        .filter(|id| *id != ON_FRAME_EVENT_FN)
-    {
+    for id in events.chain(functions) {
         let hidden = hidden.clone();
         iii.on_observation_match_for(
             id,
@@ -302,13 +359,13 @@ pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
     }
 }
 
-/// Register the event functions. The frame function's match hook is set by
-/// id first, so it files every observer.
+/// Register the event functions. The match hooks of those matched by session
+/// are set by id first, so they file every observer.
 pub fn register_event_functions(iii: &IIIClient) {
-    iii.on_observation_match_for(
-        ON_FRAME_EVENT_FN,
-        frame_match(Arc::new(|_: &str, _: &Value| false)),
-    );
+    for kind in EventKind::all().iter().filter(|k| k.matched_by_session()) {
+        let id = kind.function_id();
+        iii.on_observation_match_for(id, session_match(id, Arc::new(|_, _| false)));
+    }
     for kind in EventKind::all() {
         iii.register_function(kind.function_id(), kind.registration());
         tracing::debug!(
@@ -331,6 +388,13 @@ pub struct SessionStartedEvent {
     /// False when the opener asked for no live preview (`preview: false`
     /// on `sessions::start`); consoles then show no thumbnail for it.
     pub preview: bool,
+    /// Of a window that a site opened: the tab whose page opened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<String>,
+    /// With `opener`: whose act it was opened for. Who watches that tab goes to
+    /// the new one, unless the page opened it on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<crate::field::By>,
     pub timestamp: i64,
 }
 
@@ -338,7 +402,7 @@ pub struct SessionStartedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionStoppedEvent {
     pub session_id: String,
-    /// One of `stopped`, `idle`, `expired`, `crashed`, or `make_room`: an
+    /// One of `stopped`, `idle`, `expired`, `crashed`, `closed` by its page, or `make_room`: an
     /// incognito tab closed because another profile's browser needed the room
     /// (`max_browsers`).
     pub reason: String,
@@ -417,8 +481,11 @@ pub struct RecordingChangedEvent {
 /// `browser::on-frame-event` — one live screencast frame of a watched tab,
 /// the picture the console viewport paints. Internal console-UI plumbing and
 /// high-volume (up to 30 a second, base64 JPEG): observe with
-/// `{ session_id }` args and `max_in_flight: 1` only while a viewer is on
-/// screen. `browser::frame` reads the newest frame once for the first paint.
+/// `{ session_id }` args, and only while a viewer is on screen. The engine
+/// queues the frames an observer cannot take yet (up to 1,024, whatever its
+/// `max_in_flight`), so a viewer that may be on a slow network asks for each
+/// picture instead (`browser::frame` with `viewer_id` and `wait_ms`).
+/// `browser::frame` also reads the newest frame once for the first paint.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FrameEventPayload {
     pub session_id: String,
@@ -490,11 +557,12 @@ pub struct HandoffResolvedEvent {
     pub timestamp: i64,
 }
 
+use crate::chromium::install::InstallProgress as ChromiumInstallProgressEvent;
 /// `browser::on-chromium-install-progress` returns
 /// [`crate::chromium::install::InstallProgress`]: `{ job_id, phase, version?,
 /// bytes_done, bytes_total?, path?, error?, hint?, timestamp }`. It is not a
 /// session event and carries no `session_id`.
-pub use crate::chromium::install::InstallProgress as ChromiumInstallProgressEvent;
+pub use crate::field::{FieldEvent, ask::AskEvent};
 
 /// The element payload inside `browser::on-picked`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -686,17 +754,22 @@ mod tests {
                 "browser::on-download-changed",
                 "browser::on-recording-changed",
                 "browser::on-frame-event",
+                "browser::on-field-event",
+                "browser::on-ask-event",
                 "browser::on-chromium-install-progress",
             ]
         );
     }
 
     #[test]
-    fn only_the_frame_function_takes_args() {
+    fn only_the_frame_field_and_ask_functions_take_args() {
         for kind in EventKind::all() {
             assert_eq!(
                 kind.matched_by_session(),
-                kind == EventKind::FrameEvent,
+                matches!(
+                    kind,
+                    EventKind::FrameEvent | EventKind::FieldEvent | EventKind::AskEvent
+                ),
                 "{kind:?}"
             );
         }

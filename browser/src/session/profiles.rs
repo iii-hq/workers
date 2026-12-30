@@ -245,8 +245,8 @@ impl Sessions {
     }
 
     /// Whether the tab of this id is closed to agents, or was when it closed.
-    fn unseen_tab(&self, id: &str) -> bool {
-        match self.tab(id) {
+    pub(crate) fn unseen_tab(&self, id: &str) -> bool {
+        match self.tab(id).or_else(|| self.get(id).map(|s| s.tab.clone())) {
             Some(tab) => self.closed_to_agents(&tab),
             None => self.remembered_unseen(id),
         }

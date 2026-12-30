@@ -85,15 +85,16 @@ impl Sessions {
         }
         // Before wake: the blank page it opens reports its own address.
         let url = tab.url();
-        let session = self.wake(&tab, None).await?;
+        let restores = url != "about:blank" && !url.is_empty();
+        let (session, turn) = self.wake(&tab, None, restores).await?;
+        let Some(turn) = turn.filter(|_| restores) else {
+            return Ok(session);
+        };
         let saved = tab
             .saved_page
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
-        if url == "about:blank" || url.is_empty() {
-            return Ok(session);
-        }
         let script = match saved {
             Some(page)
                 if page.matches(&url) && origin_policy_for(&self.config.load(), &url).access =>
@@ -106,8 +107,25 @@ impl Sessions {
             }
             _ => None,
         };
+        // The viewer can size and show the page now. Other callers wait
+        // through the removal of the one-use script.
+        let opened = session.clone();
+        tokio::spawn(async move {
+            self.restore_page(&opened, &url, turn, script).await;
+            opened.restoring.send_replace(false);
+        });
+        Ok(session)
+    }
+
+    async fn restore_page(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        url: &str,
+        turn: super::NavigationTurn,
+        script: Option<cdp_page::ScriptIdentifier>,
+    ) {
         session.clear_navigation_error();
-        let navigation = session.navigate(&url).await;
+        let navigation = session.navigate_in_turn(url, turn).await;
         let _ = session.take_navigation_error();
         if let Some(id) = script
             && session
@@ -116,14 +134,13 @@ impl Sessions {
                 .await
                 .is_err()
         {
-            self.discard_target(&session, None).await;
-            return Err("could not finish restoring the sleeping page".to_string());
+            self.discard_target(session, None).await;
+            return;
         }
         if matches!(navigation, Ok(None)) {
             let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
             let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
         }
-        Ok(session)
     }
 
     async fn discard_target(self: &Arc<Self>, session: &Arc<Session>, saved: Option<SavedPage>) {

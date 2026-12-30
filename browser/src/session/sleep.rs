@@ -170,7 +170,8 @@ impl Ready {
 
 impl Sessions {
     pub(super) fn held(&self, session: &Session) -> bool {
-        session.watched()
+        self.is_needed(session)
+            || *session.restoring.borrow()
             || (session.painting.busy()
                 && super::painting::can_rest(session.kind, session.headless, session.engine()))
             || session.tab.opening.try_lock().is_err()
