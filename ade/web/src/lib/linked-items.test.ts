@@ -4,9 +4,9 @@ import {
   githubPullRequest,
   githubPullRequestId,
   isPageOf,
+  linkErrorText,
   linkedExtra,
   linkedItems,
-  linkErrorText,
   linkHolder,
   readLinkInput,
   unlinkedFrom,
@@ -219,9 +219,9 @@ it('knows a ticket by the address of its board or its list', () => {
     '/jira/software/c/projects/SHOP/issues/SHOP-7',
   ])
     expect(isPageOf(ticket, site + page), page).toBe(true)
-  expect(
-    isPageOf(ticket, `${site}/jira/boards/1?selectedIssue=SHOP-71`),
-  ).toBe(false)
+  expect(isPageOf(ticket, `${site}/jira/boards/1?selectedIssue=SHOP-71`)).toBe(
+    false,
+  )
 })
 
 describe('foreignHost', () => {
