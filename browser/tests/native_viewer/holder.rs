@@ -1102,6 +1102,157 @@ async fn who_says_nothing_of_itself_is_an_agent() {
     assert_eq!(shop.title().await, "Cart");
 }
 
+/// Its time is over while a person types in it: it goes after them, and not at
+/// once. The page that nobody has goes when its time is over.
+#[tokio::test]
+async fn a_tab_does_not_end_by_its_time_while_a_person_has_it() {
+    let Some(shop) = Shop::in_a_hurry().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut stopped = shop.hears("browser::on-session-stopped").await;
+    let start = json!({ "url": serve_html(SHOP), "ttl_ms": 5_000 });
+    let mut tabs = Vec::new();
+    for _ in 0..2 {
+        let tab = call(&shop.client, "browser::sessions::start", start.clone()).await;
+        tabs.push(tab["session_id"].as_str().unwrap().to_string());
+    }
+    let (theirs, other) = (&tabs[0], &tabs[1]);
+    let began = Instant::now();
+    shop.watch(theirs, "phone").await;
+    let on_theirs = |args: Value| {
+        let mut on = shop.on(theirs, args);
+        on["by"] = json!("person");
+        on
+    };
+    let take = on_theirs(json!({ "viewer_id": "phone" }));
+    call(&shop.client, "browser::sessions::take", take).await;
+    let first = timeout(Duration::from_secs(10), stopped.recv()).await;
+    let first = first.expect("nobody closed it").unwrap();
+    assert_eq!(
+        (&first["session_id"], &first["reason"]),
+        (&json!(other), &json!("expired"))
+    );
+    // Ten of their minutes without a touch are ten seconds here.
+    while began.elapsed() < Duration::from_secs(8) {
+        let key = on_theirs(json!({ "action": "press", "key": "Tab" }));
+        call(&shop.client, "browser::act", key).await;
+        sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(shop.row(theirs).await["holder"]["kind"], "person");
+
+    let back = on_theirs(json!({}));
+    call(&shop.client, "browser::sessions::give_back", back).await;
+    let given = Instant::now();
+    let agent = Agent(&shop, "s_1");
+    let done = agent
+        .on(theirs, "browser::evaluate", json!({ "expression": "1" }))
+        .await;
+    assert_eq!(done["ok"], true, "{done}");
+    let last = timeout(Duration::from_secs(10), stopped.recv()).await;
+    let last = last.expect("it stays for good").unwrap();
+    assert_eq!(
+        (&last["session_id"], &last["reason"]),
+        (&json!(theirs), &json!("expired"))
+    );
+    // Two minutes for the agent.
+    assert!(given.elapsed() > Duration::from_millis(1_900));
+}
+
+/// All that is private closes for good with the browser.
+#[tokio::test]
+async fn no_agent_clears_a_browser_while_a_person_has_a_private_page() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let private = json!({ "url": serve_html(SHOP), "incognito": true });
+    let private = call(&shop.client, "browser::sessions::start", private).await;
+    let private = private["session_id"].as_str().unwrap().to_string();
+    let theirs = |more: Value| {
+        shop.on(
+            &private,
+            json!({ "by": "person", "viewer_id": more["viewer"] }),
+        )
+    };
+    let take = theirs(json!({ "viewer": "phone" }));
+    call(&shop.client, "browser::sessions::take", take).await;
+    let clear = "browser::clear-browser-data";
+    let held = call(&shop.client, clear, json!({})).await;
+    assert_eq!(held["held"], true, "{held}");
+    assert_eq!(shop.row(&private).await["active"], true);
+    let cleared = call(&shop.client, clear, json!({ "by": "person" })).await;
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert_eq!(shop.row(&private).await, Value::Null);
+}
+
+/// The browser dies, and a private tab with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn who_waits_for_a_person_hears_that_the_browser_died() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut resolved = shop.hears("browser::on-handoff-resolved").await;
+    let private = json!({ "url": serve_html(SHOP), "incognito": true });
+    let private = call(&shop.client, "browser::sessions::start", private).await;
+    let private = private["session_id"].as_str().unwrap().to_string();
+    let agent = Agent(&shop, "s_1");
+    let ask = json!({ "instructions": "Sign in", "timeout_ms": 40_000 });
+    let waits = agent.on(&private, "browser::handoff", ask);
+    let dies = async {
+        shop.is_held_by(&private, json!("asked"), Duration::from_secs(10))
+            .await;
+        // `<host>-<pid>`
+        let lock = shop.h.data_dir.join("data/browser/profile/SingletonLock");
+        let lock = std::fs::read_link(lock).expect("the browser's lock");
+        let pid = lock.to_str().unwrap().rsplit('-').next().unwrap().parse();
+        // SAFETY: plain libc call on the Chromium that the worker above started.
+        unsafe { libc::kill(pid.expect("a pid"), libc::SIGKILL) };
+        Instant::now()
+    };
+    let (told, died) = tokio::join!(waits, dies);
+    assert!(died.elapsed() < Duration::from_secs(15), "{told}");
+    assert_eq!(
+        (&told["confirmed"], &told["via"]),
+        (&json!(false), &json!("cancelled")),
+        "{told}"
+    );
+    assert!(
+        told["detail"].as_str().unwrap().contains("closed"),
+        "{told}"
+    );
+    let event = timeout(Duration::from_secs(5), resolved.recv()).await;
+    let event = event.expect("nobody was told").unwrap();
+    assert_eq!(event["handoff_id"], told["handoff_id"]);
+}
+
+/// Its page is on its way when the tab closes: there is nobody to ask then.
+#[tokio::test]
+async fn nobody_is_asked_in_a_tab_that_closed_while_it_woke() {
+    let Some(shop) = Shop::new().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut requested = shop.hears("browser::on-handoff-requested").await;
+    // The next call for the tab starts a browser.
+    shop.shell("browser::clear-browser-data", json!({})).await;
+    let agent = Agent(&shop, "s_1");
+    let ask = json!({ "instructions": "Sign in", "timeout_ms": 20_000 });
+    let began = Instant::now();
+    let asks = agent.try_on(&shop.id, "browser::handoff", ask);
+    let closes = async {
+        sleep(Duration::from_millis(100)).await;
+        shop.shell("browser::sessions::stop", json!({})).await
+    };
+    let (asked, _) = tokio::join!(asks, closes);
+    let error = asked.expect_err("it waits for a tab that is gone");
+    assert!(error.contains("unknown session"), "{error}");
+    assert!(began.elapsed() < Duration::from_secs(15));
+    assert!(requested.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn a_run_stops_before_its_next_step() {
     let Some(shop) = Shop::new().await else {

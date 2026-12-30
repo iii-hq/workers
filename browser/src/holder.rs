@@ -27,6 +27,9 @@ const STILL: Duration = Duration::from_secs(10 * 60);
 /// What an agent asked for stays on the person's screen this long after the last
 /// call that waited for it.
 const ASKED: Duration = Duration::from_secs(10 * 60);
+/// A tab whose time is over (`ttl_ms`) stays this long after a person's hold of
+/// it: whoever gets it back has something to do there.
+const BACK: Duration = Duration::from_secs(2 * 60);
 /// What is over is remembered for the agent that asks later: so many, and this
 /// long.
 const MAX_ENDED: usize = 200;
@@ -98,17 +101,42 @@ impl Now {
     }
 }
 
-/// The tests have less time: theirs goes so many times faster.
+/// Goes on while the machine sleeps, as `Instant` alone does not everywhere: who
+/// shut the laptop an hour ago does not have the page any more. The tests have
+/// less time: theirs goes so many times faster.
 fn clock() -> Instant {
-    static FASTER: LazyLock<Option<(Instant, u32)>> = LazyLock::new(|| {
+    static START: LazyLock<(Instant, Duration, u32)> = LazyLock::new(|| {
         let times = std::env::var("BROWSER_TEST_HOLDS_FASTER").ok();
         let times = times.filter(|_| cfg!(debug_assertions));
-        Some((Instant::now(), times?.parse().ok()?))
+        let times = times.and_then(|times| times.parse().ok()).unwrap_or(1);
+        (Instant::now(), since_boot(), times)
     });
-    match *FASTER {
-        Some((start, times)) => start + start.elapsed() * times,
-        None => Instant::now(),
-    }
+    let (start, booted, times) = *START;
+    start + since_boot().saturating_sub(booted) * times
+}
+
+/// How long the machine is up, its sleep included.
+#[cfg(unix)]
+fn since_boot() -> Duration {
+    // Each leaves the sleep out under the other's name.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it writes to `now` alone.
+    unsafe { libc::clock_gettime(CLOCK, &mut now) };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// Windows counts the sleep in `Instant` too.
+#[cfg(not(unix))]
+fn since_boot() -> Duration {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed()
 }
 
 /// What a person did on a page, as far as an agent is told of it.
@@ -185,6 +213,8 @@ impl Agent {
 struct Page {
     agent: Option<Agent>,
     hold: Option<u64>,
+    /// When its last hold ended.
+    back: Option<Instant>,
     deeds: Deeds,
     /// `deeds` as of the last answer to each agent.
     seen: HashMap<Who, Deeds>,
@@ -203,7 +233,7 @@ struct Hold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Who,
     /// The person's last touch or key.
-    #[serde(skip, default = "Instant::now")]
+    #[serde(skip, default = "clock")]
     touched: Instant,
 }
 
@@ -215,7 +245,7 @@ struct Taken {
     since: i64,
     was: Place,
     /// When a screen last showed the page.
-    #[serde(skip, default = "Instant::now")]
+    #[serde(skip, default = "clock")]
     shown: Instant,
 }
 
@@ -232,7 +262,7 @@ struct Request {
     #[serde(skip)]
     waiting: usize,
     /// When the last of them ended.
-    #[serde(skip, default = "Instant::now")]
+    #[serde(skip, default = "clock")]
     waited: Instant,
 }
 
@@ -403,9 +433,27 @@ impl Holds {
         self.pages.get(tab).is_some_and(|page| page.hold.is_some())
     }
 
+    /// How long a tab stays whose time is over. None: until the person who has it,
+    /// or was asked for something there, is done.
+    pub fn stays(&self, tab: &str, now: Now) -> Option<Duration> {
+        let Some(page) = self.pages.get(tab) else {
+            return Some(Duration::ZERO);
+        };
+        let left = |back: Instant| BACK.saturating_sub(now.at.saturating_duration_since(back));
+        match page.hold {
+            Some(_) => None,
+            None => Some(page.back.map_or(Duration::ZERO, left)),
+        }
+    }
+
     /// Nothing ends by itself.
     pub fn is_idle(&self) -> bool {
         self.holds.is_empty() && self.pages.values().all(|page| page.agent.is_none())
+    }
+
+    #[cfg(test)]
+    pub fn pages(&self) -> usize {
+        self.pages.len()
     }
 
     pub fn rev(&self) -> u64 {
@@ -546,7 +594,7 @@ impl Holds {
             how,
             at: now.at,
         });
-        self.settle(key);
+        self.settle(key, now);
         true
     }
 
@@ -560,7 +608,7 @@ impl Holds {
     }
 
     /// A hold with nothing in it any more is over.
-    fn settle(&mut self, key: u64) {
+    fn settle(&mut self, key: u64, now: Now) {
         let is_over = |hold: &Hold| hold.taken.is_none() && hold.requests.is_empty();
         if !self.holds.get(&key).is_some_and(is_over) {
             return;
@@ -568,6 +616,7 @@ impl Holds {
         self.holds.remove(&key);
         for page in self.pages.values_mut().filter(|p| p.hold == Some(key)) {
             page.hold = None;
+            page.back = Some(now.at);
             page.deeds.had = page.deeds.had.saturating_add(1);
         }
     }
@@ -724,7 +773,7 @@ impl Holds {
         if by_person {
             self.end_taken(key, How::GivenBack, now);
         }
-        self.settle(key);
+        self.settle(key, now);
         Some(done)
     }
 
@@ -748,7 +797,7 @@ impl Holds {
         if !self.pages.values().any(|page| page.hold == Some(key)) {
             self.end_taken(key, How::Closed, now);
         }
-        self.settle(key);
+        self.settle(key, now);
     }
 
     /// End what ends by itself. `shown`: the tabs whose page is on a screen.
@@ -785,7 +834,7 @@ impl Holds {
             if left {
                 self.end_taken(key, How::Left, now);
             }
-            self.settle(key);
+            self.settle(key, now);
         }
     }
 

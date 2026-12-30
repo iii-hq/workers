@@ -53,8 +53,9 @@ pub struct StartInput {
     #[serde(default)]
     pub proxy_bypass: Option<String>,
     /// Optional lifetime in milliseconds: the tab closes on its own this
-    /// long after it opened, even while in use. Omit for a tab that stays
-    /// until stopped (what the console does).
+    /// long after it opened, even while in use, but not while a person has it
+    /// or was asked for something there, nor in the two minutes after. Omit
+    /// for a tab that stays until stopped (what the console does).
     #[serde(default)]
     pub ttl_ms: Option<u64>,
     /// Whether consoles pop a live preview of the new tab (default true).

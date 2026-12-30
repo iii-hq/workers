@@ -458,6 +458,36 @@ fn a_worker_that_starts_again_keeps_agents_out_and_counts_anew() {
 }
 
 #[test]
+fn a_tab_whose_time_is_over_stays_while_a_person_has_it_and_two_minutes_more() {
+    let (mut holds, mut clock) = (Holds::default(), Clock::new());
+    let two = Some(Duration::from_secs(120));
+    assert_eq!(holds.stays("b1", clock.0), Some(Duration::ZERO));
+    // An agent that has it does not keep it.
+    let _ = holds.acts("b1", &who("a"), clock.0);
+    assert_eq!(holds.stays("b1", clock.0), Some(Duration::ZERO));
+    holds.take("b1", "phone", &None, Place::default(), clock.0);
+    let (id, _) = holds.ask("b1", &who("a"), "Sign in", "Done", at("In"), clock.0);
+    assert_eq!(holds.stays("b1", clock.goes(60)), None);
+    // Something is still asked for there.
+    holds.give_back("b1", clock.0);
+    assert_eq!(holds.stays("b1", clock.goes(60)), None);
+    holds.confirm(Some(&id), None, true, How::Confirmed, clock.0);
+    assert_eq!(holds.stays("b1", clock.0), two);
+    let half = Some(Duration::from_secs(60));
+    assert_eq!(holds.stays("b1", clock.goes(60)), half);
+    assert_eq!(holds.stays("b1", clock.goes(3600)), Some(Duration::ZERO));
+}
+
+#[test]
+fn the_clock_goes_on_with_that_of_the_machine() {
+    let (start, on) = (Now::read(), since_boot());
+    assert!(!on.is_zero());
+    std::thread::sleep(Duration::from_millis(20));
+    let went = Now::read().at - start.at;
+    assert!(went >= Duration::from_millis(20) && since_boot() > on);
+}
+
+#[test]
 fn a_change_of_what_is_kept_is_seen() {
     let (mut holds, clock) = (Holds::default(), Clock::new());
     let mut last = holds.rev();

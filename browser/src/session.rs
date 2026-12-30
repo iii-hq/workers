@@ -2515,6 +2515,8 @@ pub struct Sessions {
     pub data_dir: PathBuf,
     /// The recordings kept under `data_dir`.
     pub recordings: Arc<Library>,
+    /// Kept while `tabs.json` is written.
+    saving: Mutex<()>,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2538,6 +2540,7 @@ impl Sessions {
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             holding: holds::Holding::default(),
+            saving: Mutex::new(()),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
@@ -2556,8 +2559,9 @@ impl Sessions {
 
     /// Start the tab's `ttl_ms` timer: it sleeps until the tab's own
     /// expiry and closes it then (an already-expired restored tab closes
-    /// at once). Nothing to do for a tab without a lifetime, or outside a
-    /// runtime (unit tests that only build the registry).
+    /// at once), or once the person who has it is done (`Holds::stays`).
+    /// Nothing to do for a tab without a lifetime, or outside a runtime
+    /// (unit tests that only build the registry).
     fn arm_expiry(self: &Arc<Self>, tab: &Arc<Tab>) {
         let Some(ttl_ms) = tab.ttl_ms else {
             return;
@@ -2572,14 +2576,13 @@ impl Sessions {
         let id = tab.id.clone();
         let timer = runtime.spawn(async move {
             tokio::time::sleep_until(at).await;
-            let Some(sessions) = sessions.upgrade() else {
-                return;
-            };
-            tracing::info!(session_id = %id, "closing expired tab");
-            // On its own task: closing the tab aborts this timer.
-            tokio::spawn(async move {
-                sessions.stop(&id, "expired").await;
-            });
+            while let Some(sessions) = Self::when_it_may_expire(&sessions, &id).await {
+                tracing::info!(session_id = %id, "closing expired tab");
+                let id = id.clone();
+                // On its own task: closing the tab aborts this timer. It goes on
+                // when a person took the page just now.
+                let _ = tokio::spawn(async move { sessions.stop(&id, "expired").await }).await;
+            }
         });
         if let Some(previous) = tab
             .expiry
@@ -2693,6 +2696,8 @@ impl Sessions {
 
     /// Write the regular tabs to `tabs.json` (atomically: temp file + rename).
     pub fn persist(&self) {
+        // The newest is written last.
+        let _saving = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let store = TabStore {
             next_slot: self.counter.load(Ordering::Relaxed),
             tabs: self
@@ -3335,7 +3340,7 @@ impl Sessions {
             if session.tab.persists() {
                 self.emit_updated(&session.tab, false).await;
             } else {
-                self.remove_tab(&session.id);
+                self.remove_tab(&session.id, "crashed");
                 drop(session.tab.start.lock().await);
                 self.emit_stopped(&session.id, "crashed").await;
             }
@@ -3450,10 +3455,19 @@ impl Sessions {
             .await;
     }
 
-    fn remove_tab(&self, id: &str) -> Option<Arc<Tab>> {
-        let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
-        let index = tabs.iter().position(|t| t.id == id)?;
-        let tab = tabs.remove(index);
+    /// Take a tab off the list, and end what a person had of it: whoever waits
+    /// for them is told so. Its time alone (`expired`) does not close one that a
+    /// person took just now.
+    fn remove_tab(&self, id: &str, reason: &str) -> Option<Arc<Tab>> {
+        let tab = {
+            let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+            let index = tabs.iter().position(|t| t.id == id)?;
+            if reason == "expired" && self.is_held(id) {
+                return None;
+            }
+            tabs.remove(index)
+        };
+        self.tab_gone(id);
         if let Some(expiry) = tab.expiry.lock().unwrap_or_else(|p| p.into_inner()).take() {
             expiry.abort();
         }
@@ -3787,14 +3801,14 @@ impl Sessions {
     }
 
     async fn stop_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) -> bool {
-        let session = self
-            .live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
-        let tab = self.remove_tab(id);
-        // Whoever waits for a person on it is told so.
-        self.tab_gone(id);
+        let (session, tab) = {
+            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            let tab = self.remove_tab(id, reason);
+            if tab.is_none() && reason == "expired" {
+                return false;
+            }
+            (live.remove(id), tab)
+        };
         if let Some(session) = &session {
             self.release_adopted_page(session);
             session.shutdown().await;
@@ -5097,10 +5111,15 @@ impl Sessions {
 
     /// The browser's "Clear browsing data" for everything: close every live
     /// page, quit Chromium, and delete the profile and downloads on disk.
-    /// Tabs stay (asleep) and reopen into a clean profile. Returns how many
-    /// tabs were live.
-    pub async fn clear_browser_data(self: &Arc<Self>) -> Result<usize, String> {
+    /// Tabs stay (asleep) and reopen into a clean profile, but for private
+    /// ones, which close. Returns how many tabs were live. For an agent, nothing
+    /// is done while a person has a page: None then.
+    pub async fn clear_browser_data(self: &Arc<Self>, by: By) -> Result<Option<usize>, String> {
         let _guard = self.activate_lock.lock().await;
+        // Looked at here: a browser that starts may have had the lock for long.
+        if by == By::Agent && self.any_held() {
+            return Ok(None);
+        }
         let live = self.live_sessions();
         let count = live.len();
         for session in live {
@@ -5128,7 +5147,7 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .clear();
         }
-        Ok(count)
+        Ok(Some(count))
     }
 
     /// Worker shutdown: close every page and the browser. Regular tabs stay

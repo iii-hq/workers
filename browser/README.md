@@ -74,8 +74,9 @@ in a browser. Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
 visited pages, back/forward stack) and come back after a worker restart.
 
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
-  the optional `ttl_ms` it was opened with elapses. The console opens tabs
-  with no lifetime.
+  the optional `ttl_ms` it was opened with elapses: not while a person has it
+  or was asked for something there, nor in the two minutes after. The console
+  opens tabs with no lifetime.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,

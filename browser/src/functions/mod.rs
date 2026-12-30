@@ -759,11 +759,13 @@ async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<
 
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
-    sessions.tab(id).ok_or_else(|| {
-        handler_err(format!(
-            "unknown session '{id}'; list tabs with browser::sessions::list"
-        ))
-    })
+    sessions.tab(id).ok_or_else(|| no_tab(id))
+}
+
+fn no_tab(id: &str) -> Error {
+    handler_err(format!(
+        "unknown session '{id}'; list tabs with browser::sessions::list"
+    ))
 }
 
 /// The live session for a read that must not wake a sleeping tab: `None`
@@ -1038,11 +1040,11 @@ fn register_sessions_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let (by_person, req) = call.open();
                 only_persons(by_person)?;
+                let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 let tab = get_tab(&sx, &req.session_id)?;
-                sx.take(
-                    &tab,
-                    &stream::viewer_id(&req.viewer_id).map_err(handler_err)?,
-                );
+                if !sx.take(&tab, &viewer_id) {
+                    return Err(no_tab(&tab.id));
+                }
                 let holder = sx.holder(&tab.id);
                 Ok::<_, Error>(sessions::TakeOutput { ok: true, holder })
             }
@@ -3509,7 +3511,10 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page::<clear_data::ClearBrowserDataInput, _, _, _>(sessions, ALL, move |_req| {
             let sx = sx.clone();
             async move {
-                let closed_pages = sx.clear_browser_data().await.map_err(handler_err)?;
+                let cleared = sx.clear_browser_data(turn::by()).await;
+                let Some(closed_pages) = cleared.map_err(handler_err)? else {
+                    return turn::stop(words::HELD_FOR_ALL.to_string());
+                };
                 Ok::<_, Error>(clear_data::ClearBrowserDataOutput {
                     ok: true,
                     closed_pages: closed_pages as u64,

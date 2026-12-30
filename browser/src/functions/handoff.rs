@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{get_session, get_tab, in_page_confirm};
+use super::{get_session, get_tab, in_page_confirm, no_tab};
 use crate::caller::Caller;
 use crate::field::ask::Went;
 use crate::holder::{Ended, Held, How, Place, words};
@@ -299,7 +299,9 @@ pub(super) async fn wait_for_person(
         // Its viewer sees the page that the request is about.
         let session = get_session(sessions, &tab.id).await?;
         let label = confirm_label(req.confirm_label.as_deref());
-        let (id, is_new) = sessions.ask_person(&tab, &who, &instructions, label);
+        let asked = sessions.ask_person(&tab, &who, &instructions, label);
+        // It closed while its page came.
+        let (id, is_new) = asked.ok_or_else(|| no_tab(&tab.id))?;
         if is_new && !session.headless {
             show_in_page(sessions, session, &id);
         }

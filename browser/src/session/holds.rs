@@ -2,6 +2,7 @@
 //! hear of it, and what ends by itself ends.
 
 use std::collections::HashSet;
+use std::sync::Weak;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -20,7 +21,8 @@ const TICK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Holding {
-    /// No other lock is taken while this one is held.
+    /// No other lock is taken while this one is held. What begins for a tab
+    /// begins with the lock of the tabs around it (`Sessions::of_tab`).
     holds: Mutex<Holds>,
     changed: watch::Sender<()>,
     names: Arc<Names>,
@@ -72,6 +74,21 @@ impl Sessions {
         changed
     }
 
+    /// The same for a tab that is there. A tab that closes leaves the list, and
+    /// then what began for it ends (`remove_tab`): with the lock of the list held,
+    /// nothing begins for one that is gone, which nothing would end but time.
+    fn of_tab<R>(&self, tab: &str, with: impl FnOnce(&mut Holds, Now) -> R) -> Option<R> {
+        let tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        let is_there = tabs.iter().any(|other| other.id == tab);
+        is_there.then(|| with(&mut self.holds(), Now::read()))
+    }
+
+    fn change_of_tab<R>(&self, tab: &str, with: impl FnOnce(&mut Holds, Now) -> R) -> Option<R> {
+        let changed = self.of_tab(tab, with)?;
+        self.holding.changed.send_replace(());
+        Some(changed)
+    }
+
     // -----------------------------------------------------------------------
     // Agents
 
@@ -85,11 +102,11 @@ impl Sessions {
 
     /// An agent acts in a page from now on, unless a person has it.
     pub fn agent_acts(self: &Arc<Self>, tab: &str, who: &Who) -> Result<Option<Act>, Held> {
-        // Whatever calls for a tab that is not there fails by itself.
-        if self.tab(tab).is_none() {
+        let Some(acts) = self.of_tab(tab, |holds, now| holds.acts(tab, who, now)) else {
+            // Whatever calls for a tab that is not there fails by itself.
             return Ok(None);
-        }
-        if self.holds().acts(tab, who, Now::read())? {
+        };
+        if acts? {
             self.holding.changed.send_replace(());
         }
         Ok(Some(Act {
@@ -111,27 +128,25 @@ impl Sessions {
         self.holds().is_held(tab)
     }
 
-    /// Whether a person has a page whose browser data is that of all tabs.
+    /// Whether a person has a page of any tab, a private one too.
     pub fn any_held(&self) -> bool {
         let tabs = self.list_tabs();
         let holds = self.holds();
-        let mut tabs = tabs.iter().filter(|tab| !tab.incognito);
-        tabs.any(|tab| holds.is_held(&tab.id))
+        tabs.iter().any(|tab| holds.is_held(&tab.id))
     }
 
     /// What an agent has to know of a person who used the page since its last
     /// answer. True: they did something.
     pub fn news(&self, tab: &str, who: &Who) -> (bool, Option<String>) {
-        if self.tab(tab).is_none() {
-            return (false, None);
-        }
-        let mut holds = self.holds();
-        // Once it is over it is all told at once.
-        if let Some(held) = holds.held(tab) {
-            return (false, Some(words::meanwhile(tab, &held, now_ms())));
-        }
-        let news = words::news(holds.news(tab, who));
-        (news.is_some(), news)
+        let news = self.of_tab(tab, |holds, now| {
+            // Once it is over it is all told at once.
+            if let Some(held) = holds.held(tab) {
+                return (false, Some(words::meanwhile(tab, &held, now.ms)));
+            }
+            let news = words::news(holds.news(tab, who));
+            (news.is_some(), news)
+        });
+        news.unwrap_or_default()
     }
 
     /// What an agent reads whose act is not done.
@@ -158,16 +173,26 @@ impl Sessions {
     // Persons
 
     pub fn person_did(&self, tab: &str, deed: Deed) {
-        if self.tab(tab).is_some() {
-            self.holds().did(tab, deed, Now::read());
-        }
+        self.of_tab(tab, |holds, now| holds.did(tab, deed, now));
     }
 
-    /// A person takes a page: no agent acts in it until they give it back.
-    pub fn take(&self, tab: &Tab, viewer_id: &str) {
-        let place = tab.place();
-        self.change(|holds, now| holds.take(&tab.id, viewer_id, &tab.conversation_id, place, now));
+    /// A person takes a page: no agent acts in it until they give it back. False
+    /// when the tab is closed.
+    pub fn take(&self, tab: &Tab, viewer_id: &str) -> bool {
+        let (place, of) = (tab.place(), &tab.conversation_id);
+        let taken = self.change_of_tab(&tab.id, |holds, now| {
+            holds.take(&tab.id, viewer_id, of, place, now);
+        });
+        if taken.is_none() {
+            return false;
+        }
+        // Before their screen says that they have it: a worker that starts again
+        // right now must know.
+        if tab.persists() {
+            self.persist();
+        }
         tracing::info!(session_id = %tab.id, viewer_id, "a person took the page");
+        true
     }
 
     /// False when nobody had taken it.
@@ -208,16 +233,18 @@ impl Sessions {
     // -----------------------------------------------------------------------
     // What an agent asks a person for
 
-    /// See `Holds::ask`.
+    /// See `Holds::ask`. None when the tab is closed.
     pub fn ask_person(
         &self,
         tab: &Tab,
         who: &Who,
         instructions: &str,
         confirm_label: &str,
-    ) -> (String, bool) {
+    ) -> Option<(String, bool)> {
         let place = tab.place();
-        self.change(|holds, now| holds.ask(&tab.id, who, instructions, confirm_label, place, now))
+        self.change_of_tab(&tab.id, |holds, now| {
+            holds.ask(&tab.id, who, instructions, confirm_label, place, now)
+        })
     }
 
     /// What waits on a tab for a person, oldest first.
@@ -274,11 +301,31 @@ impl Sessions {
     // Tabs that come and go
 
     pub(super) fn tab_opened_by(&self, tab: &str, agent: &Who) {
-        self.change(|holds, now| holds.opened(tab, agent, now));
+        self.change_of_tab(tab, |holds, now| holds.opened(tab, agent, now));
     }
 
     pub(super) fn window_opened(&self, tab: &str, opener: &str, by: By) {
-        self.change(|holds, now| holds.window(tab, opener, by == By::Agent, now));
+        let for_agent = by == By::Agent;
+        self.change_of_tab(tab, |holds, now| holds.window(tab, opener, for_agent, now));
+    }
+
+    /// Back once a tab may close whose time is over. None: it is closed.
+    pub(super) async fn when_it_may_expire(sessions: &Weak<Self>, tab: &str) -> Option<Arc<Self>> {
+        loop {
+            let there = sessions.upgrade()?;
+            let mut changed = there.holding.changed.subscribe();
+            let stays = there.of_tab(tab, |holds, now| holds.stays(tab, now))?;
+            if stays.is_some_and(|stays| stays.is_zero()) {
+                return Some(there);
+            }
+            // The registry is not kept for this.
+            drop(there);
+            match stays {
+                // Its clock may be ahead of this one.
+                Some(left) => tokio::time::sleep(left.min(TICK)).await,
+                None => changed.changed().await.ok()?,
+            }
+        }
     }
 
     pub(super) fn tab_gone(&self, tab: &str) {
@@ -423,5 +470,108 @@ impl Session {
     fn is_on_a_screen(&self) -> bool {
         self.pane_viewers.load(Ordering::Relaxed) > 0
             || self.stream_viewers.load(Ordering::Relaxed) > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::WorkerConfig;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new() -> Self {
+            let dir = create_private_temp_dir("iii-browser-test", "holds", temp_nonce());
+            Self(dir.unwrap())
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A registry that no engine and no browser is there for.
+    fn registry(dir: &Dir) -> Arc<Sessions> {
+        let cfg = WorkerConfig {
+            data_dir: dir.0.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        Sessions::new(cfg.into_shared(), emitter, iii)
+    }
+
+    fn open(sessions: &Arc<Sessions>, request: OpenRequest) -> Arc<Tab> {
+        let tab = Arc::new(Tab::new(&sessions.next_id(), &request, None));
+        sessions.tabs.lock().unwrap().push(tab.clone());
+        tab
+    }
+
+    #[tokio::test]
+    async fn nothing_begins_for_a_tab_that_is_gone() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let who = Some("s_1".to_string());
+        let asks = |tab: &Tab| sessions.ask_person(tab, &who, "Sign in", "Done");
+        assert!(sessions.take(&tab, "phone") && asks(&tab).is_some());
+        assert!(sessions.any_held());
+
+        sessions.remove_tab(&tab.id, "stopped");
+        assert!(!sessions.any_held() && !sessions.is_held(&tab.id));
+        // Each had the tab in its hands before it closed.
+        assert!(!sessions.take(&tab, "phone") && asks(&tab).is_none());
+        sessions.tab_opened_by(&tab.id, &who);
+        sessions.window_opened(&tab.id, &tab.id, By::Agent);
+        sessions.person_did(&tab.id, Deed::Touched);
+        assert!(sessions.agent_acts(&tab.id, &who).unwrap().is_none());
+        assert_eq!(sessions.news(&tab.id, &who), (false, None));
+        assert_eq!(sessions.read_holds(|holds| holds.pages()), 0);
+    }
+
+    // Prevents: a person who took the page while a browser was starting loses it
+    // to an agent that came before them and waited for that.
+    #[tokio::test]
+    async fn the_browser_is_not_cleared_of_what_a_person_took_meanwhile() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let starting = sessions.activate_lock.lock().await;
+        let clearing = sessions.clone();
+        let clears = tokio::spawn(async move { clearing.clear_browser_data(By::Agent).await });
+        tokio::task::yield_now().await;
+        assert!(!clears.is_finished());
+        sessions.take(&tab, "phone");
+        drop(starting);
+        assert_eq!(clears.await.unwrap(), Ok(None));
+        assert_eq!(sessions.clear_browser_data(By::Person).await, Ok(Some(0)));
+    }
+
+    // Prevents: a tab whose time was over long ago closes as the worker starts
+    // again, with what a person has there.
+    #[tokio::test]
+    async fn what_a_person_took_is_on_disk_and_outlives_its_time() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let short = || OpenRequest {
+            ttl_ms: Some(1),
+            ..OpenRequest::default()
+        };
+        let (theirs, other) = (open(&sessions, short()), open(&sessions, short()));
+        // Nothing is waited for between the two: it is there once it is taken.
+        assert!(sessions.take(&theirs, "phone"));
+        let again = registry(&dir);
+        assert!(again.is_held(&theirs.id) && again.tab(&other.id).is_some());
+        let start = std::time::Instant::now();
+        while again.tab(&other.id).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10), "still there");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!again.stop(&theirs.id, "expired").await);
+        assert!(again.is_held(&theirs.id));
+        assert!(again.stop(&theirs.id, "stopped").await);
     }
 }
