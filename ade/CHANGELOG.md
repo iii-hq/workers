@@ -42,7 +42,7 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
-- The question before a chat or a side chat is deleted says that commands still running in the
+- The question before a chat or a side chat is deleted says when commands still running in the
   background end with it, as `harness::delete-session-tree` now does.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
@@ -76,8 +76,9 @@
   started from the chat or its sub-agents. A click opens one in iii's browser beside the chat, its
   button stops it; what this chat didn't start is only stopped after a question. One that ended by
   itself stays with its last lines until you close it. Archiving a chat says which servers go on;
-  deleting it stops them too, unless you take the tick away. Everything it runs in the background
-  goes on then, and also when one of them needs its own question. Needs an IDE worker with
+  deleting it stops them too, unless you take the tick away. What it started with
+  `shell::exec_bg` goes on then, and also when one of them needs its own question; what another
+  harness such as Claude Code itself runs ends with the chat. Needs an IDE worker with
   `shell::servers::list`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the

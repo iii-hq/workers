@@ -115,7 +115,7 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
 
 /// `shell::kill-session-jobs`: kill every running job the given harness
 /// sessions own, through the same per-job paths as `shell::kill`. The harness
-/// calls it when the person stops a conversation, so the stop is theirs.
+/// calls it when the person stops or deletes a conversation, so the stop is theirs.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {

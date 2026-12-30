@@ -158,8 +158,8 @@
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 - **Deleting a chat ends the commands its agent left running.** A server or a build
-  started with `shell::exec_bg` ran on after its chat was gone, and nothing led to
-  it any more; only Stop ended them. `harness::delete-session-tree` now ends those of
+  started with `shell::exec_bg` ran on after its chat, and its place in the Chat,
+  were gone. `harness::delete-session-tree` now ends those of
   every session it deletes, sub-agents and side chats included, once their calls have
   ended. `keep_jobs: true` in its request leaves them running.
 

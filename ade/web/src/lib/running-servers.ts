@@ -113,6 +113,7 @@ async function noteEnd(
   // No record: the worker restarted, and nobody knows how it ended.
   const job = await readJob(jobId).catch(() => null)
   if (job?.status !== 'finished' && job?.status !== 'failed') return
+  if (job.stopped_by) return
   const [first] = servers
   if (!first || state.ended.some((ended) => ended.jobId === jobId)) return
   if (state.servers.some((server) => samePlace(server, first))) return

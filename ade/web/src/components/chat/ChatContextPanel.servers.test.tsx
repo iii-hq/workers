@@ -597,8 +597,19 @@ describe('a server that ends', () => {
   })
 
   it('just goes when somebody stopped it, or nobody knows', async () => {
-    engine.servers = [inJob, server(5174, { job_id: 'job-2' }), server(5175)]
+    engine.servers = [
+      inJob,
+      server(5174, { job_id: 'job-2' }),
+      server(5175),
+      server(5176, { job_id: 'job-3' }),
+    ]
     engine.jobs['job-1'] = { status: 'killed', started_at_ms: 1 }
+    // `npm run dev &`: the command had ended before its server was stopped.
+    engine.jobs['job-3'] = {
+      status: 'finished',
+      started_at_ms: 1,
+      stopped_by: 'user',
+    }
     await render()
     await changed([])
     expect(section()).toBeNull()

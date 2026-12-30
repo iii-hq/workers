@@ -8,6 +8,8 @@ const OUTPUT_CHARS = 2_000
 export interface JobRecord {
   status: 'running' | 'finished' | 'failed' | 'killed'
   finished_at_ms?: number | null
+  /** Who stopped it. A command that had ended keeps its status then. */
+  stopped_by?: string | null
   stdout?: string
   stderr?: string
 }

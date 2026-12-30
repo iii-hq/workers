@@ -18,6 +18,9 @@ export interface DeleteSessionTreeOptions {
   keepJobs?: boolean
 }
 
+/** The harness said that it failed: a new try is a new deletion. */
+export class DeletionFailedError extends Error {}
+
 export const DELETE_TREE_WAIT_MS = 120_000
 let subscriptionSequence = 0
 
@@ -114,7 +117,7 @@ export function deleteSessionTree(
       else if (value.status === 'failed') {
         finish(
           undefined,
-          new Error(
+          new DeletionFailedError(
             value.error || 'Unable to stop and delete this conversation tree.',
           ),
         )

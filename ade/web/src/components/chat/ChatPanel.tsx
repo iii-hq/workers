@@ -50,6 +50,7 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { DeletionFailedError } from '@/lib/sessions/delete-tree'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -596,7 +597,7 @@ export function ChatPanel({
   // The servers a chat leaves behind: said when it is archived, asked about
   // when it is deleted.
   const leftServers = useLeftServers(conversations)
-  const { endsCommands, ofDeleted, lookBeforeDelete, atDelete } = leftServers
+  const { endingCommands, ofDeleted, lookBeforeDelete, atDelete } = leftServers
   const pendingRemovalId = pendingRemoval?.id
   useEffect(
     () => lookBeforeDelete(pendingRemovalId),
@@ -621,9 +622,9 @@ export function ChatPanel({
     const { keepJobs, after } = atDelete(target)
     try {
       await remove(target.id, { signal: wait.signal, keepJobs })
-      after(true)
+      after('deleted')
     } catch (error) {
-      after(false)
+      after(error instanceof DeletionFailedError ? 'failed' : 'unknown')
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
       }
@@ -889,9 +890,7 @@ export function ChatPanel({
               {pendingRemoval.hasRunningWork
                 ? 'Running work will be stopped first. '
                 : null}
-              {endsCommands
-                ? 'Any commands still running in the background will end too. '
-                : null}
+              {endingCommands ? `${endingCommands} ` : null}
               {pendingRemoval.parentId
                 ? 'The parent will be notified, not stopped or deleted. '
                 : null}

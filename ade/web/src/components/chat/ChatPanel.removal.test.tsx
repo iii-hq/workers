@@ -51,6 +51,12 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
+import { DeletionFailedError } from '@/lib/sessions/delete-tree'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string, parentId?: string): Conversation {
@@ -248,7 +254,7 @@ describe('servers a chat leaves behind', () => {
   })
 
   it('takes no other choice once their stop went with a deletion', async () => {
-    mocks.remove.mockRejectedValue(new Error('no'))
+    mocks.remove.mockRejectedValue(new DeletionFailedError('no'))
     await click('Request removal')
     const tick = () => dialog()?.querySelector('input')
     await act(async () => tick()?.click())
@@ -265,6 +271,62 @@ describe('servers a chat leaves behind', () => {
     await click('Request removal')
     expect(tick()?.disabled).toBe(true)
     expect(tick()?.checked).toBe(true)
+  })
+
+  it('says what the first deletion does while nobody knows how it ended', async () => {
+    mocks.remove.mockRejectedValue(new Error('Timed out'))
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // The harness still works on the first one, and takes no other choice.
+    await act(async () => tick()?.click())
+    expect(saysTheyEnd()).toBe(false)
+    await click('Close')
+    await click('Request removal')
+    expect(saysTheyEnd()).toBe(false)
+    mocks.remove.mockRejectedValue(new DeletionFailedError('no'))
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // That one is over: the next is a new one.
+    expect(saysTheyEnd()).toBe(true)
+    await click('Retry stop and delete')
+    expect(kept()).toBe(false)
+  })
+
+  it("says that a harness's own commands end, whatever is chosen", async () => {
+    const claude = {
+      ...BUILT_IN_HARNESS,
+      id: 'claude-code',
+      name: 'Claude Code',
+      capabilities: { ...ALL_HARNESS_CAPABILITIES, background: true },
+    }
+    const { conversations, ...rest } = mocks.useConversationsCtx()
+    mocks.useConversationsCtx.mockReturnValue({
+      ...rest,
+      conversations: conversations.map((chat: Conversation) =>
+        chat.id === 'grandchild1' ? { ...chat, harness: 'claude-code' } : chat,
+      ),
+    })
+    await act(async () => {
+      setHarnessCatalogForTests({
+        default: 'iii',
+        harnesses: [BUILT_IN_HARNESS, claude],
+      })
+      setChatCapabilitiesForTests({ servers: true, harnesses: true })
+    })
+    try {
+      const own = 'What Claude Code itself still runs will end too.'
+      await click('Request removal')
+      expect(saysTheyEnd()).toBe(true)
+      expect(dialog()?.textContent).not.toContain(own)
+      await act(async () => dialog()?.querySelector('input')?.click())
+      expect(saysTheyEnd()).toBe(false)
+      expect(dialog()?.textContent).toContain(own)
+    } finally {
+      setHarnessCatalogForTests(null)
+    }
   })
 
   it('keeps the tick away when the list is gone at the click', async () => {

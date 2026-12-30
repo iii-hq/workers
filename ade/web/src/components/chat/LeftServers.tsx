@@ -8,8 +8,16 @@ import {
   stopServer,
 } from '@/lib/backend/servers'
 import { sideChatOf } from '@/lib/chat-aside'
-import { getChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  getChatCapabilities,
+  useKnownChatCapabilities,
+} from '@/lib/chat-capabilities'
 import { errText, isFunctionNotFound } from '@/lib/errors'
+import {
+  conversationHarnessId,
+  harnessEntry,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { samePlace } from '@/lib/running-servers'
 import {
   portsText,
@@ -162,10 +170,10 @@ export function useLeftServers(conversations: readonly Conversation[]): {
    */
   atDelete: (chat: Pick<Conversation, 'id' | 'title'>) => {
     keepJobs: boolean
-    after: (deleted: boolean) => void
+    after: (how: 'deleted' | 'failed' | 'unknown') => void
   }
-  /** Whether a deletion confirmed now ends the chat's background commands. */
-  endsCommands: boolean
+  /** Which commands a deletion confirmed now ends, as the question says it. */
+  endingCommands: string | null
   /** The part of that question about them. */
   ofDeleted: ReactNode
   notice: ReactNode
@@ -177,8 +185,16 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   const [deleting, setDeleting] = useState(false)
   /** Chats whose jobs a failed deletion may have ended: no other choice left. */
   const [settled, setSettled] = useState<ReadonlySet<string>>(new Set())
-  const latest = useRef({ conversations, asked, stopToo })
-  latest.current = { conversations, asked, stopToo }
+  /**
+   * `keepJobs` of deletions nobody heard the end of. A new try only joins such
+   * a deletion, so the harness goes on with the first choice.
+   */
+  const [underWay, setUnderWay] = useState<ReadonlyMap<string, boolean>>(
+    new Map(),
+  )
+  const latest = useRef({ conversations, asked, stopToo, underWay })
+  latest.current = { conversations, asked, stopToo, underWay }
+  const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
   const looking = useRef<{
     chat?: string
     found: Promise<Look>
@@ -222,16 +238,21 @@ export function useLeftServers(conversations: readonly Conversation[]): {
 
   const atDelete = useCallback(
     ({ id: chatId, title: chat }: Pick<Conversation, 'id' | 'title'>) => {
-      const { asked: question, stopToo: stop } = latest.current
+      const { asked: question, stopToo: stop, underWay } = latest.current
       const look = looking.current
       look.deleting = true
       setDeleting(true)
       const stops = (server: RunningServer) => stop && canStopHere(server)
-      const keepJobs = keepsJobs(question, stop)
+      const keepJobs = underWay.get(chatId) ?? keepsJobs(question, stop)
       const tell = (rest: Rest) =>
         say({ chatId, chat, gone: 'deleted', ...rest })
-      const after = (deleted: boolean) => {
-        if (!deleted) {
+      const after = (how: 'deleted' | 'failed' | 'unknown') => {
+        setUnderWay((chats) => {
+          const next = new Map(chats)
+          next.delete(chatId)
+          return how === 'unknown' ? next.set(chatId, keepJobs) : next
+        })
+        if (how !== 'deleted') {
           look.deleting = false
           setDeleting(false)
           if (!keepJobs && question && question.servers.length > 0)
@@ -255,17 +276,31 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     [say],
   )
 
+  const chatId = looking.current.chat
+  const endingCommands = (): string | null => {
+    if (chatId === undefined) return null
+    if (!(underWay.get(chatId) ?? keepsJobs(asked, stopToo)))
+      return 'Any commands still running in the background will end too.'
+    // These end with the harness's own session, whatever is chosen here.
+    const family = familyOf(chatId, conversations)
+    const own = conversations
+      .filter(({ id }) => family.has(id))
+      .map((chat) => harnessEntry(catalog, conversationHarnessId(chat)))
+      .find(({ capabilities }) => capabilities.background)
+    return own ? `What ${own.name} itself still runs will end too.` : null
+  }
+
   return {
     afterArchive,
     lookBeforeDelete,
     atDelete,
-    endsCommands: !keepsJobs(asked, stopToo),
+    endingCommands: endingCommands(),
     ofDeleted: asked ? (
       <OfDeleted
         look={asked}
         stopToo={stopToo}
         onStopToo={setStopToo}
-        fixed={deleting || settled.has(looking.current.chat ?? '')}
+        fixed={deleting || settled.has(chatId ?? '')}
       />
     ) : null,
     notice: left.map((entry) => (
