@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A message in the iii app's Chat** where a file was put in a bucket (`putObject`,
+  `uploadFinish`, `completeMultipartUpload`, `copyObject`, `moveObject`), whichever agent put it:
+  the picture, the video or the file by its name, with how big it is and where, its link, and
+  Open, which goes to it in Storage. The files of one answer are one message. It needs an iii app
+  that draws catalogue 10; an older one shows the calls as before.
+
 ## 0.4.0
 
 ### Added

@@ -36,6 +36,7 @@ packages:
   - state/ui
   - state/native-ui
   - storage/ui
+  - storage/native-ui
   - cron/ui
   - cron/native-ui
   - queue/native-ui
