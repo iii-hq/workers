@@ -43,6 +43,7 @@ export function useDraftCatchUp({
   conversationsRef,
   draftTextsRef,
   draftAttachmentsRef,
+  loadedDraftFilesRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
@@ -54,6 +55,8 @@ export function useDraftCatchUp({
   conversationsRef: RefObject<Conversation[]>
   draftTextsRef: RefObject<Map<string, string>>
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
+  /** What each draft came with, before the composer reported its own chips. */
+  loadedDraftFilesRef: RefObject<Map<string, Attachment[]>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
   /** Something in the composer hasn't reached the session yet. */
   isSaving: (id: string) => boolean
@@ -185,8 +188,12 @@ export function useDraftCatchUp({
     for (const id of open) {
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || filled.current.has(id)) continue
-      const loaded = placesOf(chat.draftAttachments ?? [])
-      if (loaded && !places.current.has(id)) places.current.set(id, loaded)
+      // What the composer is filled with now, else what was read last, else
+      // what the draft came with: an open composer has reported its chips.
+      const shown = placesOf(chat.draftAttachments ?? [])
+      const first = placesOf(loadedDraftFilesRef.current.get(id) ?? [])
+      const known = shown || places.current.get(id) || first
+      if (known) places.current.set(id, known)
       const files = draftAttachmentsRef.current.get(id) ?? chat.draftAttachments
       filled.current.set(id, {
         text: draftTextsRef.current.get(id) ?? chat.draftText ?? '',
@@ -221,6 +228,7 @@ export function useDraftCatchUp({
     conversationsRef,
     draftAttachmentsRef,
     draftTextsRef,
+    loadedDraftFilesRef,
   ])
 
   /** The text of a composer is about to change. */

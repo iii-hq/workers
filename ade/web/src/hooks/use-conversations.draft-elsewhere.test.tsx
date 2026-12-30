@@ -210,6 +210,30 @@ it('follows a file that was only moved in the words, and saves nothing for it', 
   off()
 })
 
+it('follows a file that was moved before the chat was opened here', async () => {
+  await boot('make @attachment(id="plan") it  red', 'plan')
+  const off = onDraftReplaced('s_1', refilled)
+  elsewhere('make  it @attachment(id="plan") red', 'plan')
+  // The composer reports its chips before the chat counts as open.
+  await act(async () =>
+    api.setDraftAttachments('s_1', [chip('plan')], { reason: 'hydrate' }),
+  )
+  await open()
+  expect(api.getDraftAttachments('s_1')?.map((a) => a.offset)).toEqual([
+    'make  it '.length,
+  ])
+  expect(refilled).toHaveBeenCalledOnce()
+  expect(setSessionDraft).not.toHaveBeenCalled()
+  // Closed and opened again: nothing has changed since.
+  await act(async () => close())
+  await act(async () =>
+    api.setDraftAttachments('s_1', [chip('plan')], { reason: 'hydrate' }),
+  )
+  await open()
+  expect(refilled).toHaveBeenCalledOnce()
+  off()
+})
+
 it('leaves the composer alone when nothing has changed', async () => {
   await boot('one', 'plan')
   const off = onDraftReplaced('s_1', refilled)
