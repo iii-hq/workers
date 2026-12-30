@@ -280,6 +280,22 @@ describe('the browser that makes the pictures', () => {
     await host.tick(10_000)
     expect(called(host, 'canvas::pictures')).toHaveLength(asked)
   })
+  it('makes the app ask again for the pictures that failed, and only then', async () => {
+    const keys = (): string[] => JSON.stringify(host.tree()).match(/"key":"[^"]+-\d+[^"]*"/g) ?? []
+    const w = await canvas(missing)
+    const failed = keys()
+    expect(failed.length).toBeGreaterThan(0)
+    await changed(host, 'checkout', 'boards')
+    expect(keys()).toEqual(failed)
+    w.browser = { state: 'ready' }
+    w.noPictures = undefined
+    await changed(host, 'checkout', 'pictures')
+    const now = keys()
+    expect(now).toHaveLength(failed.length)
+    expect(now.filter((key) => failed.includes(key))).toEqual([])
+    await changed(host, 'checkout', 'boards')
+    expect(keys()).toEqual(now)
+  })
   it('is seen on its way by who comes later', async () => {
     await canvas({ ...missing, browser: { state: 'installing', progress: 0.1 } })
     expect(notice('detail')).toBe('10% so far. It goes on when you leave.')
