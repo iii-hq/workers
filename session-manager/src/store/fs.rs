@@ -1836,42 +1836,24 @@ impl FsStore {
         connected: &Connected,
     ) -> Result<bool, StoreError> {
         let path = self.file_path(session_id);
+        // Before the lock, to be dropped after it: it can be large. It is not
+        // put in the cache, where it could push out sessions in use.
+        let mut read = None;
         let mut cache = self.lock();
         if !cache.may_trim(session_id, len) {
             return Ok(false);
         }
-        let mut read = None;
         if !cache.slots.contains_key(session_id) {
             let evictions = cache.evictions(session_id);
             let retired = cache.retired.clone();
             drop(cache);
-            let Some(mut replay) = Replay::of_file(&path, session_id)? else {
+            read = self.read_whole_lines(&path, session_id, &retired)?;
+            if read.is_none() {
                 return Ok(false);
-            };
-            while replay.read_on()? {
-                #[cfg(test)]
-                if let Some(hook) = &self.after_look_line {
-                    hook(session_id);
-                }
-                if !replay.line.ends_with(b"\n") {
-                    break;
-                }
-                if retired.load(Ordering::SeqCst) {
-                    return Ok(false);
-                }
-                replay.take_in();
-            }
-            #[cfg(test)]
-            if let Some(hook) = &self.after_replay {
-                hook(session_id);
             }
             cache = self.lock();
-            if !cache.slots.contains_key(session_id) {
-                if cache.evictions(session_id) != evictions {
-                    return Ok(false);
-                }
-                // Not put in the cache, where it could push out sessions in use.
-                read = Some(replay.loaded);
+            if !cache.slots.contains_key(session_id) && cache.evictions(session_id) != evictions {
+                return Ok(false);
             }
         }
         let cached = cache.slots.get(session_id).map(|slot| &slot.session);
@@ -1890,14 +1872,16 @@ impl FsStore {
         if !cache.may_trim(session_id, len) {
             return Ok(false);
         }
-        let session = session.clone();
-        drop(read);
+        let end = session.next_line;
+        let Some(session) = cached.cloned().or_else(|| read.take()) else {
+            return Ok(false);
+        };
         cache.trimming = true;
         let trim = Trim {
             session_id: session_id.to_string(),
             tmp: path.with_extension("jsonl.trim"),
             path,
-            end: session.next_line,
+            end,
             rewrites: cache.rewrites(session_id),
             session,
             retired: cache.retired.clone(),
@@ -1907,7 +1891,39 @@ impl FsStore {
             before_swap: self.before_trim_swap.clone(),
         };
         drop(cache);
+        drop(read);
         Ok(trim.run(&std::sync::Arc::downgrade(&self.cache)))
+    }
+
+    /// The index of the file up to its first line without a newline. `None`
+    /// when there is no file, or the store was retired meanwhile.
+    fn read_whole_lines(
+        &self,
+        path: &Path,
+        session_id: &str,
+        retired: &AtomicBool,
+    ) -> Result<Option<LoadedSession>, StoreError> {
+        let Some(mut replay) = Replay::of_file(path, session_id)? else {
+            return Ok(None);
+        };
+        while replay.read_on()? {
+            #[cfg(test)]
+            if let Some(hook) = &self.after_look_line {
+                hook(session_id);
+            }
+            if !replay.line.ends_with(b"\n") {
+                break;
+            }
+            if retired.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            replay.take_in();
+        }
+        #[cfg(test)]
+        if let Some(hook) = &self.after_replay {
+            hook(session_id);
+        }
+        Ok(Some(replay.loaded))
     }
 
     async fn mutate_snapshot(
