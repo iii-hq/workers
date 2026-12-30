@@ -131,9 +131,9 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 its page's title changed, somebody else has the page now (`holder`), or more or \
-                 fewer of its questions wait for whoever watches it (`asks`; observing this function \
-                 doesn't count as watching). Returns the SessionUpdatedEvent it is called with. \
+                 its page's title changed, somebody else has the page now (`holder`), more or fewer \
+                 of its questions wait for whoever watches it (`asks`; observing this function \
+                 doesn't count as watching), or the number of things wrong on it changed (`wrong`). Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."
             }
             EventKind::Step => {
@@ -374,8 +374,9 @@ pub struct SessionStoppedEvent {
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
 /// open again), went to sleep (`active: false`, page closed, tab kept), its
 /// live page's title changed (`active: true`; reported by an in-page title
-/// watcher the page cannot see), or its `holder` or `asks` did. The tab strip
-/// re-reads `browser::sessions::list` on this; URL moves arrive as
+/// watcher the page cannot see), its `holder` or its `asks` did, or how many
+/// things are wrong on it (what goes wrong within a second comes in one event).
+/// The tab strip re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -390,6 +391,10 @@ pub struct SessionUpdatedEvent {
     /// `browser::sessions::list`.
     #[serde(default)]
     pub asks: u32,
+    /// Things that went wrong on the page since it was opened, as in
+    /// `browser::sessions::list`.
+    #[serde(default)]
+    pub wrong: u64,
     pub timestamp: i64,
 }
 

@@ -159,7 +159,8 @@
           "last_used_ms",
           "read_only",
           "session_id",
-          "url"
+          "url",
+          "wrong"
         ],
         "properties": {
           "active": {
@@ -266,6 +267,12 @@
           },
           "url": {
             "type": "string"
+          },
+          "wrong": {
+            "description": "Things that went wrong on the page since it was opened, each counted once however often it happened (`browser::wrong::read`); 0 while asleep.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
           }
         }
       },

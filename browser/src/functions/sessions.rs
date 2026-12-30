@@ -125,6 +125,9 @@ pub struct SessionInfo {
     pub last_used_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
+    /// Things that went wrong on the page since it was opened, each counted
+    /// once however often it happened (`browser::wrong::read`); 0 while asleep.
+    pub wrong: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
     /// The conversation the tab was opened for, if any. Not a permission: any
