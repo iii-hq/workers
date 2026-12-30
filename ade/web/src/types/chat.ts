@@ -1,9 +1,9 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
-import type { LinkReading } from '@/lib/linked-items'
 import type { ChatGroup } from '@/lib/chat-groups'
 import type { ChatSettled } from '@/lib/chat-settled'
 import type { ChatSnooze } from '@/lib/chat-snooze'
+import type { LinkReading } from '@/lib/linked-items'
 import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */

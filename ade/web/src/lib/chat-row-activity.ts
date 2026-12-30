@@ -124,6 +124,7 @@ const STANCE_OF_ACTIVITY: Readonly<
   stopping: 'works',
   approval: 'asks',
   question: 'asks',
+  action: 'asks',
   limited: 'failed',
   error: 'failed',
   observer: 'rest',

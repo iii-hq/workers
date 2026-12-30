@@ -100,6 +100,7 @@ describe('listNeedsYou', () => {
     const items = [
       below('a', 'approval', 5),
       below('b', 'question', 7),
+      below('action', 'action', 11),
       { ...below('c', 'question', 9), harness: DEFAULT_HARNESS_ID },
       { session_id: 'd', root_session_id: 'd', kind: 'approval' },
     ]
@@ -108,6 +109,7 @@ describe('listNeedsYou', () => {
     expect(Object.fromEntries(needs.below ?? [])).toEqual({
       'root of a': Infinity,
       'root of b': 7,
+      'root of action': 11,
     })
   })
 

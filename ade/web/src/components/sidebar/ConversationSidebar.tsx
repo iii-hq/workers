@@ -120,8 +120,8 @@ import { ArchiveEnd, OlderChats, UnreadPinned } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
-import { useHeldOrder, useIsPicking } from './use-steady-order'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
+import { useHeldOrder, useIsPicking } from './use-steady-order'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
@@ -1016,14 +1016,9 @@ export function ConversationSidebar({
       isFolded,
       archivedCount,
       archiveFailed,
-      asleep,
-      settled,
-      working,
-      preview,
       collapsedNodes,
       inactiveShown,
       activeId,
-      pinned,
       seenFailures,
     ],
   )

@@ -41,6 +41,17 @@ describe('who is at work', () => {
     expect(input).toMatchObject({ working: false, actionable: true })
   })
 
+  it('keeps a chat that needs the person elsewhere out of Working', () => {
+    const action = { status: 'working', needsYou: 'action' } as const
+    expect(judged(chat('a', action))).toMatchObject({
+      working: false,
+      actionable: true,
+    })
+    expect(
+      judged(chat('a'), chat('sub', { parentId: 'a', ...action })),
+    ).toMatchObject({ working: false, actionable: true })
+  })
+
   it('is one that goes on with its question open', () => {
     const input = judged(chat('a', { status: 'working', needsYou: 'question' }))
     expect(input).toMatchObject({ working: true, actionable: false })

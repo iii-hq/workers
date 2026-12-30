@@ -169,9 +169,8 @@
   a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
   and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
   need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
-- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
-  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
-- **A Working section.** It gathers the chats at work: a folded section below the others, the one you wrote to last on top. A chat comes back
+- **A Working section.** It gathers the chats at work: a folded section below the others, the one
+  you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
   is not at work. "Working section" in the list's view options turns it off; needs a harness with the
