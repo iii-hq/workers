@@ -14,6 +14,7 @@ import { callWorker, problemOf } from '../api/calls'
 import { Hint } from '../list/hint'
 import { LabelChip, PersonAvatar } from '../list/presentation'
 import type { ChoicesAnswer, ChoicesRequest, ItemAction } from '../types'
+import { Also } from './Also'
 import { PeopleGhost } from './Ghosts'
 import { useItemActions } from './item-actions'
 
@@ -65,7 +66,7 @@ export function ChoicePicker({
   label,
   field,
   icon = <Pencil />,
-  blocked,
+  action,
   held = [],
   isPicked,
   onPick,
@@ -74,7 +75,8 @@ export function ChoicePicker({
   label: string
   field: ChoicesRequest['field']
   icon?: ReactNode
-  blocked?: ItemAction['blocked']
+  /** What picking does; not where the choice is one field of a dialog. */
+  action?: ItemAction
   /** Set already, and there also when the names can't be read. */
   held?: readonly Choice[]
   isPicked: (choice: Choice) => boolean
@@ -82,6 +84,7 @@ export function ChoicePicker({
   onOpenChange?: (open: boolean) => void
 }) {
   const { busy } = useItemActions()
+  const blocked = action?.blocked
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const { all, found } = useChoices(field, open, search)
@@ -191,6 +194,7 @@ export function ChoicePicker({
             </p>
           ) : null}
         </div>
+        <Also action={action} className="px-1" />
       </PopoverContent>
     </Popover>
   )

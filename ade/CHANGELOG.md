@@ -101,7 +101,8 @@
   pushed, nothing is merged. A page shows what your account may do, and says why something is grey.
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
-  began is kept on this device until it is sent.
+  began is kept on this device until it is sent. Whatever a change does besides stands beside it, and
+  where the worker says it has to be asked, saving a text or choosing labels and people asks too.
 - **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
   search, one with a word in the title and another in its branch or author comes before what was only
   found in the text.

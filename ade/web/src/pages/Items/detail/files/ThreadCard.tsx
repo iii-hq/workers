@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { Age, PersonLabel } from '../../list/presentation'
 import type { ItemAction, Talk, TalkReply } from '../../types'
+import { Also } from '../Also'
 import { findAction, whyNotHere } from '../allowed-actions'
 import { clearDraft, useDraft } from '../drafts'
 import { InternalMark } from '../InternalMark'
@@ -21,7 +22,7 @@ export const CARD =
 
 /** One conversation: under its line, or in the list of those without one. */
 export function ThreadCard({ thread }: { thread: Talk }) {
-  const { drafts, busy, run, start } = useItemActions()
+  const { drafts, busy, save, start } = useItemActions()
   const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
   const [writing, setWriting] = useState(written !== '')
@@ -36,7 +37,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
     const extra = { [textField(action)]: written.trim() }
     const still = () =>
       readDrafts(drafts).answers[thread.id] === written ? extra : null
-    return run(action, still, thread.id, () => {
+    return save(action, still, thread.id, () => {
       clearDraft(drafts, thread.id, written)
       setWriting(false)
     })
@@ -93,6 +94,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
       ) : null}
       {open && reply ? (
         <div className="mt-2">
+          {writing ? <Also action={reply} className="mb-1.5" /> : null}
           {writing ? (
             <CommentForm
               label="Answer to this conversation"
