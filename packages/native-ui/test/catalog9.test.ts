@@ -72,6 +72,15 @@ describe('an app that declares less and asks', () => {
     expect(warned(h)).toEqual([])
   })
 
+  it('is warned where it uses a piece all the same, and always of what is a widget\'s', async () => {
+    const widget = "native-ui: Widget is for a widget's view: declare the widget in defineApp({ widgets })"
+    expect(warned(await mounted('asked9'))).toEqual([widget])
+    expect(warned(await mounted('asked9', { catalog: 8 }))).toEqual([
+      expect.stringContaining('RemoteScreen.foot is catalogue 9'),
+      widget,
+    ])
+  })
+
   it('is warned as before when it never asks, whatever the app draws', async () => {
     for (const draws of [8, 9]) {
       const h = await mounted('undeclared9', { catalog: draws })

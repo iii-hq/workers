@@ -151,12 +151,15 @@ export const declares = (since: number): boolean =>
  * catalogue 4 or later added is checked against the widgets' catalogue (a
  * page that uses `Stat.chart` gets the older look on an older app). A script
  * that asks what the app draws (`iii.env.catalog`) is warned only where it
- * uses a piece all the same: in an app that doesn't draw it.
+ * uses a piece all the same: in an app that doesn't draw it. What only a
+ * widget's view uses is no question of the catalogue, and always warned of.
  */
 export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
-  if (since !== undefined && !declares(since) && !(hostCatalog.asked && since <= hostCatalog.version)) {
+  if (since === undefined || declares(since)) return
+  const forWidgets = WIDGET_ONLY.has(name)
+  if (forWidgets || !hostCatalog.asked || since > hostCatalog.version) {
     warnOnce(
-      WIDGET_ONLY.has(name)
+      forWidgets
         ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
         : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )
