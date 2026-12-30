@@ -190,6 +190,23 @@
 - **An observer's call sends no list as its whole payload.** Such a call is refused and the fired
   record says why; an event that is a list goes into a field, which `event_into` names. An empty
   payload goes out as `{}`.
+- **An agent changes a failed queue message by queueing a new one.** Its call to `queue::replace` is
+  refused in every chat and every mode, with no card, also when an observer delivers it or another
+  call names it. This replaces the earlier choice, where the shipped rules asked the person and a yes
+  let the agent do it. The refusal says what to do: queue a corrected message with
+  `engine::queue::enqueue`, which is a new job with a new id, and discard the old one, or ask the
+  person. The queue's own screens, scripts and other workers call `queue::replace` as before.
+- **A worker's own records are written by that worker.** `<worker>::state::get`, `list` and
+  `compare-and-set`, a worker's private state, are refused to agents by the form of the name, where
+  until now they were for the workers in a list: called, observed, named in another call, or as a
+  binding's target. A call that an observer set up before the update would deliver is refused as
+  well, and an observer that watched a worker's private state is retired, with a notice to its
+  conversation. An agent uses the worker's own functions (`cron::schedules::*`, `home::get`).
+  State writes in the scopes where workflow keeps its runs (`workflow_run`, `workflow_def`,
+  `workflow_node_result`, `workflow_session_index`, `workflow_idem`) are refused as those in
+  `harness_*` and `approval_*` are; an agent writes every other scope as before. In a mesh older
+  than machines as namespaces, `<machine>::state::get`, `list` and `compare-and-set` have the same
+  form and are refused too.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the

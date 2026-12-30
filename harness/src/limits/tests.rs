@@ -648,16 +648,32 @@ async fn a_policy_that_cannot_be_read_holds_only_a_conversation_with_limits() {
 async fn no_agent_writes_what_holds_it() {
     let (fake, mut turn) = limited().await;
     turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
-    for scope in ["harness_turn", "harness_limits", "approval_settings"] {
+    for scope in [
+        "harness_turn",
+        "harness_limits",
+        "approval_settings",
+        "workflow_run",
+        "workflow_def",
+        "workflow_node_result",
+        "workflow_session_index",
+        "workflow_idem",
+    ] {
         let args = json!({ "scope": scope, "key": MAIN, "value": {} });
         for function in ["state::set", "state::update", "state::compare-and-set"] {
             let outcome = called(&fake.deps, &turn, function, args.clone()).await;
             assert!(denied(&outcome), "{function} {scope}");
         }
-        assert!(runs(&called(&fake.deps, &turn, "state::get", args).await));
+        for function in ["state::get", "state::watchers"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(runs(&outcome), "{function} {scope}");
+        }
     }
-    let notes = json!({ "scope": "notes", "key": "harness_turn", "value": {} });
-    assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
+    // The kits write in `wf-…` and `dw-…`.
+    for scope in ["notes", "workflow_notes", "wf-r1", "dw-r1"] {
+        let notes = json!({ "scope": scope, "key": "harness_turn", "value": {} });
+        let outcome = called(&fake.deps, &turn, "state::set", notes).await;
+        assert!(runs(&outcome), "{scope}");
+    }
 }
 
 /// The ide's test of the same rule has the same table.
@@ -692,6 +708,10 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
     let named = |id: &str| json!({ "id": id, "name": id, "schema": {}, "initial_value": {} });
     let moved = |from: &str, to: &str| json!({ "from_id": from, "to_id": to });
     let state = json!({ "scope": "approval_settings", "key": MAIN, "value": {} });
+    let private = "cron::state::compare-and-set";
+    let schedule = json!({ "scope": "cron_schedules", "key": "s", "value": {} });
+    let changed = json!({ "queue": "q", "message_id": "m1",
+        "changes": [{ "path": ["to"], "value": "lia@example.com" }] });
     vec![
         ("harness::projects::create", json!({ "name": "x" })),
         ("harness::projects::update", json!({ "id": "p_1" })),
@@ -760,6 +780,50 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
         (
             SHELL,
             json!({ "command": "iii call approval::set-mode mode=full" }),
+        ),
+        // A worker's private state. `invoke` refuses the direct call.
+        (
+            "fp::batch",
+            json!({ "calls": [step(private, schedule.clone())] }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": private, "input": schedule } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": format!("iii call {private} scope=cron_schedules") }),
+        ),
+        // What a failed message calls is in the queue, not in this call.
+        ("queue::replace", changed.clone()),
+        ("laptop::queue::replace", changed.clone()),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "queue::replace", "data": changed }),
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": "queue::replace", "data": changed }),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("queue::replace", changed.clone())] }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "queue::replace", "input": changed } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call queue::replace queue=q message_id=m1" }),
         ),
     ]
 }
@@ -897,6 +961,20 @@ async fn only_a_person_changes_projects_and_permission_settings() {
             "queue::enqueue",
             json!({ "function_id": "coder::read-file" }),
         ),
+        // How an agent repairs a failed message.
+        ("queue::dead", json!({ "queue": "q" })),
+        (
+            "queue::redrive-message",
+            json!({ "queue": "q", "message_id": "m1" }),
+        ),
+        (
+            "queue::discard",
+            json!({ "queue": "q", "message_id": "m1" }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "queue": "q", "function_id": "shop::refund", "data": { "id": 1 } }),
+        ),
         // Anybody's own function may take a list.
         (LOOK, json!([1, 2])),
         (
@@ -917,6 +995,7 @@ async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
     for (id, stands) in [
         ("harness::projects::delete", "refused"),
         ("harness::chat-settings::set", "refused"),
+        ("queue::replace", "refused"),
         ("harness::projects::list", "asks"),
     ] {
         let args = json!({ "command": format!("iii call {id} --engine x") });

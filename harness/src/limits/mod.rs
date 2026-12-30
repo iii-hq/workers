@@ -131,8 +131,9 @@ fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
 
 /// Whether `function_id` writes state.
 fn writes_state(function_id: &str) -> bool {
-    function_of("state::", function_id)
-        .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
+    function_of("state::", function_id).is_some_and(|function| {
+        !["get", "list", "list_keys", "entries", "watchers"].contains(&function)
+    })
 }
 
 /// Whether `function_id` changes files through the ide. One that is added there
@@ -155,15 +156,31 @@ fn writes_files(function_id: &str) -> bool {
         || function_of("shell::turns::", function_id) == Some("revert")
 }
 
+/// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
+/// whole names: a scope that only begins alike is the agent's own.
+const WORKFLOW_SCOPES: [&str; 5] = [
+    "workflow_run",
+    "workflow_def",
+    "workflow_node_result",
+    "workflow_session_index",
+    "workflow_idem",
+];
+
 /// Why a call that would write what this harness and approval-gate keep of
-/// their conversations is refused, whatever the policy says: with it an agent
-/// writes itself another policy, or the person's yes.
+/// their conversations, or workflow of its runs, is refused, whatever the
+/// policy says: with it an agent writes itself another policy, or the person's
+/// yes. fp refuses the same scopes to every step (`kept_state_write` in
+/// `fp/src/pipe.rs`): keep both alike.
 fn own_records(function_id: &str, payload: &Value) -> Option<String> {
     let scope = payload["scope"].as_str()?;
-    (writes_state(function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_")))
-        .then(|| {
-            "That scope is what the engine keeps of its conversations: no agent writes it.".into()
-        })
+    let kept = scope.starts_with("harness_")
+        || scope.starts_with("approval_")
+        || WORKFLOW_SCOPES.contains(&scope);
+    (writes_state(function_id) && kept).then(|| {
+        "That scope is what the engine keeps of its conversations and of workflow runs: no agent \
+         writes it."
+            .into()
+    })
 }
 
 /// Whether the settings entry `id` says what an agent may do: approval-gate's,
@@ -189,9 +206,10 @@ fn is_permission_entry(id: &str) -> bool {
 }
 
 /// Why no agent makes this call, whatever its policy says and whoever would
-/// allow it: it changes what only a person changes, in the console. In every
-/// namespace: another one's harness answers to the same person. A payload that
-/// can't be read for that ([`judged::by_place`]) is refused too.
+/// allow it: it changes what only a person changes, in the console, or a call
+/// it doesn't name (`queue::replace`). In every namespace: another one's
+/// harness answers to the same person. A payload that can't be read for that
+/// ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     if judged::by_place(function_id, payload) {
         return Some(format!(
@@ -202,6 +220,14 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     let is = |family: &str, functions: &[&str]| {
         function_of(family, function_id).is_some_and(|function| functions.contains(&function))
     };
+    // What will run is stored in the queue, so nobody can judge it from here.
+    if is("queue::", &["replace"]) {
+        return Some(format!(
+            "{function_id} was not called: an agent doesn't change a failed message in place. \
+             Queue a corrected one with engine::queue::enqueue and discard the old one with \
+             queue::discard, or ask the person to correct it."
+        ));
+    }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()

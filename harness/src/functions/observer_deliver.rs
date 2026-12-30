@@ -447,10 +447,10 @@ async fn fire(
         ));
     }
 
-    // A record that may no longer run (a spawn target, a provider source) must
-    // never dispatch: retire it on both sides and tell the owner why. The
-    // startup sweep mass-retires these; this is the race backstop for a
-    // delivery already in flight.
+    // A record that may no longer run (a spawn target, a source no agent
+    // observes) must never dispatch: retire it on both sides and tell the owner
+    // why. The startup sweep mass-retires these; this is the race backstop for
+    // a delivery already in flight.
     if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
         crate::bindings::gc::retire_binding(deps, &binding, why).await;
         return Ok(match why {
@@ -461,6 +461,11 @@ async fn fire(
             crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
                 "provider-source",
                 "a provider is not observable; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::PrivateStateSource => DeliverResult::stopped(
+                "private-state-source",
+                "a worker's private state is not observable; the binding was retired and its \
+                 owner notified",
             ),
         });
     }
@@ -709,7 +714,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
             "`{target}` is an internal harness function and cannot be a deferred call target"
         ));
     }
-    // A binding stored before this refusal existed must not fire either.
+    // A binding stored before one of these refusals existed must not fire either.
+    if crate::functions::observe::agents_never_call(target) {
+        return Err(format!(
+            "`{target}` is not available to agents, including through bindings"
+        ));
+    }
     if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -1923,7 +1933,16 @@ mod tests {
                 json!({ "id": "default-harness", "value": {} }),
             ),
             ("harness::projects::create", json!({ "name": "x" })),
+            (
+                "queue::replace",
+                json!({ "queue": "q", "message_id": "m1", "changes": [] }),
+            ),
             ("state::set", scope.clone()),
+            // Of an observer older than its refusal, too.
+            (
+                "cron::state::compare-and-set",
+                json!({ "scope": "cron_schedules", "key": "s", "value": {} }),
+            ),
             (
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
