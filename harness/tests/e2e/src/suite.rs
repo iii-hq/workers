@@ -15,10 +15,10 @@ use crate::report::{
     CriterionReport, E2eReport, E2eRunReport, E2eScenarioReport, FailurePhase, ModelArtifact,
     RetryAttemptReport, RunStatus,
 };
-use crate::scenarios::common;
 use crate::scenarios::{
     CriterionAward, ObjectiveEvaluation, ScenarioId, ScenarioObservation, ScenarioSpec,
 };
+use crate::scenarios::{common, recording};
 
 const MAX_RUNS: u32 = 20;
 const MAX_TECHNICAL_RETRIES: u8 = 3;
@@ -372,12 +372,24 @@ async fn execute(
             )
         })?;
     }
+    let message = recording::message(context, spec, session_id)
+        .await
+        .and_then(|message| match message {
+            Some(message) => Ok(MessageInput::Message(serde_json::from_value(message)?)),
+            None => Ok(MessageInput::Text(spec.prompt.clone())),
+        })
+        .map_err(|error| {
+            subject_failure(
+                FailurePhase::Execute,
+                format!("scenario message failed: {error:#}"),
+            )
+        })?;
     let response: SendResponse = context
         .call(
             "harness::send",
             SendRequest {
                 session_id: Some(session_id.to_string()),
-                message: MessageInput::Text(spec.prompt.clone()),
+                message,
                 model: Some(subject.model.clone()),
                 provider: Some(subject.provider.clone()),
                 harness: None,
