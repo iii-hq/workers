@@ -13,8 +13,8 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
+- **The line you read stays where it is** when the pane changes its width, a picture above it
+  arrives or older messages load. New text is followed again once you come back down to the end.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -46,6 +46,10 @@
   ADE's own settings work as before.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when
   something they show has changed.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
+  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **Chats at work cost less.** The dots before a chat's name that show what it is doing only fade

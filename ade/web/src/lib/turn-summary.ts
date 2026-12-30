@@ -184,7 +184,10 @@ export function turnDurationMs(
   assistantId: string,
   startedAt: (turnId: string) => number | undefined = turnStartedAt,
 ): number | null {
-  const index = messages.findIndex((m) => m.id === assistantId)
+  // From the end, where the rows on screen mostly are: each of them asks again
+  // on every word of a reply.
+  let index = messages.length - 1
+  while (index >= 0 && messages[index].id !== assistantId) index--
   if (index < 0) return null
   const reply = messages[index]
   const since = (start: number) => {

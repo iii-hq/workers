@@ -6,7 +6,7 @@ const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
 
 /**
- * Third-party drawings are in the bundle, so their notice goes with it:
+ * Third-party drawings and code are in the bundle, so their notice goes with it:
  * `NOTICE.txt`, `ade/NOTICE` and the Apache License it names. The ADE worker
  * embeds it with the rest of `dist/` and serves it at `/NOTICE.txt`.
  */

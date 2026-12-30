@@ -1,6 +1,9 @@
 import { isErrorOutput } from '@/components/function-call/FunctionCallCard'
 import type { FunctionCallMessage, Message, SystemMessage } from '@/types/chat'
 
+/** The notice for a list has the id of its first call and this. */
+export const CHECKLIST_SUFFIX = ':checklist'
+
 /** One step of the agent's execution list (`harness::status` → `todo`). */
 export interface ChecklistItem {
   label: string
@@ -135,7 +138,7 @@ export function withChecklistMarkers(messages: Message[]): Message[] {
     } else {
       const first = calls[0] as FunctionCallMessage
       const notice: SystemMessage = {
-        id: `${first.id}:checklist`,
+        id: `${first.id}${CHECKLIST_SUFFIX}`,
         role: 'system',
         kind: 'notice',
         tone: 'info',

@@ -411,6 +411,19 @@
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
+/* Not loaded before: the room it is given until it is, and keeps when it
+   arrives in front of a reader. Never drawn larger than it is. */
+.chat-prose .chat-prose-image[data-room="kept"] {
+  width: 480px;
+  aspect-ratio: 16 / 9;
+  object-fit: scale-down;
+  object-position: left top;
+}
+
+.chat-prose .chat-prose-image[data-room="kept"]:not([data-arrived]) {
+  background: var(--color-surface);
+}
+
 /* An image the page cannot show inline is a file chip; the picture, when
    it loads, waits in a hover card above it. */
 .chat-prose-image-chip {

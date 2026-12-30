@@ -23,6 +23,7 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { InlinePicture } from '@/components/chat/InlinePicture'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
@@ -641,14 +642,14 @@ function MarkdownImage({
   const host = src ? remotePictureHost(src) : null
   if (src && host !== null && asked === src) {
     return (
-      <img
-        className="chat-prose-image"
+      <InlinePicture
+        key={src}
         src={src}
         alt={alt}
         title={title}
         tabIndex={-1}
         ref={takeFocus}
-        onError={() => {
+        onBroken={() => {
           setAsked(undefined)
           setRefused(src)
         }}
@@ -657,13 +658,13 @@ function MarkdownImage({
   }
   if (src && host === null && isFetchableImage(src) && !failed) {
     return (
-      <img
-        className="chat-prose-image"
+      <InlinePicture
+        key={src}
         src={src}
         alt={alt}
         title={title}
         loading="lazy"
-        onError={() => setFailed(true)}
+        onBroken={() => setFailed(true)}
       />
     )
   }
