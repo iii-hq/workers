@@ -323,8 +323,8 @@ describe('the states', () => {
     expect(exists(host, 'offline')).toBe(true)
     expect(title(host)).toBe('The page as it was')
     expect(props(host, 'line-at').at).toBe(NOW + 2000)
-    // How long ago, which is the default.
-    expect(props(host, 'line-at').style ?? 'relative').toBe('relative')
+    // Its time: "now" would say that it is as it is.
+    expect(props(host, 'line-at').style).toBe('time')
     expect(exists(host, 'take-over')).toBe(false)
     expect(props(host, 'screen').session).toBe('s1')
     expect(props(host, 'back').enabled).toBe(false)

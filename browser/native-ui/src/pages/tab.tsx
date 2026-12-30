@@ -181,7 +181,7 @@ export function TabPage(props: TabPageProps) {
     if (tab.closed()) return null
     // The iii app says itself that there is no connection, and tries again by itself.
     if (!online()) {
-      return { tag: 'offline', icon: 'wifi-off', title: 'The page as it was', at: lost(), ago: true }
+      return { tag: 'offline', icon: 'wifi-off', title: 'The page as it was', at: lost() }
     }
     const stopped = viewError()
     if (stopped) {

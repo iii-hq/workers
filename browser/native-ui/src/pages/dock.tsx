@@ -39,8 +39,6 @@ export interface Say {
   sub?: string
   /** A moment, after `sub` or alone, in ms. */
   at?: number
-  /** How `at` reads: how long ago, or the time it was. */
-  ago?: boolean
   button?: { tag: string; text: string; enabled?: boolean; loading?: boolean; press: () => void }
   dismiss?: () => void
   /** The person is asked for something: it can't be put aside, and its button comes first. */
@@ -52,7 +50,7 @@ export const nameOf = (holder: Holder | null | undefined): string => holder?.con
 
 const HALF_A_DAY = 12 * 3_600_000
 
-/** A moment as the person's own device writes it; an older iii app has no way to. */
+/** A moment as the person's own device writes it, or how long `ago` it was; an older iii app has no way to. */
 export function When(props: { at: number; ago?: boolean; testTag?: string }) {
   if (!since(3)) return <Text testTag={props.testTag} role="small" tone="muted" text={clock(props.at)} />
   return (
@@ -101,7 +99,7 @@ export function Line(props: { tab: OpenTab; say: Say; flat: boolean; open: boole
                     />
                   )}
                 </Show>
-                <Show when={s().at}>{(at: () => number) => <When testTag="line-at" at={at()} ago={s().ago} />}</Show>
+                <Show when={s().at}>{(at: () => number) => <When testTag="line-at" at={at()} />}</Show>
               </Row>
             </Show>
           </Column>
