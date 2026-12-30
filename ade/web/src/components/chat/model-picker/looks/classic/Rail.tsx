@@ -27,13 +27,15 @@ function Named({ name, children }: { name: string; children: ReactElement }) {
 }
 
 /** What the thin column lists: who can run the chat. Another list goes in here. */
-function itemsOf(harnesses: NonNullable<Picker['harnesses']>) {
+export function itemsOf(harnesses: NonNullable<Picker['harnesses']>) {
   return harnesses.instanceEntries.map((entry) => {
     const { instanceId, displayName } = entry
     const isReady = isProviderInstancePickerReady(entry)
     const isLocked = harnesses.disabledInstanceIds.has(instanceId)
     return {
       id: instanceId,
+      title: displayName,
+      /** What it is called for who can't see it, or why it can't be opened. */
       name: !isReady
         ? describeUnavailableInstance(entry)
         : isLocked

@@ -1,11 +1,11 @@
-import { LayoutGrid } from '@iii-workers/icons'
-import { Button } from '@/components/shadcn/button'
 import { allControls } from '../../effort-controls'
 import type { OfferedLook, PickerLook } from '../look'
 import { Columns } from './Columns'
 import { Effort } from './Effort'
+import { LastLine } from './LastLine'
 import { ManageModels } from './ManageModels'
 import { Options } from './Options'
+import { phone } from './Phone'
 import { Preview } from './Preview'
 
 // viewport: phone chrome — the max-sm utilities here are the console's
@@ -39,25 +39,10 @@ const look: PickerLook = {
       : { effort, others }
   },
   Options,
-  LastLine: ({ children, onManage }) => (
-    // Of who serves the model only the "i": its words are in there.
-    <div className="flex h-11 shrink-0 items-center border-t border-edge px-1.5 max-sm:[&_fieldset>[aria-hidden]]:hidden [&_[data-model-details-trigger]_.truncate]:sr-only">
-      {onManage ? (
-        <Button
-          type="button"
-          variant="quiet"
-          className="shrink-0"
-          onClick={onManage}
-        >
-          <LayoutGrid aria-hidden className="size-4" />
-          Manage models
-        </Button>
-      ) : null}
-      {children}
-    </div>
-  ),
+  LastLine,
   Manage: ManageModels,
   Footer: null,
+  phone,
 }
 
 /** The console's own: a search, the starred models, and the effort as a slider. */

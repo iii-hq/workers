@@ -5,14 +5,22 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
+import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { HarnessMark } from '../HarnessMark'
 import { ComposerControl, type ComposerControlSize } from './ComposerControl'
@@ -81,6 +89,7 @@ export function ProviderModelPicker({
   const [anchor, setAnchor] = useState(() => steadyAnchor(triggerRef))
   // Touch opens on the popup itself so the on-screen keyboard stays down until the search is tapped.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)')
+  const { look } = useChosenLook()
 
   // The popup focuses its search when it opens. Starting the list afresh while
   // it is open takes the focused field away, so the new one gets the focus.
@@ -131,6 +140,107 @@ export function ProviderModelPicker({
   const closing = { onRequestClose: () => setIsMenuOpen(false) }
   const { onAddProvider } = picker
 
+  const label = (
+    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+      {activeEntry && triggerLabel === undefined ? (
+        // Narrow composers show the model's logo in its place.
+        <span data-model-picker-trigger-icon className="contents">
+          <HarnessMark
+            harness={activeEntry.harness}
+            className="mx-0! size-4"
+          />
+        </span>
+      ) : null}
+      {modelLogo && triggerLabel === undefined ? (
+        <span data-model-picker-name-logo className="hidden">
+          {modelLogo}
+        </span>
+      ) : null}
+      {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}
+      <span
+        data-model-picker-name
+        className="max-w-56 min-w-0 flex-1 truncate text-left"
+      >
+        {title}
+      </span>
+      {triggerSuffix}
+      {unavailable ? (
+        <Badge variant="outline" data-model-picker-unavailable>
+          Unavailable
+        </Badge>
+      ) : null}
+    </span>
+  )
+  const buttonOf = (more: Partial<ComponentProps<typeof ComposerControl>>) => (
+    <ComposerControl
+      ref={triggerRef}
+      size={size}
+      disabled={disabled}
+      aria-label={`model: ${description.join(', ')}`}
+      title={description.join(' · ')}
+      data-model-picker-trigger={activeEntry?.instanceId}
+      className={cn(
+        'group/model-trigger min-w-0 shrink justify-between whitespace-nowrap',
+        triggerClassName,
+      )}
+      {...more}
+    />
+  )
+  const inside = (
+    <DockedModelPicker
+      key={`${visit}/${openedAt}`}
+      {...picker}
+      {...closing}
+      searchInputRef={searchInputRef}
+      modelLabel={title}
+      {...(onAddProvider
+        ? {
+            onAddProvider: () => {
+              setIsMenuOpen(false)
+              onAddProvider()
+            },
+          }
+        : {})}
+      onInstanceModelChange={(
+        instanceId: ProviderInstanceId,
+        slug: string,
+      ) => {
+        picker.onInstanceModelChange(instanceId, slug)
+        // Beside an effort column the popup stays open for the levels.
+        if (!picker.effortColumn) setIsMenuOpen(false)
+      }}
+      className={
+        look.sheet === undefined
+          ? 'max-h-(--available-height) max-w-(--available-width)'
+          : 'flex-1'
+      }
+    />
+  )
+
+  if (look.sheet !== undefined)
+    return (
+      <>
+        {buttonOf({
+          'aria-haspopup': 'dialog',
+          'aria-expanded': isMenuOpen && !disabled,
+          onClick: () => setIsMenuOpen(true),
+          children: label,
+        })}
+        <BottomSheet
+          open={isMenuOpen && !disabled}
+          onOpenChange={setIsMenuOpen}
+        >
+          <BottomSheetContent
+            heading={look.sheet}
+            closeLabel="Close model picker"
+            className="h-[min(82dvh,720px)]"
+          >
+            {inside}
+          </BottomSheetContent>
+        </BottomSheet>
+      </>
+    )
+
   return (
     <Popover open={isMenuOpen && !disabled} onOpenChange={setIsMenuOpen}>
       <SteadyLabel
@@ -143,50 +253,9 @@ export function ProviderModelPicker({
         ])}
       />
       <PopoverTrigger
-        render={
-          <ComposerControl
-            ref={triggerRef}
-            size={size}
-            disabled={disabled}
-            aria-label={`model: ${description.join(', ')}`}
-            title={description.join(' · ')}
-            data-model-picker-trigger={activeEntry?.instanceId}
-            className={cn(
-              'group/model-trigger min-w-0 shrink justify-between whitespace-nowrap',
-              triggerClassName,
-            )}
-          />
-        }
+        render={buttonOf({})}
       >
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          {activeEntry && triggerLabel === undefined ? (
-            // Narrow composers show the model's logo in its place.
-            <span data-model-picker-trigger-icon className="contents">
-              <HarnessMark
-                harness={activeEntry.harness}
-                className="mx-0! size-4"
-              />
-            </span>
-          ) : null}
-          {modelLogo && triggerLabel === undefined ? (
-            <span data-model-picker-name-logo className="hidden">
-              {modelLogo}
-            </span>
-          ) : null}
-          {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}
-          <span
-            data-model-picker-name
-            className="max-w-56 min-w-0 flex-1 truncate text-left"
-          >
-            {title}
-          </span>
-          {triggerSuffix}
-          {unavailable ? (
-            <Badge variant="outline" data-model-picker-unavailable>
-              Unavailable
-            </Badge>
-          ) : null}
-        </span>
+        {label}
       </PopoverTrigger>
       <PopoverContent
         aria-label="Choose model"
@@ -211,30 +280,7 @@ export function ProviderModelPicker({
         flush
         className="w-auto max-sm:w-[calc(100vw-1.5rem)]"
       >
-        <DockedModelPicker
-          key={`${visit}/${openedAt}`}
-          {...picker}
-          {...closing}
-          searchInputRef={searchInputRef}
-          modelLabel={title}
-          {...(onAddProvider
-            ? {
-                onAddProvider: () => {
-                  setIsMenuOpen(false)
-                  onAddProvider()
-                },
-              }
-            : {})}
-          onInstanceModelChange={(
-            instanceId: ProviderInstanceId,
-            slug: string,
-          ) => {
-            picker.onInstanceModelChange(instanceId, slug)
-            // Beside an effort column the popup stays open for the levels.
-            if (!picker.effortColumn) setIsMenuOpen(false)
-          }}
-          className="max-h-(--available-height) max-w-(--available-width)"
-        />
+        {inside}
       </PopoverContent>
     </Popover>
   )

@@ -54,6 +54,8 @@ export interface PickerLook {
     first: number
     /** So many starred ones at most stand before the others; all without it. */
     stars?: number
+    /** The models of one provider stand together, under its name. */
+    byProvider?: boolean
   }
   /** What stands above and under the list's rows, in `--spacing` units. */
   chromeUnits: number
@@ -105,6 +107,10 @@ export interface PickerLook {
   Manage: ComponentType<ManageProps> | null
   /** A strip under all columns. */
   Footer: ComponentType<{ traits: TraitsSelectionInput }> | null
+  /** Its title when it opens as a sheet from below, not as a window at its button. */
+  sheet?: string
+  /** What is different on a phone. */
+  phone?: Partial<Omit<PickerLook, 'phone'>>
 }
 
 /** What a folder in `looks/` gives the console, and all it has to give. */

@@ -6,6 +6,8 @@
  */
 import { type ChangeEvent, useRef, useState } from 'react'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { providerForModel } from '../model-picker-presentation'
 import {
   isProviderInstancePickerReady,
   isProviderInstancePickerVisible,
@@ -25,6 +27,7 @@ import {
   type SubProviderSection,
   shouldIncludeModelPickerOption,
   shouldOfferModelPickerSetup,
+  sortByProvider,
   tallestTabUnits,
 } from './lib/picker-rows'
 import { placeOfStar, starsOffered } from './lib/star-place'
@@ -55,8 +58,17 @@ export type PickerRow =
   | { kind: 'section'; section: SubProviderSection }
   | ({ kind: 'model' } & ModelRowProps)
 
+/** The provider whose models start here. */
+export interface ProviderHeading {
+  id: string | null
+  name: string
+  onConfigure: (() => void) | null
+}
+
 export interface ModelRowProps {
   model: ModelPickerItem
+  /** Where a list by provider comes to the next one. */
+  heading: ProviderHeading | null
   /** Off under a heading that already names the model's provider. */
   showSubProvider: boolean
   isFavorite: boolean
@@ -268,13 +280,15 @@ export function usePicker(
       .map((entry) => entry.instanceId),
   )
 
-  const filteredModels = filterPickerModels({
+  const byProvider = list.byProvider === true && !isSearching
+  const matching = filterPickerModels({
     models: flatModels,
     query: searchQuery,
     tab,
     favorites,
     instanceOrder: instanceEntries.map((entry) => entry.instanceId),
   })
+  const filteredModels = byProvider ? sortByProvider(matching) : matching
   const isAllExpanded = tab !== FAVORITES_TAB && expandedInstances.has(tab)
   const top =
     tab === FAVORITES_TAB || isSearching
@@ -415,6 +429,23 @@ export function usePicker(
     }
   }
 
+  const headingOf = (model: ModelPickerItem): ProviderHeading | null => {
+    if (!byProvider || !model.provider) return null
+    const { visibleModels } = rows
+    const before = visibleModels[visibleModels.indexOf(model) - 1]
+    if (before?.provider === model.provider) return null
+    const id = providerForModel(model.slug)
+    const { onConfigureProvider } = props
+    return {
+      id,
+      name: model.provider,
+      onConfigure:
+        id && onConfigureProvider && model.instanceId === DEFAULT_HARNESS_ID
+          ? () => onConfigureProvider(id)
+          : null,
+    }
+  }
+
   /** What stands in a row, by its key. */
   const rowOf = (key: string): PickerRow | null => {
     if (rows.legacy?.key === key)
@@ -428,6 +459,7 @@ export function usePicker(
     return {
       kind: 'model',
       model,
+      heading: headingOf(model),
       showSubProvider:
         model.subProvider === undefined ||
         top?.includes(model) === true ||

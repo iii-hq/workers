@@ -48,6 +48,8 @@ export interface ModelPickerContentProps {
   /** Closes the list column, inside the popup's fixed height. */
   listFooter?: ReactNode
   onAddProvider?: () => void
+  /** The settings of one of iii's providers. */
+  onConfigureProvider?: (providerId: string) => void
   /** The harness whose models are looked at now, or the starred ones' own tab. */
   onTabChange?: (tab: string) => void
 }

@@ -501,6 +501,14 @@ export function usePickerBridge(
       choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID)
         ? { onAddProvider: addProvider }
         : {}),
+      ...(canConfigure
+        ? {
+            onConfigureProvider: (providerId: string) => {
+              onClose()
+              requestModelLibrary({ view: 'provider', providerId })
+            },
+          }
+        : {}),
       listFooter: (
         <>
           {/* Always there, so that a reader hears what comes into it. */}

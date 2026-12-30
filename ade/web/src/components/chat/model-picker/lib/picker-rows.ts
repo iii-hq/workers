@@ -230,6 +230,12 @@ export function filterPickerModels(input: {
   )
 }
 
+/** By provider and else as they are; what has none, such as a fixed row, leads. */
+export const sortByProvider = (models: ReadonlyArray<ModelPickerItem>) =>
+  [...models].sort((a, b) =>
+    (a.provider ?? '').localeCompare(b.provider ?? '', 'en'),
+  )
+
 export interface SubProviderSection {
   key: string
   name: string

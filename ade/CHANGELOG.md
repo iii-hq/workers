@@ -38,7 +38,8 @@
   works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
   can't be changed. The separate harness button is gone.
 - **Three styles for the model picker.** Classic is the one you know, with the thin column of
-  harnesses and, where a model has a choice, its context size. Line shows harness, model and effort
+  harnesses and, where a model has a choice, its context size; on a phone it stays the sheet with
+  each provider's models, and the harnesses stand over them. Line shows harness, model and effort
   in three columns with one line through what is set, and a dotted one to what you only look at.
   T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
   it changes at once, and on every device.

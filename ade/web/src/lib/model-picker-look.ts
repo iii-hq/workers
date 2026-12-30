@@ -1,6 +1,7 @@
 import { createContext, use, useSyncExternalStore } from 'react'
 import { LOOKS } from '@/components/chat/model-picker/looks'
 import type { OfferedLook } from '@/components/chat/model-picker/looks/look'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 /**
  * Which look draws the model picker. The choice is the person's and lives in
@@ -95,10 +96,16 @@ export function usePickerLook(): PickerLookId {
   return one ?? look
 }
 
+/** As far as the console's sheets go (`BottomSheet`). */
+const PHONE_QUERY = '(max-width: 767px)'
+
 /** The chosen look itself, for whoever draws a part of the picker. */
 export function useChosenLook(): OfferedLook {
+  const isPhone = useMediaQuery(PHONE_QUERY)
   const chosen = usePickerLook()
   const look = LOOKS.find(({ id }) => id === chosen) ?? LOOKS[0]
   if (!look) throw new Error('the model picker has no look')
-  return look
+  return isPhone && look.look.phone
+    ? { ...look, look: { ...look.look, ...look.look.phone } }
+    : look
 }

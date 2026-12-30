@@ -129,7 +129,7 @@ function Word(props: { children: ReactNode; className?: string | false }) {
 }
 
 /** A row that opens and closes a part of the list. */
-function FoldRow(props: {
+export function FoldRow(props: {
   index: number
   rowKey: string
   title: string

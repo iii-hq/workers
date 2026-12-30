@@ -81,6 +81,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: TOUCH,
   },
+  'components/chat/model-picker/looks/classic/LastLine.tsx': {
+    max: 1,
+    reason: 'phone chrome: what a narrow line leaves out',
+  },
   'components/chat/model-picker/looks/classic/Rows.tsx': {
     max: 2,
     reason: 'phone chrome: what a narrow row leaves out',

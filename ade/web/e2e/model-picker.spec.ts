@@ -99,7 +99,11 @@ async function openPicker(page: Page, query = '') {
     )
 }
 
-async function boxOf(page: Page, selector = BOX) {
+/** On a phone Classic is a sheet from below, the others stay a window. */
+const holderOf = (page: Page) =>
+  look === 'classic' && (page.viewportSize()?.width ?? 0) < 768 ? SHEET : BOX
+
+async function boxOf(page: Page, selector = holderOf(page)) {
   await page.evaluate(async () => {
     await new Promise((done) => requestAnimationFrame(done))
     await new Promise((done) => requestAnimationFrame(done))
@@ -327,6 +331,7 @@ for (const drawn of ['classic', 'iii', 't3'] as const) {
         expect(list?.height).toBeLessThanOrEqual(box.height)
         expect(list?.width).toBeGreaterThan(box.width - 4)
         // Every row can be reached: the list scrolls to its last one.
+        await page.getByPlaceholder(SEARCH).focus()
         await page.keyboard.press('ArrowUp')
         await expect(page.locator('[data-highlighted]')).toBeInViewport({
           ratio: 1,
@@ -706,6 +711,34 @@ test.describe('Classic', () => {
     await page.locator(TRIGGER).click()
     await expect(option(page, 'cobalt::model-2')).toBeInViewport({ ratio: 1 })
     await expect(allRow(page, 26)).toBeInViewport({ ratio: 1 })
+  })
+
+  test('is a sheet on a phone, every model under its provider', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPicker(page, '?at=right')
+    const sheet = page.locator(SHEET)
+    const box = await boxOf(page)
+    expect(box.height).toBeGreaterThan(600)
+    await expect(sheet.getByRole('heading', { name: 'Model' })).toBeVisible()
+    const headings = sheet.locator('[data-provider-group]')
+    await expect(headings.first()).toContainText('Acme')
+    // Its first model stands right under it, and none of another one between.
+    await page.getByPlaceholder(SEARCH).focus()
+    await page.keyboard.press('ArrowUp')
+    await expect(option(page, 'cobalt::model-3')).toBeInViewport({ ratio: 1 })
+    await expect(headings.last()).toContainText('Cobalt')
+    await option(page, 'cobalt::model-1').click()
+    expect(await boxOf(page)).toEqual(box)
+    await level(page, 'High').click()
+    await page.getByRole('button', { name: 'Close model picker' }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.locator(TRIGGER)).toHaveAttribute(
+      'aria-label',
+      /Cobalt model 1, High/i,
+    )
+    await expect(page.locator(TRIGGER)).toBeFocused()
   })
 
   test('manages models in a dialog over it, and is there again after it', async ({

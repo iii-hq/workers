@@ -456,3 +456,42 @@ describe.each(EVERY)('in the look %s', (drawn) => {
     })
   })
 })
+
+describe('on a phone, in a look that has a list by provider', () => {
+  beforeEach(() => {
+    look = 'classic'
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  })
+  afterEach(() => vi.stubGlobal('matchMedia', undefined))
+  const list = [
+    model('b::1', 'One', { provider: 'Borealis' }),
+    model('a::1', 'Two', { provider: 'Acme' }),
+    model('b::2', 'Three', { provider: 'Borealis' }),
+  ]
+  const headings = () =>
+    [...host.querySelectorAll<HTMLElement>('[data-provider-group]')].map(
+      (one) => one.dataset.providerGroup,
+    )
+
+  it('has each provider once, over its models, and leads to its settings', async () => {
+    const onConfigureProvider = vi.fn()
+    await open({
+      model: 'b::2',
+      modelOptionsByInstance: new Map([['iii', list]]),
+      favorites: [favorite('iii', 'b::2')],
+      onConfigureProvider,
+    })
+    expect(rows()).toEqual(['a::1', 'b::2', 'b::1'])
+    expect(headings()).toEqual(['Acme', 'Borealis'])
+    await click('[data-provider-group="Borealis"] button')
+    expect(onConfigureProvider).toHaveBeenCalledWith('b')
+    expect(onPick).not.toHaveBeenCalled()
+    // A search is one list, by what matches best.
+    await type('three')
+    expect(headings()).toEqual([])
+  })
+})
