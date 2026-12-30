@@ -7,7 +7,8 @@ import type { ReactNode } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 
-/** The one line a folded message shows, and the toggle that opens it. */
+/** The one line a folded message shows, and the toggle that opens it: two where
+ *  the message (its `@container`) is narrow, who it is and then what it says. */
 export function FoldedMessageHeader(props: {
   icon: LucideIcon
   label: string
@@ -29,11 +30,18 @@ export function FoldedMessageHeader(props: {
     />
   )
   const labelClassName = cn(
-    'shrink-0 text-muted-foreground',
-    props.fitLabel !== true && 'max-w-1/2 truncate',
+    'text-muted-foreground',
+    props.fitLabel === true
+      ? 'shrink-0'
+      : 'min-w-0 truncate @lg:max-w-1/2 @lg:shrink-0',
   )
   return (
-    <div className="relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm">
+    <div
+      className={cn(
+        'relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm',
+        props.labelLink && '@max-lg:flex-wrap @max-lg:gap-y-0 @max-lg:pt-2',
+      )}
+    >
       {props.labelLink ? (
         <>
           {icon}
@@ -48,7 +56,12 @@ export function FoldedMessageHeader(props: {
         aria-label={props.labelLink && !props.summary ? props.label : undefined}
         onClick={props.onToggle}
         // Beside a link, it still takes clicks anywhere else on the row.
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm before:absolute before:inset-0"
+        className={cn(
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm before:absolute before:inset-0',
+          props.labelLink
+            ? '@max-lg:order-1 @max-lg:basis-full @max-lg:pt-0.5'
+            : '@max-lg:flex-wrap @max-lg:gap-y-0.5',
+        )}
       >
         {props.labelLink ? null : (
           <>
@@ -59,19 +72,25 @@ export function FoldedMessageHeader(props: {
           </>
         )}
         {/* Mentioned macOS paths can be NFD; compose them like the body. */}
-        <span className="min-w-0 flex-1 truncate" dir="auto">
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            !props.labelLink && '@max-lg:order-1 @max-lg:basis-full',
+          )}
+          dir="auto"
+        >
           {props.summary.normalize('NFC')}
         </span>
         <ChevronDown
           aria-hidden
           className={cn(
-            'size-4 shrink-0 text-muted-foreground transition-transform',
+            'ms-auto size-4 shrink-0 text-muted-foreground transition-transform',
             props.expanded && 'rotate-180',
           )}
         />
       </Pressable>
       {props.trailing ? (
-        <span className="relative z-1 mr-1 flex shrink-0">
+        <span className="relative z-1 mr-1 ms-auto flex shrink-0">
           {props.trailing}
         </span>
       ) : null}

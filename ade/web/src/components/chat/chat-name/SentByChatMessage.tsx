@@ -141,7 +141,7 @@ export function SentByChatMessage({
 
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-1"
+      className="chat-message group @container flex flex-col items-end gap-1"
       data-message-role="sent-by-chat"
     >
       <div
