@@ -374,7 +374,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   const { data: info } = useWorkerLive({
     iii,
     handlerId: `iii::kanban-ui::config-${instance}`,
-    sources: [{ function_id: CHANGE_FN, args: { events: [CONFIG_EVENT] }, capture: [] }],
+    sources: [{ function_id: CHANGE_FN, args: { events: [CONFIG_EVENT] } }],
     fetch: () => api.config(iii),
   })
   const [activeColumn, setActiveColumn] = useState<number | null>(null)
