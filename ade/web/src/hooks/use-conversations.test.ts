@@ -2855,7 +2855,7 @@ describe('blankDraft', () => {
 
   it('hands back one that only says its message was not sent', () => {
     const told = conversation({
-      ...typed,
+      ...older,
       id: 'told',
       messages: [
         { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
