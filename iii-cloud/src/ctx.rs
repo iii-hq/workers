@@ -215,8 +215,6 @@ pub struct Ctx {
     pub crashes: Mutex<crate::crashes::Book>,
     /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
-    /// One start of a hand-off at a time: a second one waits for the first, and finds its hand-off.
-    pub starting: tokio::sync::Mutex<()>,
     /// What a screen has to send back before an agent may act on production (`screen.rs`).
     pub confirms: crate::screen::Confirms,
     /// What every screen was last told of who may act on production (`production.rs`).
@@ -272,7 +270,6 @@ impl Ctx {
             follows: Mutex::new(HashMap::new()),
             overheard: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
-            starting: Default::default(),
             confirms: Default::default(),
             told: Default::default(),
             environments: Default::default(),

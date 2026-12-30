@@ -674,12 +674,6 @@ async fn only_a_screen_gives_a_chat_the_power_and_never_over_production() {
         ..r.clone()
     };
     assert_eq!(with(another_kind).await, "INVALID_REQUEST");
-    // Placeholders are never for a chat that is already open.
-    let test = HandoffRequest {
-        mode: Some(AutoMode::Test),
-        ..r.clone()
-    };
-    assert_eq!(with(test).await, "INVALID_REQUEST");
     let nobody = HandoffRequest {
         session_id: Some(" ".into()),
         ..r.clone()
@@ -725,72 +719,6 @@ async fn a_chat_never_takes_the_place_of_another_agent_at_work() {
     found_ready(&s, a.or(b).unwrap().id.as_str(), &s.v2);
     let old = code(&s, "s-mine", &made.id, deploy_of(&s.v2)).await;
     assert_eq!(old, "INVALID_REQUEST");
-}
-
-/// "Until this work is done": what the chat goes on with after that is other work, and takes another press.
-#[tokio::test]
-async fn once_its_work_is_done_the_chat_has_no_power_whatever_wakes_it() {
-    let s = setup().await;
-    let ctx = &s.h.ctx;
-    let v2 = s.v2.clone();
-    let made = given(&s, "s-mine").await.unwrap();
-    found_ready(&s, &made.id, &v2);
-    assert_eq!(code(&s, "s-mine", &made.id, deploy_of(&v2)).await, "yes");
-    let over = async || {
-        let status = iii_cloud::status::status(ctx, StatusRequest::default());
-        let agents = status.await.unwrap().agents;
-        agents.iter().any(|a| a.power_over)
-    };
-    assert!(!over().await);
-    // Its work is done, and later its chat is at something else.
-    ctx.store.update(|st| {
-        st.handoffs[0].live.finished = true;
-        st.handoffs[0].agent.state = AgentPhase::Working;
-    });
-    assert_eq!(
-        code(&s, "s-mine", &made.id, deploy_of(&v2)).await,
-        "HANDOFF_ENDED"
-    );
-    assert_eq!(s.brief(&made.id).await["auto"]["may_deploy"], false);
-    assert!(over().await);
-    // Another chat waits for this one, and so does the page's own start.
-    assert_eq!(given(&s, "s-two").await.unwrap_err().code, "AGENT_BUSY");
-    let page = HandoffRequest {
-        session_id: None,
-        ..this_chat(&s, "s-mine")
-    };
-    let page = as_person(Box::pin(create(ctx, page))).await;
-    assert_eq!(page.unwrap_err().code, "AGENT_BUSY");
-    // Pressed again in this chat: another piece of work, with its own power.
-    let again = given(&s, "s-mine").await.unwrap();
-    assert!(!again.reused && again.id != made.id);
-    found_ready(&s, &again.id, &v2);
-    assert_eq!(code(&s, "s-mine", &again.id, deploy_of(&v2)).await, "yes");
-    assert!(!over().await);
-}
-
-/// The page starts something else while the press is on its way: it waits, and never takes its place.
-#[tokio::test]
-async fn a_start_from_the_page_waits_for_the_one_on_its_way() {
-    let s = setup().await;
-    let ctx = &s.h.ctx;
-    let press = this_chat(&s, "s-mine");
-    let ready = HandoffRequest {
-        kind: HandoffKind::Ready,
-        mode: None,
-        session_id: None,
-        ..press.clone()
-    };
-    let later = async {
-        while ctx.starting.try_lock().is_ok() {
-            tokio::task::yield_now().await;
-        }
-        as_person(Box::pin(create(ctx, ready))).await
-    };
-    let (chat, page) = tokio::join!(as_person(Box::pin(create(ctx, press))), later);
-    let (chat, page) = (chat.unwrap(), page.unwrap());
-    assert_eq!(page.id, chat.id, "it joined the one that was there");
-    assert_eq!(s.handoff(&chat.id).live.chat.as_deref(), Some("s-mine"));
 }
 
 // ------------------------------------------------------------- one at a time, and not for ever

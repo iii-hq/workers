@@ -1111,10 +1111,6 @@ pub struct AgentState {
     /// no continue of the worker's) until the person says to go on.
     #[serde(default)]
     pub intent: Intent,
-    /// The person let this chat deploy until its work was done, and it was: whatever it does now, it may not deploy (set
-    /// on `Status.agent`, `Status.agents` and every `agent` change event).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub power_over: bool,
     /// Where the person was when they last talked to it (no log line is kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ChatContext>,

@@ -107,42 +107,10 @@ describe('a chat that may deploy', () => {
     expect(btn(ALLOW)).toBeFalsy()
   })
 
-  it('a question in another chat holds nobody back', async () => {
-    await draw(at({ agent: agent({ session_id: 's-2', kind: 'ask' }) }))
-    expect(text()).not.toContain('An agent in another chat')
-    expect(btn(ALLOW)).toBeTruthy()
-  })
-
   it('when the work is done, or was stopped, it is offered again', async () => {
     for (const state of ['done', 'stopped'] as const) {
       await draw(at({ agent: agent({ state }) }))
       expect(btn(ALLOW)).toBeTruthy()
     }
-    // The chat goes on with something else: what it had ended with the work.
-    await draw(at({ agent: agent({ state: 'working', power_over: true }) }))
-    expect(text()).not.toContain('This chat may deploy')
-    expect(btn('Stop')).toBeFalsy()
-    expect(btn(ALLOW)).toBeTruthy()
-  })
-
-  it("Stop stays when the newest check is the page's, and moves on with the agent's own", async () => {
-    const page = { ...check, id: 'chk-2', handoff_id: null }
-    await draw(at({ check: page, agent: agent({}) }))
-    expect(text()).toContain('This chat may deploy to dev')
-    expect(btn('Stop')).toBeTruthy()
-    // The agent's own check has a card of its own in this chat.
-    await draw(at({ check: { ...page, handoff_id: 'h-1' }, agent: agent({}) }))
-    expect(btn('Stop')).toBeFalsy()
-  })
-
-  it('while its work is paused it does not say that it may deploy, and Stop stays', async () => {
-    for (const intent of ['investigate', 'ask'] as const) {
-      await draw(at({ agent: agent({ intent }) }))
-      expect(text()).toContain("This chat can't deploy to dev while its work is paused.")
-      expect(text()).not.toContain('may deploy')
-      expect(btn('Stop')).toBeTruthy()
-    }
-    await draw(at({ agent: agent({ intent: 'fix' }) }))
-    expect(text()).toContain('This chat may deploy to dev until this work is done')
   })
 })

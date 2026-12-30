@@ -523,7 +523,6 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         path: None,
         cloud_project_id: None,
         intent: Intent::Fix,
-        power_over: false,
         context: None,
     };
     ctx.store.update(|s| {
@@ -637,7 +636,6 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
                 path: None,
                 cloud_project_id: None,
                 intent: Intent::Fix,
-                power_over: false,
                 context: None,
             },
             checked: true,

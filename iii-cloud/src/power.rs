@@ -933,9 +933,7 @@ fn holds(ctx: &Ctx, h: &Handoff, caller: &Caller, what: For) -> Res<()> {
     if h.agent.state == AgentPhase::Stopped || h.live.withdrawn || crate::handoff::retired(ctx, h) {
         return Err(ended());
     }
-    let done_now =
-        (h.live.reach.is_some() || what == For::Act) && h.agent.state == AgentPhase::Done;
-    if done_now || h.live.over() {
+    if (h.live.reach.is_some() || what == For::Act) && h.agent.state == AgentPhase::Done {
         return Err(done());
     }
     Ok(())

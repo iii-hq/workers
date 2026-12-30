@@ -332,13 +332,12 @@ click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` 
 functions that check everything from the hand-off id; `iii-cloud::deploy` and
 `iii-cloud::values::save` stay the person's.
 
-You can also give this to the chat you are in. The card of a ready check, in the chat, has "Let this chat deploy to dev"
-when that environment is not production: the agent of that chat then checks the commit again and deploys it, until the
-work is done or you press Stop. After that, the chat needs another press to deploy again. It is the same
-`iii-cloud::handoff` with the chat's `session_id`. The worker takes it only from a screen, never for production
-(`PRODUCTION_IS_THE_PERSONS`), never while an agent of another chat is at work there (`AGENT_BUSY`), and it changes
-nothing when the chat can't be reached (`CHAT_NOT_REACHED`). An agent in Claude Code can deploy this way too, but not
-restart, retry or go back: its calls don't say which chat they are from.
+You can also give this to the chat you are in. The card of a ready check, in the chat, has "Let this chat deploy to
+dev" when that environment is not production: the agent of that chat then checks the commit again and deploys it, until
+the work is done or you press Stop. It is the same `iii-cloud::handoff` with the chat's `session_id`. The worker takes it
+only from a screen, never for production (`PRODUCTION_IS_THE_PERSONS`), never while an agent of another chat is at work
+there (`AGENT_BUSY`), and it changes nothing when the chat can't be reached (`CHAT_NOT_REACHED`). An agent in Claude Code
+can deploy this way too, but not restart, retry or go back: its calls don't say which chat they are from.
 
 A push to the branch an environment deploys from is a deployment, whoever makes it, with this or without it. An agent
 that runs git pushes to `iii-cloud/dev` with your own login, and iii cloud can't tell that push from yours. If you don't

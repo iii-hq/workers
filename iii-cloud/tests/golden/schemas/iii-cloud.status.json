@@ -263,10 +263,6 @@
               "null"
             ]
           },
-          "power_over": {
-            "description": "The person let this chat deploy until its work was done, and it was: whatever it does now, it may not deploy (set on `Status.agent`, `Status.agents` and every `agent` change event).",
-            "type": "boolean"
-          },
           "pr_open": {
             "description": "In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when the worker can't tell (another project's: it is listed for 24 h after the agent finished).",
             "type": [
