@@ -2977,6 +2977,7 @@ export function ShellExplorerPage({
                 onClose={closeActiveTab}
                 onAddToChat={addReferenceToChat}
                 conversationId={conversationId}
+                chatFolder={workingDir}
                 onQuickOpen={openQuickOpen}
               />
             ) : activeDiff !== null ? (
