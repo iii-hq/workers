@@ -115,7 +115,9 @@ Code you run gets a global `iii`:
   `deliver` was removed: an observe that sets it is refused with
   `INVALID_ARGS`, naming `capture`, as the 0.26 SDKs refuse it. `opts` takes
   `id` (inside this runtime's namespace), `metadata`, `max_fires`,
-  `expires_in_ms` and `max_in_flight`. Resolves to `{ id, dispose() }`; the
+  `expires_in_ms` and `max_in_flight`. `target` gets `metadata` as its call's,
+  so an observe whose `metadata` holds a key the harness marks its own calls
+  with (`__harness…`, `__binding`), at any depth, is refused. Resolves to `{ id, dispose() }`; the
   observer stays pending until `source` is registered and accepts it.
 - `iii.onObserverAdded(id, hook)` / `iii.onObserverRemoved(id, hook)` — run
   `hook(observer)` when an observer of your function `id` arrives or leaves.
@@ -239,7 +241,11 @@ agent's: `home::state::*` and
 `home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
-refused, as is `kanban::working::*`, by which kanban hears who works. What only the person
+refused, as is `kanban::working::*`, by which kanban hears who works. Nor does it
+say who shares a board or what goes there: `kanban::team::*`,
+`kanban::member::{invite,remove}`, `kanban::board::rekey`,
+`kanban::backup::{create,restore}`, `kanban::inbox::read` and
+`kanban::on-team-change`. What only the person
 does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and

@@ -3,7 +3,7 @@
 //! this is the module the tests exercise directly.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,13 @@ use indexmap::IndexMap;
 use crate::after::{self, Tied};
 use crate::config::{Column, KanbanConfig};
 use crate::criteria::{self, CriteriaCount, CriterionInput};
+use crate::members::owner_of;
 use crate::milestones::{self, MilestoneRef};
 use crate::progress::{self, PlanCount};
 use crate::stages::{Stage, Stages};
 use crate::store::{
-    Activity, Board, Change, Comment, Extra, Pill, Plan, Project, Release, Ticket, default_actor,
+    Activity, Board, Change, Claim, Comment, Extra, Pill, Plan, Project, Refused, Release, Ticket,
+    default_actor,
 };
 use crate::working::{AtWork, Moment};
 
@@ -88,6 +90,25 @@ impl BoardContext {
         self.columns.iter().any(|column| column.id == id)
     }
 
+    fn position(&self, status: &str) -> Option<usize> {
+        self.columns.iter().position(|column| column.id == status)
+    }
+
+    /// The column of this board that a status of another one is: the same,
+    /// or the one new tickets land in.
+    pub fn like(&self, status: &str) -> String {
+        if self.has_column(status) {
+            status.to_string()
+        } else {
+            self.default_status.clone()
+        }
+    }
+
+    /// Done or canceled: nobody works on it any more.
+    fn is_closed(&self, status: &str) -> bool {
+        self.done_status == status || self.is_canceled(status)
+    }
+
     /// What each column means; asked once for a pass over many tickets.
     pub fn stages(&self) -> Stages {
         Stages::of_columns(
@@ -107,6 +128,9 @@ pub struct TicketSummary {
     pub status: String,
     pub priority: String,
     pub assignee: Option<String>,
+    /// On a team board, the member whose agent the assignee is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_owner: Option<String>,
     pub labels: Vec<String>,
     pub pills: Vec<Pill>,
     pub order: u64,
@@ -171,6 +195,7 @@ pub fn summarize(ticket: &Ticket, plan: Option<&Plan>, after: Vec<Tied>) -> Tick
         status: ticket.status.clone(),
         priority: ticket.priority.clone(),
         assignee: ticket.assignee.clone(),
+        assignee_owner: ticket.assignee_owner.clone(),
         labels: ticket.labels.clone(),
         pills: ticket.pills.clone(),
         order: ticket.order,
@@ -197,6 +222,8 @@ pub struct Brief {
     pub status: String,
     pub priority: String,
     pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_owner: Option<String>,
     pub deleted_at: Option<String>,
     pub project_id: Option<String>,
     pub release_id: Option<String>,
@@ -212,6 +239,7 @@ pub fn relation_brief(ticket: &Ticket) -> Brief {
         status: ticket.status.clone(),
         priority: ticket.priority.clone(),
         assignee: ticket.assignee.clone(),
+        assignee_owner: ticket.assignee_owner.clone(),
         deleted_at: ticket.deleted_at.clone(),
         project_id: ticket.project_id.clone(),
         release_id: ticket.release_id.clone(),
@@ -542,10 +570,12 @@ pub(crate) fn resolve_id(board: &Board, id_or_key: &str) -> Option<String> {
         return Some(wanted.to_string());
     }
     let folded = wanted.to_lowercase();
-    board
-        .tickets
-        .values()
-        .find(|ticket| ticket.key.to_lowercase() == folded)
+    let is = |key: &String| key.to_lowercase() == folded;
+    let mut tickets = board.tickets.values();
+    tickets
+        .clone()
+        .find(|ticket| is(&ticket.key))
+        .or_else(|| tickets.find(|ticket| ticket.former_keys.iter().any(is)))
         .map(|ticket| ticket.id.clone())
 }
 
@@ -792,37 +822,115 @@ fn key_heads(board: &Board, configured: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Lowercased keys (`kan-12`) written as `<head><digits>` (`heads` from
-/// [`key_heads`]) in the ticket's title, description or comments:
-/// case-insensitive. Same boundary as the UI's link rewriter: the characters
-/// around a key must not be a Unicode letter, digit or combining mark, `/` or
-/// `-`, so `KAN-12` is not found inside `KAN-120`, `KAN-12x`, `XKAN-12`,
-/// `fix/KAN-12-login`, `KAN-12-2` or a `.../browse/KAN-12` URL.
-fn cited_keys(ticket: &Ticket, heads: &HashSet<String>) -> HashSet<String> {
+/// Where `text` writes a key as `<head><digits>` (`heads` lowercased, like
+/// [`key_heads`]): the byte range of each, case-insensitive. Same boundary as
+/// the UI's link rewriter: the characters around a key must not be a Unicode
+/// letter, digit or combining mark, `/` or `-`, so `KAN-12` is not found
+/// inside `KAN-120`, `KAN-12x`, `XKAN-12`, `fix/KAN-12-login`, `KAN-12-2` or
+/// a `.../browse/KAN-12` URL.
+fn cited_in(text: &str, heads: &HashSet<String>) -> Vec<std::ops::Range<usize>> {
     let is_word = |c: char| c.is_alphanumeric() || is_combining_mark(c) || c == '/' || c == '-';
-    let mut keys = HashSet::new();
-    let texts = [&ticket.title, &ticket.description]
-        .into_iter()
-        .chain(ticket.comments.iter().map(|comment| &comment.body));
-    for text in texts {
-        // ASCII-only: keeps byte offsets and leaves accented letters intact (the prefix is ASCII).
-        let text = text.to_ascii_lowercase();
-        for head in heads {
-            for (at, _) in text.match_indices(head.as_str()) {
-                let rest = &text[at + head.len()..];
-                let digits = rest
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(rest.len());
-                if digits > 0
-                    && !text[..at].chars().next_back().is_some_and(is_word)
-                    && !rest[digits..].chars().next().is_some_and(is_word)
-                {
-                    keys.insert(format!("{head}{}", &rest[..digits]));
-                }
+    // ASCII-only: keeps byte offsets and leaves accented letters intact (the prefix is ASCII).
+    let text = text.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for head in heads {
+        for (at, _) in text.match_indices(head.as_str()) {
+            let rest = &text[at + head.len()..];
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            if digits > 0
+                && !text[..at].chars().next_back().is_some_and(is_word)
+                && !rest[digits..].chars().next().is_some_and(is_word)
+            {
+                found.push(at..at + head.len() + digits);
             }
         }
     }
-    keys
+    found.sort_by_key(|range| range.start);
+    found
+}
+
+/// Lowercased keys (`kan-12`) the ticket cites in its title, description or
+/// comments.
+fn cited_keys(ticket: &Ticket, heads: &HashSet<String>) -> HashSet<String> {
+    [&ticket.title, &ticket.description]
+        .into_iter()
+        .chain(ticket.comments.iter().map(|comment| &comment.body))
+        .flat_map(|text| {
+            cited_in(text, heads)
+                .into_iter()
+                .map(|range| text[range].to_ascii_lowercase())
+        })
+        .collect()
+}
+
+/// The distinct prefixes of the keys on the board and the one new tickets
+/// get, in upper case.
+pub fn key_prefixes(board: &Board, configured: &str) -> Vec<String> {
+    let mut prefixes: Vec<String> = key_heads(board, configured)
+        .into_iter()
+        .map(|head| head.trim_end_matches('-').to_ascii_uppercase())
+        .collect();
+    prefixes.sort();
+    prefixes
+}
+
+/// Write the new key wherever a ticket's texts cite an old one (`keys`: old
+/// key, lowercased, to new).
+pub fn rewrite_keys(ticket: &mut Ticket, keys: &HashMap<String, String>) {
+    let heads: HashSet<String> = keys
+        .keys()
+        .filter_map(|key| key.rsplit_once('-'))
+        .map(|(prefix, _)| format!("{prefix}-"))
+        .collect();
+    let criteria = ticket.criteria.iter_mut().map(|line| &mut line.text);
+    let texts = [&mut ticket.title, &mut ticket.description]
+        .into_iter()
+        .chain(ticket.comments.iter_mut().map(|comment| &mut comment.body))
+        .chain(criteria);
+    for text in texts {
+        for range in cited_in(text, &heads).into_iter().rev() {
+            if let Some(key) = keys.get(&text[range.clone()].to_ascii_lowercase()) {
+                text.replace_range(range, key);
+            }
+        }
+    }
+}
+
+/// Number every ticket under `prefix`, keeping its number and what it was
+/// called in `former_keys`; the texts follow. Returns how many changed.
+pub fn rekey(board: &mut Board, prefix: &str) -> usize {
+    let numbers = board.tickets.values().map(key_number);
+    let highest = numbers.filter(|number| *number != u64::MAX).max();
+    board.next_number = board
+        .next_number
+        .max(highest.map_or(1, |highest| highest + 1));
+    let mut taken: HashSet<u64> = HashSet::new();
+    let mut keys: HashMap<String, String> = HashMap::new();
+    for ticket in board.tickets.values_mut() {
+        // Two prefixes on one board can share a number.
+        let mut number = key_number(ticket);
+        if number == u64::MAX || !taken.insert(number) {
+            number = board.next_number;
+            board.next_number += 1;
+            taken.insert(number);
+        }
+        let key = format!("{prefix}-{number}");
+        if key == ticket.key {
+            continue;
+        }
+        keys.insert(ticket.key.to_ascii_lowercase(), key.clone());
+        ticket
+            .former_keys
+            .push(std::mem::replace(&mut ticket.key, key));
+    }
+    if !keys.is_empty() {
+        for ticket in board.tickets.values_mut() {
+            rewrite_keys(ticket, &keys);
+        }
+    }
+    keys.len()
 }
 
 pub(crate) fn key_number(ticket: &Ticket) -> u64 {
@@ -864,7 +972,7 @@ pub fn ticket_links<'a>(
 }
 
 /// Next free position at the bottom of a column, ignoring `except`.
-fn next_order(board: &Board, status: &str, except: Option<&str>) -> u64 {
+pub(crate) fn next_order(board: &Board, status: &str, except: Option<&str>) -> u64 {
     board
         .tickets
         .values()
@@ -879,7 +987,7 @@ fn next_order(board: &Board, status: &str, except: Option<&str>) -> u64 {
         + 1
 }
 
-fn next_key(board: &mut Board, prefix: &str) -> String {
+pub(crate) fn next_key(board: &mut Board, prefix: &str) -> String {
     let mut number = board.next_number.max(1);
     let mut key = format!("{prefix}-{number}");
     while board.tickets.values().any(|ticket| ticket.key == key) {
@@ -906,6 +1014,7 @@ pub(crate) fn record(
         seq: ticket.activity.len() as u64 + 1,
         kind: kind.to_string(),
         actor: actor.to_string(),
+        owner: owner_of(actor),
         at: at.to_string(),
         changes: if changes.is_empty() {
             None
@@ -1219,14 +1328,18 @@ pub fn create_ticket(
         .or_else(|| context.priorities.first().cloned())
         .unwrap_or_else(|| "medium".to_string());
     let key = next_key(board, &context.prefix);
+    let assignee = trimmed(input.assignee.as_deref());
     let mut ticket = Ticket {
         id: new_id(),
         key,
+        former_keys: Vec::new(),
         title,
         description: input.description.clone().unwrap_or_default(),
         status: status.clone(),
         priority,
-        assignee: trimmed(input.assignee.as_deref()),
+        assignee_owner: assignee.as_deref().and_then(owner_of),
+        assignee,
+        claim: None,
         labels: input
             .labels
             .as_deref()
@@ -1249,6 +1362,7 @@ pub fn create_ticket(
     stamp(&mut ticket, &context.stages(), at);
     let mut created = vec![change("status", Value::Null, json!(status))];
     for (field, to) in [
+        ("assignee", json!(ticket.assignee)),
         ("parent", ticket_key(board, parent.as_deref())),
         ("project", project_name(board, filed.project_id.as_deref())),
         ("release", release_name(board, release.as_deref())),
@@ -1407,7 +1521,21 @@ pub fn update_ticket(
         }
         if let Some(assignee) = &patch.assignee {
             let assignee = assignee.as_deref().and_then(|value| trimmed(Some(value)));
-            apply("assignee", json!(ticket.assignee), json!(assignee));
+            let owner = assignee.as_deref().and_then(owner_of);
+            // Ana's tech-lead is not Bruno's: the same id can be another agent.
+            if ticket.assignee == assignee && ticket.assignee_owner != owner {
+                let who = |owner: &Option<String>| {
+                    signed(assignee.as_deref().unwrap_or_default(), owner.as_deref())
+                };
+                apply(
+                    "assignee",
+                    json!(who(&ticket.assignee_owner)),
+                    json!(who(&owner)),
+                );
+            } else {
+                apply("assignee", json!(ticket.assignee), json!(assignee));
+            }
+            ticket.assignee_owner = owner;
             ticket.assignee = assignee;
         }
         if let Some(status) = &patch.status {
@@ -1513,6 +1641,7 @@ pub fn update_ticket(
     let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
     stamp(ticket, &context.stages(), at);
     ticket.updated_at = at.to_string();
+    end_claim(ticket, context);
     record(ticket, "ticket.updated", actor, at, changes.clone(), None);
     Ok(Some(UpdateResult {
         ticket: ticket.clone(),
@@ -1520,6 +1649,209 @@ pub fn update_ticket(
         related,
         left_milestones: filed.left,
     }))
+}
+
+/// Whether the agent `name` with this owner runs on the machine that is
+/// calling: two people can both have a `tech-lead`.
+fn own_agent(owner: Option<&str>, name: &str) -> bool {
+    owner == owner_of(name).as_deref()
+}
+
+/// Drop a claim that is over: the ticket is closed, went back before the
+/// column it was claimed in, or belongs to someone else now.
+fn end_claim(ticket: &mut Ticket, context: &BoardContext) {
+    let over = ticket.claim.as_ref().is_some_and(|claim| {
+        context.is_closed(&ticket.status)
+            || context.position(&ticket.status) < context.position(&claim.status)
+            || ticket.assignee.as_deref() != Some(&claim.by)
+            || ticket.assignee_owner != claim.owner
+    });
+    if over {
+        ticket.claim = None;
+    }
+}
+
+/// The code of a claim on a ticket somebody else is working on.
+pub const ALREADY_CLAIMED: &str = "ALREADY_CLAIMED";
+/// The code of a claim on a ticket that is done, canceled or deleted.
+pub const TICKET_CLOSED: &str = "TICKET_CLOSED";
+/// The code of an edit made on a text that changed meanwhile.
+pub const EDIT_CONFLICT: &str = "EDIT_CONFLICT";
+/// Where a claimed ticket goes when the claim names no column.
+const WORKING_COLUMN: &str = "in_progress";
+
+#[derive(Debug, Clone, Default)]
+pub struct ClaimInput {
+    pub actor: String,
+    pub status: Option<String>,
+    /// Claim it although somebody else has it.
+    pub take_over: bool,
+}
+
+/// `tech-lead (ana)`, or `tech-lead` with no owner.
+fn signed(name: &str, owner: Option<&str>) -> String {
+    owner.map_or_else(|| name.to_string(), |owner| format!("{name} ({owner})"))
+}
+
+/// Take a ticket to work on it: the caller becomes its assignee and it moves
+/// to the working column, in one write, so of two agents that ask at once one
+/// is refused. The same caller (agent, owner and session) may claim again.
+pub fn claim_ticket(
+    board: &mut Board,
+    id_or_key: &str,
+    input: &ClaimInput,
+    context: &BoardContext,
+    at: &str,
+) -> Result<Option<UpdateResult>, Refused> {
+    let Some(ticket) = find_ticket(board, id_or_key) else {
+        return Ok(None);
+    };
+    let key = ticket.key.clone();
+    if ticket.deleted_at.is_some() || context.is_closed(&ticket.status) {
+        let state = if ticket.deleted_at.is_some() {
+            "deleted"
+        } else {
+            &ticket.status
+        };
+        return Err(Refused::coded(
+            TICKET_CLOSED,
+            format!("{key} is {state}; there is nothing to claim"),
+        ));
+    }
+    let owner = owner_of(&input.actor);
+    let session_id = crate::session_links::caller().map(|caller| caller.session_id);
+    let before = ticket.claim.clone();
+    let mine = |claim: &Claim| {
+        claim.by == input.actor && claim.owner == owner && claim.session_id == session_id
+    };
+    if let Some(claim) = before.as_ref().filter(|claim| !mine(claim))
+        && !input.take_over
+    {
+        let session = claim
+            .session_id
+            .as_deref()
+            .map(|session| format!(", session {session}"))
+            .unwrap_or_default();
+        return Err(Refused::coded(
+            ALREADY_CLAIMED,
+            format!(
+                "{} is working on {key} since {}{session}. Leave it to them, or pass take_over when you know that work has stopped",
+                signed(&claim.by, claim.owner.as_deref()),
+                claim.at,
+            ),
+        ));
+    }
+    let status = trimmed(input.status.as_deref()).or_else(|| {
+        let working = context.position(WORKING_COLUMN);
+        (context.position(&ticket.status) < working).then(|| WORKING_COLUMN.to_string())
+    });
+    let patch = UpdatePatch {
+        assignee: Some(Some(input.actor.clone())),
+        status,
+        ..UpdatePatch::default()
+    };
+    let id = ticket.id.clone();
+    // Not the old claim's to end: a takeover replaces it below.
+    let mut result = update_ticket(board, &id, &patch, &input.actor, context, at)?
+        .expect("the ticket was found above");
+    if before.as_ref().is_some_and(mine) && result.changes.is_empty() {
+        return Ok(Some(result));
+    }
+    let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
+    // The same profile of another person: the assignee reads the same and is not.
+    ticket.assignee_owner = owner.clone();
+    ticket.claim = Some(Claim {
+        by: input.actor.clone(),
+        owner,
+        session_id,
+        status: ticket.status.clone(),
+        at: at.to_string(),
+    });
+    ticket.updated_at = at.to_string();
+    let who = |claim: &Claim| match &claim.owner {
+        Some(owner) => json!({ "by": claim.by, "owner": owner }),
+        None => json!({ "by": claim.by }),
+    };
+    let change = Change {
+        field: "claim".into(),
+        from: json!(before.as_ref().map(who)),
+        to: json!(ticket.claim.as_ref().map(who)),
+        ..Change::default()
+    };
+    match ticket
+        .activity
+        .last_mut()
+        .filter(|_| !result.changes.is_empty())
+    {
+        // One write, one entry.
+        Some(entry) => entry.changes.get_or_insert_default().push(change.clone()),
+        None => record(
+            ticket,
+            "ticket.updated",
+            &input.actor,
+            at,
+            vec![change.clone()],
+            None,
+        ),
+    }
+    result.changes.push(change);
+    result.ticket = ticket.clone();
+    Ok(Some(result))
+}
+
+/// Refuse a patch made on what the ticket was at `since` (the `updated_at` it
+/// was read with) when one of the same fields was changed after it.
+pub fn check_unchanged(ticket: &Ticket, patch: &UpdatePatch, since: &str) -> Result<(), Refused> {
+    let since = chrono::DateTime::parse_from_rfc3339(since.trim())
+        .map_err(|_| format!("if_unchanged_since is not a timestamp: {since}"))?;
+    let written: Vec<&str> = [
+        ("title", patch.title.is_some()),
+        ("description", patch.description.is_some()),
+        ("status", patch.status.is_some()),
+        ("priority", patch.priority.is_some()),
+        ("assignee", patch.assignee.is_some()),
+        ("labels", patch.labels.is_some()),
+        ("pills", patch.pills.is_some()),
+        ("parent", patch.parent.is_some()),
+        ("project", patch.project.is_some()),
+        ("release", patch.release.is_some()),
+        ("due_at", patch.due_at.is_some()),
+        ("criteria", patch.criteria.is_some()),
+        ("criterion", patch.criteria.is_some()),
+        ("criterion_dropped", patch.criteria.is_some()),
+        // The whole list: what adds or takes one away edits the one there is.
+        ("milestone", patch.milestones.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(field, given)| given.then_some(field))
+    .collect();
+    let newer = ticket
+        .activity
+        .iter()
+        .rev()
+        .take_while(|entry| {
+            chrono::DateTime::parse_from_rfc3339(&entry.at).is_ok_and(|at| at > since)
+        })
+        .find_map(|entry| {
+            let change = entry
+                .changes
+                .iter()
+                .flatten()
+                .find(|change| written.contains(&change.field.as_str()))?;
+            Some((change.field.clone(), entry))
+        });
+    match newer {
+        None => Ok(()),
+        Some((field, entry)) => Err(Refused::coded(
+            EDIT_CONFLICT,
+            format!(
+                "{} changed the {field} of {} at {}, after you read it. Read the ticket again, then write what should stay of both",
+                signed(&entry.actor, entry.owner.as_deref()),
+                ticket.key,
+                entry.at,
+            ),
+        )),
+    }
 }
 
 /// Move a ticket to a column at an optional zero-based position. Reordering
@@ -1573,6 +1905,7 @@ pub fn move_ticket(
         let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
         ticket.status = status.to_string();
         ticket.updated_at = at.to_string();
+        end_claim(ticket, context);
         stamp(ticket, &context.stages(), at);
     }
     if previous != status {
@@ -1595,6 +1928,7 @@ pub fn delete_ticket(board: &mut Board, id_or_key: &str, actor: &str, at: &str) 
     if ticket.deleted_at.is_none() {
         ticket.deleted_at = Some(at.to_string());
         ticket.updated_at = at.to_string();
+        ticket.claim = None;
         record(ticket, "ticket.deleted", actor, at, Vec::new(), None);
     }
     Some(ticket.clone())
@@ -1710,7 +2044,8 @@ pub fn create_comment(
         ticket_id: ticket.id.clone(),
         parent_id,
         body,
-        author: author.clone(),
+        owner: owner_of(&author),
+        author,
         created_at: at.to_string(),
         ..Comment::default()
     };
@@ -1761,7 +2096,11 @@ pub fn list_comments(board: &Board, filter: &CommentFilter) -> Vec<Comment> {
         .comments
         .iter()
         .filter(|comment| author.as_ref().is_none_or(|a| &comment.author == a))
-        .filter(|comment| exclude.as_ref().is_none_or(|a| &comment.author != a))
+        .filter(|comment| {
+            exclude
+                .as_ref()
+                .is_none_or(|a| &comment.author != a || !own_agent(comment.owner.as_deref(), a))
+        })
         .filter(|comment| {
             parent
                 .as_ref()
