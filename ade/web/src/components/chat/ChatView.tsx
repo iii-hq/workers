@@ -4583,9 +4583,9 @@ export function ChatView({
       },
       {
         id: 'latest',
-        title: 'Scroll to latest message',
-        detail: 'Jump to the end of the conversation',
-        keywords: ['bottom', 'end', 'scroll', 'tail'],
+        title: 'Scroll to end',
+        detail: 'Jump to the latest message of the conversation',
+        keywords: ['bottom', 'latest', 'scroll', 'tail'],
         shortcut: 'End',
         run: () => {
           const list = viewRef.current?.querySelector<HTMLElement>(

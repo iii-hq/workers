@@ -117,7 +117,7 @@ test('jumping back to the tail over measured rows keeps the view covered', async
   await open(page, 'turns=300&uniform=1')
   for (let step = 0; step < 5; step++) await wheel(page, -300)
   const worst = await worstCoverage(page, async () => {
-    await page.getByRole('button', { name: 'jump to latest message' }).click()
+    await page.getByRole('button', { name: 'Scroll to end' }).click()
     await atRest(page)
   })
   expect(worst).toBeGreaterThan(0.5)

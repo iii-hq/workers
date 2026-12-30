@@ -52,6 +52,9 @@
   the last one is read again as text arrives.
 - **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
   yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- **"Scroll to end" in a chat you've scrolled up.** The button that said "latest" is a small round
+  pill now, and the command palette calls it the same. Pressing it no longer takes the caret out of
+  the message box, so a phone's keyboard stays open.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **Chats at work cost less.** The dots before a chat's name that show what it is doing only fade

@@ -1,7 +1,7 @@
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Activity,
-  ArrowDown,
+  ChevronDown,
   ChevronRight,
   LoaderCircle,
   Square,
@@ -261,7 +261,7 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
       {fresh > 0 ? (
         <JumpPill
           className={cn('absolute right-2 bottom-1.5')}
-          icon={<ArrowDown aria-hidden="true" className="size-4" />}
+          icon={<ChevronDown aria-hidden="true" />}
           data-monitor-new={fresh}
           onClick={() => setFollowing(true)}
         >

@@ -33,7 +33,7 @@ const token = async (page: Page) => {
   await frames(page, 6)
 }
 const latest = (page: Page) =>
-  page.getByRole('button', { name: 'jump to latest message' })
+  page.getByRole('button', { name: 'Scroll to end' })
 
 test('a chat of 3,000 messages opens at its end', async ({ page }) => {
   await open(page, 'turns=400')

@@ -39,9 +39,7 @@ test('the keyboard reaches the chat, the panes and every page command through âŒ
   const palette = page.getByRole('dialog')
   await palette.getByRole('textbox').fill('>latest')
   await expect(
-    palette
-      .getByRole('button', { name: /Scroll to latest message/ })
-      .locator('kbd'),
+    palette.getByRole('button', { name: /Scroll to end/ }).locator('kbd'),
   ).toHaveText('End')
   await palette.getByRole('textbox').fill('>focus message box')
   const row = palette.getByRole('button', { name: /Focus message box/ })

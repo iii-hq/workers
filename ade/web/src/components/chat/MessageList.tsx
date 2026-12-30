@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronDown } from '@iii-workers/icons'
+import { ChevronDown } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -285,6 +285,7 @@ interface MessageListProps {
 
 const ACTIVITY_RESULT_DWELL_MS = 250
 const NO_QUESTIONS: readonly string[] = []
+const TEXT_BOX = '[contenteditable="true"], textarea, input'
 
 /**
  * How far above the viewport the top sentinel counts as "reached". A page is
@@ -1698,7 +1699,7 @@ export function MessageList({
     lastTouchRef.current = null
   }, [])
 
-  /* "latest" lands at once, from any distance, even mid-fling. A glide down
+  /* "Scroll to end" lands at once, from any distance, even mid-fling. A glide down
  would race the momentum a phone is still applying (WebKit puts written
  offsets back while it runs) and judder short of the end; so the fling is
  stopped first (a scroller with no overflow has nothing to fling, and the
@@ -1706,7 +1707,11 @@ export function MessageList({
  a moment after the tail is pinned by direct writes while the rows it
  landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
-    containerRef.current?.focus({ preventScroll: true })
+    // Somebody who is writing goes on writing; from anywhere else the arrow
+    // keys scroll the transcript now.
+    if (!document.activeElement?.closest(TEXT_BOX)) {
+      containerRef.current?.focus({ preventScroll: true })
+    }
     didInitialScrollRef.current = true
     leavePlace()
     cancelTailAnimation()
@@ -1739,7 +1744,7 @@ export function MessageList({
       transitionTailState('following')
       // Once, to where the end is now. The message then comes in as in any
       // chat, the list gliding while its bubble travels out of the composer.
-      // A list still coasting on a phone is stopped first, as for "latest".
+      // A list still coasting on a phone is stopped first, as for "Scroll to end".
       container.style.overflowY = 'hidden'
       writeScrollTop(container, tailScrollTarget(container))
       requestAnimationFrame(() => {
@@ -2300,13 +2305,11 @@ export function MessageList({
               hasPendingApproval ? handleJumpToAction : handleJumpToLatest
             }
             aria-label={
-              hasPendingApproval
-                ? 'jump to action required'
-                : 'jump to latest message'
+              hasPendingApproval ? 'jump to action required' : undefined
             }
-            icon={<ArrowDown aria-hidden="true" className="text-current" />}
+            icon={<ChevronDown aria-hidden="true" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval ? 'action required' : 'Scroll to end'}
           </JumpPill>
         </div>
       ) : null}
