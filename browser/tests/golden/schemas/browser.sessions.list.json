@@ -47,6 +47,13 @@
             "format": "uint64",
             "minimum": 0.0
           },
+          "conversation_id": {
+            "description": "The chat the tab was opened from, for showing a chat its own tabs. Absent when no chat opened it. Not a permission: any caller can use any tab.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_ms": {
             "type": "integer",
             "format": "int64"

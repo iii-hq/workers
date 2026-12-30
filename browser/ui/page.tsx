@@ -35,6 +35,7 @@ import { registerBrowserPalette } from './src/page/palette'
 export default function setup(host: Host) {
   host.pages.register({
     id: 'browser',
+    belongsTo: 'chat',
     title: 'browser',
     configurationId: 'browser',
     render: (props) => <BrowserPage host={host} {...props} />,
@@ -68,6 +69,6 @@ export default function setup(host: Host) {
   // opens the page.
   host.overlays?.register({
     id: 'browser-live',
-    render: () => <BrowserOverlay host={host} />,
+    render: (props) => <BrowserOverlay host={host} {...props} />,
   })
 }

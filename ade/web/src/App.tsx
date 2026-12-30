@@ -75,7 +75,13 @@ import {
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
 import { requestChatDialog } from '@/lib/chat-requests'
-import { askingChatIn, chatsShownIn, notePaneUsed } from '@/lib/chats-on-screen'
+import {
+  askingChatIn,
+  chatOfPanel,
+  chatsShownIn,
+  notePaneUsed,
+} from '@/lib/chats-on-screen'
+import { ClosedPagesContext } from '@/lib/closed-pages'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -382,12 +388,12 @@ export function App({
   const requestClosePanes = useCallback(
     (tabId: string, paneIds: readonly string[], close: () => void) => {
       if (discardPromptRef.current) return
-      // A pane's unsaved work is its own and every tab's it holds.
+      // A pane's unsaved work is that of the tabs it shows. A sub-agent's
+      // panel may hold another under the pane's own id, which stays.
       const tab = workspaceRef.current.tabs.find((entry) => entry.id === tabId)
-      const keys = paneIds.flatMap((paneId) => [
-        paneId,
-        ...(tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : []),
-      ])
+      const keys = paneIds.flatMap((paneId) =>
+        tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : [paneId],
+      )
       const reasons = [...new Set(keys)].flatMap((key) =>
         dirtyReasonsForPane(key),
       )
@@ -773,6 +779,9 @@ interface PanelPresence {
   paneId: string
   direction: PanelMotionDirection
   token: number
+  /** The tabs it had when it was closed, and the chat it stood beside. */
+  tabIds?: readonly string[]
+  beside?: string
 }
 
 interface PendingPanelEntry {
@@ -784,11 +793,27 @@ interface PendingPanelEntry {
 interface PendingPanelRemoval {
   tabId: string
   paneId: string
+  tabIds: readonly string[]
+  beside?: string
 }
 
 interface PanelDragState {
   paneId: string
   overPaneId: string
+}
+
+/** Whether a panel still stands where somebody closed it. With another chat in
+    the pane it's that chat's own panel by now, or gone from the screen: then it
+    is only closed beside the chat it was closed at. */
+function standsWhereClosed(
+  tab: WorkspaceTab | undefined,
+  { paneId, beside }: { paneId: string; beside?: string },
+): tab is WorkspaceTab {
+  return (
+    tab !== undefined &&
+    tabPaneIds(tab).includes(paneId) &&
+    chatOfPanel(tab, paneId)?.chatId === beside
+  )
 }
 
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
@@ -885,11 +910,17 @@ export function WorkspacePanes({
       panelCommandInFlightRef.current !== null &&
       panelCommandInFlightRef.current !== workspaceSignature
     const exiting = exitingPanelRef.current
-    if (exiting?.tabId === activeTab.id && !paneIds.includes(exiting.paneId)) {
+    if (
+      exiting?.tabId === activeTab.id &&
+      !standsWhereClosed(activeTab, exiting)
+    ) {
       exitingPanelRef.current = null
       setExitingPanel(null)
-      // It left with its chat before it was gone: close it there.
-      workspaceRef.current.closeChatPane(exiting.paneId)
+      workspaceRef.current.closeChatPane(
+        exiting.paneId,
+        exiting.tabIds,
+        exiting.beside,
+      )
     }
     const previousLayout = previousPanelLayoutRef.current
     if (previousLayout.signature === layoutSignature) {
@@ -934,7 +965,7 @@ export function WorkspacePanes({
       signature: layoutSignature,
     }
   }, [
-    activeTab.id,
+    activeTab,
     arrangement,
     columns,
     layoutSignature,
@@ -992,6 +1023,44 @@ export function WorkspacePanes({
     },
     [onMobilePanelIndexChange],
   )
+
+  // A page brought back beside its chat is what the person wants to see now:
+  // in front of its pane, on a phone on the screen, and with the focus.
+  const broughtBackRef = useRef<{ chatId: string; page: TabScreen } | null>(
+    null,
+  )
+  const closedPages = useMemo(
+    () => ({
+      ...workspace.closedPages,
+      bringBack: (chatId: string, page: TabScreen) => {
+        broughtBackRef.current = { chatId, page }
+        workspace.closedPages.bringBack(chatId, page)
+      },
+    }),
+    [workspace.closedPages],
+  )
+  useLayoutEffect(() => {
+    if (!broughtBackRef.current) return
+    const { chatId, page } = broughtBackRef.current
+    for (const [column, paneId] of tabPaneIds(activeTab).entries()) {
+      const entry = paneTabsOf(activeTab, paneId).find(
+        ({ screen }) => screen === page,
+      )
+      if (!entry || chatOfPanel(activeTab, paneId)?.chatId !== chatId) continue
+      // Focus only works once the page is visible: each step draws again.
+      if (activeTab.screens[column] !== page)
+        workspaceRef.current.activatePaneTab(activeTab.id, paneId, entry.id)
+      else if (!desktopPanelMotion && shownMobilePanel !== column)
+        focusMobilePanel(column)
+      else {
+        broughtBackRef.current = null
+        const root = paneRoot(paneId)
+        if (root) focusPane(root)
+      }
+      return
+    }
+    broughtBackRef.current = null
+  }, [activeTab, desktopPanelMotion, focusMobilePanel, shownMobilePanel])
 
   // First-run discoverability for the edge add zones: nudge until the user
   // adds a panel THROUGH a zone (either side), then remember in localStorage
@@ -1228,11 +1297,10 @@ export function WorkspacePanes({
       exitingPanelRef.current = null
       const current = workspaceRef.current
       const target = current.tabs.find((tab) => tab.id === exiting.tabId)
-      if (
-        target &&
-        tabColumns(target) > 1 &&
-        tabPaneIds(target).includes(exiting.paneId)
-      ) {
+      if (!standsWhereClosed(target, exiting))
+        // Nothing changes on screen, so nothing waits for it.
+        current.closeChatPane(exiting.paneId, exiting.tabIds, exiting.beside)
+      else if (tabColumns(target) > 1) {
         setPanelCommandInFlight(workspaceSignatureRef.current)
         current.removeColumn(exiting.tabId, exiting.paneId)
       }
@@ -1241,6 +1309,11 @@ export function WorkspacePanes({
     [setPanelCommandInFlight],
   )
 
+  const tabIdsOf = useCallback(
+    (paneId: string) =>
+      paneTabsOf(workspaceRef.current.activeTab, paneId).map(({ id }) => id),
+    [],
+  )
   const requestPanelRemoval = useCallback(
     (column: number) => {
       if (columns <= 1 || column < 0 || column >= columns) return
@@ -1264,6 +1337,8 @@ export function WorkspacePanes({
           pendingPanelRemovalsRef.current.push({
             tabId: activeTab.id,
             paneId,
+            tabIds: tabIdsOf(paneId),
+            beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
           })
         }
         return
@@ -1292,6 +1367,8 @@ export function WorkspacePanes({
         paneId,
         direction: panelMotionDirection(column, columns),
         token: ++panelMotionTokenRef.current,
+        tabIds: tabIdsOf(paneId),
+        beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
       }
       exitingPanelRef.current = nextExit
       setExitingPanel(nextExit)
@@ -1303,6 +1380,7 @@ export function WorkspacePanes({
       paneIds,
       reducedMotion,
       setPanelCommandInFlight,
+      tabIdsOf,
     ],
   )
 
@@ -1321,32 +1399,30 @@ export function WorkspacePanes({
       const pending = pendingPanelRemovalsRef.current.shift()
       if (!pending) return
 
-      if (pending.tabId !== activeTab.id) {
-        const target = workspaceRef.current.tabs.find(
-          (tab) => tab.id === pending.tabId,
+      const here = pending.tabId === activeTab.id
+      const target = here
+        ? activeTab
+        : workspaceRef.current.tabs.find(({ id }) => id === pending.tabId)
+      if (!standsWhereClosed(target, pending)) {
+        workspaceRef.current.closeChatPane(
+          pending.paneId,
+          pending.tabIds,
+          pending.beside,
         )
-        if (
-          !target ||
-          tabColumns(target) <= 1 ||
-          !tabPaneIds(target).includes(pending.paneId)
-        )
-          continue
+        continue
+      }
+      if (tabColumns(target) <= 1) continue
+      if (here) requestPanelRemoval(tabPaneIds(target).indexOf(pending.paneId))
+      else {
         setPanelCommandInFlight(workspaceSignatureRef.current)
         workspaceRef.current.removeColumn(pending.tabId, pending.paneId)
-        return
       }
-      const column = paneIds.indexOf(pending.paneId)
-      if (column < 0) workspaceRef.current.closeChatPane(pending.paneId)
-      if (column < 0 || columns <= 1) continue
-      requestPanelRemoval(column)
       return
     }
   }, [
-    activeTab.id,
-    columns,
+    activeTab,
     enteringPanel,
     isResizing,
-    paneIds,
     panelDrag,
     requestPanelRemoval,
     setPanelCommandInFlight,
@@ -1426,7 +1502,10 @@ export function WorkspacePanes({
         const forChat = command.placement?.forChat ?? askingChatIn(origin)
         if (
           current.tabs.some((tab) =>
-            screensForChat(tab, forChat).includes(command.screen),
+            // Without a chat an open reuses whoever's panel shows the page.
+            (forChat ? screensForChat(tab, forChat) : tab.screens).includes(
+              command.screen,
+            ),
           )
         ) {
           return false
@@ -1640,7 +1719,7 @@ export function WorkspacePanes({
     screensForChat(
       activeTab,
       chatsShownIn(activeTab).find((chat) => chat.paneId === paneId)?.chatId ??
-        activeTab.paneChats?.[paneId] ??
+        chatOfPanel(activeTab, paneId)?.chatId ??
         askingChatIn(activeTab),
     ).filter((candidate): candidate is TabScreen => candidate !== null)
   // An empty column offers what the split menu offers: a page already open in
@@ -1877,7 +1956,9 @@ export function WorkspacePanes({
                                 beside: {
                                   paneId,
                                   screen: next,
-                                  forChat: askingChatIn(activeTab),
+                                  forChat:
+                                    chatOfPanel(activeTab, paneId)?.chatId ??
+                                    askingChatIn(activeTab),
                                 },
                               }),
                             closeOthers:
@@ -1891,37 +1972,39 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
-                    <PaneScreens
-                      tab={activeTab}
-                      paneVisible={
-                        !isExiting && (!singleColumn || selectedOnMobile)
-                      }
-                      paneId={paneId}
-                      screen={screen}
-                      panelSide={panelSide}
-                      screenOptions={screenOptions}
-                      extPageTitles={extPageTitles}
-                      onClosePane={closePane}
-                      onActivate={(paneTabId) =>
-                        workspace.activatePaneTab(
-                          activeTab.id,
-                          paneId,
-                          paneTabId,
-                        )
-                      }
-                      onCloseTab={(paneTabId) =>
-                        onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                          workspace.closePaneTab(
+                    <ClosedPagesContext.Provider value={closedPages}>
+                      <PaneScreens
+                        tab={activeTab}
+                        paneVisible={
+                          !isExiting && (!singleColumn || selectedOnMobile)
+                        }
+                        paneId={paneId}
+                        screen={screen}
+                        panelSide={panelSide}
+                        screenOptions={screenOptions}
+                        extPageTitles={extPageTitles}
+                        onClosePane={closePane}
+                        onActivate={(paneTabId) =>
+                          workspace.activatePaneTab(
                             activeTab.id,
                             paneId,
                             paneTabId,
-                          ),
-                        )
-                      }
-                      onMove={(from, to) =>
-                        workspace.movePaneTab(activeTab.id, paneId, from, to)
-                      }
-                    />
+                          )
+                        }
+                        onCloseTab={(paneTabId) =>
+                          onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                            workspace.closePaneTab(
+                              activeTab.id,
+                              paneId,
+                              paneTabId,
+                            ),
+                          )
+                        }
+                        onMove={(from, to) =>
+                          workspace.movePaneTab(activeTab.id, paneId, from, to)
+                        }
+                      />
+                    </ClosedPagesContext.Provider>
                   </PaneActionsProvider>
                 )}
               </div>
