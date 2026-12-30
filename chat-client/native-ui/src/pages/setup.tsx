@@ -208,7 +208,7 @@ function FindTeam() {
               </Card>
             )}
           </For>
-          <Text role="small" tone="muted">
+          <Text role="small" tone="muted" visible={teams().some((team) => !team.name)}>
             {`Your account opens ${teams().length === 1 ? 'this computer' : 'these computers'}. On the team, its people see your name and picture.`}
           </Text>
         </Column>
@@ -302,7 +302,7 @@ export function LetInPage() {
     if (!outside()) void page.pop()
   })
   return (
-    <Page testTag="let-in-page" title="Let this machine in">
+    <Page testTag="let-in-page" title="Team chat">
       <NewMachine />
     </Page>
   )

@@ -521,6 +521,7 @@ impl Inner {
         let key = key.ok_or_else(|| ChatError::untrusted("a machine speaks for itself"))?;
         request.leave.check(LEAVE_DOMAIN, &key)?;
         self.store.add_leave(me, machine, &request.leave)?;
+        self.store.forget_door(me, machine)?;
         let push = self.changed(Self::only(me))?;
         Ok((answer(Done { ok: true })?, vec![push]))
     }

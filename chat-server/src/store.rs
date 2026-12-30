@@ -235,6 +235,16 @@ impl Store {
         ))
     }
 
+    /// A machine that goes by itself was not taken out: the next one at its place is as good as new.
+    pub fn forget_door(&self, person: &str, machine: &str) -> Res<()> {
+        self.run(
+            "DELETE FROM doors WHERE person = ?1 AND door IN
+               (SELECT door FROM doors WHERE person = ?1 AND machine = ?2)",
+            [person, machine],
+        )
+        .map(drop)
+    }
+
     pub fn drop_ask(&self, person: &str, machine: &str) -> Res<bool> {
         self.run(
             "DELETE FROM asks WHERE person = ?1 AND machine = ?2",

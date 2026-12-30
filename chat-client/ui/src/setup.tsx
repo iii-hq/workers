@@ -17,7 +17,7 @@ import {
   TriangleAlert,
   Users,
 } from '@iii-workers/icons'
-import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Found, FoundTeam, Status } from './api'
 import { ActButton, Tile } from './bits'
 import { Field } from './dialogs'
@@ -401,7 +401,10 @@ export function JoinByLink({
 function useFound(model: ChatModel, visible: boolean) {
   const [found, setFound] = useState<Found | null>(null)
   const [looking, setLooking] = useState(true)
+  const busy = useRef(false)
   const look = useCallback(async () => {
+    if (busy.current) return
+    busy.current = true
     setLooking(true)
     try {
       setFound(await model.call<Found>('team::find'))
@@ -409,19 +412,17 @@ function useFound(model: ChatModel, visible: boolean) {
       // An invite leads there, too.
       setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
     } finally {
+      busy.current = false
       setLooking(false)
     }
   }, [model])
+  // Signing in, or being given access, happens elsewhere, and whoever did it comes back here.
   useEffect(() => {
-    if (visible) void look()
-  }, [visible, look])
-  // Signing in happens elsewhere, and whoever did it comes back here.
-  const signIn = found?.sign_in ?? false
-  useEffect(() => {
-    if (!signIn || !visible) return
+    if (!visible) return
+    void look()
     window.addEventListener('focus', look)
     return () => window.removeEventListener('focus', look)
-  }, [signIn, visible, look])
+  }, [visible, look])
   return { found, looking, look }
 }
 
@@ -466,10 +467,12 @@ function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean
               </Card>
             ))}
           </div>
-          <p className="tc-panel__faint">
-            Your account opens {teams.length === 1 ? 'this computer' : 'these computers'}. On the team, its people see
-            your name and picture.
-          </p>
+          {teams.some((team) => !team.name) ? (
+            <p className="tc-panel__faint">
+              Your account opens {teams.length === 1 ? 'this computer' : 'these computers'}. On the team, its people see
+              your name and picture.
+            </p>
+          ) : null}
         </>
       ) : null}
       {found?.sign_in && !looking ? (

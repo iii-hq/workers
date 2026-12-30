@@ -165,10 +165,13 @@ export function ChatPage({
   const outside = onlyLooks(status)
   const [lettingIn, setLettingIn] = useState(false)
   const letIn = useCallback(() => setLettingIn(true), [])
-  // Once it is in, the same words would only be in the way.
+  // What was open beside the chat, and the ways in, are of where the machine stood before.
+  const place = `${status?.team?.id} ${outside}`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another place closes them
   useEffect(() => {
-    if (!outside) setLettingIn(false)
-  }, [outside])
+    setLettingIn(false)
+    setSideState(null)
+  }, [place])
   const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
   const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
   const currentId = current?.id

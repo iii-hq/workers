@@ -562,9 +562,9 @@ describe('a machine that waits to be let in', () => {
 
   test('shows the open channels, the code, and what waits', async () => {
     const { host } = await open(waits())
-    expect(host.keys('conversations')).toEqual(['section Channels', 'general'])
+    expect(host.keys('conversations')).toEqual(['section Channels', 'general', 'section Not open here yet', 'locked'])
+    expect(host.items('conversations')[3]).toMatchObject({ title: '2 private conversations' })
     expect(host.prop('outside', 'headline')).toContain('AB12-CD34')
-    expect(host.prop('outside', 'detail')).toContain('2 private conversations open then')
     expect(host.prop('new', 'visible')).toBe(false)
     expect(host.prop('machines', 'visible')).toBe(false)
     await host.itemPress('conversations', 'general')
@@ -572,13 +572,13 @@ describe('a machine that waits to be let in', () => {
     expect(host.keys('messages')).toContain('b')
     expect(host.find('read-only')).toBeTruthy()
     expect(host.findAll('not-in')).toHaveLength(0)
-    expect(host.findAll('composer')).toHaveLength(0)
+    expect(host.findAll('message')).toHaveLength(0)
   })
 
   test('is let in from there with the recovery code, and the page goes when it is', async () => {
     const w = waits()
     const { host, say, did } = await open(w)
-    await host.press('let-in')
+    await host.itemPress('conversations', 'locked')
     await host.tick(20)
     await host.type('recovery', 'abcd')
     await host.press('recover')
@@ -589,6 +589,7 @@ describe('a machine that waits to be let in', () => {
     await say({ type: 'status', status: w.status })
     expect(host.findAll('let-in-page')).toHaveLength(0)
     expect(host.keys('conversations')).toContain('dm')
+    expect(host.keys('conversations')).not.toContain('locked')
     expect(host.findAll('outside')).toHaveLength(0)
   })
 })

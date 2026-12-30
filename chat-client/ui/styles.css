@@ -1462,6 +1462,7 @@
 }
 [data-iii-ui="chat-client"] .tc-found {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 12px;
   padding: 8px 12px 8px 4px;

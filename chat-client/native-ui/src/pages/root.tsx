@@ -26,7 +26,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { plain } from '../../../ui/src/plain'
-import { type Conversation, inside, lockedWords } from '../api'
+import { type Conversation, inside, lockedWords, type Status } from '../api'
 import { firstName, LEAD } from '../parts'
 import {
   conversations,
@@ -126,6 +126,16 @@ const threadsLine = (unread: number): Line => ({
   hasCount: unread > 0,
 })
 
+const LOCKED = 'locked'
+/** What opens once this machine is let in: how much, and not with whom, which nobody told it. */
+const lockedLines = (now: Status | null): Line[] =>
+  now?.locked
+    ? [
+        section('Not open here yet'),
+        { ...EMPTY, key: LOCKED, title: lockedWords(now), subtitle: 'Let this machine in first', icon: 'lock' },
+      ]
+    : []
+
 export function lines(all: readonly Conversation[], selected: string | null): Line[] {
   const here = all.filter((c) => !c.archived)
   const parts: [string, Conversation[]][] = [
@@ -141,14 +151,18 @@ export function lines(all: readonly Conversation[], selected: string | null): Li
 function Conversations() {
   const list = createList<Line>({ key: 'key', kind: 'kind' })
   createEffect(() =>
-    list.set([...(threads().length > 0 ? [threadsLine(unreadThreads())] : []), ...lines(conversations(), open())]),
+    list.set([
+      ...(threads().length > 0 ? [threadsLine(unreadThreads())] : []),
+      ...lines(conversations(), open()),
+      ...lockedLines(status()),
+    ]),
   )
-  const cameIn = () => machines().filter((m) => m.new)
-  /** What waits for this machine to be let in, and the code that the other one shows, too. */
-  const opens = () => {
-    const now = status()
-    return now?.locked ? ` ${lockedWords(now)} ${now.locked === 1 ? 'opens' : 'open'} then, too.` : ''
+  const press = (key: string) => {
+    if (key === THREADS) void iii.nav.push('threads')
+    else if (key === LOCKED) void iii.nav.push('let-in')
+    else setOpen(key)
   }
+  const cameIn = () => machines().filter((m) => m.new)
   const Notices = () => (
     <Column gap={8} padding={[8, 12, 0, 12]}>
       <Show when={outside()}>
@@ -157,7 +171,7 @@ function Conversations() {
           variant="warn"
           icon="laptop"
           headline={status()?.pairing_code ? `Let this machine in: ${status()?.pairing_code}` : 'Let this machine in'}
-          detail={`You read the open channels meanwhile. Open Team chat on another machine of yours and see the same code there.${opens()}`}
+          detail="Open Team chat on your other machine: it shows the same code."
           action={
             <Button testTag="let-in" small onPress={() => void iii.nav.push('let-in')}>
               Other ways
@@ -229,7 +243,7 @@ function Conversations() {
             subtitle={row.subtitle}
             subtitleTone={row.subtitleTone}
             selected={row.selected}
-            onPress={(item: Line) => (item.key === THREADS ? void iii.nav.push('threads') : setOpen(item.key))}
+            onPress={(item: Line) => press(item.key)}
             leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={LEAD} />}
             trailing={
               <Row gap={8} align="center">

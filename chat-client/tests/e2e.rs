@@ -282,20 +282,29 @@ impl Machine {
     /// `rules` are more lines for the proxy's `rbac`.
     async fn server_with(binaries: &Arc<Binaries>, rules: &str) -> Self {
         let mut machine = Self::boot(binaries, "clara").await;
-        let port = free_port();
-        let proxy = format!(
-            "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
-            machine.url
-        );
-        std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
-        let args = ["--url", &machine.url, "--config", "proxy.yaml"];
-        let proxy = Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
-        machine.others.push(proxy);
-        until("the proxy listens", async || {
-            let at = ("127.0.0.1", port);
-            tokio::net::TcpStream::connect(at).await.is_ok()
-        })
-        .await;
+        let port = loop {
+            let port = free_port();
+            let proxy = format!(
+                "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
+                machine.url
+            );
+            std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
+            let args = ["--url", &machine.url, "--config", "proxy.yaml"];
+            let mut proxy =
+                Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
+            // Somebody else may take the port first: they answer at it, and the proxy leaves.
+            let mut left = false;
+            until("the proxy listens", async || {
+                left = proxy.0.try_wait().unwrap().is_some();
+                let log = std::fs::read_to_string(machine.home.join("proxy.log")).unwrap();
+                left || log.contains("rbac-proxy ready")
+            })
+            .await;
+            if !left {
+                machine.others.push(proxy);
+                break port;
+            }
+        };
         let team = json!({ "name": "clara", "url": format!("ws://127.0.0.1:{port}") });
         machine.get("identity::team::setup", team).await;
         machine.start_chat_server();
@@ -906,4 +915,6 @@ async fn on_another_machine_the_chats_are_there_without_an_invite() {
     let join = json!({ "invite": link });
     desktop.get("chat-client::team::join", join).await;
     desktop.stage("new_machine").await;
+    let all = ["Bom dia", "Chegou alguém?"];
+    desktop.sees("#general", &all).await;
 }
