@@ -957,6 +957,7 @@ dependencies = [
  "ignore",
  "iii-console-ui",
  "iii-helpers",
+ "iii-quiet-traces",
  "iii-sdk",
  "iii-worker-paths",
  "libc",
@@ -1059,6 +1060,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-quiet-traces"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
 ]
 
 [[package]]

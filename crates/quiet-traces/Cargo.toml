@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "iii-quiet-traces"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the payloads and error texts of listed functions off a worker's traces"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path, the same way
+# they link crates/console-ui.
+publish = false
+
+[dependencies]
+# The same exact pin as every worker: the provider wrapped here is the one the
+# worker's own iii-sdk uses.
+iii-helpers = "=0.27.0"
+
+[dev-dependencies]
+# Same major as iii-helpers'.
+opentelemetry_sdk = { version = "0.32", features = ["testing"] }

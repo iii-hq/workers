@@ -80,6 +80,17 @@ pub const STATIC_IDS: &[&str] = &[
     inject_guidance::GUIDANCE_HOOK_ID,
 ];
 
+/// Their calls carry a site's cookies and headers, or a proxy's login: nobody
+/// observes them.
+const UNOBSERVED: [&str; 6] = [
+    "browser::fetch",
+    "browser::stealthy-fetch",
+    "browser::dynamic-fetch",
+    "browser::auto-fetch",
+    "browser::session-open",
+    "browser::session-fetch",
+];
+
 /// An op's dispatch fn pointer (named alias: clippy::type_complexity on the
 /// bare `fn(&Value) -> Result<Value, String>` spelled out at every use site).
 type Op = fn(&Value) -> Result<Value, String>;
@@ -166,6 +177,7 @@ pub fn register_all(iii: &Arc<iii_sdk::IIIClient>, ctx: &Arc<net::Ctx>) {
                         }
                     })
                     .description(spec.description)
+                    .observable(!UNOBSERVED.contains(&id))
                     .request_format(spec.request.clone())
                     .response_format(spec.response.clone()),
                 );

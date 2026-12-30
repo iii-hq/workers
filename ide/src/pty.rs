@@ -34,6 +34,16 @@ pub use protocol::{
 };
 use session::{SessionControl, SessionStatus};
 
+/// The functions of [`register`] that carry what is typed in a terminal, what it
+/// shows, the environment of its program or the keys to its session. Nobody
+/// observes them, and `main` keeps their payloads out of the traces.
+pub const TERMINALS_OWN: [&str; 4] = [
+    "shell::pty::open",
+    "shell::pty::write",
+    "shell::pty::attach",
+    "shell::pty::adopt",
+];
+
 const MAX_SESSIONS: usize = 16;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const OUTPUT_FUNCTION_INFIX: &str = "::pty-output::console-";
@@ -250,7 +260,8 @@ impl PtyManager {
         let caller_worker_id = require_caller(req.caller_worker_id.as_deref())?;
         let data = BASE64_STANDARD
             .decode(&req.data)
-            .map_err(|error| format!("terminal input is not valid base64: {error}"))?;
+            // The decoder's own words name a character of the input.
+            .map_err(|_| "terminal input is not valid base64".to_string())?;
         if data.len() > MAX_INPUT_BYTES {
             return Err(format!("terminal input exceeds {MAX_INPUT_BYTES} bytes"));
         }
@@ -730,7 +741,8 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
                 async move { manager.open(req).await.map_err(Error::Handler) }
             })
             .description("Open a persistent host PTY running the user's login shell, or the program named in `program`.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -742,7 +754,8 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
                 async move { manager.write(req).await.map_err(Error::Handler) }
             })
             .description("Write base64-encoded keyboard input to a PTY session.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -778,7 +791,8 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
                 async move { manager.attach(req).await.map_err(Error::Handler) }
             })
             .description("Attach to a retained PTY session and replay buffered output.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -792,7 +806,8 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
             .description(
                 "Take back an unattached PTY session whose reconnect token is gone, from the console page that owns it. Refuses a session someone is attached to, and a page that is not the session's own.",
             )
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {

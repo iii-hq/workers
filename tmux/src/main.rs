@@ -54,14 +54,24 @@ fn load_seed(path: &str) -> Option<WorkerConfig> {
         .ok()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // This binary shares its name with tmux. If tmux resolution ever probes
     // a copy of it, answer like a program that is not tmux and stop there.
     if std::env::var_os(binary::PROBE_ENV).is_some() {
         std::process::exit(2);
     }
+    // iii-sdk records each call's input and answer on its span, which would keep
+    // what is typed in a terminal, a sign-in's code and an account's token in the
+    // engine's traces. Off, whatever the environment says.
+    // SAFETY: before the runtime or any other thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
 
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

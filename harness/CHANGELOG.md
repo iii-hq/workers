@@ -110,6 +110,9 @@
 
 ### Fixed
 
+- **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
+  `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
+  answer and error text are not kept in the harness's traces.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for

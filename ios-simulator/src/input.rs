@@ -91,7 +91,11 @@ pub fn type_commands(text: &str) -> Option<Vec<Value>> {
 pub fn chord_commands(keys: &[String]) -> Result<Vec<Value>, String> {
     let mut usages = Vec::new();
     for k in keys {
-        let (usage, shift) = key_usage(k).ok_or_else(|| format!("unknown key '{k}'"))?;
+        let (usage, shift) = key_usage(k).ok_or_else(|| match k.chars().count() {
+            // One character is something typed: it is not repeated.
+            1 => "unknown key: that character has none".to_string(),
+            _ => format!("unknown key '{k}'"),
+        })?;
         if shift && !usages.contains(&SHIFT) {
             usages.push(SHIFT);
         }
@@ -219,6 +223,13 @@ mod tests {
             vec![(0xe3, "down"), (0x19, "down"), (0x19, "up"), (0xe3, "up")]
         );
         assert!(chord_commands(&["hyper".into()]).is_err());
+    }
+
+    #[test]
+    fn an_unknown_character_is_not_named() {
+        let told = |key: &str| chord_commands(&[key.into()]).unwrap_err();
+        assert_eq!(told("é"), "unknown key: that character has none");
+        assert_eq!(told("hyper"), "unknown key 'hyper'");
     }
 
     #[test]

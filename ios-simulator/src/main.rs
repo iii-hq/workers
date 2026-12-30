@@ -52,8 +52,19 @@ fn read_seed(path: &str) -> Option<WorkerConfig> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // iii-sdk records each call's input and answer on its span, which would keep
+    // what is typed in a simulator and the pictures of its screen in the engine's
+    // traces. Off, whatever the environment says.
+    // SAFETY: first in main, before the runtime or any other thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

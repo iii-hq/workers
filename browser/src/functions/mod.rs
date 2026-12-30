@@ -1314,7 +1314,8 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(SNAPSHOT_DESC),
+        .description(SNAPSHOT_DESC)
+        .observable(false),
     );
 }
 
@@ -1330,7 +1331,8 @@ fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 observe(&session).await
             }
         })
-        .description(ELEMENTS_DESC),
+        .description(ELEMENTS_DESC)
+        .observable(false),
     );
 }
 
@@ -1872,7 +1874,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(ACT_DESC),
+        .description(ACT_DESC)
+        .observable(false),
     );
 }
 
@@ -2086,7 +2089,8 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 out
             }
         })
-        .description(RUN_DESC),
+        .description(RUN_DESC)
+        .observable(false),
     );
 }
 
@@ -3004,7 +3008,8 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(FIND_IN_PAGE_DESC),
+        .description(FIND_IN_PAGE_DESC)
+        .observable(false),
     );
 }
 
@@ -4068,7 +4073,8 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(DOM_READ_DESC),
+        .description(DOM_READ_DESC)
+        .observable(false),
     );
 }
 
@@ -4715,6 +4721,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FRAME_DESC)
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
 }

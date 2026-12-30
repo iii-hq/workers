@@ -494,7 +494,8 @@ impl TerminalManager {
         let terminal = self.authenticated(&request.terminal).await?;
         let data = BASE64_STANDARD
             .decode(request.data.as_bytes())
-            .map_err(|error| format!("terminal input is not base64: {error}"))?;
+            // The decoder's own words name a character of the input.
+            .map_err(|_| "terminal input is not base64".to_string())?;
         if data.len() > MAX_INPUT_BYTES {
             return Err(format!("terminal input exceeds {MAX_INPUT_BYTES} bytes"));
         }
