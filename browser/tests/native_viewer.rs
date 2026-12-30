@@ -19,10 +19,18 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+#[path = "native_viewer/asking.rs"]
+mod asking;
+#[path = "support/page_ratio.rs"]
+mod page_ratio;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]
 mod required;
+#[path = "native_viewer/typing.rs"]
+mod typing;
+#[path = "native_viewer/windows.rs"]
+mod windows;
 
 struct Harness {
     iii: Child,
@@ -193,6 +201,8 @@ async fn call(client: &IIIClient, function_id: &str, payload: Value) -> Value {
 
 /// A loopback HTTP server answering every request with `html`; lives as
 /// long as the test process.
+/// Each connection has its own thread: Chromium opens some ahead and sends
+/// nothing on them, and the page's request must not wait behind one of those.
 fn serve_html(html: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
@@ -519,7 +529,7 @@ async fn a_lapsed_lease_stops_pinning_the_tab() {
 /// twice the viewport's CSS pixels while the payload's `width`/`height` stay
 /// CSS; the console's anonymous viewer alone gets 1x; when the named viewer
 /// leaves, the cast restarts at 1x. Screenshots and `act` coordinates do
-/// not move: every tab keeps a device scale factor of 1.
+/// not move.
 #[tokio::test]
 async fn a_viewer_scale_sharpens_frames_under_frame_density() {
     let Some(h) = boot("  frame_density: 2\n").await else {
@@ -539,7 +549,8 @@ async fn a_viewer_scale_sharpens_frames_under_frame_density() {
     .await;
     let png = shot["content"][0]["data"].as_str().expect("png data");
     assert_eq!(image_size(png), (1280, 800), "screenshot size moved");
-    assert_eq!(evaluate(&client, &id, "window.devicePixelRatio").await, 1);
+    let ratio = evaluate(&client, &id, "window.devicePixelRatio").await;
+    assert_eq!(ratio.as_f64(), Some(page_ratio::page_ratio(1.0, 2.0)));
     // A click by coordinates lands where the CSS pixels say.
     call(
         &client,
@@ -1246,6 +1257,105 @@ async fn act_scroll_moves_sideways_with_delta_x() {
     client.shutdown_async().await;
 }
 
+/// Forty rows of 100 px, each with a name; three of them are a frame of the
+/// page's own site with rows of its own, a frame of another site and a field.
+const ROWS_PAGE: &str = "<!doctype html><script>const rows = (doc, name) => doc.write(\
+    '<body style=\"margin:0;width:3000px\">' + Array.from({ length: 40 }, (_, i) =>\
+    `<div id=${name}${i} style='width:300px;height:100px'>${name}${i}</div>`).join(''));\
+    rows(document, 'row'); const size = 'display:block;box-sizing:border-box;border:0;width:300px;height:100px';\
+    row12.outerHTML = `<iframe id=own style='${size}'></iframe>`; rows(own.contentDocument, 'in'); own.contentDocument.close();\
+    row14.outerHTML = `<iframe id=far src='FAR' style='${size}'></iframe>`;\
+    row16.outerHTML = `<input id=field value=typed style='${size}'>`</script>";
+
+/// The element picked is the one under the pointer, and the one the highlight
+/// drew, wherever the page is scrolled to and however it is zoomed. Chromium
+/// looks it up from the top of the document: it gave the one that far above,
+/// or none.
+#[tokio::test]
+async fn a_pick_takes_what_is_under_the_pointer_on_a_scrolled_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (tx, mut picked) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    client.register_function(
+        "iii::browser-test::picked",
+        iii_sdk::RegisterFunction::new_async(move |event: Value| {
+            let _ = tx.send(event["output"]["element"].clone());
+            async move { Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true })) }
+        }),
+    );
+    let picks = client.observe(
+        iii_sdk::Source::function("browser::on-picked").capture([iii_sdk::Capture::Output]),
+        "iii::browser-test::picked",
+    );
+    timeout(Duration::from_secs(10), picks.ready())
+        .await
+        .expect("pick observer active in time")
+        .expect("pick observer accepted");
+    let far = other_site(&serve_html("<!doctype html><p>another site</p>"));
+    let page = serve_html(ROWS_PAGE.replace("FAR", &far).leak());
+    let id = open(&client, &page).await;
+    call(&client, "browser::pick::start", json!({ "session_id": id })).await;
+
+    let at = async |x: f64, y: f64, picked: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        let point = json!({ "session_id": id, "x": x, "y": y });
+        let hint = call(&client, "browser::pick::hint", point.clone()).await;
+        if let Err(e) = try_call(&client, "browser::pick::resolve", point).await {
+            return format!("{e}; the hint: {hint}");
+        }
+        let element = timeout(Duration::from_secs(10), picked.recv())
+            .await
+            .expect("a pick in time")
+            .expect("a pick");
+        let (tag, name) = (&element["tag"], &element["attributes"]["id"]);
+        assert_eq!((&hint["tag"], &hint["id"]), (tag, name), "drawn, picked");
+        let bounds = &element["bounds"];
+        assert_eq!(&hint["bounds"], bounds, "drawn, picked: {name}");
+        let edge = |key: &str| bounds[key].as_f64().expect("px");
+        let (left, top) = (edge("x"), edge("y"));
+        assert!(
+            (left..left + edge("width")).contains(&x) && (top..top + edge("height")).contains(&y),
+            "{name} is not at {x},{y}: {bounds}"
+        );
+        format!("{} {}", tag.as_str().unwrap(), name.as_str().unwrap())
+    };
+    let scroll = async |to: &str| {
+        evaluate(&client, &id, &format!("{to}; true")).await;
+        sleep(Duration::from_millis(200)).await;
+    };
+
+    // Where the page is scrolled to, and what is 250 px down then.
+    for (to, there) in [
+        ("scrollTo(0, 0)", "div row2"),
+        ("scrollTo(0, 200)", "div row4"),
+        ("scrollTo(200, 820)", "div row10"),
+        (
+            "scrollTo(0, 1000); own.contentWindow.scrollTo(0, 1970)",
+            "div in20",
+        ),
+        ("scrollTo(0, 1200)", "iframe far"),
+        ("scrollTo(0, 1400)", "input field"),
+    ] {
+        scroll(to).await;
+        assert_eq!(at(50.0, 250.0, &mut picked).await, there, "{to}");
+    }
+    let zoom = json!({ "session_id": id, "action": "set", "level": 150 });
+    call(&client, "browser::zoom", zoom).await;
+    scroll("scrollTo(0, 900)").await;
+    assert_eq!(at(50.0, 250.0, &mut picked).await, "div row7");
+    let zoom = json!({ "session_id": id, "action": "reset" });
+    call(&client, "browser::zoom", zoom).await;
+    // A phone shows a page not made for one whole, from afar.
+    let phone = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true,
+        "device_scale_factor": 2.5 });
+    call(&client, "browser::resize", phone).await;
+    scroll("scrollTo(0, 820)").await;
+    assert_eq!(at(50.0, 250.0, &mut picked).await, "div row10");
+    client.shutdown_async().await;
+}
+
 /// Sixty 300 px sections, each its own color; the title follows the scroll.
 const LONG_PAGE: &str = "<!doctype html><html><head><meta name=viewport content='width=device-width'>\
     <title>long</title><style>body{margin:0}div{height:300px}</style></head><body><script>\
@@ -1729,6 +1839,7 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         video.requestVideoFrameCallback(count)
     }
     pc.ondatachannel = (event) => {
+        window[event.channel.label] = event.channel
         if (event.channel.label !== 'input') return
         window.ch = event.channel
         event.channel.onmessage = (message) => window.said.push(JSON.parse(message.data))
@@ -1878,6 +1989,984 @@ async fn a_viewers_fingers_touch_the_page_over_the_video() {
     client.shutdown_async().await;
 }
 
+/// Tells the top page what it hears: the event, whom it was for, where in this
+/// frame, and an exclamation mark when a script made it up.
+const TELLS: &str = "<script>for (const type of ['touchstart', 'pointerdown', 'mousedown', 'click'])\
+    addEventListener(type, (e) => { const at = e.changedTouches?.[0] ?? e; top.postMessage(\
+    [type, e.target.id, Math.round(at.clientX), Math.round(at.clientY)].join(' ') + (e.isTrusted ? '' : '!'), '*') }, true);\
+    addEventListener('scroll', () => top.postMessage('at ' + Math.round(scrollY), '*'))</script>";
+
+/// What a page writes down for the tests of fingers over frames: what its
+/// frames tell, its own touches and clicks, and every place it scrolls to.
+const HEARS: &str = "<script>window.heard = []; window.ys = []; window.inner = 0;\
+    addEventListener('message', ({ data }) => { if (data.startsWith('at ')) inner = +data.slice(3); else heard.push(data) });\
+    for (const type of ['touchstart', 'touchend', 'touchcancel', 'click'])\
+    addEventListener(type, (e) => heard.push('page ' + type), true);\
+    addEventListener('scroll', () => ys.push(Math.round(scrollY)))</script>";
+
+/// The same address, which makes it another site than `127.0.0.1`.
+fn other_site(url: &str) -> String {
+    url.replace("127.0.0.1", "localhost")
+}
+
+/// Sends fingers from a watcher's page: `send(kind, points, ts)`.
+async fn move_fingers(client: &IIIClient, watcher: &str, messages: &str) {
+    let script = format!(
+        "(async () => {{ const send = (k, p, ts) => ch.send(JSON.stringify({{ t: 't', k, p, ts }}));\
+         const wait = (ms) => new Promise((done) => setTimeout(done, ms)); {messages}; return true }})()"
+    );
+    assert_eq!(evaluate(client, watcher, &script).await, true);
+}
+
+/// A phone's tab on `url` and a page that watches it by video.
+async fn phone_by_video(client: &IIIClient, url: &str) -> (String, String) {
+    let id = open(client, url).await;
+    let size =
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true });
+    call(client, "browser::resize", size).await;
+    let watcher = open(client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+    watch(client, &watcher, &viewer).await;
+    wait_for(client, &watcher, "window.ch?.readyState === 'open'").await;
+    (id, watcher)
+}
+
+/// A page with a frame of another site (300x300 at 30,200) that has one of a
+/// third (100x100 in its middle). Each has a square in its far corner, and
+/// tells the page that asks (`sizes()`) how large it takes itself to be.
+fn page_of_three_sites() -> String {
+    let corner = |size: u32, colour: &str| {
+        format!(
+            "<!doctype html><body style='margin:0;background:#fff'><b id=corner style='position:absolute;\
+             right:0;bottom:0;width:{size}px;height:{size}px;background:{colour}'></b>"
+        )
+    };
+    let says = |name: &str| {
+        format!(
+            "<script>addEventListener('message', () => \
+             top.postMessage(['{name}', innerWidth, innerHeight].join(' '), '*'))</script>"
+        )
+    };
+    let inner = serve_html(format!("{}{}", corner(30, "#0f0"), says("inner")).leak());
+    let inner = inner.replace("127.0.0.1", "third.localhost");
+    let frame = format!(
+        "{}<iframe src='{inner}' width=100 height=100 style='position:absolute;left:100px;top:100px;border:0'>\
+         </iframe>{}{TELLS}",
+        corner(60, "#f00"),
+        says("frame")
+    );
+    let frame = other_site(&serve_html(frame.leak()));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0;background:#fff'>\
+         <iframe id=frame src='{frame}' width=300 height=300 style='display:block;border:0;margin:200px 0 0 30px'>\
+         </iframe><div style='height:1500px'></div>{HEARS}<script>window.sizes = async () => {{\
+         const told = {{}}; const hear = ({{ data }}) => {{ const [name, ...size] = data.split(' ');\
+         told[name] = size.join('x') }}; addEventListener('message', hear);\
+         while (!told.frame || !told.inner) {{ frames[0].postMessage('size', '*');\
+         frames[0][0]?.postMessage('size', '*'); await new Promise((r) => setTimeout(r, 30)) }}\
+         removeEventListener('message', hear); return told.frame + ' ' + told.inner }}</script>"
+    );
+    serve_html(page.leak())
+}
+
+/// Both frames take themselves for what they are, once laid out.
+async fn assert_frames_sized(client: &IIIClient, id: &str, what: &str) {
+    let mut sizes = Value::Null;
+    for _ in 0..30 {
+        sizes = evaluate(client, id, "sizes()").await;
+        if sizes == "300x300 100x100" {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what}: the frames say {sizes}");
+}
+
+/// What is wrong with a picture of that page, `scale` pixels to a CSS pixel,
+/// that should have both frames whole.
+fn frames_cut(picture: &str, scale: f64) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .expect("base64 picture");
+    let picture = image::load_from_memory(&bytes)
+        .expect("a picture")
+        .to_rgb8();
+    // The middle of each corner, and beside the frame.
+    for (x, y, colour) in [
+        (300.0, 470.0, [255, 0, 0]),
+        (215.0, 385.0, [0, 255, 0]),
+        (315.0, 515.0, [255, 255, 255]),
+    ] {
+        let at = |css: f64| (css * scale) as u32;
+        let shown = picture.get_pixel(at(x), at(y)).0;
+        if (0..3).any(|i| shown[i].abs_diff(colour[i]) > 40) {
+            return Some(format!("{shown:?} at {x},{y}"));
+        }
+    }
+    None
+}
+
+/// A frame of another site is as large as the page made it, whatever the
+/// browser paints at and the tab was given, on a phone too, and so is a frame
+/// in it. Chrome 159 lays one out in the browser's pixels when its page has
+/// another ratio: 300 px were 600, and the pictures had its top left quarter.
+/// Pictures keep their sizes, and clicks and highlights their places.
+#[tokio::test]
+async fn frames_of_other_sites_are_whole_at_every_density() {
+    for density in [1.0, 2.0, 3.0] {
+        let Some(h) = boot(&format!("  frame_density: {density}\n")).await else {
+            eprintln!("skipping: `iii` or Chromium not available");
+            return;
+        };
+        let client = connect(&h).await;
+        let id = open(&client, &page_of_three_sites()).await;
+        // The page repaints so frames keep coming.
+        evaluate(
+            &client,
+            &id,
+            "const dot = document.body.appendChild(document.createElement('i'));\
+             dot.style.cssText = 'position:fixed;left:0;top:0;width:9px;height:9px';\
+             setInterval(() => { dot.style.background =\
+             '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0') }, 50); true",
+        )
+        .await;
+        let phone = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true });
+        let sharp = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true,
+            "device_scale_factor": 2.625, "fit": true });
+        let pane = json!({ "session_id": id, "width": 1000, "height": 700,
+            "device_scale_factor": 1, "fit": true });
+        let mut seq = 0;
+        for (resize, given) in [
+            (None, 1.0),
+            (Some(phone), 1.0),
+            (Some(sharp), 2.625),
+            (Some(pane), 1.0),
+        ] {
+            let what = format!("density {density}, {resize:?}");
+            let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": density });
+            call(&client, "browser::screencast::start", watched).await;
+            let (mut width, mut height) = (1280, 800);
+            if let Some(resize) = resize {
+                let out = call(&client, "browser::resize", resize).await;
+                width = out["width"].as_u64().expect("width") as u32;
+                height = out["height"].as_u64().expect("height") as u32;
+            }
+            assert_frames_sized(&client, &id, &what).await;
+            let read = evaluate(&client, &id, "[innerWidth, devicePixelRatio]").await;
+            assert_eq!(read[0], width, "{what}");
+            let ratio = read[1].as_f64().expect("a ratio");
+            assert!(
+                (ratio - page_ratio::page_ratio(given, density)).abs() < 0.001,
+                "{what}: {ratio}"
+            );
+
+            let want = |css: u32| (f64::from(css) * density).ceil() as u32;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            seq = loop {
+                let live = frame_sized(&client, &id, seq, (want(width), want(height))).await;
+                // The first one can be from before the frames painted.
+                match frames_cut(live["frame"].as_str().expect("jpeg"), density) {
+                    None => break frame_seq(&live),
+                    Some(cut) => assert!(Instant::now() < deadline, "live, {what}: {cut}"),
+                }
+                sleep(Duration::from_millis(50)).await;
+            };
+
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+            call(&client, "browser::act", click).await;
+            wait_for(&client, &id, "heard.includes('click corner 270 270')").await;
+            let hint = json!({ "session_id": id, "x": 300, "y": 470 });
+            let hint = call(&client, "browser::pick::hint", hint).await;
+            assert_eq!(hint["id"], "frame", "{what}: {hint}");
+            let bounds = json!({ "x": 30.0, "y": 200.0, "width": 300.0, "height": 300.0 });
+            assert_eq!(hint["bounds"], bounds, "{what}");
+
+            let shot = json!({ "session_id": id, "format": "png" });
+            let shot = call(&client, "browser::screenshot", shot).await;
+            let shot = shot["content"][0]["data"].as_str().expect("png");
+            let side = |css: u32| (f64::from(css) * given).round() as u32;
+            assert_eq!(image_size(shot), (side(width), side(height)), "{what}");
+            assert_eq!(frames_cut(shot, given), None, "screenshot, {what}");
+
+            let whole = json!({ "session_id": id, "format": "png", "full_page": true });
+            let whole = call(&client, "browser::screenshot", whole).await;
+            let whole = whole["content"][0]["data"].as_str().expect("png");
+            assert_eq!(image_size(whole), (width, 2000), "{what}");
+            assert_eq!(frames_cut(whole, 1.0), None, "whole page, {what}");
+        }
+        // The next document is laid out as the last one was.
+        let reload = json!({ "session_id": id, "action": "reload" });
+        call(&client, "browser::history", reload).await;
+        assert_frames_sized(&client, &id, &format!("density {density}, loaded again")).await;
+        client.shutdown_async().await;
+    }
+}
+
+/// Where a screenshot is scaled back from the browser's ratio, so is the page,
+/// for a moment more than the call. A click right after it, on such a frame,
+/// went to the page behind (one in four), and the live view showed the smaller
+/// page, for as long as a still one doesn't repaint.
+#[tokio::test]
+async fn a_scaled_screenshot_leaves_clicks_and_the_live_view_alone() {
+    if page_ratio::page_ratio(1.0, 2.0) == 1.0 {
+        eprintln!("skipping: this Chromium's screenshots are not scaled back");
+        return;
+    }
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &page_of_three_sites()).await;
+    assert_frames_sized(&client, &id, "before any").await;
+    for full_page in [false, true] {
+        let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+        call(&client, "browser::screencast::start", watched).await;
+        frame_sized(&client, &id, 0, (2560, 1600)).await;
+        for turn in 0..25 {
+            let what = format!("turn {turn}, full page: {full_page}");
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let shot = json!({ "session_id": id, "format": "png", "full_page": full_page });
+            call(&client, "browser::screenshot", shot).await;
+            let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+            call(&client, "browser::act", click).await;
+            let clicked = "heard.find((h) => h.includes('click'))";
+            wait_for(&client, &id, &format!("!!{clicked}")).await;
+            let clicked = evaluate(&client, &id, clicked).await;
+            assert_eq!(clicked, "click corner 270 270", "{what}");
+            let shown = call(&client, "browser::frame", json!({ "session_id": id })).await;
+            assert_eq!(
+                (&shown["width"], &shown["height"]),
+                (&json!(1280), &json!(800)),
+                "{what}"
+            );
+        }
+    }
+    client.shutdown_async().await;
+}
+
+/// A tap in a frame of another site, wherever that frame is, is a click the
+/// page trusts, at the place that was touched, over the video as by
+/// `browser::act`. It used to click elsewhere in the frame, or nothing. In a
+/// frame of the page's own site it stays a touch.
+#[tokio::test]
+async fn a_tap_in_a_frame_of_another_site_lands_where_it_was_put() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let field = "<!doctype html><body style='margin:0'>\
+        <input id=field style='margin:20px;width:100px;height:20px;box-sizing:border-box'>";
+    let field = serve_html(format!("{field}{TELLS}").leak());
+    let near = serve_html(
+        format!(
+            "<!doctype html><body style='margin:0'><iframe src='{}'\
+             style='border:0;margin:10px' width=240 height=60></iframe>",
+            other_site(&field)
+        )
+        .leak(),
+    );
+    for viewport in ["<meta name=viewport content='width=device-width'>", ""] {
+        let far = other_site(&field);
+        let page = format!(
+            "<!doctype html>{viewport}<style>iframe{{display:block;border:0;margin:40px 0 0 30px}}</style>\
+             <body style='margin:0'><div style='height:200px'></div>\
+             <iframe id=plain src='{far}' width=260 height=80></iframe>\
+             <iframe id=half src='{far}' width=260 height=80 style='transform:scale(.5);transform-origin:0 0'></iframe>\
+             <iframe id=nested src='{near}' width=260 height=80></iframe>\
+             <iframe id=same src='{field}' width=260 height=80></iframe>\
+             <div style='height:2000px'></div>{HEARS}"
+        );
+        let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+        wait_for(&client, &id, "document.readyState === 'complete'").await;
+        evaluate(&client, &id, "scrollTo(0, 120); true").await;
+        sleep(Duration::from_millis(500)).await;
+        for (frame, inset, touch) in [
+            ("plain", 0, false),
+            ("half", 0, false),
+            ("nested", 10, false),
+            ("same", 0, true),
+        ] {
+            // (60, 30) of the innermost frame, in the page's own px.
+            let at = format!(
+                "(() => {{ const el = document.getElementById('{frame}');\
+                 const box = el.getBoundingClientRect(); const k = box.width / 260;\
+                 window.heard = []; return [box.x + {x} * k, box.y + {y} * k, visualViewport.scale] }})()",
+                x = 60 + inset,
+                y = 30 + inset,
+            );
+            let at = evaluate(&client, &id, &at).await;
+            let [x, y, scale] = [0, 1, 2].map(|i| at[i].as_f64().expect("a number"));
+            let tap = format!(
+                "send('s', [[7, {x}, {y}]], 0); await wait(60); send('e', [], 60)",
+                x = x * scale,
+                y = y * scale,
+            );
+            move_fingers(&client, &watcher, &tap).await;
+            let clicked = "heard.some((said) => said.startsWith('click field '))";
+            wait_for(&client, &id, clicked).await;
+            // Nothing that it hears is elsewhere (but for a rounding, on a page
+            // that is shown smaller) or made by a script.
+            let strays = "heard.filter((said) => { const [, id, x, y] = said.split(' ');\
+                return id !== 'field' || Math.abs(x - 60) > 1 || !['29', '30', '31'].includes(y) }).join()";
+            let heard = evaluate(&client, &id, "heard.join()").await;
+            assert_eq!(evaluate(&client, &id, strays).await, "", "{frame}: {heard}");
+            let touched = heard.as_str().expect("events").contains("touchstart");
+            assert_eq!(touched, touch, "{frame}: {heard}");
+
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let act = json!({ "session_id": id, "action": "click", "x": x, "y": y });
+            call(&client, "browser::act", act).await;
+            wait_for(&client, &id, clicked).await;
+            assert_eq!(evaluate(&client, &id, strays).await, "", "{frame} by act");
+        }
+        for session in [id, watcher] {
+            let stop = json!({ "session_id": session });
+            call(&client, "browser::sessions::stop", stop).await;
+        }
+    }
+    client.shutdown_async().await;
+}
+
+/// The rest of what a finger does in a frame of another site: held still it
+/// holds the button down (not once the app took the gesture back), a drag
+/// scrolls the frame and then the page, and no click is left over when the
+/// frame goes from under it, nor by two fingers.
+#[tokio::test]
+async fn a_finger_in_a_frame_of_another_site_holds_and_scrolls() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let long = "<!doctype html><body style='margin:0'><div id=long style='height:400px'></div>";
+    let far = other_site(&serve_html(format!("{long}{TELLS}").leak()));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <iframe id=frame src='{far}' width=300 height=300 style='display:block;border:0;margin:200px 0 0 30px'>\
+         </iframe><div style='height:3000px'></div>{HEARS}"
+    );
+    let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.readyState === 'complete'").await;
+    sleep(Duration::from_millis(500)).await;
+
+    move_fingers(&client, &watcher, "send('s', [[7, 100, 300]], 0)").await;
+    wait_for(&client, &id, "heard.includes('mousedown long 70 100')").await;
+    assert_eq!(
+        evaluate(&client, &id, "heard.join().includes('click')").await,
+        false
+    );
+    move_fingers(&client, &watcher, "send('e', [], 900)").await;
+    wait_for(&client, &id, "heard.includes('click long 70 100')").await;
+
+    // A second finger, and the first one's leaving, move nothing of what is held.
+    evaluate(&client, &id, "window.heard = []; true").await;
+    move_fingers(&client, &watcher, "send('s', [[7, 100, 300]], 0)").await;
+    wait_for(&client, &id, "heard.includes('mousedown long 70 100')").await;
+    move_fingers(
+        &client,
+        &watcher,
+        "send('m', [[7, 110, 300]], 900); send('s', [[7, 110, 300], [8, 210, 320]], 916); await wait(50);\
+         send('m', [[7, 110, 300], [8, 230, 320]], 966); send('e', [[8, 230, 320]], 982); await wait(50);\
+         send('m', [[8, 235, 320]], 1032); send('m', [[8, 240, 320]], 1048); await wait(50); send('e', [], 1098)",
+    )
+    .await;
+    wait_for(&client, &id, "heard.includes('click long 85 100')").await;
+
+    evaluate(&client, &id, "window.heard = []; true").await;
+    move_fingers(
+        &client,
+        &watcher,
+        "send('s', [[7, 100, 300]], 0); await wait(100); send('c', [], 100); await wait(800);\
+         send('s', [[7, 100, 300]], 0); await wait(40); send('s', [[7, 100, 300], [8, 160, 300]], 40);\
+         await wait(700); send('e', [[7, 100, 300]], 740); send('e', [], 750); await wait(300)",
+    )
+    .await;
+    assert_eq!(evaluate(&client, &id, "heard.join()").await, "");
+
+    // 100 px is all the frame has: the page goes on with the rest, and with
+    // the momentum.
+    let drag = "send('s', [[7, 100, 480]], 0);\
+        for (let i = 1; i <= 25; i++) { await wait(16); send('m', [[7, 100, 480 - i * 10]], i * 16) }";
+    move_fingers(&client, &watcher, &format!("{drag}; await wait(300)")).await;
+    wait_for(&client, &id, "inner === 100").await;
+    let dragged = evaluate(&client, &id, "Math.round(scrollY)").await;
+    let dragged = dragged.as_i64().expect("px");
+    assert!((100..=150).contains(&dragged), "{dragged}");
+    move_fingers(&client, &watcher, "send('e', [], 408)").await;
+    // 0.625 px each ms: 203 px, and it fades in a second.
+    wait_for(&client, &id, &format!("scrollY > {dragged} + 180")).await;
+    sleep(Duration::from_millis(700)).await;
+    let end = evaluate(&client, &id, "scrollY")
+        .await
+        .as_f64()
+        .expect("px");
+    assert!(end < dragged as f64 + 225.0, "{dragged} -> {end}");
+
+    // A finger that is lifted and put down elsewhere scrolled nothing on its way.
+    evaluate(&client, &id, "scrollTo(0, 0); true").await;
+    sleep(Duration::from_millis(300)).await;
+    let again = "send('s', [[7, 100, 400]], 0); send('s', [[7, 100, 400], [8, 200, 400]], 16);\
+        for (let i = 1; i <= 10; i++) { await wait(16);\
+          send('m', [[7, 100, 400 - i * 6], [8, 200, 400 - i * 6]], 16 + i * 16) }\
+        send('e', [[7, 100, 340]], 200); await wait(50);\
+        send('s', [[7, 100, 340], [8, 200, 140]], 250); await wait(16);\
+        send('m', [[7, 100, 339], [8, 200, 139]], 266); await wait(400); send('c', [], 700)";
+    move_fingers(&client, &watcher, again).await;
+    let far = evaluate(&client, &id, "Math.round(scrollY)").await;
+    assert!((40..=70).contains(&far.as_i64().expect("px")), "{far}");
+
+    evaluate(&client, &id, "scrollTo(0, 0); window.heard = []; true").await;
+    sleep(Duration::from_millis(300)).await;
+    move_fingers(
+        &client,
+        &watcher,
+        "send('s', [[7, 100, 300]], 0); await wait(200)",
+    )
+    .await;
+    evaluate(&client, &id, "frame.remove(); true").await;
+    sleep(Duration::from_millis(200)).await;
+    move_fingers(&client, &watcher, "send('e', [], 400); await wait(300)").await;
+    assert_eq!(evaluate(&client, &id, "heard.join()").await, "");
+    client.shutdown_async().await;
+}
+
+/// What the page has over a frame of another site (a menu, a carousel over a
+/// map) takes fingers as touches, as the rest of the page does. A click of the
+/// mouse would leave such a carousel dead.
+#[tokio::test]
+async fn what_lies_over_a_frame_of_another_site_takes_touches() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let long = "<!doctype html><body style='margin:0'><div id=long style='height:300px'></div>";
+    let far = other_site(&serve_html(format!("{long}{TELLS}").leak()));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <iframe id=frame src='{far}' width=300 height=300 style='position:absolute;left:30px;top:200px;border:0'>\
+         </iframe><div style='position:absolute;left:30px;top:200px;width:300px;height:150px;\
+         background:#fc8;touch-action:none'>over it</div>{HEARS}"
+    );
+    let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.readyState === 'complete'").await;
+    sleep(Duration::from_millis(500)).await;
+
+    let tap = |y: u32| format!("send('s', [[7, 100, {y}]], 0); await wait(60); send('e', [], 60)");
+    move_fingers(&client, &watcher, &tap(250)).await;
+    wait_for(&client, &id, "heard.includes('page click')").await;
+    move_fingers(
+        &client,
+        &watcher,
+        "send('s', [[7, 100, 250]], 0);\
+         for (let i = 1; i <= 10; i++) { await wait(16); send('m', [[7, 100 + i * 10, 250]], i * 16) }\
+         send('e', [], 176); await wait(300)",
+    )
+    .await;
+    assert_eq!(
+        evaluate(&client, &id, "heard.join()").await,
+        "page touchstart,page touchend,page click,page touchstart,page touchend"
+    );
+    move_fingers(&client, &watcher, &tap(400)).await;
+    wait_for(&client, &id, "heard.includes('click long 70 200')").await;
+    client.shutdown_async().await;
+}
+
+/// A finger that scrolls the page and comes over a frame of another site that
+/// stays put, or one that appears under it, scrolls on: the page made a jump
+/// of the frame's place. The touch is taken back and the wheel goes on from
+/// there, with the momentum of the whole way. A tap that slips over the edge
+/// of the frame stays a tap of what it began on.
+#[tokio::test]
+async fn a_finger_that_comes_over_a_frame_of_another_site_scrolls_on() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let far = "<!doctype html><body style='margin:0;background:#eee'>";
+    let far = other_site(&serve_html(format!("{far}{TELLS}").leak()));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <div style='height:4000px'></div>{HEARS}<script>window.bar = () => {{\
+         const bar = document.createElement('iframe'); bar.src = '{far}'; bar.width = 412; bar.height = 220;\
+         bar.style = 'position:fixed;left:0;bottom:0;border:0'; document.body.append(bar);\
+         return new Promise((done) => {{ bar.onload = () => done(true) }}) }}</script>"
+    );
+    let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.readyState === 'complete'").await;
+
+    for appears in [true, false] {
+        evaluate(&client, &id, "scrollTo(0, 1500); true").await;
+        sleep(Duration::from_millis(400)).await;
+        evaluate(&client, &id, "window.heard = []; window.ys = []; true").await;
+        // From 400 to 700; the frame begins at 540.
+        let steps = |from: u32, to: u32| {
+            format!(
+                "for (let i = {from}; i <= {to}; i++) {{ await wait(16); send('m', [[7, 90, 400 + i * 12]], i * 16) }}"
+            )
+        };
+        let begin = format!("send('s', [[7, 90, 400]], 0); {}", steps(1, 18));
+        if appears {
+            // It is there when the finger is already past 540.
+            move_fingers(&client, &watcher, &begin).await;
+            evaluate(&client, &id, "bar()").await;
+            move_fingers(&client, &watcher, &steps(19, 25)).await;
+        } else {
+            let whole = format!("{begin}; {}", steps(19, 25));
+            move_fingers(&client, &watcher, &whole).await;
+        }
+        sleep(Duration::from_millis(250)).await;
+        let at = evaluate(&client, &id, "scrollY")
+            .await
+            .as_f64()
+            .expect("px");
+        // 300 px less what a finger moves before it scrolls.
+        assert!((1200.0..=1230.0).contains(&at), "appears {appears}: {at}");
+        move_fingers(&client, &watcher, "send('e', [], 408)").await;
+        // 0.75 px each ms: 244 px more.
+        wait_for(&client, &id, &format!("scrollY < {at} - 215")).await;
+        sleep(Duration::from_millis(700)).await;
+        let end = evaluate(&client, &id, "scrollY")
+            .await
+            .as_f64()
+            .expect("px");
+        assert!(end > at - 265.0, "appears {appears}: {at} -> {end}");
+        let heard = evaluate(&client, &id, "heard.join()").await;
+        assert_eq!(
+            heard, "page touchstart,page touchcancel",
+            "appears {appears}"
+        );
+        let ys = evaluate(&client, &id, "ys").await;
+        let ys: Vec<i64> = ys
+            .as_array()
+            .expect("places")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        assert!(
+            ys.windows(2).all(|two| two[1] <= two[0]),
+            "a step back: {ys:?}"
+        );
+        // It used to jump by the frame's place, 540 px. While the frame's
+        // process starts, a slow machine holds the finger for some steps.
+        assert!(
+            ys.windows(2).all(|two| two[0] - two[1] < 300),
+            "a jump: {ys:?}"
+        );
+    }
+
+    evaluate(&client, &id, "window.heard = []; true").await;
+    move_fingers(
+        &client,
+        &watcher,
+        "send('s', [[7, 90, 537]], 0); await wait(30); send('m', [[7, 90, 543]], 30); await wait(30); send('e', [], 60)",
+    )
+    .await;
+    wait_for(
+        &client,
+        &id,
+        "heard.join() === 'page touchstart,page touchend,page click'",
+    )
+    .await;
+    client.shutdown_async().await;
+}
+
+/// A frame of another site that comes under a finger that already scrolls the
+/// page never has the finger's place read as one in the frame: the page jumped
+/// by 540 px, the frame's place, or by one and a half of it. It did when a touch
+/// was on its way as the frame came (here the page works for 40 ms then, which
+/// forces it), and when the frame showed later than it came, as a bar does that
+/// hides until it has loaded. Nor of two fingers that do. A tap that began
+/// before it ends where it was put.
+#[tokio::test]
+async fn a_frame_that_comes_under_a_finger_never_moves_the_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let far = other_site(&serve_html("<!doctype html><body style='background:#eee'>"));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <div style='height:4000px'></div>{HEARS}<script>for (const type of ['touchend', 'click']) addEventListener(type,\
+         (e) => at.push((e.changedTouches?.[0] ?? e).clientY), true); window.bar = (busy, hides) => {{\
+         window.shows = false; window.frame?.remove(); window.frame = document.createElement('iframe');\
+         frame.src = '{far}'; frame.width = 412; frame.height = 220;\
+         frame.style = 'position:fixed;left:0;bottom:0;border:0'; if (hides) frame.style.display = 'none';\
+         frame.onload = () => {{ frame.style.display = ''; shows = true }}; document.body.append(frame);\
+         setTimeout(() => {{ const until = performance.now() + busy; while (performance.now() < until); }}) }}</script>"
+    );
+    let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
+    wait_for(&client, &id, "document.readyState === 'complete'").await;
+    let begin = |bar: &str| {
+        format!(
+            "window.frame?.remove(); scrollTo(0, 1500); window.at = []; window.ys = [];\
+             setTimeout(() => bar({bar}), 200); true"
+        )
+    };
+
+    for (bar, second, times) in [
+        ("40, false", "", 6),
+        ("0, true", "", 3),
+        ("0, false", ", [8, 200, 570 + i * 4]", 2),
+    ] {
+        for time in 0..times {
+            let lease = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+            call(&client, "browser::stream::renew", lease).await;
+            evaluate(&client, &id, &begin(bar)).await;
+            // All of it where the frame will be, which begins at 540.
+            let moves = format!(
+                "const at = (i) => [[7, 90, 560 + i * 4]{second}]; send('s', at(0), 0);\
+                 for (let i = 1; i <= 40; i++) {{ await wait(16); send('m', at(i), i * 16) }}"
+            );
+            move_fingers(&client, &watcher, &moves).await;
+            sleep(Duration::from_millis(250)).await;
+            let what = format!("bar({bar}){second}, time {time}");
+            let ys = evaluate(&client, &id, "[...ys, scrollY]").await;
+            let ys: Vec<f64> = ys
+                .as_array()
+                .expect("places")
+                .iter()
+                .filter_map(Value::as_f64)
+                .collect();
+            // 160 px less what a finger moves before it scrolls.
+            let at = ys[ys.len() - 1];
+            assert!((1339.0..=1380.0).contains(&at), "{what}: {at}, {ys:?}");
+            assert!(
+                ys.windows(2).all(|two| two[1] <= two[0] + 1.0),
+                "{what}, a step back: {ys:?}"
+            );
+            // It rested before it left: nothing goes on, and the frame is there.
+            move_fingers(&client, &watcher, "send('e', [], 900)").await;
+            wait_for(&client, &id, "shows").await;
+            sleep(Duration::from_millis(150)).await;
+            let end = evaluate(&client, &id, "scrollY")
+                .await
+                .as_f64()
+                .expect("px");
+            assert!((end - at).abs() < 2.0, "{what}: {at} -> {end}");
+        }
+    }
+
+    evaluate(&client, &id, &begin("0, false")).await;
+    let tap = "send('s', [[7, 90, 600]], 0); await wait(400); send('e', [], 400)";
+    move_fingers(&client, &watcher, tap).await;
+    wait_for(&client, &id, "shows && at.length > 0").await;
+    sleep(Duration::from_millis(400)).await;
+    let at = evaluate(&client, &id, "at.every((y) => y === 600) || at.join()").await;
+    assert_eq!(at, true, "the tap was at 600");
+    client.shutdown_async().await;
+}
+
+/// A page that brings frames of another site: `bring(name, hides)`. `came` has
+/// the names of those that loaded.
+fn page_that_brings_frames() -> &'static str {
+    let far = other_site(&serve_html("<!doctype html><body style='background:#eee'>"));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <div style='height:4000px'></div><script>window.came = []; window.bring = (name, hides) => {{\
+         const frame = document.createElement('iframe'); frame.hidden = hides; frame.src = '{far}';\
+         frame.onload = () => came.push(name); document.body.append(frame); return true }}</script>"
+    );
+    page.leak()
+}
+
+/// Whether the frame `name` of such a page has loaded.
+fn came(name: &str) -> String {
+    format!("came.includes('{name}')")
+}
+
+/// A finger that begins to scroll, and stays.
+const FINGER_DOWN: &str = "send('s', [[7, 90, 500]], 0);\
+    for (let i = 1; i <= 10; i++) { await wait(16); send('m', [[7, 90, 500 - i * 5]], i * 16) }";
+
+/// A frame of another site waits for the live view only while a finger is on
+/// the page: not under one that has gone, nor before the first. A second
+/// viewer's finger, which the page does not get, changes nothing of that. What
+/// waited comes in with the last finger, and the page's workers never wait.
+#[tokio::test]
+async fn frames_wait_only_while_a_finger_is_on_the_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let second = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "second", "scale": 1 });
+    watch(&client, &second, &viewer).await;
+    wait_for(&client, &second, "window.ch?.readyState === 'open'").await;
+
+    evaluate(&client, &id, "bring('before', true)").await;
+    wait_for(&client, &id, &came("before")).await;
+    for time in 0..2 {
+        let (under, after) = (format!("under {time}"), format!("after {time}"));
+        move_fingers(&client, &watcher, FINGER_DOWN).await;
+        evaluate(&client, &id, &format!("bring('{under}', true)")).await;
+        let works = "(async () => { const own = URL.createObjectURL(new Blob(['postMessage(1)']));\
+            await new Promise((done) => { new Worker(own).onmessage = done });\
+            await new OfflineAudioContext(1, 128, 44100).audioWorklet.addModule('data:text/javascript,1');\
+            return true })()";
+        assert_eq!(evaluate(&client, &id, works).await, true);
+        let other = format!("{FINGER_DOWN}; send('e', [], 400)");
+        move_fingers(&client, &second, &other).await;
+        // Longer than frames wait after a finger that leaves.
+        sleep(Duration::from_millis(900)).await;
+        assert_eq!(evaluate(&client, &id, &came(&under)).await, false);
+
+        move_fingers(&client, &watcher, "send('e', [], 2000)").await;
+        wait_for(&client, &id, &came(&under)).await;
+        sleep(Duration::from_millis(900)).await;
+        evaluate(&client, &id, &format!("bring('{after}', true)")).await;
+        wait_for(&client, &id, &came(&after)).await;
+    }
+    client.shutdown_async().await;
+}
+
+/// The live view's host goes while a finger is on the page, and a frame of
+/// another site waits for it. The extension keeps the tab's debugger then, and
+/// with it that frame and each to come (a payment, a login) stayed blank, for
+/// the agent as well; and the next viewer had no input. All come in, and the
+/// next viewer has the page.
+#[tokio::test]
+async fn frames_come_in_when_the_live_view_host_goes() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    for how in ["Page.close", "Page.reload", "Page.crash"] {
+        let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+        move_fingers(&client, &watcher, FINGER_DOWN).await;
+        evaluate(&client, &id, "bring('waits', true)").await;
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(evaluate(&client, &id, &came("waits")).await, false);
+        ask_host(&h, how, json!({})).await;
+
+        evaluate(&client, &id, "bring('agent', false)").await;
+        let both = format!("{} && {}", came("waits"), came("agent"));
+        wait_for(&client, &id, &both).await;
+
+        let next = open(&client, &serve_html(STATIC_PAGE)).await;
+        let viewer = json!({ "session_id": id, "viewer_id": "next", "scale": 1 });
+        watch(&client, &next, &viewer).await;
+        wait_for(&client, &next, "window.ch?.readyState === 'open'").await;
+        evaluate(&client, &id, "scrollTo(0, 0); bring('viewer', false)").await;
+        wait_for(&client, &id, &came("viewer")).await;
+        move_fingers(&client, &next, FINGER_DOWN).await;
+        wait_for(&client, &id, "scrollY > 0").await;
+        evaluate(&client, &id, "bring('finger', false)").await;
+        move_fingers(&client, &next, "send('e', [], 900)").await;
+        wait_for(&client, &id, &came("finger")).await;
+        call(&client, "browser::stream::stop", viewer).await;
+    }
+    client.shutdown_async().await;
+}
+
+/// A viewer that goes with a finger on the page and is back at once: what the
+/// old one's finger left to do half a second later (2.5 s here, for the new
+/// finger to be there by then) does not reach the new one's, and a frame that
+/// comes under that waits.
+#[tokio::test]
+async fn frames_wait_under_the_finger_of_a_stream_that_starts_over() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let later = "{ const real = setTimeout; globalThis.setTimeout = (then, ms, ...args) =>\
+        real(then, ms === HELD_AFTER_MS ? 2500 : ms, ...args) }";
+    in_host(&h, later).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+    call(&client, "browser::stream::stop", viewer.clone()).await;
+    let gone = Instant::now();
+    evaluate(&client, &watcher, "pc.close(); true").await;
+    watch(&client, &watcher, &viewer).await;
+    wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    sleep(Duration::from_millis(2900).saturating_sub(gone.elapsed())).await;
+
+    evaluate(&client, &id, "bring('under', true)").await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(evaluate(&client, &id, &came("under")).await, false);
+    move_fingers(&client, &watcher, "send('e', [], 4000)").await;
+    wait_for(&client, &id, &came("under")).await;
+    client.shutdown_async().await;
+}
+
+/// A frame that comes from another site again under a new finger (it was on the
+/// page's own meanwhile) waits like a new one, though it is one of those the
+/// host was about to be told of again as the last finger left (`known`, which
+/// the answer kept back here leaves there): it comes in with the finger down.
+#[tokio::test]
+async fn a_frame_that_comes_again_under_a_finger_comes_in() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    evaluate(&client, &id, "bring('goes', false)").await;
+    wait_for(&client, &id, &came("goes")).await;
+    let kept = "{ const real = chrome.debugger.sendCommand; let offs = 0
+        chrome.debugger.sendCommand = async (target, method, params) => {
+            const answer = await real.call(chrome.debugger, target, method, params)
+            if (params?.autoAttach === false) await new Promise(() => offs++)
+            return answer
+        }
+        globalThis.offs = () => offs }";
+    in_host(&h, kept).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    move_fingers(&client, &watcher, "send('e', [], 900)").await;
+    let off =
+        "(async () => { while (!offs()) await new Promise((done) => setTimeout(done, 20)) })()";
+    in_host(&h, off).await;
+
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    let goes = "{ const frame = document.querySelector('iframe'); const far = frame.src;\
+        frame.onload = () => { came = []; frame.onload = () => came.push('goes'); frame.src = far };\
+        came = []; frame.src = '/' } true";
+    evaluate(&client, &id, goes).await;
+    wait_for(&client, &id, &came("goes")).await;
+    client.shutdown_async().await;
+}
+
+/// A host that hangs with two viewers and answers again is kept, and still
+/// looked after: when it hangs once more under the same finger, what waits
+/// for it comes in.
+#[tokio::test]
+async fn a_host_that_hangs_again_under_a_finger_is_replaced() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let second = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "second", "scale": 1 });
+    watch(&client, &second, &viewer).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    evaluate(&client, &id, "bring('waits', true)").await;
+    let hosts = live_hosts(&h).await;
+    let hangs = |ms: u32| {
+        format!(
+            "setTimeout(() => {{ const end = performance.now() + {ms}; while (performance.now() < end); }}, 50)"
+        )
+    };
+    // Given up on after 4 to 5 s, and asked once more for 2.
+    in_host(&h, &hangs(5200)).await;
+    sleep(Duration::from_millis(6500)).await;
+    assert_eq!(live_hosts(&h).await, hosts, "another host");
+    assert_eq!(evaluate(&client, &id, &came("waits")).await, false);
+    in_host(&h, &hangs(600_000)).await;
+    wait_for(&client, &id, &came("waits")).await;
+    client.shutdown_async().await;
+}
+
+/// Two frames of other sites that come one over the other while a finger rests,
+/// which may still be a tap, wait both: neither is in the page before the
+/// finger lifts or moves on. A tap presses nothing elsewhere on the page then,
+/// and a finger that moves on scrolls from where it was.
+#[tokio::test]
+async fn frames_that_come_stacked_under_a_resting_finger_both_wait() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    // Both have the lower 220 px, from 540 on.
+    let stacked = "came = []; for (const name of ['first', 'second']) bring(name, false);\
+        for (const frame of document.querySelectorAll('iframe')) frame.style =\
+        'position:fixed;left:0;bottom:0;border:0;width:412px;height:220px'; true";
+    let begin = "document.querySelectorAll('iframe').forEach((frame) => frame.remove());\
+        scrollTo(0, 1500); window.ys = []; onscroll = () => ys.push(scrollY);\
+        window.at = []; onclick = (e) => at.push(e.clientY); true";
+    let moves = "for (let i = 1; i <= 40; i++) { await wait(16);\
+        send('m', [[7, 90, 600 - i * 4]], 700 + i * 16) }";
+    for (goes_on, end) in [("send('e', [], 700)", 1500.0), (moves, 1660.0)] {
+        for time in 0..3 {
+            evaluate(&client, &id, begin).await;
+            move_fingers(&client, &watcher, "send('s', [[7, 90, 600]], 0)").await;
+            evaluate(&client, &id, stacked).await;
+            sleep(Duration::from_millis(600)).await;
+            let early = evaluate(&client, &id, "came.join()").await;
+            assert_eq!(early, "", "{end}, time {time}: under the finger");
+
+            move_fingers(&client, &watcher, goes_on).await;
+            let both = format!("{} && {}", came("first"), came("second"));
+            wait_for(&client, &id, &both).await;
+            sleep(Duration::from_millis(250)).await;
+            let ys = evaluate(&client, &id, "[...ys, scrollY]").await;
+            let ys: Vec<f64> = ys
+                .as_array()
+                .expect("places")
+                .iter()
+                .filter_map(Value::as_f64)
+                .collect();
+            // Less what a finger moves before it scrolls.
+            let at = ys[ys.len() - 1];
+            assert!(
+                (end - 40.0..=end).contains(&at),
+                "{end}, time {time}: {ys:?}"
+            );
+            assert!(
+                ys.windows(2).all(|two| two[1] >= two[0] - 1.0),
+                "{end}, time {time}, a step back: {ys:?}"
+            );
+            let at = evaluate(&client, &id, "at.every((y) => y === 600) || at.join()").await;
+            assert_eq!(at, true, "{end}, time {time}: pressed elsewhere");
+            move_fingers(&client, &watcher, "send('e', [], 2400)").await;
+        }
+    }
+    client.shutdown_async().await;
+}
+
+/// A page without frames of other sites gets the fingers as they come: at
+/// once, as touches, with nothing asked of the page. Chromium is told that a
+/// frame to come waits, once, and half a second after the last finger that
+/// none does.
+#[tokio::test]
+async fn a_page_without_frames_of_another_site_gets_only_touches() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let own = "<!doctype html><meta name=viewport content='width=device-width'>\
+        <iframe width=400 height=400 srcdoc='a frame of its own'></iframe><div style='height:3000px'></div>";
+    let _watched = phone_by_video(&client, &serve_html(own)).await;
+    let touches = "(async () => {
+        const [stream] = streams.values(); const real = chrome.debugger.sendCommand
+        const sent = []
+        chrome.debugger.sendCommand = (target, method, params) => {
+            sent.push(method === 'Input.dispatchTouchEvent'
+                ? [params.type, ...params.touchPoints.flatMap(({ id, x, y }) => [id, x, y])].join(' ') : method)
+            return real.call(chrome.debugger, target, method, params)
+        }
+        const touch = (k, p, ts) => stream.control.onmessage({ data: JSON.stringify({ t: 't', k, p, ts }) })
+        const is = (what) => { if (sent.splice(0).join() !== what) throw new Error(what) }
+        touch('s', [[1, 60, 100]], 0); is('Target.setAutoAttach,touchStart 1 60 100')
+        for (const y of [90, 60, 20]) { touch('m', [[1, 60, y]], 100 - y); is('touchMove 1 60 ' + y) }
+        touch('s', [[1, 60, 20], [2, 90, 20]], 90); is('touchStart 1 60 20 2 90 20')
+        touch('m', [[1, 60, 20], [2, 95, 20]], 95); is('touchMove 1 60 20 2 95 20')
+        touch('e', [[2, 95, 20]], 99); is('')
+        touch('m', [[2, 95, 40]], 110); is('touchEnd,touchStart 2 95 20,touchMove 2 95 40')
+        touch('e', [], 120); is('touchEnd')
+        touch('s', [[1, 60, 100]], 200); touch('c', [], 210); is('touchStart 1 60 100,touchCancel')
+        await new Promise((done) => setTimeout(done, 700)); is('Target.setAutoAttach,Target.setAutoAttach')
+        chrome.debugger.sendCommand = real
+    })()";
+    in_host(&h, touches).await;
+    client.shutdown_async().await;
+}
+
 /// `watcher`, a page of its own, watches a tab by video: `viewer` starts and
 /// its answer goes back.
 async fn watch(client: &IIIClient, watcher: &str, viewer: &Value) {
@@ -1953,23 +3042,27 @@ fn is_live_host(page: &Value) -> bool {
 
 /// Runs a script in the live view's host page, over its own debugger.
 async fn in_host(h: &Harness, expression: &str) {
+    let params = json!({ "expression": expression, "awaitPromise": true });
+    let answer = ask_host(h, "Runtime.evaluate", params).await;
+    let answer = answer.expect("an answer");
+    assert!(!answer.contains("exceptionDetails"), "{answer}");
+}
+
+/// A command to the live view's host page. None when it goes instead of
+/// answering.
+async fn ask_host(h: &Harness, method: &str, params: Value) -> Option<String> {
     let pages = open_pages(h).await;
     let host = pages.iter().find(|page| is_live_host(page));
     let url = host.expect("a host")["webSocketDebuggerUrl"].as_str();
     let (mut debugger, _) = tokio_tungstenite::connect_async(url.expect("a debugger"))
         .await
         .expect("a debugger");
-    let call = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": { "expression": expression, "awaitPromise": true }
-    });
+    let call = json!({ "id": 1, "method": method, "params": params });
     futures::SinkExt::send(&mut debugger, call.to_string().into())
         .await
         .expect("sent");
-    let answer = futures::StreamExt::next(&mut debugger).await;
-    let answer = answer.expect("an answer").expect("an answer").to_string();
-    assert!(!answer.contains("exceptionDetails"), "{answer}");
+    let answer = futures::StreamExt::next(&mut debugger).await?.ok()?;
+    Some(answer.to_string())
 }
 
 /// A viewer sends its size and starts its stream at once, also over a tab

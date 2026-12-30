@@ -22,8 +22,9 @@ import { listed } from './order'
 import { Details, Machines, PersonPanel, Team } from './panels'
 import { say } from './say'
 import { type Screen, ScreenContext, type Side } from './screen'
-import { Setup } from './setup'
+import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { askedToJoin, hostOf } from './team'
 import { Threads } from './threads'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
@@ -154,8 +155,14 @@ export function ChatPage({
   const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [setSide])
   const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [setSide])
 
+  // The team's link asks for a yes, once this machine's teams are known and nothing else waits for one.
+  const [declined, setDeclined] = useState(0)
+  const asked = panelContext && panelContext.id !== declined ? askedToJoin(panelContext.context) : null
+  const waits = !status || recovery !== null || status.stage === 'starting' || status.stage === 'blocked'
+  const joining = asked && !waits && status.team?.id !== hostOf(asked) ? asked : null
+
   // The conversation of before, else the one everyone is in.
-  const ready = status?.stage === 'ready' && !recovery && known !== null
+  const ready = status?.stage === 'ready' && !recovery && !joining && known !== null
   const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
   const currentId = current?.id
   useEffect(() => {
@@ -365,6 +372,17 @@ export function ChatPage({
               />
             </PageMain>
           ) : null
+        ) : joining ? (
+          <PageMain>
+            <JoinByLink
+              address={joining}
+              key={joining}
+              model={model}
+              onDecline={() => setDeclined(panelContext?.id ?? 0)}
+              onSignIn={() => host.panels?.open({ pageId: 'iii-cloud' })}
+              status={status}
+            />
+          </PageMain>
         ) : ready ? (
           <ScreenContext.Provider value={screen}>
             <PageBody side={panelSide}>
