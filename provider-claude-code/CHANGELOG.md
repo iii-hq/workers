@@ -169,6 +169,10 @@
   session asks the model once more then what became of the work, and stopped in
   these seconds it writes no end: the Chat showed the turn as running for 8 more
   seconds. The turn now ends once Claude Code has sat idle for a second.
+- **A new chat no longer fails to start now and then.** With "Claude Code did not
+  show its prompt within 45 s": its terminal sometimes got no screen as the session
+  started, and the worker waited for a prompt nobody drew. Claude Code is now asked
+  to draw it again after 4 s.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
