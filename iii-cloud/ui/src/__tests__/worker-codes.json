@@ -13,7 +13,11 @@
   },
   {
     "code": "AGENTS_NOT_ALLOWED",
-    "message": "The person does not let agents deploy to this environment. Nothing was sent. Tell them it is ready: they deploy it on the page, or turn on \"Agents can deploy here\" in the environment's Settings."
+    "message": "The person does not let agents deploy to this environment. Tell them the check is ready: they deploy it on the page, or turn on \"Agents can deploy here\" in the environment's Settings."
+  },
+  {
+    "code": "NOT_SAVED",
+    "message": "This wasn't saved: the worker can't write on this machine (its disk may be full). Make room and try again."
   },
   {
     "code": "NOT_AUTOMATIC",

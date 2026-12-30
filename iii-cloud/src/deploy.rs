@@ -1353,7 +1353,13 @@ async fn send(
                         push_told(permit, &pushed, &own);
                         pushed?;
                     }
-                    sender.asked_again().await?;
+                    sender.asked_again().await.map_err(|mut e| {
+                        e.message = format!(
+                            "{} GitHub has {own} with this commit, and {} does not follow it: nothing was deployed.",
+                            e.message, sel.env.name
+                        );
+                        e
+                    })?;
                     // One write: the branch, and the compose file when this deploy switches it.
                     sel.env = set_branch(ctx, &sel, &own, switch.as_deref()).await?;
                     switched = switch.is_some();
@@ -1409,6 +1415,9 @@ async fn send(
                         if let Some(to) = &switch {
                             set_manifest(ctx, &sel, to).await?;
                             switched = true;
+                            if let Err(e) = sender.asked_again().await {
+                                return Err(switch_back(ctx, &sel, current.as_deref(), to, e).await);
+                            }
                         }
                         let pushed = push_env_branch(
                             &sel.workspace,

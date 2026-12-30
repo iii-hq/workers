@@ -265,7 +265,7 @@ impl Caller {
     }
 
     /// The agent of the hand-off's own chat, and the harness says so.
-    pub(crate) fn is_own(&self, h: &Handoff) -> bool {
+    fn is_own(&self, h: &Handoff) -> bool {
         matches!(self, Self::Agent(Some(session)) if h.live.chat.as_ref() == Some(session))
     }
 

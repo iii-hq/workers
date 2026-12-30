@@ -7,15 +7,18 @@ use crate::check::Selected;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::power::{self, Caller, Reach};
+use crate::store::State;
 use crate::types::*;
 
 /// `iii-cloud::agents::allow`. Taking it back needs nothing of iii cloud: it works offline too.
 pub async fn allow(ctx: &Arc<Ctx>, request: AgentsAllow) -> Res<AgentsAllowed> {
     let id = request.environment_id;
+    let mut project = String::new();
     if request.deploy {
         crate::screen::on_a_screen(ctx, &Caller::asking(ctx).await).await?;
-        let sel = crate::place::chosen(ctx, Some(&id)).await?.sel;
-        let env = as_it_is(ctx, &sel).await?;
+        let place = crate::place::chosen(ctx, Some(&id)).await?;
+        project = place.project().unwrap_or_default().to_owned();
+        let env = as_it_is(ctx, &place.sel).await?;
         if env.production {
             return Err(CloudError::new(
                 "PRODUCTION_IS_THE_PERSONS",
@@ -26,10 +29,20 @@ pub async fn allow(ctx: &Arc<Ctx>, request: AgentsAllow) -> Res<AgentsAllowed> {
             ));
         }
     }
-    ctx.store.update(|s| match request.deploy {
-        true => s.agents_deploy.insert(id.clone()),
+    let said = |s: &mut State| match request.deploy {
+        true => s.agents_deploy.insert(id.clone(), project.clone()),
         false => s.agents_deploy.remove(&id),
-    });
+    };
+    if ctx.store.save(|s| Ok::<_, CloudError>(said(s))).is_err() {
+        // Taken back, it holds from now on all the same: only a restart would bring it back.
+        if !request.deploy {
+            ctx.store.update(said);
+        }
+        return Err(CloudError::new(
+            "NOT_SAVED",
+            "This wasn't saved: the worker can't write on this machine (its disk may be full). Make room and try again.",
+        ));
+    }
     Ok(AgentsAllowed {
         environment_id: id,
         deploy: request.deploy,
@@ -131,26 +144,45 @@ async fn stands(ctx: &Arc<Ctx>, check: &Check, caller: &Caller) -> Res<Selected>
 }
 
 /// What is on this machine's record of it. What the person said to one agent goes before what they say of all of them:
-/// one they stopped, or that only looks, doesn't deploy.
+/// one they stopped, or that only looks, doesn't deploy, with its own check or another. A chat is one agent: its last
+/// hand-off here is what counts, so another one starts it again.
 fn holds(ctx: &Ctx, check: &Check, caller: &Caller) -> Res<()> {
     ctx.store.read(|s| {
-        if !s.agents_deploy.contains(&check.environment_id) {
+        if !s.agents_deploy.contains_key(&check.environment_id) {
             return Err(CloudError::new(
                 "AGENTS_NOT_ALLOWED",
-                "The person does not let agents deploy to this environment. Nothing was sent. Tell them it is ready: they deploy it on the page, or turn on \"Agents can deploy here\" in the environment's Settings.",
+                "The person does not let agents deploy to this environment. Tell them the check is ready: they deploy it on the page, or turn on \"Agents can deploy here\" in the environment's Settings.",
             ));
         }
-        for h in s.handoffs.iter().filter(|h| h.environment_id == check.environment_id) {
+        let chat = match caller {
+            Caller::Agent(session) => session.as_deref(),
+            _ => None,
+        };
+        let is_chat = |of: &Option<String>| chat.is_some() && of.as_deref() == chat;
+        // An environment has one hand-off at a time.
+        if let Some(h) = s.handoffs.iter().find(|h| h.environment_id == check.environment_id) {
             let of_it = check.handoff_id.as_deref() == Some(h.id.as_str());
-            let stopped = h.agent.state == AgentPhase::Stopped || h.live.withdrawn;
-            if of_it && stopped {
+            let own = is_chat(&h.live.chat) || is_chat(&h.agent.session_id);
+            if (of_it || own) && (h.agent.state == AgentPhase::Stopped || h.live.withdrawn) {
                 return Err(power::ended());
             }
-            let at_work = !stopped && h.agent.state != AgentPhase::Done;
-            if at_work && (of_it || caller.is_own(h)) && Reach::of(h) == Reach::Look {
+            // Done, its chat is free for other work. What it checked while it only looked stays so.
+            let looks = of_it || (own && h.agent.state != AgentPhase::Done);
+            if looks && Reach::of(h) == Reach::Look {
                 return Err(crate::handoff::not_authorized());
             }
+            if own {
+                return Ok(());
+            }
         }
-        Ok(())
+        // The ones another took the place of, newest first.
+        let last = s
+            .past_handoffs
+            .iter()
+            .find(|r| r.environment_id == check.environment_id && is_chat(&r.session_id));
+        match last {
+            Some(r) if r.state == AgentPhase::Stopped => Err(power::ended()),
+            _ => Ok(()),
+        }
     })
 }

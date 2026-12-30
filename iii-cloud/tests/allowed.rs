@@ -42,7 +42,9 @@ async fn lets(s: &Setup) {
 }
 
 fn is_let(s: &Setup) -> bool {
-    s.h.ctx.store.read(|st| st.agents_deploy.contains(STAGING))
+    s.h.ctx
+        .store
+        .read(|st| st.agents_deploy.contains_key(STAGING))
 }
 
 /// Staging is the environment in use, and an agent's commit was found ready there, in no hand-off.
@@ -261,8 +263,83 @@ async fn what_the_person_said_to_one_agent_goes_first() {
     assert_eq!(ask("s-other", &own).await, "NOT_AUTHORIZED");
     // Another agent was told nothing.
     assert_eq!(ask("s-other", &free).await, "ok", "{sha}");
-    s.stop(&made.id).await;
+    // Done, its chat is free for other work, and what it checked while it only looked is still nobody's to deploy.
+    let phase = |state: AgentPhase| {
+        ctx.store.update(|st| {
+            let h = st.handoffs.iter_mut().find(|h| h.id == made.id);
+            h.unwrap().agent.state = state;
+        })
+    };
+    phase(AgentPhase::Done);
+    assert_eq!(ask(&chat, &free).await, "ok");
+    assert_eq!(ask(&chat, &own).await, "NOT_AUTHORIZED");
+    assert_eq!(ask("s-other", &own).await, "NOT_AUTHORIZED");
+    phase(AgentPhase::Working);
+}
+
+#[tokio::test]
+async fn an_agent_the_person_stopped_deploys_nothing_there_until_it_is_started_again() {
+    let (s, free, _) = on_staging().await;
+    lets(&s).await;
+    let ctx = &s.h.ctx;
+    let there = || HandoffRequest {
+        environment_id: Some(STAGING.into()),
+        ..fix()
+    };
+    let ask = async |chat: &str, id: &str| code(as_agent(chat, may(ctx, id)).await);
+    let first = s.start(there()).await;
+    let chat = first.session_id.unwrap();
+    let own = check_of(&s, STAGING, Some(&first.id), &s.v1);
+    assert_eq!(ask(&chat, &free).await, "ok");
+    s.stop(&first.id).await;
+    // Neither the check of its work, nor one it made without saying which work it was of.
     assert_eq!(ask(&chat, &own).await, "HANDOFF_ENDED");
+    assert_eq!(ask(&chat, &free).await, "HANDOFF_ENDED");
+    assert_eq!(ask("s-other", &free).await, "ok");
+    // Another agent's start there takes its place on the record: it is stopped all the same.
+    let second = s.start(there()).await;
+    let other = second.session_id.unwrap();
+    assert_ne!(other, chat);
+    assert_eq!(ask(&chat, &free).await, "HANDOFF_ENDED");
+    assert_eq!(ask(&other, &free).await, "ok");
+    for who in [&chat, &other, "s-other"] {
+        assert_ne!(
+            ask(who, &own).await,
+            "ok",
+            "{who}: what the stopped one checked"
+        );
+    }
+    // The person starts it again in the same chat: that is their last word.
+    ctx.store.update(|st| {
+        let h = st.handoffs.iter_mut().find(|h| h.id == second.id).unwrap();
+        h.live.chat = Some(chat.clone());
+        h.agent.session_id = Some(chat.clone());
+    });
+    assert_eq!(ask(&chat, &free).await, "ok");
+}
+
+#[tokio::test]
+async fn what_can_not_be_written_down_is_said_and_agents_stay_out() {
+    let (s, check, _) = on_staging().await;
+    let ctx = &s.h.ctx;
+    // The disk is full: the store writes next to its file first.
+    let tmp = ctx.store.dir().join("state.json.tmp");
+    let full = |on: bool| match on {
+        true => std::fs::create_dir(&tmp).unwrap(),
+        false => std::fs::remove_dir(&tmp).unwrap(),
+    };
+    full(true);
+    let on = as_person(allow(ctx, of(STAGING, true))).await;
+    assert_eq!(code(on), "NOT_SAVED");
+    assert!(!is_let(&s));
+    full(false);
+    lets(&s).await;
+    full(true);
+    let off = as_person(allow(ctx, of(STAGING, false))).await;
+    assert_eq!(code(off), "NOT_SAVED");
+    let asked = as_agent("s-1", may(ctx, &check)).await;
+    assert_eq!(code(asked), "AGENTS_NOT_ALLOWED");
+    full(false);
 }
 
 #[tokio::test]
@@ -274,12 +351,31 @@ async fn it_ends_with_the_sign_in() {
         .await
         .unwrap();
     assert!(!is_let(&s));
+    // Another iii cloud signs out too, and this one is not taken up again by going back to it.
+    let s = setup().await;
+    lets(&s).await;
+    let was = s.h.ctx.cfg.read().await.clone();
+    let mut other = (*was).clone();
+    other.cloud_url = "http://other.test".into();
+    *s.h.ctx.cfg.write().await = std::sync::Arc::new(other);
+    assert_eq!(s.h.ctx.conn().await.status, ConnStatus::SignedOut);
+    *s.h.ctx.cfg.write().await = was;
+    assert!(!is_let(&s));
 }
 
 #[tokio::test]
 async fn it_ends_with_the_project_on_this_machine() {
     let (s, _, _) = on_staging().await;
     lets(&s).await;
+    // Another environment of the project, and one of another project.
+    s.h.ctx.store.update(|st| {
+        let project = st.agents_deploy[STAGING].clone();
+        assert_eq!(project, COURIER_PROJECT);
+        st.agents_deploy.insert("env-dev".into(), project);
+        st.agents_deploy.insert("env-far".into(), "far".into());
+    });
+    // iii cloud can't say which environments the project has.
+    s.cloud.lock().unwrap().down.insert("everything");
     let (path, cloud) = s.h.ctx.store.read(|st| {
         let p = st.project.as_ref().unwrap();
         (p.path.clone(), p.cloud_project.clone().unwrap().id)
@@ -290,5 +386,6 @@ async fn it_ends_with_the_project_on_this_machine() {
         confirm: Some(true),
     };
     iii_cloud::project::forget(&s.h.ctx, request).await.unwrap();
-    assert!(!is_let(&s));
+    let left = s.h.ctx.store.read(|st| st.agents_deploy.clone());
+    assert_eq!(left.into_keys().collect::<Vec<_>>(), ["env-far"]);
 }

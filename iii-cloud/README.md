@@ -345,7 +345,10 @@ stays on until you turn it off, and is not there in production.
   environment at its own branch the first time, and changes its compose file to the checked one.
 - Only a screen turns it on (`iii-cloud::agents::allow`). The worker asks iii cloud each time whether the environment
   became production, and looks again right before each write, so turning it off stops a deploy that wasn't sent yet.
-- What you told one agent goes first: one you stopped, or that you let only look, doesn't deploy its work.
+- What you told one agent goes first. One you stopped, or that you let only look, deploys nothing there from its chat,
+  and no other agent deploys what it checked. Starting it again gives it back. An agent in another program, such as Claude Code,
+  doesn't say which chat it is in, so there this holds only for what it checked as part of that work: to keep it out,
+  turn this off.
 - It is kept on this machine, not in iii cloud. Signing out or removing the project from this machine turns it off.
 - It covers every program here that can call the worker, not only agents: a schedule, a queue or a script too.
 - It gives nothing else: restarting, going back, values and secrets stay as they were.
