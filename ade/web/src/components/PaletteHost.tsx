@@ -254,12 +254,17 @@ export function PaletteHost({
   conversationsRef.current = conversations
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
-      if (!live) return []
+      if (!live) return { entries: [], unread: 0 }
       const hits = await searchSessions(text, { limit: CHAT_HITS })
-      if (signal.aborted) return []
+      if (signal.aborted) return { entries: [], unread: 0 }
       const held = heldChats(conversationsRef.current)
-      const chats = await withUnlistedChats(hits, held, getSession)
-      return chatSearchEntries(hits, chats, openChat)
+      const { chats, unread } = await withUnlistedChats(
+        hits,
+        held,
+        getSession,
+        signal,
+      )
+      return { entries: chatSearchEntries(hits, chats, openChat), unread }
     },
     [live, openChat],
   )

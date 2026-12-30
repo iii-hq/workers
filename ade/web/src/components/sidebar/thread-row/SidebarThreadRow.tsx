@@ -137,8 +137,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       topStatus={topStatus}
       status={status}
       thread={thread}
-      // On one line the title has the room.
-      iconOnly={variant !== 'card'}
+      iconOnly={props.signOnly}
     />
   ) : props.hasWoken ? (
     <WokeLabel iconOnly={variant !== 'card'} />
