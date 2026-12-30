@@ -75,6 +75,7 @@ function List({
       now: (id) => shown.find((c) => c.id === id)?.snoozed,
     },
     conversations,
+    listOrder: () => conversations.map((c) => c.id),
     goOn: useGoOn({
       listed: conversations,
       archived: [],

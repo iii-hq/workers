@@ -128,14 +128,15 @@ export function useArchiveSweep({
         if (e.key !== 'Escape' || !began) return
         e.preventDefault()
         e.stopPropagation()
-        end()
+        close(true)
       }
       // The row itself can be dragged, and the button would take the click.
       const prevent = (e: Event) => e.preventDefault()
       const click = (e: MouseEvent) => {
         if (e.detail !== 0) e.stopPropagation()
       }
-      const end = () => {
+      /** `held`: the button is still pressed, and its click comes later. */
+      const close = (held: boolean) => {
         stop.current = null
         clearInterval(scrolling)
         document.removeEventListener('pointermove', move, true)
@@ -149,9 +150,19 @@ export function useArchiveSweep({
         setSwept(NONE)
         if (!began) return
         document.addEventListener('click', click, true)
-        // The click of this press comes right after it, if at all.
-        setTimeout(() => document.removeEventListener('click', click, true))
+        const free = () => {
+          document.removeEventListener('click', click, true)
+          document.removeEventListener('pointerup', letGo, true)
+          document.removeEventListener('pointerdown', free, true)
+        }
+        // The click of this press comes right after its release, if at all.
+        const letGo = () => void setTimeout(free)
+        if (!held) return letGo()
+        document.addEventListener('pointerup', letGo, true)
+        // Let go where nobody heard it: the next press is a new one.
+        document.addEventListener('pointerdown', free, true)
       }
+      const end = () => close(false)
       stop.current = end
       document.addEventListener('pointermove', move, true)
       document.addEventListener('pointerup', up, true)

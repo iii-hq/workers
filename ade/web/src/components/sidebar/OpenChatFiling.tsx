@@ -21,6 +21,7 @@ export function OpenChatFiling({
   openId,
   conversations,
   archive,
+  order,
   onArchiving,
 }: {
   commands: PageCommandsApi | undefined
@@ -28,19 +29,14 @@ export function OpenChatFiling({
   /** The list's chats, with what waits on the person. */
   conversations: readonly Conversation[]
   archive: ArchivedConversations
+  /** The main chats as the list would show them. */
+  order: () => readonly string[]
   onArchiving: ChatArchiving
 }) {
   const pins = usePinnedConversations()
   const filing = useChatListArrangement()
   const undoable = useUndoableList(pins, filing, archive, (id, refused) =>
-    onArchiving(
-      id,
-      refused,
-      conversations
-        .filter((c) => !c.draft && !isChildSession(c))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((c) => c.id),
-    ),
+    onArchiving(id, refused, order()),
   )
   const held = useMemo(
     () => [...conversations, ...archive.chats, ...archive.below],

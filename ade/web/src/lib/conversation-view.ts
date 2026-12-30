@@ -286,3 +286,21 @@ export function sortConversationRoots(
     compareConversations(a.conversation, b.conversation, sort),
   )
 }
+
+export const LIST_VIEW_KEY = 'iii-chat-list-view'
+/** The grouping-only key this view record replaced; read as a fallback. */
+const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
+
+/** The list's view as this browser keeps it. */
+export function loadConversationListView(): ConversationListView {
+  if (typeof window === 'undefined') return DEFAULT_CONVERSATION_LIST_VIEW
+  try {
+    const raw = window.localStorage.getItem(LIST_VIEW_KEY)
+    return parseConversationListView(
+      raw ? JSON.parse(raw) : undefined,
+      window.localStorage.getItem(LEGACY_GROUPING_KEY),
+    )
+  } catch {
+    return DEFAULT_CONVERSATION_LIST_VIEW
+  }
+}
