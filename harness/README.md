@@ -1541,11 +1541,13 @@ the reply it follows, and one line or `null`. It is asked once per reply, and
 every client gets the same answer. `null` too while a turn runs, after a failed
 or stopped one, in a sub-agent's or an automation's chat, an hour after the
 reply, and without an idea, a model or the `writing` worker; it never fails for
-those. A suggestion's budget is about 3,500 tokens in and 50 out: each message
-is cut to 2,000 characters, so the six are at most 12,000, the instructions add
-about 400 tokens, and the answer is one line of under 20 words. Nothing is asked
-for a chat nobody has open. The cost is counted to the conversation's day, as a
-title's is. `next_prompt.enabled` in the Chat settings turns it off.
+those. When the model failed or did not answer in time, no conversation asks it
+for the next five minutes. A suggestion's budget is about 3,500 tokens in and 50
+out: each message is cut to 2,000 characters, so the six are at most 12,000, the
+instructions add about 400 tokens, and the answer is one line of under 20 words.
+Nothing is asked for a chat nobody has open. The cost is counted to the
+conversation's day, as a title's is. `next_prompt.enabled` in the Chat settings
+turns it off.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },

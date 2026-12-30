@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,9 @@ const TAIL: u64 = 30;
 const MESSAGES: usize = 6;
 /// Nobody goes on from an old reply the way they would have then.
 const FRESH_MS: i64 = 60 * 60 * 1_000;
+/// After the model failed or hung, no chat asks it for this long: somebody who
+/// goes through their chats would send it a request for every one they open.
+const REST: Duration = Duration::from_secs(5 * 60);
 /// Chats whose last answer is kept.
 const KEPT_CHATS: usize = 500;
 
@@ -73,6 +77,7 @@ type Slot = Arc<tokio::sync::Mutex<Option<NextPromptResponse>>>;
 #[derive(Clone, Default)]
 pub struct NextPrompts {
     slots: Arc<Mutex<HashMap<String, Slot>>>,
+    resting_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl NextPrompts {
@@ -82,6 +87,15 @@ impl NextPrompts {
             slots.retain(|_, slot| Arc::strong_count(slot) > 1);
         }
         slots.entry(session_id.to_string()).or_default().clone()
+    }
+
+    fn rest(&self) {
+        *self.resting_until.lock().expect("next prompts") = Some(Instant::now() + REST);
+    }
+
+    fn resting(&self) -> bool {
+        let until = *self.resting_until.lock().expect("next prompts");
+        until.is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -111,7 +125,8 @@ pub async fn handle(
             }
             Ok(answer)
         }
-        // Not kept: the next time somebody opens the chat asks again.
+        // Not kept: the next time somebody opens the chat asks again, unless
+        // the model rests.
         Err(why) => {
             tracing::debug!(session_id = id, %why, "no suggested prompt");
             Ok(NextPromptResponse::default())
@@ -178,6 +193,9 @@ fn reply_to_follow(entries: &[LoadedEntry], now_ms: i64) -> Option<&str> {
 }
 
 async fn ask(deps: &Deps, summary: &SessionSummary, text: &str) -> Result<String, String> {
+    if deps.next_prompts.resting() {
+        return Err(format!("{DRAFT_ID} failed a moment ago"));
+    }
     let mut payload = json!({ "kind": KIND, "text": text });
     if let Some(scope) = super::scope(summary) {
         payload["scope"] = scope;
@@ -199,9 +217,17 @@ async fn ask(deps: &Deps, summary: &SessionSummary, text: &str) -> Result<String
         }
         // Never its message, which may quote the conversation.
         Err(iii_sdk::errors::Error::Remote { code, .. }) => {
+            // Without the worker no model was asked, and it can be back any
+            // moment. `writing/no_model` is also what a slow model ends in.
+            if code != "function_not_found" {
+                deps.next_prompts.rest();
+            }
             return Err(format!("{DRAFT_ID}: {code}"));
         }
-        Err(_) => return Err(format!("{DRAFT_ID} did not answer")),
+        Err(_) => {
+            deps.next_prompts.rest();
+            return Err(format!("{DRAFT_ID} did not answer"));
+        }
     };
     if let (Some(model), Ok(usage)) = (
         answer["model"].as_str(),

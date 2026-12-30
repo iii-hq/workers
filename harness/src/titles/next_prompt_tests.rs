@@ -156,13 +156,12 @@ async fn one_reply_is_asked_about_once_for_every_client() {
     assert_eq!(fake.calls_to("writing::draft").len(), 2);
 }
 
-/// "No idea" is an answer and is kept; a missing model is none.
+/// "No idea" is an answer and is kept; a missing worker is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_idea_is_kept_and_no_model_is_asked_again() {
+async fn no_idea_is_kept_and_a_missing_worker_is_asked_again() {
     for (answer, asked) in [
         (Ok(draft("-")), 1),
         (Err("writing/bad_answer".to_string()), 1),
-        (Err("writing/no_model".to_string()), 2),
         (Err("function_not_found".to_string()), 2),
     ] {
         let fake = fake(answer.clone()).await;
@@ -171,6 +170,25 @@ async fn no_idea_is_kept_and_no_model_is_asked_again() {
         }
         assert_eq!(fake.calls_to("writing::draft").len(), asked, "{answer:?}");
     }
+}
+
+/// A model that fails or hangs is left alone for a while, by every chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_model_rests_before_any_chat_asks_it_again() {
+    let fake = fake(Err("writing/no_model".to_string())).await;
+    for _ in 0..3 {
+        assert_eq!(next(&fake).await, NextPromptResponse::default());
+    }
+    // Another chat, which has no answer of its own either.
+    let session_id = "s_other".into();
+    let other = handle(&fake.deps, NextPromptRequest { session_id }).await;
+    assert_eq!(other.unwrap(), NextPromptResponse::default());
+    assert_eq!(fake.calls_to("writing::draft").len(), 1);
+    // The rest is over, and the model well again.
+    *fake.deps.next_prompts.resting_until.lock().unwrap() = Some(Instant::now());
+    fake.data.lock().unwrap().written = Some(Ok(draft("Commit it")));
+    assert_eq!(next(&fake).await.suggestion.as_deref(), Some("Commit it"));
+    assert_eq!(fake.calls_to("writing::draft").len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
