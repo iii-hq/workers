@@ -7,19 +7,8 @@ import {
   Trash2,
   X,
 } from '@iii-workers/icons'
-import { ProjectIcon } from '@/components/projects/ProjectIcon'
-import {
-  DropdownMenuRadioGroup,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-} from '@/components/shadcn/dropdown-menu'
-import {
-  ChatMenuItem,
-  ChatMenuRadioItem,
-  ChatMenuSubContent,
-  ChatMenuSubTrigger,
-} from '@/components/ui/ChatMenu'
-import { NO_PROJECT } from '@/lib/backend/projects'
+import { DropdownMenuSeparator } from '@/components/shadcn/dropdown-menu'
+import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SettleMenuEntry } from './RowSettle'
@@ -27,11 +16,9 @@ import { SnoozeMenuEntry } from './RowSnooze'
 
 /** The chat's menu, shared by its row and the title above the conversation. */
 export function ConversationRowMenu({
-  conversation,
   depth = 0,
   pinned,
   onTogglePin,
-  projects,
   onMoveToProject,
   snooze,
   settle,
@@ -45,11 +32,9 @@ export function ConversationRowMenu({
   onDetails,
 }: Pick<
   ConversationRowProps,
-  | 'conversation'
   | 'depth'
   | 'pinned'
   | 'onTogglePin'
-  | 'projects'
   | 'onMoveToProject'
   | 'snooze'
   | 'settle'
@@ -66,47 +51,17 @@ export function ConversationRowMenu({
   onDetails: () => void
 }) {
   const PinIcon = pinned ? PinOff : Pin
-  const currentProject = conversation.projectId ?? NO_PROJECT
   return (
     <>
       <ChatMenuItem onClick={onDetails}>
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
-      {projects && onMoveToProject && depth === 0 ? (
-        <DropdownMenuSub>
-          <ChatMenuSubTrigger>
-            <FolderInput aria-hidden />
-            Move to project
-          </ChatMenuSubTrigger>
-          <ChatMenuSubContent data-row-menu="" className="min-w-48">
-            <DropdownMenuRadioGroup
-              value={currentProject}
-              onValueChange={(value) => {
-                if (typeof value !== 'string') return
-                if (value !== currentProject) {
-                  void Promise.resolve(onMoveToProject(value)).catch(
-                    () => undefined,
-                  )
-                }
-              }}
-            >
-              {projects.map((project) => (
-                <ChatMenuRadioItem
-                  key={project.id}
-                  value={project.id}
-                  label={project.name}
-                >
-                  <ProjectIcon project={project} />
-                  <span className="truncate">{project.name}</span>
-                </ChatMenuRadioItem>
-              ))}
-              <ChatMenuRadioItem value={NO_PROJECT}>
-                No project
-              </ChatMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </ChatMenuSubContent>
-        </DropdownMenuSub>
+      {onMoveToProject && depth === 0 ? (
+        <ChatMenuItem onClick={onMoveToProject}>
+          <FolderInput aria-hidden />
+          Move to project…
+        </ChatMenuItem>
       ) : null}
       {pinned !== undefined ? (
         <ChatMenuItem disabled={!onTogglePin} onClick={onTogglePin}>

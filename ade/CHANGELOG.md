@@ -127,6 +127,15 @@
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
+  and "N more" for the chats it hides, show it, too. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
+- **Drag a chat onto another project.** Let go on the project's heading or between its chats, it moves
+  there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
+  back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
+  without accents. When a move fails, it says why; before, the chat went back without a word.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -141,9 +150,6 @@
   Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
   elsewhere since stays there. Two devices never write over each other: the second one sees what
   changed first, or that the group is gone. Needs a session-manager with `session::groups`.
-- **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
-  five seconds to undo.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -200,6 +206,9 @@
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
+  five seconds to undo.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

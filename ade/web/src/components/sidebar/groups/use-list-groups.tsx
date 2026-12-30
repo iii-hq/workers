@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react'
+import { isChildSession } from '@/lib/archive-calls'
 import type { ArchiveHold } from '@/lib/archive-hold'
 import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
 import {
@@ -10,6 +11,7 @@ import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
 import type { SnoozeActions } from '../../chat/use-snooze-actions'
+import type { ProjectMoves } from '../projects/use-project-moves'
 import {
   AddToGroupDialog,
   EditGroupDialog,
@@ -32,7 +34,8 @@ export function useListGroups({
   onArchive,
   onNewChat,
   awakeOrder,
-  onDragOverGroup,
+  projects,
+  onDragOver,
 }: {
   /** Absent on an engine without groups. */
   actions: GroupActions | undefined
@@ -48,7 +51,9 @@ export function useListGroups({
   onArchive: (id: string, refused: (error: unknown) => void) => void
   onNewChat: ((group: ChatGroup, folder?: string) => void) | undefined
   awakeOrder: () => readonly string[]
-  onDragOverGroup: () => void
+  projects: ProjectMoves
+  /** A dragged chat came over another group or project. */
+  onDragOver: () => void
 }) {
   const available = actions?.available === true
   const groups = useMemo(
@@ -67,7 +72,12 @@ export function useListGroups({
 
   const drag = useGroupDrag({
     groupOf: (id) => groupOf(id)?.id,
-    onEnterGroup: onDragOverGroup,
+    mayJoin: (id) => {
+      const chat = held.find((c) => c.id === id)
+      return chat !== undefined && !isChildSession(chat)
+    },
+    projectOf: projects.of,
+    onEnter: onDragOver,
     join: (id, groupId) => {
       const group = groups.find((candidate) => candidate.id === groupId)
       if (!group) return
@@ -79,6 +89,15 @@ export function useListGroups({
       })
     },
     leave: (id) => actions?.leave(id),
+    toProject: async (id, to, grouped) => {
+      // One drop, so one undo.
+      const kind = grouped ? `drop:${id}:${to}` : undefined
+      const { error, undone } = await projects.move(id, to, kind)
+      if (error !== undefined)
+        tellListFailure(`The chat was not moved: ${error}`)
+      else if (kind && !undone)
+        actions?.leave(id, false, { kind, said: projects.said(to) })
+    },
   })
 
   /** What the menu of a group's heading does with the chats under it. */

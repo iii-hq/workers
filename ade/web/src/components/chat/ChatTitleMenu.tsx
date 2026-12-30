@@ -89,7 +89,6 @@ export function ChatTitleMenu({
       </DropdownMenuTrigger>
       <ChatMenuContent data-row-menu="" align="start">
         <ConversationRowMenu
-          conversation={conversation}
           onDetails={onDetails}
           pinned={archived ? undefined : pinned}
           onTogglePin={archived ? undefined : () => onTogglePin(id)}

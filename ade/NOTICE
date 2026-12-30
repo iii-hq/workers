@@ -84,6 +84,8 @@ chats are adapted from T3 Code too (commit
 - web/src/lib/working-chats.ts: which chats stand in the Working section.
 - web/src/components/sidebar/groups/ and web/src/lib/chat-groups.ts: groups of
   chats, their heading, menu and dialog.
+- web/src/components/sidebar/projects/MoveToProjectDialog.tsx: the dialog that
+  moves a chat to a project (commit d211b7cfafa).
 - web/src/lib/sidebar-row-layout.ts: which line of a row holds what.
 - web/src/lib/sidebar-pointer-sensor.ts and web/src/lib/press-pointer.ts: a
   drag with the mouse, a finger or a pen.

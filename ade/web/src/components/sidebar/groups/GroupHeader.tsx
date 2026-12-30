@@ -41,8 +41,9 @@ import { baseName } from '@/lib/conversation-groups'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { ArrangeMenuItems } from '../ArrangeMenu'
-import { dragProps } from '../ConversationGroupHeader'
+import { dragProps, HeadingStatus } from '../ConversationGroupHeader'
 import type { ReorderHandlers } from '../ConversationSidebar'
+import { FolderHoverCard } from '../FolderHoverCard'
 import { SnoozeMenuEntry } from '../RowSnooze'
 import { GroupMark } from './GroupMark'
 
@@ -80,7 +81,7 @@ export function GroupHeader({
   onToggle: () => void
   narrow?: boolean
   /** The most urgent status inside, which a folded heading shows for the count. */
-  status?: ReactNode
+  status?: (iconOnly: boolean) => ReactNode
   /** One of its chats is pinned, so it stands under Pinned. */
   pinned: boolean
   /** The folders its chats run in, for a new one. */
@@ -94,6 +95,7 @@ export function GroupHeader({
   /* Where a right-click opened the menu; else it hangs from its ⋯. */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const { name } = group
+  const mark = collapsed ? status?.(true) : null
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: right-click opens the ⋯ menu, which the keyboard reaches by itself.
     <div
@@ -117,37 +119,48 @@ export function GroupHeader({
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <Pressable
-        aria-expanded={!collapsed}
-        title={name}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
-      >
-        <ChevronRight
-          aria-hidden
-          className={cn(
-            'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
-            !collapsed && 'rotate-90',
-          )}
-        />
-        <GroupMark group={group} />
-        <span
-          dir={textDirection(name)}
-          className={cn(
-            'min-w-0 flex-1 truncate font-medium text-ink',
-            narrow ? 'text-base' : 'text-sm',
-          )}
-        >
-          {name}
-        </span>
-        {collapsed && status ? (
-          <span className="shrink-0 text-xs">{status}</span>
-        ) : (
-          <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-            {count}
-          </span>
-        )}
-      </Pressable>
+      <FolderHoverCard
+        name={name}
+        folders={[]}
+        count={count}
+        status={mark ? status?.(false) : null}
+        disabled={narrow}
+        trigger={
+          <Pressable
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
+          >
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
+                !collapsed && 'rotate-90',
+              )}
+            />
+            <GroupMark group={group} />
+            <span
+              dir={textDirection(name)}
+              className={cn(
+                'min-w-0 flex-1 truncate font-medium text-ink',
+                narrow ? 'text-base' : 'text-sm',
+              )}
+            >
+              {name}
+            </span>
+            {mark ? (
+              <HeadingStatus>{mark}</HeadingStatus>
+            ) : (
+              <span
+                data-heading-end=""
+                className="shrink-0 text-xs text-ink-faint tabular-nums"
+              >
+                {count}
+              </span>
+            )}
+          </Pressable>
+        }
+      />
       <DropdownMenu
         open={menuOpen}
         onOpenChange={(open) => {

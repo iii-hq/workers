@@ -66,6 +66,7 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
+import { chainByKey } from '@/lib/chain-by-key'
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
@@ -4643,42 +4644,52 @@ export function useConversations(
     [patchConversation, editMeta],
   )
 
+  /** One chat's moves go one after the other: an undo never overtakes what it
+   *  takes back. `settled` is the project the last one that went through set. */
+  const projectMoves = useRef(
+    new Map<string, { settled: string | undefined; waiting: number }>(),
+  )
+  const [inProjectTurn] = useState(chainByKey)
   const moveToProject = useCallback(
     async (id: string, projectId: string) => {
-      const conv = conversationsRef.current.find((c) => c.id === id)
+      const find = () => conversationsRef.current.find((c) => c.id === id)
+      const conv = find()
       if (!conv) return
-      const previous = conv.projectId
-      const edit = (c: Conversation): Conversation => ({
-        ...c,
-        projectId,
-        sessionMetadata: {
-          ...(c.sessionMetadata ?? {}),
-          project_id: projectId,
-        },
-      })
-      conversationsRef.current = conversationsRef.current.map((c) =>
-        c.id === id ? edit(c) : c,
-      )
-      patchConversation(id, edit)
-      if (!serverEnabled || conv.draft) return
-      try {
-        await assignProject([id], projectId)
-      } catch (err) {
-        const undo = (c: Conversation): Conversation => ({
+      const show = (project_id: string | undefined) => {
+        const edit = (c: Conversation): Conversation => ({
           ...c,
-          projectId: previous,
+          projectId: project_id,
           sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
-            project_id: previous,
+            project_id,
           }),
         })
         conversationsRef.current = conversationsRef.current.map((c) =>
-          c.id === id ? undo(c) : c,
+          c.id === id ? edit(c) : c,
         )
-        patchConversation(id, undo)
+        patchConversation(id, edit)
+      }
+      const moves = projectMoves.current.get(id) ?? {
+        settled: conv.projectId,
+        waiting: 0,
+      }
+      show(projectId)
+      if (!serverEnabled || conv.draft) return
+      moves.waiting += 1
+      projectMoves.current.set(id, moves)
+      try {
+        await inProjectTurn(id, () => assignProject([id], projectId))
+        moves.settled = projectId
+      } catch (err) {
+        // Moved again since, it shows where that takes it.
+        if (moves.waiting === 1 && find()?.projectId === projectId)
+          show(moves.settled)
         throw err
+      } finally {
+        moves.waiting -= 1
+        if (moves.waiting === 0) projectMoves.current.delete(id)
       }
     },
-    [serverEnabled, patchConversation],
+    [serverEnabled, patchConversation, inProjectTurn],
   )
 
   const saveDetails = useCallback(

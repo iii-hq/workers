@@ -219,28 +219,55 @@
   }
 }
 
-/* The plus shows with the pointer on the project; touch keeps it visible. */
-@media (hover: hover) and (pointer: fine) {
-  .conversation-project-header [data-project-new] {
-    opacity: 0;
-  }
-
-  .conversation-project-header:hover [data-project-new],
-  .conversation-project-header:focus-within [data-project-new] {
-    opacity: 1;
-  }
+/* Under one another with the corners of the chats' rows. */
+.conversation-project-more [data-heading-end] {
+  padding-right: 4px;
 }
 
-/* A chat project's ⋯ shows with the pointer on it, like the plus; touch and
-   an open menu keep it visible. */
+/* A heading's plus and ⋯ keep no room while nobody points at it: the name has
+   the whole line, and what ends it (a status, a group's count) the corner. With
+   the pointer on it, or the keyboard on one of them, they take that corner, as
+   on a chat's row. They stay in Tab's way; touch shows both. */
 @media (hover: hover) and (pointer: fine) {
-  .conversation-project-header [data-project-menu]:not([data-menu-open]) {
-    opacity: 0;
+  .conversation-project-header [data-heading-end] {
+    padding-right: 6px;
   }
 
-  .conversation-project-header:hover [data-project-menu],
-  .conversation-project-header:focus-within [data-project-menu] {
-    opacity: 1;
+  .conversation-project-header :is([data-project-new], [data-project-menu]) {
+    position: absolute;
+    right: 4px;
+    opacity: 0;
+    /* A tap on what stands there is for the heading. */
+    pointer-events: none;
+  }
+
+  /* Where it stands under the pointer: a menu it opened stays put as it goes. */
+  .conversation-project-header [data-project-new]:has(~ [data-project-menu]) {
+    right: 34px;
+  }
+
+  .conversation-project-header:is(
+    :hover,
+    :has(
+      :is([data-project-new], [data-project-menu]):is(
+          :focus-visible,
+          [data-menu-open],
+          [aria-expanded="true"]
+        )
+    )
+  ) {
+    :is([data-project-new], [data-project-menu]) {
+      position: relative;
+      right: 0;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    [data-heading-end] {
+      position: absolute;
+      right: 0;
+      opacity: 0;
+    }
   }
 }
 
@@ -384,8 +411,9 @@
   pointer-events: none;
 }
 
-/* The group a dragged chat would join. */
-.conversation-tree [data-drop-group] .conversation-project-header {
+/* The group or the project a dragged chat would go to. */
+.conversation-tree [data-drop-here]
+  :is(.conversation-project-header, .conversation-group-header) {
   background: var(--color-surface-hover);
   outline: 1px solid var(--ring);
   outline-offset: -1px;

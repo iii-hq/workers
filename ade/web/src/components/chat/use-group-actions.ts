@@ -21,7 +21,12 @@ export interface GroupActions {
   join: (id: string, group: ChatGroup) => Promise<{ error?: unknown }>
   /** The same with a group that is new. */
   create: (id: string, look: ChatGroupLook) => Promise<{ error?: unknown }>
-  leave: (id: string, keyboard?: boolean) => void
+  /** `partOf`: the undo that takes this back too, and what it says. */
+  leave: (
+    id: string,
+    keyboard?: boolean,
+    partOf?: { kind: string; said: string },
+  ) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>
   move: (id: string, targetId: string, place: 'before' | 'after') => void
@@ -98,6 +103,8 @@ export function useGroupActions(
       done: string,
       focus: boolean | undefined,
       run: () => Promise<{ error?: unknown }>,
+      /** In place of `done`, for one of several steps. */
+      said?: string,
     ) => {
       tellListFailure(null)
       const before = groupOf(id)
@@ -117,7 +124,7 @@ export function useGroupActions(
       const takeBack = offerUndo({
         kind,
         focus,
-        summary: (count) => chats(count, done),
+        summary: (count) => said ?? chats(count, done),
         undo,
       })
       const result = await run()
@@ -150,14 +157,15 @@ export function useGroupActions(
           () => grouping.save(group, [id], NOT_THERE),
         )
       },
-      leave: (id, keyboard) =>
+      leave: (id, keyboard, partOf) =>
         void move(
           id,
           undefined,
-          'leave-group',
+          partOf?.kind ?? 'leave-group',
           'taken out of the group',
           keyboard,
           () => grouping.assign([id], undefined),
+          partOf?.said,
         ).then(({ error }) => {
           if (error !== undefined)
             tellListFailure(

@@ -13,7 +13,7 @@ export type ConversationRowActions = {
   rename: (id: string, title: string) => void
   remove: (id: string) => void
   saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
-  moveToProject: (id: string, projectId: string) => Promise<void>
+  askProject: (id: string) => void
   discardDraft: (id: string, keyboard: boolean) => void
   dropFiles: (id: string, files: File[]) => void
   toggleTree: (id: string) => void
@@ -41,8 +41,7 @@ interface ListedConversationRowProps {
       | 'dropFiles'
       | 'snooze'
       | 'settle'
-      | 'group'
-      | 'dragToGroup',
+      | 'group',
       boolean
     >
   >
@@ -73,6 +72,8 @@ interface ListedConversationRowProps {
   settleNote: string | undefined
   /** It can go into groups and out of them. */
   groupable: boolean
+  /** There is a group or a project to drag it to. */
+  draggable: boolean
   grouped: boolean
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
@@ -98,6 +99,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   settleState,
   settleNote,
   groupable,
+  draggable,
   grouped,
   reorderIn,
   dragging,
@@ -121,9 +123,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
         can.saveDetails ? (draft) => actions.saveDetails(id, draft) : undefined
       }
       onMoveToProject={
-        can.moveToProject
-          ? (projectId) => actions.moveToProject(id, projectId)
-          : undefined
+        can.moveToProject ? () => actions.askProject(id) : undefined
       }
       onDiscardDraft={
         can.discardDraft
@@ -170,11 +170,11 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               grouped,
               onAsk: () => actions.askGroup(id),
               onLeave: (keyboard) => actions.leaveGroup(id, keyboard),
-              onDragStart: can.dragToGroup
-                ? (event) => actions.dragStart(id, event)
-                : undefined,
             }
           : undefined
+      }
+      onDragStart={
+        draggable ? (event) => actions.dragStart(id, event) : undefined
       }
       reorder={
         reorderIn === undefined
