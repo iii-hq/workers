@@ -20,6 +20,7 @@ import {
   api,
   CONFIG_EVENT,
   hasCode,
+  type MadeInvite,
   onBoard,
   type People,
   type Person,
@@ -35,7 +36,7 @@ import type { Boards } from './boards'
 
 const ADD_IDENTITY = 'iii call compose::add worker=identity'
 
-function CopyLine({ text, label, wrap }: { text: string; label: string; wrap?: boolean }) {
+export function CopyLine({ text, label, wrap }: { text: string; label: string; wrap?: boolean }) {
   const { state, copy } = useCopyFlash(text)
   return (
     <div className="kb-copy-line">
@@ -51,7 +52,7 @@ function CopyLine({ text, label, wrap }: { text: string; label: string; wrap?: b
 }
 
 /** One thing at a time: what runs, what went wrong, and the read that follows. */
-function useAction(after: () => Promise<void>) {
+export function useAction(after: () => Promise<void>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const run = async (work: () => Promise<void>): Promise<boolean> => {
@@ -74,8 +75,10 @@ function useAction(after: () => Promise<void>) {
 
 type Action = ReturnType<typeof useAction>
 
-function Failed({ action }: { action: Action }) {
+export function Failed({ action }: { action: Action }) {
   if (!action.error) return null
+  // Said at the field it is about.
+  if (hasCode(action.error, 'NAME_REFUSED')) return null
   if (hasCode(action.error, 'NO_IDENTITY_WORKER')) {
     return (
       <div className="kb-team-part" role="alert">
@@ -101,6 +104,60 @@ function Part({ title, text, children }: { title: string; text?: ReactNode; chil
       {text ? <p className="kb-team-part__text">{text}</p> : null}
       {children}
     </section>
+  )
+}
+
+/** Whether whoever joins with this says their own name: the link for everybody, not an invite made for one person. */
+export const asksName = (invite: string) => /#idl_/.test(invite)
+
+/** What the team will call you, for a link that does not say. This computer's user until you type. */
+export function useTeamName(iii: ExtensionIii, wanted: boolean) {
+  const [suggested, setSuggested] = useState('')
+  const [typed, setTyped] = useState<string | null>(null)
+  useEffect(() => {
+    if (!wanted) return
+    let cancelled = false
+    void api.suggestedName(iii).then((name) => {
+      if (!cancelled) setSuggested(name)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [iii, wanted])
+  return { name: typed ?? suggested, setName: setTyped }
+}
+
+export function TeamNameField({
+  name,
+  onName,
+  action,
+}: {
+  name: string
+  onName: (name: string) => void
+  action: Action
+}) {
+  const id = useId()
+  const refused = hasCode(action.error, 'NAME_REFUSED')
+  return (
+    <Field
+      error={refused ? plainError(action.error) : null}
+      hint="One word. It signs what you write and cannot change later."
+      htmlFor={id}
+      label="Your name on the team"
+    >
+      <ShadcnInput
+        aria-invalid={refused || undefined}
+        autoComplete="off"
+        id={id}
+        onChange={(event) => {
+          onName(event.target.value)
+          if (refused) action.clear()
+        }}
+        placeholder="ana"
+        spellCheck={false}
+        value={name}
+      />
+    </Field>
   )
 }
 
@@ -130,21 +187,24 @@ function Join({
     }
   }, [iii])
   const known = servers.filter(({ server }) => server !== lost)
-  const join = (how: { invite: string } | { server: string }) =>
+  const named = asksName(invite)
+  const { name, setName } = useTeamName(iii, named)
+  const ready = invite.trim() !== '' && (!named || name.trim() !== '')
+  const join = (how: { invite: string; name?: string } | { server: string }) =>
     void action.run(async () => {
       await api.joinTeam(iii, how)
       onJoined()
     })
   return (
     <Part
-      text="Paste the invite somebody on the team sent you, or only the address if the team knows your account. Your board here stays as it is."
+      text="Open the link somebody on the team sent you, or paste it here. If the team knows your account, its address is enough. Your board here stays as it is."
       title="Join a team"
     >
       <form
         className="kb-team-form"
         onSubmit={(event: FormEvent) => {
           event.preventDefault()
-          if (invite.trim()) join({ invite: invite.trim() })
+          if (ready) join({ invite: invite.trim(), ...(named ? { name: name.trim() } : {}) })
         }}
       >
         <Field htmlFor={id} label="Invite">
@@ -152,12 +212,13 @@ function Join({
             autoComplete="off"
             id={id}
             onChange={(event) => setInvite(event.target.value)}
-            placeholder="wss://…#…"
+            placeholder="https://…/#…"
             spellCheck={false}
             value={invite}
           />
         </Field>
-        <ShadcnButton disabled={action.busy || !invite.trim()} size="sm" type="submit">
+        {named ? <TeamNameField action={action} name={name} onName={setName} /> : null}
+        <ShadcnButton disabled={action.busy || !ready} size="sm" type="submit">
           {action.busy ? 'Joining…' : 'Join'}
         </ShadcnButton>
       </form>
@@ -268,7 +329,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
     const yes = await confirm({
       title: `Remove ${personName(person)}?`,
       description:
-        'Their machines lose this board and everything else the team shares on that engine, such as its chat. What they wrote stays.',
+        'Their machines lose this board and everything else the team shares on that engine, such as its chat. Invite links stop working too, since they may have one. What they wrote stays.',
       confirmLabel: 'Remove',
       tone: 'danger',
     })
@@ -305,11 +366,14 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
         {people.invites.map((invite) => (
           <li className="kb-team-row" data-gone="true" key={invite.id}>
             <StatusDot tone="ghost" />
-            <span className="kb-team-row__name">{invite.name}</span>
-            <span className="kb-team-row__hint">Invited, until {new Date(invite.expires_at).toLocaleDateString()}</span>
+            <span className="kb-team-row__name">{invite.anyone ? 'Invite link' : invite.name}</span>
+            <span className="kb-team-row__hint">
+              {invite.anyone ? (invite.used ? `${invite.used} joined, open` : 'Open') : 'Invited,'} until{' '}
+              {new Date(invite.expires_at).toLocaleDateString()}
+            </span>
             <IconAction
               disabled={action.busy}
-              label={`Take back the invite for ${invite.name}`}
+              label={invite.anyone ? 'Turn off this invite link' : `Take back the invite for ${invite.name}`}
               onClick={() =>
                 void action.run(async () => {
                   await api.removeMember(iii, invite.id)
@@ -327,29 +391,89 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
   )
 }
 
+/** What to send, once an invite is made. */
+function Made({ made }: { made: MadeInvite & { surprise?: boolean } }) {
+  const { name, invite, link, surprise } = made
+  // Without a page of the team's own the link goes straight to the reader's console, which the iii app cannot open.
+  const here = !link || link.startsWith('http://')
+  return (
+    <div className="kb-team-made" role="status">
+      <p className="kb-team-part__text">
+        {name
+          ? `Send this to ${name}, privately: whoever opens it first is ${name}.`
+          : 'Post this where only your team reads it: whoever has it can join.'}{' '}
+        It is not shown again.
+      </p>
+      {surprise ? (
+        <p className="kb-team-part__text">
+          Somebody on the team has this name already. If you meant a new person, take the invite back under People and use
+          another name.
+        </p>
+      ) : null}
+      {link ? <CopyLine label="Copy the link" text={link} wrap /> : null}
+      {here ? (
+        <>
+          {link ? (
+            <p className="kb-team-part__text">
+              The link opens iii at localhost:3113 on the reader’s computer. In the iii app, or anywhere else, they paste
+              this in Kanban, under Team:
+            </p>
+          ) : null}
+          <CopyLine label="Copy the invite" text={invite} wrap />
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People; action: Action }) {
   const you = people.people.find((person) => person.you)
+  const [byName, setByName] = useState(false)
   const [name, setName] = useState('')
   const [admin, setAdmin] = useState(false)
-  const [made, setMade] = useState<{ name: string; invite: string; surprise: boolean } | null>(null)
+  const [made, setMade] = useState<(MadeInvite & { surprise?: boolean }) | null>(null)
   const id = useId()
   /** Whose name was typed: the invite would let its reader in as them. */
   const named = (who: string) =>
     people.people.find((person) => !person.host && person.name.toLowerCase() === who.trim().toLowerCase())
   const taken = named(name)
-  const invite = (who: string, asAdmin: boolean) =>
+  const invite = (who?: string, asAdmin = false) =>
     void action.run(async () => {
-      const answer = await api.invite(iii, { name: who, admin: asAdmin })
-      setMade({ ...answer, surprise: answer.existing && !named(who) })
+      const answer = await api.invite(iii, who ? { name: who, admin: asAdmin } : {})
+      setMade({ ...answer, surprise: Boolean(who) && answer.existing && !named(who ?? '') })
       setName('')
       setAdmin(false)
     })
+  if (!people.admin) {
+    return you ? (
+      <Part text="It works once, for a week, and the other machine is you on this team." title="Your machines">
+        <ShadcnButton disabled={action.busy} onClick={() => invite(you.name)} size="sm" type="button" variant="outline">
+          Invite another machine of yours
+        </ShadcnButton>
+        {made ? <Made made={made} /> : null}
+      </Part>
+    ) : null
+  }
   return (
     <Part
-      text="An invite works once, for one machine. It is for everything the team shares on that engine, such as its chat."
+      text="One link for everybody: they open it, press Join and are on this board and in everything else the team shares on that engine, such as its chat. It works for a week, or until you turn it off."
       title="Invite"
     >
-      {people.admin ? (
+      <div className="kb-team-foot">
+        <ShadcnButton disabled={action.busy} onClick={() => invite()} size="sm" type="button">
+          Create an invite link
+        </ShadcnButton>
+        <ShadcnButton
+          aria-expanded={byName}
+          onClick={() => setByName((shown) => !shown)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          Invite one person by name
+        </ShadcnButton>
+      </div>
+      {byName ? (
         <form
           className="kb-team-form"
           onSubmit={(event: FormEvent) => {
@@ -358,12 +482,12 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
           }}
         >
           <Field
-            htmlFor={id}
             hint={
               taken
                 ? `${personName(taken)} ${taken.active ? 'is on the team already' : 'was on the team'}: whoever uses this invite is them. Somebody new needs another name.`
-                : 'One word. It signs what they write and cannot change later.'
+                : 'For an admin, or for one more machine of somebody. It works once.'
             }
+            htmlFor={id}
             label="Name"
           >
             <ShadcnInput
@@ -378,7 +502,7 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
             <ShadcnSwitch checked={admin} onCheckedChange={setAdmin} />
             Can invite and remove people
           </label>
-          <ShadcnButton disabled={action.busy || !name.trim()} size="sm" type="submit">
+          <ShadcnButton disabled={action.busy || !name.trim()} size="sm" type="submit" variant="outline">
             {!taken
               ? 'Make an invite'
               : taken.active
@@ -386,32 +510,8 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
                 : `Invite ${personName(taken)} back`}
           </ShadcnButton>
         </form>
-      ) : you ? (
-        <ShadcnButton
-          disabled={action.busy}
-          onClick={() => invite(you.name, false)}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Invite another machine of yours
-        </ShadcnButton>
       ) : null}
-      {made ? (
-        <div className="kb-team-made" role="status">
-          <p className="kb-team-part__text">
-            Send this to {made.name}, privately: whoever opens it first is {made.name}. They paste it in Kanban, under
-            Team. It is not shown again.
-          </p>
-          {made.surprise ? (
-            <p className="kb-team-part__text">
-              Somebody on the team has this name already. If you meant a new person, take the invite back under People
-              and use another name.
-            </p>
-          ) : null}
-          <CopyLine label="Copy the invite" text={made.invite} wrap />
-        </div>
-      ) : null}
+      {made ? <Made made={made} /> : null}
     </Part>
   )
 }

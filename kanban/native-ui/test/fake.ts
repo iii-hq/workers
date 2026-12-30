@@ -972,6 +972,10 @@ export class FakeKanban {
       case 'member::list':
         return { team: this.people.length > 0, admin: true, url: null, people: this.people, invites: this.invites }
       case 'member::invite':
+        if (!p.name) {
+          this.invites.push({ id: 'link', name: '', anyone: true, used: 0, admin: false, expires_at: '2027-01-03T00:00:00Z' })
+          return { name: '', invite: 'wss://team.example.com#idl_1', link: 'https://team.example.com/#idl_1' }
+        }
         this.invites.push({ id: `i:${p.name}`, name: p.name, admin: false, expires_at: '2027-01-03T00:00:00Z' })
         return { name: p.name, invite: `wss://team.example.com#${p.name}`, expires_at: '2027-01-03T00:00:00Z' }
       case 'member::remove':
@@ -979,7 +983,7 @@ export class FakeKanban {
         for (const person of this.people) if (person.name === p.who) person.active = false
         return this.answer('kanban::member::list', {})
       case 'team::join':
-        if (!String(p.invite).startsWith('wss://')) fail('INVALID_INVITE: this is not an invite')
+        if (!/^(wss|https):/.test(String(p.invite))) fail('INVALID_INVITE: this is not an invite')
         this.remote = remoteInfo()
         return this.remote
       case 'inbox::list':

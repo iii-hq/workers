@@ -26,6 +26,7 @@ import {
   useState,
 } from 'react'
 import { api, CONFIG_EVENT, onBoard, type RemoteInfo, subscribeChanges, type Which } from '../shared'
+import { JoinDialog } from './join-dialog'
 import { ShareDialog, type ShareWhat } from './share-dialog'
 import { TeamDialog } from './team-dialog'
 
@@ -74,6 +75,19 @@ const boardIn = (context: unknown): Which | null => {
   return board === 'team' || board === 'local' ? board : null
 }
 
+/** The invite that the link of one opened this page with: `#/worker/kanban/kanban-board?context={"join":"…"}`. */
+const inviteIn = (context: unknown): string | null => {
+  const invite = (context as { join?: unknown } | null | undefined)?.join
+  return typeof invite === 'string' && invite.trim() ? invite.trim() : null
+}
+
+/** An invite is not to stay in the address bar and in what the browser remembers of this tab. */
+function forgetInvite() {
+  const { hash, pathname, search } = window.location
+  if (hash.startsWith('#/worker/') && hash.includes('?'))
+    window.history.replaceState(window.history.state, '', `${pathname}${search}${hash.split('?')[0]}`)
+}
+
 /** The team board of this machine. Read again when the worker says that it changed. */
 export function useTeamBoard(host: Host): RemoteInfo | null | undefined {
   const [remote, setRemote] = useState<RemoteInfo | null | undefined>(undefined)
@@ -104,12 +118,17 @@ function OnBoard({
   which,
   remote,
   change,
+  invite,
+  onInviteDone,
   children,
 }: {
   host: Host
   which: Which
   remote: RemoteInfo | null | undefined
   change: (which: Which) => void
+  /** One to ask the person about. */
+  invite?: string | null
+  onInviteDone?: () => void
   children: (scoped: Host) => ReactNode
 }) {
   const scoped = useMemo(() => hostOn(host, which), [host, which])
@@ -131,6 +150,19 @@ function OnBoard({
     <BoardsContext.Provider value={boards}>
       {children(scoped)}
       <TeamDialog boards={boards} host={host} onOpenChange={setManaging} open={managing} />
+      {invite && onInviteDone ? (
+        <JoinDialog
+          host={host}
+          invite={invite}
+          key={invite}
+          onClose={onInviteDone}
+          onJoined={() => {
+            onInviteDone()
+            change('team')
+          }}
+          remote={remote}
+        />
+      ) : null}
       <ShareDialog boards={boards} host={host} onClose={() => setSharing(null)} what={sharing} />
     </BoardsContext.Provider>
   )
@@ -153,6 +185,7 @@ export function withBoards<P extends PageProps>(Page: ComponentType<P>) {
     const remote = useTeamBoard(host)
     const request = panelContext && !followed.has(panelContext.id) ? panelContext : null
     const asked = boardIn(request?.context)
+    const [invite, setInvite] = useState<string | null>(null)
     // Applied in this render already: the page below acts on the request as soon as it is there.
     const wanted = asked ?? (stored === 'team' ? 'team' : 'local')
     const which: Which = wanted === 'team' && remote !== null ? 'team' : 'local'
@@ -160,9 +193,21 @@ export function withBoards<P extends PageProps>(Page: ComponentType<P>) {
       if (!request) return
       followed.add(request.id)
       if (asked) setStored(asked)
+      const sent = inviteIn(request.context)
+      if (sent) {
+        setInvite(sent)
+        forgetInvite()
+      }
     }, [request, asked, setStored])
     return (
-      <OnBoard change={setStored} host={host} remote={remote} which={which}>
+      <OnBoard
+        change={setStored}
+        host={host}
+        invite={invite}
+        onInviteDone={() => setInvite(null)}
+        remote={remote}
+        which={which}
+      >
         {(scoped) => <Page {...props} host={scoped} key={which} paneId={which === 'team' ? `${pane}:team` : paneId} />}
       </OnBoard>
     )

@@ -2721,7 +2721,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::member::invite",
-        "Make an invite to the team for a person, or for another machine of a member. It works once, and is for everything the team shares on that engine, this board among it. People only; for others than yourself, admins only.",
+        "Make an invite to the team: with name for that person, or for another machine of a member, and it works once; without it for anybody who has it, each under a name of their own. It is good for a week and is for everything the team shares on that engine, this board among it. Send its link: it opens the person's own console and asks them to join. People only; for others than yourself, admins only.",
         team::invite,
     );
     register(
@@ -2740,7 +2740,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register_here(
         ctx,
         "kanban::team::join",
-        "Join a team with an invite, or open the board of a server this machine joined already. The board of this machine stays, next to it. The answer says whether the team board is connected; code KEY_PREFIX_TAKEN: both boards number their tickets alike, and kanban::board::rekey here connects it. Needs the identity worker. People only.",
+        "Join a team with an invite (its link works too), or open the board of a server this machine joined already. The board of this machine stays, next to it. The answer says whether the team board is connected; code KEY_PREFIX_TAKEN: both boards number their tickets alike, and kanban::board::rekey here connects it. Needs the identity worker. People only.",
         None,
         remote::join,
     );

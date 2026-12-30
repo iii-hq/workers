@@ -540,7 +540,8 @@ is known by their iii cloud account.
 2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address.
 
 Whoever may open the computer gets in: share it with the team for that. Who can't open it (a Viewer, somebody of
-another team) comes with an invite, which `identity` still makes.
+another team) needs an invite, and another door: iii cloud's lets in only who may open the computer. Set
+[`invite_door`](https://github.com/iii-hq/workers/tree/main/identity#a-link-to-click) in the settings of `identity`.
 
 - The other side gets a token made for that computer alone, which lasts ten minutes, and never your sign-in. It says
   your GitHub login (or your name), your name and picture, and whether you run the computer. Not your email.

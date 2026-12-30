@@ -1,0 +1,98 @@
+import {
+  type Host,
+  ShadcnButton,
+  ShadcnDialog,
+  ShadcnDialogContent,
+  ShadcnDialogDescription,
+  ShadcnDialogTitle,
+} from '@iii-dev/console-ui'
+import type { FormEvent } from 'react'
+import { api, type RemoteInfo } from '../shared'
+import { asksName, Failed, TeamNameField, useAction, useTeamName } from './team-dialog'
+
+/** `host[:port]` of an invite: what its team is known by here. */
+const serverOf = (invite: string) => {
+  try {
+    return new URL(invite).host
+  } catch {
+    return ''
+  }
+}
+
+const done = async () => undefined
+
+/**
+ * What the link of an invite opens. Any page on the web can send a browser to this console with an invite of its own,
+ * so nothing is joined before the person says so, here.
+ */
+export function JoinDialog({
+  host,
+  invite,
+  remote,
+  onClose,
+  onJoined,
+}: {
+  host: Host
+  invite: string
+  remote: RemoteInfo | null | undefined
+  onClose: () => void
+  onJoined: () => void
+}) {
+  const { iii } = host
+  const named = asksName(invite)
+  const { name, setName } = useTeamName(iii, named)
+  const action = useAction(done)
+  const server = serverOf(invite)
+  const here = remote?.server === server && remote.code !== 'NOT_A_MEMBER'
+  const other = remote && !here && remote.code !== 'NOT_A_MEMBER' ? remote : null
+  const join = async () => {
+    const joined = await action.run(async () => {
+      if (other) await api.leaveTeam(iii)
+      await api.joinTeam(iii, { invite, ...(named ? { name: name.trim() } : {}) })
+    })
+    if (joined) onJoined()
+  }
+  return (
+    <ShadcnDialog onOpenChange={(open) => (open || action.busy ? undefined : onClose())} open>
+      <ShadcnDialogContent className="kb-dialog kb-team-dialog">
+        <ShadcnDialogTitle className="kb-dialog__title">
+          {here ? 'You are on this team already' : 'Join this team?'}
+        </ShadcnDialogTitle>
+        <ShadcnDialogDescription className="kb-team-part__text">
+          {here
+            ? `Its board is the one on ${remote.host}.`
+            : `The invite is from ${server || 'an unknown address'}. Join if you know who sent it: the team sees what you write on its board. The board of this machine stays yours, next to it.`}
+        </ShadcnDialogDescription>
+        {other ? (
+          <p className="kb-team-part__text">
+            The team board of {other.host} is open here now. Joining closes it; you can open it again without an invite.
+          </p>
+        ) : null}
+        <Failed action={action} />
+        <form
+          className="kb-team-form"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault()
+            if (here) onJoined()
+            else void join()
+          }}
+        >
+          {named && !here ? <TeamNameField action={action} name={name} onName={setName} /> : null}
+          <div className="kb-team-foot">
+            <ShadcnButton
+              autoFocus={!named}
+              disabled={remote === undefined || action.busy || (named && !here && !name.trim())}
+              size="sm"
+              type="submit"
+            >
+              {here ? 'Open the board' : action.busy ? 'Joining…' : 'Join'}
+            </ShadcnButton>
+            <ShadcnButton disabled={action.busy} onClick={onClose} size="sm" type="button" variant="ghost">
+              Not now
+            </ShadcnButton>
+          </div>
+        </form>
+      </ShadcnDialogContent>
+    </ShadcnDialog>
+  )
+}

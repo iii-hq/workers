@@ -158,7 +158,13 @@ pub struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Invite {
     pub id: String,
+    /// Empty for one for anybody who has it.
     pub name: String,
+    #[serde(default)]
+    pub anyone: bool,
+    /// How many machines came in with one for anybody.
+    #[serde(default)]
+    pub used: u32,
     #[serde(default)]
     pub admin: bool,
     pub expires_at: String,

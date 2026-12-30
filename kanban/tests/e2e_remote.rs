@@ -280,7 +280,8 @@ impl Identity {
             "member::invite",
             move |team, input| {
                 let code = uuid::Uuid::new_v4().simple().to_string();
-                let name = text(input, "name");
+                // One for anybody has no name.
+                let name = input["name"].as_str().unwrap_or_default().to_string();
                 team.invites
                     .push((code.clone(), name.clone(), input["admin"] == true));
                 let (_, url) = team.host.clone().unwrap();
@@ -342,9 +343,17 @@ impl Identity {
                     invite.split_once('#').map_or("", |(_, code)| code)
                 };
                 let at = team.invites.iter().position(|(open, _, _)| open == code);
-                let (_, name, admin) = team
-                    .invites
-                    .remove(at.ok_or_else(|| Error::Handler("this invite was used".into()))?);
+                if joined.lock().unwrap().is_some() && at.is_none() {
+                    return Err(remote_error("ALREADY_JOINED"));
+                }
+                let at = at.ok_or_else(|| Error::Handler("this invite was used".into()))?;
+                let (_, name, admin) = match team.invites[at].1.is_empty() {
+                    true => {
+                        let name = input["name"].as_str().unwrap();
+                        (String::new(), name.to_string(), false)
+                    }
+                    false => team.invites.remove(at),
+                };
                 let seat = Seat {
                     id: uuid::Uuid::new_v4().to_string(),
                     token: uuid::Uuid::new_v4().to_string(),
@@ -650,6 +659,38 @@ async fn without_the_identity_worker_only_the_team_is_missing() {
     assert_eq!(people["team"], false);
     assert_eq!(column(&people["people"], "id"), ["user"]);
     machine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::beside(&engine, "ana", &server).await;
+    let made = server.call("kanban::member::invite", json!({})).await;
+    assert_eq!(made["name"], "");
+    let invite = made["invite"].as_str().unwrap();
+    // The console of whoever opens it, asked to join with the same invite.
+    let link = made["link"].as_str().unwrap();
+    let (console, context) = link.split_once("?context=").unwrap();
+    assert_eq!(
+        console,
+        "http://localhost:3113/#/worker/kanban/kanban-board"
+    );
+    assert!(
+        context.starts_with("%7B%22join%22%3A%22ws%3A%2F%2F"),
+        "{context}"
+    );
+    assert!(context.ends_with(&format!("%23{}%22%7D", invite.split_once('#').unwrap().1)));
+
+    let join = json!({ "invite": invite, "name": "eva" });
+    ana.call("kanban::team::join", join.clone()).await;
+    ana.connected().await;
+    assert_eq!(ana.info().await["remote"]["user"], "eva");
+    // The link again: the board is open, or was closed here.
+    let again = ana.call("kanban::team::join", join).await;
+    assert_eq!(again["user"], "eva");
 }
 
 #[tokio::test(flavor = "multi_thread")]

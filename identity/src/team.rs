@@ -22,12 +22,18 @@ use sha2::{Digest, Sha256};
 pub const INVITE: &str = "invite";
 /// What a machine's token and an invite's code start with.
 pub const TOKEN_PREFIX: &str = "idt_";
-pub const CODE_PREFIX: &str = "idi_";
+const CODE_PREFIX: &str = "idi_";
+/// The code of an invite for anybody: whoever uses it says who they are.
+const LINK_PREFIX: &str = "idl_";
+/// How many machines one of those lets in, so that a link that got around cannot fill the team.
+const LINK_USES: u32 = 100;
 const INVITE_DAYS: i64 = 7;
 const NAME_MAX: usize = 40;
 /// How long an account's machine is remembered after it was last here, so that
 /// one that comes back is the same machine.
 const MACHINE_DAYS: i64 = 90;
+const NO_TEAM: &str =
+    "this engine has no team yet; name yourself and its address first (identity::team::setup)";
 /// What workers call the person of the machine they run on, and other words
 /// that are nobody's name.
 const RESERVED: [&str; 5] = ["user", "host", "system", "dispatch", "kanban-dispatch"];
@@ -94,7 +100,13 @@ impl Member {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub id: String,
+    /// Empty for one that lets in anybody who has it.
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anyone: bool,
+    /// How many machines came in with it, for one that stays open.
+    #[serde(default)]
+    pub used: u32,
     #[serde(default)]
     pub admin: bool,
     /// SHA-256 of the code.
@@ -182,6 +194,15 @@ impl Account {
     }
 }
 
+/// Why an invite let nobody in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JoinRefused {
+    /// It is no good, whoever comes with it.
+    Invite(&'static str),
+    /// It is good, and needs another name.
+    Name(String),
+}
+
 /// What a machine that joined with an invite gets.
 pub struct Joined {
     pub token: String,
@@ -201,10 +222,25 @@ fn secret(prefix: &str) -> String {
     format!("{prefix}{}{}", half(), half())
 }
 
+fn random_part(code: &str) -> Option<&str> {
+    code.strip_prefix(CODE_PREFIX)
+        .or_else(|| code.strip_prefix(LINK_PREFIX))
+}
+
+/// Whether this is meant as the code of an invite, whole or not.
+pub fn is_like_a_code(text: &str) -> bool {
+    random_part(text).is_some()
+}
+
 /// Whether this is a whole code of an invite, open or not.
 pub fn is_code(text: &str) -> bool {
-    text.strip_prefix(CODE_PREFIX)
+    random_part(text)
         .is_some_and(|random| random.len() == 64 && random.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Whether who comes with this code has to say their name.
+pub fn is_for_anyone(code: &str) -> bool {
+    code.starts_with(LINK_PREFIX)
 }
 
 pub fn same(a: &str, b: &str) -> bool {
@@ -353,9 +389,7 @@ impl Team {
         invited_by: &str,
         at: DateTime<Utc>,
     ) -> Result<(Invite, String), String> {
-        let host = self.host.as_deref().ok_or(
-            "this engine has no team yet; name yourself and its address first (identity::team::setup)",
-        )?;
+        let host = self.host.as_deref().ok_or(NO_TEAM)?;
         let name = clean_name(name)?;
         if same(&name, host) {
             return Err(format!(
@@ -376,13 +410,45 @@ impl Team {
                 "{name} is here with an account: on the other machine, sign in with it and join with the team's address"
             ));
         }
-        let code = secret(CODE_PREFIX);
+        // As it is written already.
+        let name = self
+            .member(&name)
+            .map_or(name, |member| member.name.clone());
+        Ok(self.open(name, admin, invited_by, at))
+    }
+
+    /// An invite for anybody who has it, for a week: each says their name, which has to be a new one. Only for who may
+    /// invite anybody by name.
+    pub fn invite_anyone(
+        &mut self,
+        invited_by: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(Invite, String), String> {
+        if !self.is_set_up() {
+            return Err(NO_TEAM.into());
+        }
+        if !self.vouches(invited_by, "", false) {
+            return Err(format!(
+                "{invited_by} is not an admin of the team, or not on it any more"
+            ));
+        }
+        Ok(self.open(String::new(), false, invited_by, at))
+    }
+
+    fn open(
+        &mut self,
+        name: String,
+        admin: bool,
+        invited_by: &str,
+        at: DateTime<Utc>,
+    ) -> (Invite, String) {
+        let anyone = name.is_empty();
+        let code = secret(if anyone { LINK_PREFIX } else { CODE_PREFIX });
         let invite = Invite {
             id: uuid::Uuid::new_v4().to_string(),
-            // As it is written already.
-            name: self
-                .member(&name)
-                .map_or(name, |member| member.name.clone()),
+            name,
+            anyone,
+            used: 0,
             admin,
             code: hash(&code),
             invited_by: invited_by.to_string(),
@@ -392,16 +458,52 @@ impl Team {
         self.invites
             .retain(|invite| after(&invite.expires_at, &now));
         self.invites.push(invite.clone());
-        Ok((invite, code))
+        (invite, code)
     }
 
-    /// Exchange an invite for a token. It works once.
-    pub fn join(&mut self, code: &str, now: &str) -> Result<Joined, String> {
-        let invite = self
+    /// The name of somebody new, who came with an invite for anybody. Never one that was given: whoever has that link
+    /// would write as somebody else.
+    fn new_name(&self, name: Option<&str>) -> Result<String, String> {
+        let name = name
+            .filter(|name| !name.trim().is_empty())
+            .ok_or("this invite is for anybody: say what the team will call you")?;
+        let name = clean_name(name)?;
+        let free = self.free_name(&name);
+        if free != name {
+            return Err(format!(
+                "the name {name} is taken on this team; {free} is free. If you are {name}, ask an admin for an invite with your name to add this machine"
+            ));
+        }
+        Ok(name)
+    }
+
+    /// Exchange an invite for a token. One with a name works once; one for anybody stays, and takes the name of who
+    /// comes.
+    pub fn join(
+        &mut self,
+        code: &str,
+        name: Option<&str>,
+        now: &str,
+    ) -> Result<Joined, JoinRefused> {
+        let mut invite = self
             .invite_for(code, now)
             .cloned()
-            .ok_or("this invite was used, taken back or is older than a week; ask for a new one")?;
-        self.invites.retain(|other| other.id != invite.id);
+            .ok_or(JoinRefused::Invite(
+                "this invite was used, taken back or is older than a week; ask for a new one",
+            ))?;
+        if invite.anyone {
+            if invite.used >= LINK_USES {
+                return Err(JoinRefused::Invite(
+                    "this link let in as many as it can; ask for a new one",
+                ));
+            }
+            invite.name = self.new_name(name).map_err(JoinRefused::Name)?;
+            for open in &mut self.invites {
+                open.used += u32::from(open.id == invite.id);
+            }
+        } else {
+            self.invites.retain(|other| other.id != invite.id);
+        }
         let token = secret(TOKEN_PREFIX);
         let machine = Machine {
             id: uuid::Uuid::new_v4().to_string(),
@@ -523,11 +625,15 @@ impl Team {
         Some(person)
     }
 
-    /// Take a member off the team, with the invites they made, or an invite
-    /// back. What they wrote stays, and so does their name. Answers whose it
-    /// was.
+    /// Take a member off the team, with the invites they made and every one
+    /// for anybody, which they may have, or an invite back. What they wrote
+    /// stays, and so does their name. Answers whose it was: nobody's (empty)
+    /// for an invite for anybody.
     pub fn remove(&mut self, who: &str) -> Result<String, String> {
         let who = who.trim();
+        if who.is_empty() {
+            return Err("say who: a member's name, or the id of an invite".into());
+        }
         let invited = self
             .invites
             .iter()
@@ -548,6 +654,7 @@ impl Team {
             member.machines.clear();
             member.admin = false;
             member.removed = true;
+            self.invites.retain(|invite| !invite.anyone);
         }
         self.take_back_invites();
         Ok(name)
@@ -602,6 +709,8 @@ impl Team {
                 .map(|invite| OpenInvite {
                     id: invite.id.clone(),
                     name: invite.name.clone(),
+                    anyone: invite.anyone,
+                    used: invite.used,
                     admin: invite.admin,
                     invited_by: invite.invited_by.clone(),
                     expires_at: invite.expires_at.clone(),
@@ -644,7 +753,14 @@ pub struct RosterMember {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenInvite {
     pub id: String,
+    /// Empty for one that lets in anybody who has it.
     pub name: String,
+    /// Whoever has it joins, each under a name of their own.
+    #[serde(default)]
+    pub anyone: bool,
+    /// How many machines came in with it, for one for anybody.
+    #[serde(default)]
+    pub used: u32,
     pub admin: bool,
     pub invited_by: String,
     pub expires_at: String,
@@ -765,7 +881,7 @@ mod tests {
 
     fn join(team: &mut Team, name: &str, admin: bool) -> Joined {
         let (_, code) = team.invite(name, admin, "clara", at()).unwrap();
-        team.join(&code, NOW).unwrap()
+        team.join(&code, None, NOW).unwrap()
     }
 
     fn account(subject: &str, handle: &str) -> Account {
@@ -795,12 +911,12 @@ mod tests {
         assert!(!is_code(&code[..code.len() - 1]) && !is_code(&code[1..]));
         assert!(team.invite_for(&code, "2027-01-03T09:59:59.000Z").is_some());
         assert!(team.invite_for(&code, "2027-01-03T10:00:00.000Z").is_none());
-        assert!(team.join("idi_other", NOW).is_err());
-        let joined = team.join(&code, NOW).unwrap();
+        assert!(team.join("idi_other", None, NOW).is_err());
+        let joined = team.join(&code, None, NOW).unwrap();
         assert_eq!(joined.person.name, "ana");
         assert_eq!(team.by_token(&joined.token), Some(joined.person));
         assert!(team.by_token(&code).is_none(), "the code is no token");
-        assert!(team.join(&code, NOW).is_err(), "used");
+        assert!(team.join(&code, None, NOW).is_err(), "used");
         assert!(!team.invites.iter().any(|other| other.id == invite.id));
     }
 
@@ -839,7 +955,7 @@ mod tests {
         let mut team = team();
         let (invite, code) = team.invite("ana", true, "clara", at()).unwrap();
         assert_eq!(team.remove(&invite.id).unwrap(), "ana");
-        assert!(team.join(&code, NOW).is_err());
+        assert!(team.join(&code, None, NOW).is_err());
     }
 
     #[test]
@@ -863,12 +979,15 @@ mod tests {
         let (_, of_clara) = team.invite("bia", false, "clara", at()).unwrap();
         assert_eq!(team.still(&ana), Some(ana.clone()));
         team.remove("ana").unwrap();
-        assert!(team.join(&eve, NOW).is_err(), "made by who was removed");
+        assert!(
+            team.join(&eve, None, NOW).is_err(),
+            "made by who was removed"
+        );
         assert!(team.still(&ana).is_none());
         for name in ["ana", "eve"] {
             assert!(by_ana(&mut team, name, false).is_err(), "{name}");
         }
-        assert!(team.join(&of_clara, NOW).is_ok());
+        assert!(team.join(&of_clara, None, NOW).is_ok());
         // Back, and no admin: one more machine of their own, and nobody else.
         join(&mut team, "ana", false);
         assert!(team.still(&ana).is_none(), "the old machine stays out");
@@ -893,7 +1012,7 @@ mod tests {
         // No admin any more, says the provider.
         let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
         assert!(!person.admin && !team.roster(NOW).members[0].admin);
-        assert!(team.join(&code, NOW).is_err());
+        assert!(team.join(&code, None, NOW).is_err());
         // What the team gave them, the provider does not take.
         join(&mut team, "bia", true);
         let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
@@ -1072,5 +1191,59 @@ mod tests {
         tokio::fs::write(&file, "{ not json").await.unwrap();
         assert!(store.update(|_| Ok::<_, String>(())).await.is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn an_invite_for_anybody_takes_new_names_only() {
+        let mut team = team();
+        join(&mut team, "ana", false);
+        team.invite("bia", false, "clara", at()).unwrap();
+        let (invite, code) = team.invite_anyone("clara", at()).unwrap();
+        assert!(is_code(&code) && is_for_anyone(&code) && invite.anyone);
+        for (taken, free) in [("ana", "ana-2"), ("Clara", "Clara-2"), ("bia", "bia-2")] {
+            match team.join(&code, Some(taken), NOW) {
+                Err(JoinRefused::Name(why)) => assert!(why.contains(free), "{why}"),
+                _ => panic!("{taken} is somebody already"),
+            }
+        }
+        for none in [None, Some(" "), Some("two words"), Some("user")] {
+            assert!(matches!(
+                team.join(&code, none, NOW),
+                Err(JoinRefused::Name(_))
+            ));
+        }
+        for name in ["rui", "eva"] {
+            let person = team.join(&code, Some(name), NOW).unwrap().person;
+            assert_eq!((person.name.as_str(), person.admin), (name, false));
+        }
+        let open = &team.roster(NOW).invites[1];
+        assert_eq!((open.anyone, open.used, open.name.as_str()), (true, 2, ""));
+
+        // Somebody who was removed may have the link.
+        team.remove("rui").unwrap();
+        assert!(matches!(
+            team.join(&code, Some("rui-2"), NOW),
+            Err(JoinRefused::Invite(_))
+        ));
+        assert_eq!(team.roster(NOW).invites.len(), 1, "bia's stays");
+    }
+
+    #[test]
+    fn an_invite_for_anybody_ends() {
+        let mut team = team();
+        let (invite, code) = team.invite_anyone("clara", at()).unwrap();
+        assert!(team.remove("").is_err(), "its name is nobody's");
+        assert_eq!(team.remove(&invite.id).as_deref(), Ok(""));
+        assert!(team.join(&code, Some("ana"), NOW).is_err());
+
+        let (_, code) = team.invite_anyone("clara", at()).unwrap();
+        for n in 0..LINK_USES {
+            assert!(team.join(&code, Some(&format!("m{n}")), NOW).is_ok());
+        }
+        assert!(team.join(&code, Some("ana"), NOW).is_err(), "full");
+
+        join(&mut team, "bruno", false);
+        assert!(team.invite_anyone("bruno", at()).is_err(), "no admin");
+        assert!(Team::default().invite_anyone("user", at()).is_err());
     }
 }

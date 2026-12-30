@@ -758,7 +758,12 @@ pub struct Person {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OpenInvite {
     pub id: String,
+    /// Empty for one for anybody who has it.
     pub name: String,
+    /// Whoever has it joins, each under a name of their own.
+    pub anyone: bool,
+    /// How many machines came in with one for anybody.
+    pub used: u32,
     pub admin: bool,
     pub expires_at: String,
 }
@@ -826,6 +831,8 @@ pub async fn people(ctx: Arc<Ctx>, _: Empty) -> Result<People, Error> {
             .map(|invite| OpenInvite {
                 id: invite.id.clone(),
                 name: invite.name.clone(),
+                anyone: invite.anyone,
+                used: invite.used,
                 admin: invite.admin,
                 expires_at: invite.expires_at.clone(),
             })
@@ -835,8 +842,10 @@ pub async fn people(ctx: Arc<Ctx>, _: Empty) -> Result<People, Error> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct InviteInput {
-    /// What the team will call them: one word. The name of a member is another machine of theirs.
-    pub name: String,
+    /// What the team will call them: one word. The name of a member is another machine of theirs. Left out: the invite
+    /// is for anybody who has it, for a week, each under a new name that they say when they join.
+    #[serde(default)]
+    pub name: Option<String>,
     /// They may invite and remove others.
     #[serde(default)]
     pub admin: bool,
@@ -844,8 +853,12 @@ pub struct InviteInput {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Invited {
-    /// What the person pastes into their kanban (kanban::team::join). It works once.
+    /// What the person pastes into their kanban (kanban::team::join). It works once, or for anybody without a name.
     pub invite: String,
+    /// The same invite to open in a browser, on the computer where that person's iii runs: it asks them to join.
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Empty for one for anybody.
     pub name: String,
     pub expires_at: String,
     /// The name is of somebody who is on the team or was: whoever uses the invite is that person, on one more machine.
@@ -867,7 +880,8 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
     let member = members::acting();
     let own = member
         .as_ref()
-        .is_some_and(|member| member.name.eq_ignore_ascii_case(input.name.trim()));
+        .zip(input.name.as_deref())
+        .is_some_and(|(member, name)| member.name.eq_ignore_ascii_case(name.trim()));
     // Anyone may add another machine of their own.
     only_admins(own && !input.admin)?;
     shared(&ctx, &ctx.members.roster())?;
@@ -876,7 +890,29 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
         ask["invited_by"] = json!(member.name);
     }
     let invited = identity(&ctx.iii, "member::invite", ask).await?;
-    serde_json::from_value(invited).map_err(|error| Error::Serde(error.to_string()))
+    let mut invited: Invited =
+        serde_json::from_value(invited).map_err(|error| Error::Serde(error.to_string()))?;
+    // Without a page of the team's own, the link goes to the console of whoever opens it.
+    if invited.link.is_none() {
+        invited.link = Some(console_link(&invited.invite));
+    }
+    Ok(invited)
+}
+
+/// The console's address for "open Kanban and ask to join with this" (ui/src/team/boards.tsx reads `join`), where it
+/// is by default. The page of the `identity` worker makes the same one.
+fn console_link(invite: &str) -> String {
+    let context: String = json!({ "join": invite })
+        .to_string()
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            byte => format!("%{byte:02X}"),
+        })
+        .collect();
+    format!("http://localhost:3113/#/worker/kanban/kanban-board?context={context}")
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
