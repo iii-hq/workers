@@ -141,6 +141,28 @@ describe('/side', () => {
     expect(host.showSideChat).not.toHaveBeenCalled()
   })
 
+  // Prevents: a question that goes out after the person pressed Stop.
+  it('sends nothing when Stop came while the side chat opened', async () => {
+    await chat()
+    call.mockImplementation(async () => {
+      stops++
+      return { session_id: 'side-1', meta: {} }
+    })
+    // False: the chat gives the words back, as after any Stop.
+    expect(await run('/side why?')).toBe(false)
+    expect(host.addToDraft).not.toHaveBeenCalled()
+    expect(claimDraftSend('side-1')).toBeUndefined()
+  })
+
+  // Prevents: a side chat that is compacted in place of the question.
+  it('asks nothing that is a command there', async () => {
+    await chat()
+    expect(await run('/side /compact explain this command')).toBe(true)
+    expect(call).not.toHaveBeenCalled()
+    expect(host.giveBack).toHaveBeenCalledOnce()
+    expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('/compact'))
+  })
+
   it('refuses a file whose bytes are not on the page', async () => {
     await chat()
     expect(await run('/side look', [file({ file: undefined })])).toBe(true)
@@ -315,6 +337,9 @@ describe('a command of a worker', () => {
     expect(await run('/standup Friday')).toBe(false)
     // Asked anew each time.
     expect(await run('/standup Friday')).toBe(true)
+    expect(await run('/standup Monday')).toBe(true)
+    // Another message in between: it is no longer the same question.
+    expect(await run('Good morning')).toBe(false)
     expect(await run('/standup Monday')).toBe(true)
     // Once it could be looked up, the next outage asks again.
     listed.mockResolvedValue(null)

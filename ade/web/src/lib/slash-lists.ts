@@ -45,6 +45,8 @@ interface SlashList<Entry = SlashCommand> {
   loading: boolean
   /** The last read that worked brought nothing. */
   empty: boolean
+  /** An agent's first such answer: `entries` are from before it. */
+  unsure: boolean
   readAt: number
 }
 
@@ -53,6 +55,7 @@ const NOTHING: SlashList<never> = {
   failed: false,
   loading: false,
   empty: false,
+  unsure: false,
   readAt: Number.NEGATIVE_INFINITY,
 }
 const SKILLS = 'skills'
@@ -153,6 +156,7 @@ async function readList(
     put(source, {
       entries: believed ? entries : list.entries,
       empty,
+      unsure: !believed,
       failed: false,
       loading: false,
       readAt: Date.now(),
@@ -201,8 +205,7 @@ async function readAgent(agent: string): Promise<void> {
   const source = `harness:${agent}`
   const read = () => refresh(source, () => fetchHarnessCommands(agent))
   await read()
-  const { empty, entries } = listOf(source)
-  if (!empty || entries?.length === 0) return
+  if (!listOf(source).unsure) return
   // A little longer: a timer can fire a moment early, and the list still count
   // as fresh.
   await new Promise((resolve) => setTimeout(resolve, EMPTY_AGAIN_MS + 50))
@@ -229,8 +232,8 @@ function has(entries: readonly SlashCommand[], command: string): boolean {
 
 /** Nobody can say what it holds. One that is only slow to come again still has
  *  what it had. */
-function unread({ entries, failed }: SlashList<unknown>): boolean {
-  return failed || !entries
+function unread({ entries, failed, unsure }: SlashList<unknown>): boolean {
+  return failed || unsure || !entries
 }
 
 /** Whether the agent of a chat of `harness` has `command` itself. */
@@ -263,8 +266,13 @@ export async function findListedWorkerCommand(
   // Nobody has to be asked whose these are.
   if (takenNames(page, [])?.has(word)) return null
   const agent = agentOf(harness)
-  const taken = () =>
-    takenNames(page, agent ? listOf(`harness:${agent}`).entries : [])
+  const taken = () => {
+    if (!agent) return takenNames(page, [])
+    const { entries, failed } = listOf(`harness:${agent}`)
+    // What it had before a failed read is still the agent's; what it didn't
+    // have can be by now.
+    return takenNames(page, failed && !has(entries ?? [], word) ? null : entries)
+  }
   const find = () =>
     findWorkerCommand(
       text,
@@ -331,7 +339,7 @@ export function useSlashEntries({
       ]
     }
     const commands = other ? (own.entries ?? []) : []
-    const taken = takenNames(page, other ? own.entries : [])
+    const taken = takenNames(page, !other ? [] : own.failed ? null : own.entries)
     const all = workers.entries ?? []
     const brought = all.map(
       (command): SlashCommand => ({
@@ -360,6 +368,7 @@ export function useSlashEntries({
   }, [
     other,
     own.entries,
+    own.failed,
     workers.entries,
     skills.entries,
     compact,

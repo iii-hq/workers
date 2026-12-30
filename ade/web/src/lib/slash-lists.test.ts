@@ -322,6 +322,42 @@ describe('an agent whose list is empty', () => {
     }
   })
 
+  // Prevents: an agent that starts again after a failed read counts as one
+  // without commands on its first empty answer.
+  it('is asked twice again after a failed read', async () => {
+    const { agentHasCommand } = await import('./slash-lists')
+    answer = async () => ({ commands: [] })
+    void agentHasCommand('acp-back', '/side')
+    await vi.advanceTimersByTimeAsync(2_100)
+    vi.setSystemTime(Date.now() + 31_000)
+    answer = async () => Promise.reject(new Error('down'))
+    expect(await agentHasCommand('acp-back', '/side')).toBe('unread')
+    answer = async () => ({ commands: [] })
+    const back = agentHasCommand('acp-back', '/side')
+    await vi.advanceTimersByTimeAsync(1_000)
+    answer = async () => ({ commands: [{ name: 'side' }] })
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(await back).toBe(true)
+  })
+
+  // Prevents: a word for the agent that a worker carries out, because the
+  // agent's list is from before it started again.
+  it('leaves a bare name to nobody while its list cannot be read again', async () => {
+    const { findListedWorkerCommand: find } = await import('./slash-lists')
+    answer = async () => ({ commands: [{ name: 'review' }] })
+    expect(await find('/standup', 'acp-was', [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    vi.setSystemTime(Date.now() + 31_000)
+    answer = async () => Promise.reject(new Error('down'))
+    expect(await find('/standup', 'acp-was', [])).toBe('unread')
+    expect(await find('/kanban:standup', 'acp-was', [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    // What it had is its own still.
+    expect(await find('/review', 'acp-was', [])).toBeNull()
+  })
+
   it('is unknown when it cannot be read, or has no such function', async () => {
     const { agentHasCommand } = await import('./slash-lists')
     answer = async () => Promise.reject(new Error('down'))

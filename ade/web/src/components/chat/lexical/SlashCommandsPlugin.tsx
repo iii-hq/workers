@@ -214,6 +214,11 @@ export function SlashCommandsPlugin({
     [menuOpenRef],
   )
 
+  const release = () => {
+    openRef.current = false
+    if (menuOpenRef) menuOpenRef.current = false
+  }
+
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
  pill and append a trailing space so the caret lands cleanly after it. */

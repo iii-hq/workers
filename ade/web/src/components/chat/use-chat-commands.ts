@@ -6,6 +6,7 @@ import { errText } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   type OwnCommand,
+  parseCompactCommand,
   parseOwnCommand,
   type SlashCommand,
 } from '@/lib/slash-commands'
@@ -124,7 +125,8 @@ export function useChatCommands(host: ChatCommandsHost): {
     openModelPicker,
   ])
 
-  const carryOut = async (own: OwnCommand, typed: Typed) => {
+  /** False when Stop came before anything was sent. */
+  const carryOut = async (own: OwnCommand, typed: Typed): Promise<boolean> => {
     const lead = typed.text.length - own.rest.length
     const rest = {
       text: own.rest,
@@ -133,13 +135,19 @@ export function useChatCommands(host: ChatCommandsHost): {
     const refuse = async (why: string) => {
       await host.giveBack(typed)
       host.warn(why)
+      return true
     }
     if (own.entry.disabled) return refuse(own.entry.disabled)
     if (own.entry.run) {
       // The words and files beside it are no part of the command.
       if (rest.text || rest.attachments.length > 0) await host.giveBack(rest)
       own.entry.run()
-      return
+      return true
+    }
+    if (parseCompactCommand(rest.text)) {
+      return refuse(
+        "/compact is a command in the side chat too, so it can't be asked about like that. Write a word before it.",
+      )
     }
     // The side chat stores its files itself, from their bytes.
     const gone = rest.attachments.find((file) => !file.file)
@@ -148,8 +156,10 @@ export function useChatCommands(host: ChatCommandsHost): {
         `${gone.name} is not on this page any more, so it can't go into a side chat. Attach it again.`,
       )
     }
+    const stops = host.stopCount()
     try {
       const side = await openSideChat({ sessionId: host.conversationId })
+      if (host.stopCount() !== stops) return false
       const text = host.addToDraft(side.session_id, {
         text: rest.text,
         attachments: rest.attachments.map(
@@ -163,6 +173,7 @@ export function useChatCommands(host: ChatCommandsHost): {
           'Your question waits in its side chat, because you left this chat before it opened. It goes out when you open that side chat.',
         )
       }
+      return true
     } catch (error) {
       return refuse(`Side chat not started. ${describeSideChatError(error)}`)
     }
@@ -237,13 +248,14 @@ export function useChatCommands(host: ChatCommandsHost): {
     if (agents === 'unread') return holdBack(typed)
     askedAbout.current = null
     if (agents) return false
-    await carryOut(own, typed)
-    return true
+    return carryOut(own, typed)
   }
   const run = (typed: Typed) => {
+    // Only the same words again are the answer to that question.
+    if (askedAbout.current !== typed.text.trim()) askedAbout.current = null
     const own = parseOwnCommand(typed.text, commands)
     if (own?.entry.yields) return unlessTheAgentHas(own, typed)
-    if (own) return carryOut(own, typed).then(() => true)
+    if (own) return carryOut(own, typed)
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }
