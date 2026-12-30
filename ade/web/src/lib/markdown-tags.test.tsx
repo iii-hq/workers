@@ -70,6 +70,9 @@ describe('a fold keeps what is written', () => {
     expect(rest).toContain('Conclusion')
     // One that closes nothing leaves the paragraph whole.
     expect(drawn('line</details> after').match(/<p/g)).toHaveLength(1)
+    expect(drawn('one <b>two</details> *three*</b>')).toBe(
+      '<p>one <b>two&lt;/details&gt; <em>three</em></b></p>',
+    )
   })
 
   it('is only one with a summary, or its end', () => {

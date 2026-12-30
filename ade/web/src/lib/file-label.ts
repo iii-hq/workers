@@ -24,7 +24,7 @@ export function sharedNames(source: string): string {
   if (!source.includes('/')) return ''
   const files = new Map<string, Set<string>>()
   for (const [word, mention, code] of source.matchAll(NAMED)) {
-    const written = mention ?? code ?? word
+    const written = mention?.trim() ?? code ?? word
     if (!written.includes('/')) continue
     const path = written
       .replace(POSITION, '')

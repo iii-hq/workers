@@ -28,6 +28,7 @@ it.each([
   ['`my notes/plan.md` and `old notes/plan.md`', 'plan.md'],
   ['#file(old/Dockerfile) #file(new/Dockerfile)', 'Dockerfile'],
   ['#file(ade/chat/) #file(ide/chat/)', 'chat'],
+  ['#file( old/a.ts ) #file(new/a.ts)', 'a.ts'],
 ])('knows a name used twice in %s', (text, name) => {
   expect(sharedNames(text)).toBe(name)
 })

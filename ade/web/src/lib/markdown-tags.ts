@@ -13,14 +13,14 @@ const PARTS =
 /** No reply nests deeper; a longer row of open tags stays text. */
 const DEEPEST = 20
 
-/** `home`: the paragraph a closing tag ended, where it goes back to if it closes
- *  nothing, with the words that stood behind it (`rest`). */
+/** A closing tag that ended a paragraph has the words behind it in `rest`.
+ *  `undo` makes the paragraph whole again, for one that closes nothing. */
 type Tag = {
   tag: string
   close: boolean
   written: string
-  home?: Element
   rest?: Element
+  undo?: () => void
 }
 type Piece = RootContent | Tag
 type Open = { tag: string; written: string; inside: RootContent[] }
@@ -82,7 +82,7 @@ function pair(pieces: Piece[], foldable: boolean): RootContent[] {
       into().push(piece)
       continue
     }
-    const { tag, close, written, home, rest } = piece
+    const { tag, close, written, rest, undo } = piece
     const fits =
       tag === 'details'
         ? foldable
@@ -94,10 +94,8 @@ function pair(pieces: Piece[], foldable: boolean): RootContent[] {
       const last = open.pop()
       if (last) into().push(element(tag, last.inside))
       if (rest) into().push(rest)
-    } else if (home) {
-      home.children.push(text(written) as ElementContent)
-      for (const node of rest?.children ?? []) home.children.push(node)
-    } else into().push(text(written))
+    } else if (undo) undo()
+    else into().push(text(written))
   }
   while (open.length > 0) drop()
   return done
@@ -117,12 +115,7 @@ function foldEndOf(node: Element): Tag | null {
   const end = node.children[at]
   if (end?.type !== 'raw') return null
   const behind = node.children.splice(at).slice(1)
-  const tag: Tag = {
-    tag: 'details',
-    close: true,
-    written: end.value,
-    home: node,
-  }
+  const tag: Tag = { tag: 'details', close: true, written: end.value }
   if (behind.some((child) => !isBlank(child))) tag.rest = element('p', behind)
   return tag
 }
@@ -138,11 +131,16 @@ export function rehypeTags() {
       if (parts.length > 0) found = true
       else pieces.push(child)
       if (child.type !== 'element') continue
+      const whole = [...child.children]
       const end = foldEndOf(child)
       walk(child)
       if (end?.rest) walk(end.rest)
       if (end) {
         found = true
+        end.undo = () => {
+          child.children = whole
+          walk(child)
+        }
         pieces.push(end)
       }
     }
