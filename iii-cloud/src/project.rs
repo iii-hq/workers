@@ -2710,6 +2710,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.auto_filled.retain(|k, _| !envs.contains(k));
         s.skipped_problems.retain(|k, _| !envs.contains(k));
         s.override_choices.retain(|k, _| !envs.contains(k));
+        s.agents_deploy.retain(|k| !envs.contains(k));
         s.env_switched.retain(|k, _| !envs.contains(k));
         s.secrets.retain(|r| !envs.contains(&r.environment_id));
         s.dismissed_alerts

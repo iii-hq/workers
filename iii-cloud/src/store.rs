@@ -125,6 +125,9 @@ pub struct State {
     /// made for: a changed pair no longer counts.
     pub override_choices:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, StoredChoice>>,
+    /// The environments the person lets any agent deploy to (`agents::allow`), by id. What is production when it is
+    /// asked for never counts.
+    pub agents_deploy: std::collections::BTreeSet<String>,
     /// `Workspace.source_sha` per worktree path, kept with `worktree_from_head`.
     pub worktree_source_sha: std::collections::BTreeMap<String, String>,
     pub connection: Option<Connection>,
@@ -241,6 +244,11 @@ impl State {
                 .get(&c.environment_id)
                 .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
         })
+    }
+
+    /// The person lets any agent deploy to it, and it is known not to be production.
+    pub fn agents_may_deploy(&self, env: &EnvironmentInfo) -> bool {
+        !env.production && self.agents_deploy.contains(&env.id)
     }
 
     pub fn find_check(&self, id: &str) -> Option<&Check> {

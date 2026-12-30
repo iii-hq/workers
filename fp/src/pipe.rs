@@ -442,6 +442,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::handoff"
             | "iii-cloud::agent::send"
             | "iii-cloud::agent::answer"
+            | "iii-cloud::agents::allow"
             | "iii-cloud::disconnect"
             | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"

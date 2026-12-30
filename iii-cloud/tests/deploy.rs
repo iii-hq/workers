@@ -5330,7 +5330,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
 
 fn auto_deploy(id: &str) -> AutoDeployRequest {
     AutoDeployRequest {
-        handoff_id: id.into(),
+        handoff_id: Some(id.into()),
+        check_id: None,
         why: None,
         expected_serving: None,
     }
@@ -5457,7 +5458,21 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
         })
     );
     handoff_of(&s, HandoffKind::Ready, None).await;
-    assert_eq!(brief(&s).auto, None);
+    let b = brief(&s);
+    assert_eq!((b.auto, b.agents_deploy), (None, false));
+    assert!(b.next_step.contains("you never deploy"), "{}", b.next_step);
+    // The person lets every agent deploy there: this one is told so, and how.
+    s.h.ctx
+        .store
+        .update(|st| st.agents_deploy.insert(ENV.into()));
+    let b = brief(&s);
+    assert!(b.agents_deploy);
+    assert!(
+        b.next_step.contains("`iii-cloud::auto::deploy {check_id}`"),
+        "{}",
+        b.next_step
+    );
+    assert!(!b.next_step.contains("you never deploy"));
 }
 
 #[tokio::test]

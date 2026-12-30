@@ -171,6 +171,8 @@ pub async fn disconnect(ctx: &Arc<Ctx>, _request: DisconnectRequest) -> Res<Conn
     ctx.unlink();
     let conn = Connection::signed_out(&cfg.cloud_url);
     ctx.set_connection(conn.clone());
+    // Whoever signs in next says it again.
+    ctx.store.update(|s| s.agents_deploy.clear());
     crate::alerts::reconcile(ctx);
     Ok(conn)
 }

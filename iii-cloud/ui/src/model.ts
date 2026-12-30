@@ -289,6 +289,7 @@ const PLAIN: Record<string, string> = {
   // Written for the agent: the person reads these only when a call of theirs reaches one.
   PERSON_ONLY: 'Changes to iii cloud are made on this page, not by your agent.',
   SECRET_VIA_API: 'Secret values are typed on this page, not sent by your agent.',
+  AGENTS_NOT_ALLOWED: "Agents can't deploy here: you can let them in this environment's Settings.",
   NOT_AUTOMATIC: 'Your agent only does this when you ask it to do it all for you on this page.',
   HANDOFF_ENDED: 'That hand-off to your agent has ended. Start a new one on this page.',
   PRODUCTION_IS_THE_PERSONS: 'Production is deployed from this page, by you.',
@@ -784,7 +785,7 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
 }
 
 export type Origin = {
-  /** Who started it, in words ("you", "bruno"); null when no one is named (a push). */
+  /** Who started it, in words ("you", "bruno", "an agent"); null when no one is named (a push). */
   by: string | null
   /** Where it came from. */
   from: 'machine' | 'push' | 'console' | 'merge'
@@ -821,9 +822,11 @@ export function deployOrigin(
   // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page" (any other deploy of this worker, "from this machine").
   const mine = type === 'rollback' && named === 'you'
   const from: Origin['from'] = pr != null ? 'merge' : machine || mine ? 'machine' : type === 'push' ? 'push' : 'console'
-  // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you".
-  const by =
-    from === 'machine' || (from === 'merge' && local?.approved_by_worker)
+  // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you", and only
+  // the worker's record knows that an agent did.
+  const by = local?.by
+    ? 'an agent'
+    : from === 'machine' || (from === 'merge' && local?.approved_by_worker)
       ? named && named !== 'an API key'
         ? named
         : 'you'
