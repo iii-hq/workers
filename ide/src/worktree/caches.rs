@@ -18,7 +18,7 @@ use super::aside::{UNDER_WAY, is_under_way};
 use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
-use super::ignored::{ENTRIES, can_be_made_again, names_of_ignored};
+use super::ignored::{ENTRIES, can_be_made_again, names_of_ignored, repository_in};
 use super::list::{Repository, gone, real};
 use super::losses::{at_work, inside, is_another};
 use super::mark;
@@ -168,30 +168,8 @@ fn found(folder: &Path, names: &[String]) -> Vec<Cache> {
         let bytes = usage.frees_bytes;
         Cache { path, bytes }
     };
-    all.retain(|path| !holds_repository(&folder.join(path)));
+    all.retain(|path| repository_in(&folder.join(path)).is_none());
     all.into_iter().map(sized).collect()
-}
-
-/// A clone somebody keeps in there, or a package they work on. A folder that
-/// cannot be read says neither, and stays as well.
-fn holds_repository(folder: &Path) -> bool {
-    let mut open = vec![folder.to_path_buf()];
-    while let Some(folder) = open.pop() {
-        let Ok(entries) = folder.read_dir() else {
-            return true;
-        };
-        for entry in entries {
-            // Of a link only the link is in there.
-            let kind = entry.and_then(|entry| Ok((entry.file_type()?, entry)));
-            match kind {
-                Ok((_, entry)) if entry.file_name() == ".git" => return true,
-                Ok((kind, entry)) if kind.is_dir() => open.push(entry.path()),
-                Ok(_) => {}
-                Err(_) => return true,
-            }
-        }
-    }
-    false
 }
 
 fn look(folder: &Path, path: PathBuf, left: &mut usize, all: &mut Vec<PathBuf>) {

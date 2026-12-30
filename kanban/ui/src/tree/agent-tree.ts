@@ -63,6 +63,7 @@ export type TreeTicket = {
   parent_id: string | null
   project_id: string | null
   assignee: string | null
+  assignee_owner?: string | null
   updated_at: string
 }
 

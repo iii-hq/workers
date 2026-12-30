@@ -13,6 +13,7 @@ use crate::config::ShellConfig;
 use crate::exec::host::build_command;
 use crate::exec::policy::ExecOverrides;
 use crate::fs::error::FsError;
+use crate::quiet_git;
 
 use super::setup::Setup;
 
@@ -128,9 +129,39 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     git_for(at, args, limit, None, None).await
 }
 
-/// The same for somebody who waits for it: `setup` hears the percent of the
-/// files git writes, and can stop it. `makes` is the folder it makes, looked at
-/// in the moment a stopped git has ended: what is there later is somebody else's.
+/// A git that only looks, at a folder others write in: it starts none of the
+/// programs the settings there name, and fetches nothing (see [`quiet_git`]).
+/// Files with a filter are compared as they are on disk.
+pub async fn look(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    let argv: Vec<String> = ["git", "--no-optional-locks"]
+        .iter()
+        .chain(args)
+        .map(|arg| arg.to_string())
+        .collect();
+    let Some(verb) = quiet_git::look(&argv) else {
+        return Err(FsError::new("S216", format!("git {args:?} is no look")));
+    };
+    // It exits 1 when there are none. Settings git cannot read fail the look too.
+    let listed = quiet(at, &quiet_git::listing(&argv, verb), limit).await?;
+    let names = if listed.code == Some(1) {
+        ""
+    } else {
+        listed.all()?
+    };
+    let argv = quiet_git::quieted(&argv, verb, names).map_err(|e| FsError::new("S216", e))?;
+    quiet(at, &argv, limit).await
+}
+
+async fn quiet(at: At<'_>, argv: &[String], limit: Duration) -> Result<Output, FsError> {
+    let mut cmd = command(at)?;
+    cmd.args(&argv[1..]).envs(quiet_git::QUIET_ENV);
+    run(cmd, limit, None, None).await
+}
+
+/// The same as [`git`] for somebody who waits for it: `setup` hears the percent
+/// of the files git writes, and can stop it. `makes` is the folder it makes,
+/// looked at in the moment a stopped git has ended: what is there later is
+/// somebody else's.
 pub async fn git_for(
     at: At<'_>,
     args: &[&str],
@@ -144,6 +175,15 @@ pub async fn git_for(
         // Git keeps quiet for two seconds, and in a pipe says nothing at all.
         cmd.env("GIT_PROGRESS_DELAY", "0");
     }
+    run(cmd, limit, setup, makes).await
+}
+
+async fn run(
+    cmd: tokio::process::Command,
+    limit: Duration,
+    setup: Option<&Setup>,
+    makes: Option<&Path>,
+) -> Result<Output, FsError> {
     let (mut child, stdout, stderr) = started(cmd)?;
     #[cfg(windows)]
     let tree = crate::repository::windows::Tree::loose(&child);

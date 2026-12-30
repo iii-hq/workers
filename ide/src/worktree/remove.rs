@@ -241,14 +241,25 @@ async fn delete_unless(
     let mut lost: Vec<String> = runs().await.into_iter().collect();
     let remotes = Known::new(order.remotes, &marked.mark.remotes);
     lost.extend(last_look(repo, wt, &marked.admin, &aside.place, &remotes).await?);
+    #[cfg(test)]
+    if let Some(then) = AFTER_THE_LOOK.take() {
+        then();
+    }
     if lost.is_empty() {
-        // And once more: a filter git ran for the look can have left one.
+        // And once more: one can have come in meanwhile.
         lost.extend(runs().await);
     }
     if lost.is_empty() {
         aside.delete().await?;
     }
     Ok(lost)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does between the last look at the files and at the programs.
+    pub(super) static AFTER_THE_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The branch the worker made for this worktree, while it still is the one

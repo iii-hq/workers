@@ -537,12 +537,14 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
-      # identity: two machines against engines the tests start themselves, a real
-      # secrets worker and a real rbac-proxy. Without them the suite above skips.
-      - name: Install pinned iii engine and build secrets and rbac-proxy (identity)
-        if: matrix.worker == 'identity'
+      # identity, chat-client: several machines against engines the tests start
+      # themselves, with real workers next to them. Without those the suite above
+      # skips.
+      - name: Install pinned iii engine and build the workers next to it (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKERS: secrets rbac-proxy ${{ matrix.worker == 'chat-client' && 'identity chat-server' || '' }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
@@ -552,7 +554,7 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           iii --version
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
-          for worker in secrets rbac-proxy; do
+          for worker in $WORKERS; do
             cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
             built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
             [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
@@ -560,8 +562,8 @@ jobs:
             echo "III_${name}_BIN=$built" >> "$GITHUB_ENV"
           done
 
-      - name: End to end (identity)
-        if: matrix.worker == 'identity'
+      - name: End to end (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e

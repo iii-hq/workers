@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clone_dir::{blocking, kept_in, probe, same_volume};
 use super::fast_checkout::CheckoutCache;
-use super::git::{At, LOOK_LIMIT, git};
+use super::git::{At, LOOK_LIMIT, look};
 use super::mark::common_dir;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -62,7 +62,7 @@ async fn shares(repo: At<'_>, beside: &Path, cache: &CheckoutCache) -> bool {
 /// without an index, as in a bare repository.
 pub async fn checkout_bytes(at: At<'_>) -> Option<u64> {
     let args = ["ls-files", "--debug", "--", ":/"];
-    let out = git(at, &args, LOOK_LIMIT).await.ok()?;
+    let out = look(at, &args, LOOK_LIMIT).await.ok()?;
     let sizes = out.all().ok()?.lines().filter_map(|line| {
         let size = line.strip_prefix("  size: ")?.split('\t').next()?;
         size.parse::<u64>().ok()

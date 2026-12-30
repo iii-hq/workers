@@ -31,6 +31,7 @@ fn rec(id: &str, status: JobStatus, finished_at_ms: Option<u64>) -> JobRecord {
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     }
 }
 
@@ -49,7 +50,7 @@ async fn insert_then_get_round_trips_the_record() {
         finalized: false,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -76,7 +77,7 @@ async fn list_all_includes_inserted_jobs() {
         finalized: false,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -85,7 +86,7 @@ async fn list_all_includes_inserted_jobs() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -107,7 +108,7 @@ async fn running_count_excludes_terminal_states() {
         finalized: false,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -116,7 +117,7 @@ async fn running_count_excludes_terminal_states() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -125,7 +126,7 @@ async fn running_count_excludes_terminal_states() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -134,7 +135,7 @@ async fn running_count_excludes_terminal_states() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -165,7 +166,7 @@ async fn remove_old_retention_matrix() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -181,7 +182,7 @@ async fn remove_old_retention_matrix() {
         finalized: false,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -197,7 +198,7 @@ async fn remove_old_retention_matrix() {
         finalized: true,
         child: None,
         host_pid: None,
-        owner_session_id: None,
+        background: None,
         cwd: None,
     })
     .await;
@@ -220,7 +221,7 @@ async fn concurrent_inserts_and_lookups_dont_deadlock() {
                 finalized: false,
                 child: None,
                 host_pid: None,
-                owner_session_id: None,
+                background: None,
                 cwd: None,
             })
             .await;
