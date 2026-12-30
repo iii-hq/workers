@@ -25,12 +25,17 @@ where they write from, with your own session's id:
 | `surface` | The person is in | Do |
 |---|---|---|
 | `console` | The ADE | Ask |
-| `android`, `apple`, `desktop` | The iii app | Make the native screen, without asking |
+| `android`, `apple`, `desktop` | The iii app | Make the native screen, without asking, and say where it opens |
 | Anything else, or none | Unknown | Ask |
 
 Ask once, with `harness::ask`, before any file. Say in the question that the
 native screen opens in the iii app and not in the ADE, and give the two: **a
 page in the ADE**, or **a native screen in the iii app**.
+
+When you go on without asking, your first message, before any file, says that
+the screen opens in the iii app and not in the ADE. The mark can be old: a
+conversation started in the app and continued here still has the app's, and that
+line is what lets the person stop you in time.
 
 For the native screen, leave this skill and read `native-ui`, or
 `iii-native-ui` in Claude Code. Both come with the kit `iii/app-skills`: when
