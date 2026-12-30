@@ -72,7 +72,7 @@ describe('an app that declares less and asks', () => {
     expect(warned(h)).toEqual([])
   })
 
-  it('is warned where it uses a piece all the same, and always of what is a widget\'s', async () => {
+  it("is warned where it uses a piece all the same, and always of what is a widget's", async () => {
     const widget = "native-ui: Widget is for a widget's view: declare the widget in defineApp({ widgets })"
     expect(warned(await mounted('asked9'))).toEqual([widget])
     expect(warned(await mounted('asked9', { catalog: 8 }))).toEqual([
