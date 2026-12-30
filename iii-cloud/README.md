@@ -537,14 +537,18 @@ is known by their iii cloud account.
 
 1. On the computer, set `provider: iii-cloud` in the settings of `identity`, and
    `identity::team::setup {name, url: "wss://<address>.iii.cloud/_iii/ws"}`. Nobody signs in to iii cloud there.
-2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address.
+2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address. For the
+   chat, the team link does that: **Copy team link** in Team chat, one for everybody.
 
 Whoever may open the computer gets in: share it with the team for that. Who can't open it (a Viewer, somebody of
-another team) comes with an invite, which `identity` still makes.
+another team) cannot come in by that address, not even with an invite: iii cloud itself turns them away there. An
+invite needs an address of its own, with an
+[`rbac-proxy`](https://github.com/iii-hq/workers/tree/main/rbac-proxy) behind it.
 
 - The other side gets a token made for that computer alone, which lasts ten minutes, and never your sign-in. It says
   your GitHub login (or your name), your name and picture, and whether you run the computer. Not your email.
-- Whoever may open a computer also has its terminal. Give an invite instead to who should reach only the board.
+- Whoever may open a computer also has its terminal. Who should reach only the board needs an invite, and that other
+  address.
 - `identity-iii-cloud::token` and `identity-iii-cloud::verify` answer the `identity` worker and nobody else. An API key
   is of an environment, not of a person, so with one connected here `identity::join` says `SIGN_IN_REQUIRED`.
 

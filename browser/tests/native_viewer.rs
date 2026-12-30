@@ -195,6 +195,8 @@ async fn call(client: &IIIClient, function_id: &str, payload: Value) -> Value {
 
 /// A loopback HTTP server answering every request with `html`; lives as
 /// long as the test process.
+/// Each connection has its own thread: Chromium opens some ahead and sends
+/// nothing on them, and the page's request must not wait behind one of those.
 fn serve_html(html: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
