@@ -142,7 +142,7 @@ function Root() {
             <Column gap={2}>
               <Text role="smallStrong">{stage() === 'broken' ? 'Nobody has it yet' : 'You have it'}</Text>
               <Text role="small" tone="muted">
-                {stage() === 'broken' ? 'It calls Noor in 4 minutes' : 'Nobody else was woken up'}
+                {stage() === 'broken' ? 'It calls Noor in 4 minutes' : 'Nobody else had to be called'}
               </Text>
             </Column>
             {stage() === 'fixed' ? (
