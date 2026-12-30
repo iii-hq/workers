@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { markdownSourceKey } from '@/lib/composer-editor/markdown-source'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import type { FileHit } from '@/lib/file-search'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
@@ -426,7 +427,8 @@ describe('a menu that was closed', () => {
   beforeEach(() => {
     answers = { [SKILLS]: () => skills('review') }
   })
-  const history = (redo = false) => press('z', { ctrlKey: true, shiftKey: redo })
+  const history = (redo = false) =>
+    press('z', { ctrlKey: true, shiftKey: redo })
 
   it.each([
     ['Tab', '- a\n  - b\n- /rev', false],
@@ -518,13 +520,16 @@ describe('a menu that was closed', () => {
   })
 
   // The paste is an edit appended to an empty one then.
-  it('stays closed for a paste beside a style an undo has opened up', async () => {
-    await render()
-    await type('so **bold**')
-    now += 5_000
-    await type(' x')
+  it('stays closed for a paste behind a style that is opened up', async () => {
+    await render(undefined, undefined, { initialText: 'so **bold**' })
+    const caret = (at: number) =>
+      act(async () => void editor().commands.setTextSelection(at))
+    await caret(1)
+    await type('x')
     await history()
+    await caret(editor().state.doc.content.size - 1)
     expect(words()).toBe('so **bold**')
+    expect(markdownSourceKey.getState(editor().state)?.revealed).toHaveLength(1)
     await paste(' /rev')
     expect(words()).toMatch(/ \/rev$/)
     expect(rows()).toEqual([])
