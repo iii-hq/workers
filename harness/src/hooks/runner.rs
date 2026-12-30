@@ -381,7 +381,7 @@ impl HookRegistry {
     /// `description` is the `agent_call` wrapper's display-only description,
     /// sent as `call.description` when present.
     #[allow(clippy::too_many_arguments)]
-    pub async fn run_pre_call(
+    pub(super) async fn pre_call_chain(
         &self,
         record: &TurnRecord,
         step: u64,
@@ -1427,8 +1427,9 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// first matched binding and keeps every later binding, the holder's own
 /// included: each is a hook of its own. A later `approval::gate` lets the
 /// released call pass because its record is marked approved. If the
-/// holder no longer observes the point, nothing runs: the chain shape changed
-/// under the hold and the safe resume point is unknowable.
+/// holder does not observe the point (any more), the safe resume point is
+/// unknowable: only `approval::gate` runs, which may not have judged the call,
+/// unless one of its own cards held it.
 fn chain_slice(
     bindings: Vec<HookBinding>,
     namespace: &str,
@@ -1444,7 +1445,11 @@ fn chain_slice(
     };
     match matched.iter().position(|b| b.target == holder) {
         Some(i) => matched.split_off(i + 1),
-        None => Vec::new(),
+        None if super::gate::held_by_gate(holder) => Vec::new(),
+        None => {
+            matched.retain(|b| b.target == super::APPROVAL_GATE_ID);
+            matched
+        }
     }
 }
 
@@ -1787,6 +1792,20 @@ mod tests {
     fn chain_slice_runs_nothing_when_the_holder_was_unbound() {
         let chain = vec![binding("mutate", 10), binding("audit", 30)];
         assert!(chain_slice(chain, "default", "shell::run", Some("gone")).is_empty());
+    }
+
+    #[test]
+    fn chain_slice_keeps_only_the_approval_gate_when_the_holder_was_unbound() {
+        use crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID;
+        use crate::hooks::APPROVAL_GATE_ID;
+        let left = |holder| {
+            let gate = binding(APPROVAL_GATE_ID, 20);
+            let chain = vec![binding("mutate", 10), gate, binding("audit", 30)];
+            chain_slice(chain, "default", "shell::run", Some(holder))
+        };
+        assert_eq!(ids(&left("gone")), [APPROVAL_GATE_ID]);
+        // It holds a call after the run the gate let it have.
+        assert!(left(FILESYSTEM_ACCESS_WATCH_ID).is_empty());
     }
 
     #[test]

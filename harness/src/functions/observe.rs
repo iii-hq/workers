@@ -53,7 +53,8 @@ pub const OBSERVE_ID: &str = "harness::observe";
 pub const UNOBSERVE_ID: &str = "harness::unobserve";
 
 /// Side-effect-free "what would the gate decide" probe. Absent when the
-/// deployment runs no approval worker — see [`approval_allows_unattended`].
+/// project has no approval worker, or its worker is away — see
+/// [`approval_allows_unattended`].
 const APPROVAL_EVALUATE_ID: &str = "approval::evaluate";
 
 /// Compose reports each operation's progress as calls of this function, in
@@ -2038,10 +2039,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
 /// side-effect-free — probing must not write a pending record nobody asked
 /// for) and bind only what it allows outright.
 ///
-/// Fail-open ONLY when the gate is absent: with no approval worker registered,
-/// a direct call needs no approval either, so the reaction grants nothing the
-/// session did not already have. Any other failure fails CLOSED — an
-/// undetermined verdict must not become a standing unattended call.
+/// Fail-open ONLY when the project has no gate: a direct call needs no approval
+/// there either, so the reaction grants nothing the session did not already
+/// have. Any other failure fails CLOSED, a gate that is away
+/// ([`crate::hooks::HookRegistry::gate_settled`]) included — an undetermined
+/// verdict must not become a standing unattended call.
 ///
 /// `limited`: the session has limits of its own, by which the caller judged
 /// the call. The gate then leaves the asking to them where the person said so.
@@ -2101,7 +2103,7 @@ pub(crate) async fn approval_allows(
 
 /// What the approval gate would decide, without a pending record.
 enum Verdict {
-    /// `allow`, or no approval gate on the bus.
+    /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
         verdict: String,
@@ -2109,8 +2111,8 @@ enum Verdict {
     },
 }
 
-/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the gate is
-/// absent; an undetermined verdict is an `Err`, which callers fail closed.
+/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
+/// no gate; an undetermined verdict is an `Err`, which callers fail closed.
 async fn approval_verdict(
     deps: &Deps,
     target: &str,
@@ -2118,9 +2120,10 @@ async fn approval_verdict(
     arguments: &Value,
     limited: bool,
 ) -> Result<Verdict, String> {
-    // No approval gate on this stack: the same verdict as its absence below,
+    let gated = Box::pin(deps.hooks.gate_settled(None)).await?;
+    // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
-    if deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
+    if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
     let resp = deps
@@ -2136,7 +2139,7 @@ async fn approval_verdict(
         Ok(v) => v,
         Err(e) => {
             let msg = e.to_string();
-            if is_function_absent(&msg) {
+            if !gated && is_function_absent(&msg) {
                 tracing::debug!(target, "approval-gate absent; no approval probe");
                 return Ok(Verdict::Allow);
             }

@@ -8,6 +8,7 @@ use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod agent_validator;
+mod gate_away;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -4792,6 +4793,23 @@ fn observers_of(id: &str, hook: &Value) -> Vec<Value> {
     }
 }
 
+/// `frames_before`: what the engine sends before it answers a function, such as
+/// an observer that comes or goes.
+async fn send_frames(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    frames: &Value,
+) {
+    let Some(frames) = frames.as_array() else {
+        return;
+    };
+    for frame in frames {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        socket.send(frame).await.unwrap();
+    }
+    // The SDK takes an observer in or out in a task of its own.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
 /// The error a refused engine call answers unless a test names another.
 fn store_busy() -> Value {
     json!({"code": "UNAVAILABLE", "message": "store busy"})
@@ -4958,6 +4976,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if hooks["never_answers"] == function {
                 continue;
             }
+            Box::pin(send_frames(&mut socket, &hooks["frames_before"][&function])).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();

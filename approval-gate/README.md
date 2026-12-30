@@ -300,9 +300,15 @@ runs with the person's own permissions in that harness (their Claude Code
 rules), so the person approves each one; the harness starts it only on the
 release of this hold. `approval::evaluate` answers `needs_approval` for it
 (or `deny`).
-Without approval-gate on the engine, delegation follows the engine's trust
+In a project without approval-gate, delegation follows the engine's trust
 like every other agent call: the harness starts it with no approval, and
 its permission questions still come to the person as cards.
+
+Stopping this worker does not turn approvals off. While the gate of a project
+is stopped, crashed or updating, agents' calls wait for it, about 10 seconds,
+and are then refused until it is back. To go on without approvals, remove the
+worker from the project (`compose::remove`). A gate started by hand, which the
+project's compose file does not declare, is expected until the harness restarts.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
