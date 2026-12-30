@@ -551,13 +551,15 @@ function makeHost(
         )
       },
       compose(draft) {
+        // Under the page's own name: it can only replace what it added.
+        const sources = draft.sources?.map((source) => `${scope}:${source}`)
         // Addressed to one chat (a card inside it): that chat's composer or
         // nothing. Never the chat used last, which may be another session.
         if (draft.sessionId !== undefined) {
           const target = composerForSession(draft.sessionId)
           if (target === null) return 'unavailable'
           if (draft.files && draft.files.length > 0)
-            attachToComposer(draft.files, target)
+            attachToComposer(draft.files, target, sources)
           if (draft.text) {
             insertIntoComposer(draft.text, {
               inline: draft.inline === true,
@@ -587,7 +589,8 @@ function makeHost(
             sizes: [2, 1],
           })
         }
-        if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
+        if (draft.files && draft.files.length > 0)
+          attachToComposer(draft.files, undefined, sources)
         if (draft.text) {
           insertIntoComposer(draft.text, {
             inline: draft.inline === true,

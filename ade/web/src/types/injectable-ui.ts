@@ -961,6 +961,8 @@ export interface Host {
     compose(draft: {
       text?: string
       files?: File[]
+      /** The full path each of `files` was read from, in their order. */
+      sources?: string[]
       inline?: boolean
       /**
        * Send the draft once the text lands, rather than leaving it for the

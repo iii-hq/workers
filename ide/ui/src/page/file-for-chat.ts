@@ -53,12 +53,12 @@ export async function addFileToChat(
   file: OpenFile & { unsaved: boolean },
   chat: () => string | null | undefined,
 ): Promise<string> {
-  const { relPath, entry, unsaved } = file
+  const { absPath, relPath, entry, unsaved } = file
   const pressedFor = chat()
   try {
     const attachment = await fileForChat(host, file)
     if (chat() !== pressedFor) return `${relPath} was not added: the chat changed while the file was read.`
-    if (!attachToChat(host, attachment, pressedFor)) {
+    if (!attachToChat(host, attachment, absPath, pressedFor)) {
       return `${relPath} was not added: more than one chat is open. Close the others and try again.`
     }
     if (entry.readOnly !== null) return `Added ${relPath} to the message, as it is on the disk now.`
@@ -70,12 +70,13 @@ export async function addFileToChat(
 
 /** Hands `file` to the message box, unsent. False when it isn't clear to which
     chat, or none can take it. */
-export function attachToChat(host: Host, file: File, conversationId: string | null | undefined): boolean {
+export function attachToChat(host: Host, file: File, absPath: string, conversationId: string | null | undefined): boolean {
   const compose = host.chat?.compose
   if (!compose) return false
-  const files = [file]
-  const result = compose({ files, beside: 'ext:ide', ifUnambiguous: true })
+  // Added again, it takes the place of the copy that is still in the message.
+  const files = { files: [file], sources: [absPath] }
+  const result = compose({ ...files, beside: 'ext:ide', ifUnambiguous: true })
   if (result !== 'ambiguous') return result !== 'unavailable'
   // Several chats are open: the one this page belongs to, if it is one of them.
-  return Boolean(conversationId) && compose({ files, sessionId: conversationId ?? undefined }) === 'composed'
+  return Boolean(conversationId) && compose({ ...files, sessionId: conversationId ?? undefined }) === 'composed'
 }

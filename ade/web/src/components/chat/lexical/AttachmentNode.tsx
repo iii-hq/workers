@@ -166,6 +166,19 @@ export function $isAttachmentNode(
 
 export type AttachmentPlacement = 'caret' | 'start' | 'end'
 
+/** Puts an attachment's chip where another's stands, by that one's id. */
+export function $replaceAttachmentNodes(
+  newer: ReadonlyMap<string, Attachment>,
+): void {
+  if (newer.size === 0) return
+  const visit = (node: LexicalNode): void => {
+    const next = $isAttachmentNode(node) && newer.get(node.getId())
+    if (next) node.replace($createAttachmentNode(next))
+    else if ($isElementNode(node)) node.getChildren().forEach(visit)
+  }
+  visit($getRoot())
+}
+
 /**
  * Put chips for `attachments` into the draft, each followed by a space so
  * typing carries on after it. `caret` lands them where the person is

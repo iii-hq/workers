@@ -148,7 +148,7 @@ describe('conversationToMarkdown', () => {
 
   /* A chip hydrated from a `file` block lists like any other: name, type and
      size. The store id is a console-internal handle, not transcript content. */
-  it('lists a stored-file chip by metadata without its attachment id', () => {
+  it('lists a stored-file chip by metadata without its attachment id or path', () => {
     const user: UserMessage = {
       id: 'u2',
       role: 'user',
@@ -161,6 +161,7 @@ describe('conversationToMarkdown', () => {
           size: 12345,
           type: 'application/pdf',
           attachmentId: 'a_1',
+          source: 'ide:/home/ann/report.pdf',
         },
       ],
     }
@@ -169,6 +170,7 @@ describe('conversationToMarkdown', () => {
       '**Attachments:** `report.pdf` (application/pdf, 12.1 KB)',
     )
     expect(out).not.toContain('a_1')
+    expect(out).not.toContain('/home/ann')
   })
 
   it('falls back to String(value) for non-serialisable function call input', () => {

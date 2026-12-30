@@ -206,21 +206,35 @@ export function claimDraftSend(conversationId: string): string | undefined {
   return text
 }
 
-type ComposerAttachListener = (files: File[]) => void
+/** `sources`: which file on the machine each is a copy of, see `Attachment`. */
+type ComposerAttachListener = (
+  files: File[],
+  sources?: readonly string[],
+) => void
 
-const attachments = bufferedBus<File[]>()
+const attachments = bufferedBus<{
+  files: File[]
+  sources?: readonly string[]
+}>()
 
 /** Hand files to the composer as attachments; buffered like inserts. */
-export function attachToComposer(files: File[], composerId?: string): void {
+export function attachToComposer(
+  files: File[],
+  composerId?: string,
+  sources?: readonly string[],
+): void {
   if (files.length === 0) return
-  attachments.publish(files, composerId ?? composerTarget())
+  attachments.publish({ files, sources }, composerId ?? composerTarget())
 }
 
 export function onComposerAttach(
   listener: ComposerAttachListener,
   composerId?: string,
 ): () => void {
-  return attachments.subscribe(listener, composerId)
+  return attachments.subscribe(
+    ({ files, sources }) => listener(files, sources),
+    composerId,
+  )
 }
 
 type ComposerFocusListener = () => void
