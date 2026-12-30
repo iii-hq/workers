@@ -144,10 +144,12 @@ turns:
 # The Commit panel's "Generate" button (shell::scm::commit-message). Read live
 # on every call, so edits apply without a restart.
 commit_messages:
-  # llm-router model id ("provider::model" or a bare model id). null = use the
-  # model the Commit panel passes (the chat's default model).
+  # llm-router model id ("provider::model" or a bare model id). null = the
+  # `writing` worker writes with its small model, in your style; without that
+  # worker, the chat's model writes.
   model: null
   # Reasoning effort: default (send no override) | minimal | low | medium | high | xhigh.
+  # The `writing` worker has a setting of its own for this.
   thinking: low
   # Free text appended to the prompt, e.g. "Use Conventional Commits".
   instructions: ""

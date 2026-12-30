@@ -1380,10 +1380,12 @@ async fn handle(
 
 /// How an observer came out of the bounded wait.
 enum Readiness {
+    /// Or it was: a one-shot that fired at once is over already.
     Active,
     /// Still waiting for its function's worker (or its target).
     Pending,
-    /// Ended in `error` or `disposed`: the reason's code and message.
+    /// Ended in `error`, or `disposed` before it fired: the reason's code and
+    /// message.
     Failed(String),
 }
 
@@ -1400,6 +1402,10 @@ fn no_args_hint(reason: &str) -> &'static str {
 async fn readiness(handle: &ObserverHandle) -> Readiness {
     match tokio::time::timeout(OBSERVE_READY_WAIT, handle.ready()).await {
         Ok(Ok(())) => Readiness::Active,
+        // `ready()` also fails for one that is over because it did its work.
+        Ok(Err(_)) if handle.state() == ObserverState::Disposed && handle.fires() > 0 => {
+            Readiness::Active
+        }
         Ok(Err(error)) => Readiness::Failed(
             handle
                 .reason()

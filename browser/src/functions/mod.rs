@@ -39,6 +39,7 @@ pub mod stream;
 pub mod styles;
 mod turn;
 pub mod upload;
+pub mod wrong;
 pub mod zoom;
 
 use std::sync::Arc;
@@ -78,7 +79,7 @@ pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return
      it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
      allowed) that tab's traffic leaves through that proxy while other tabs are unaffected. \
      From a shell, pass conversation_id=$III_SESSION_ID: the person who watches then sees whose \
-     page it is.";
+     page it is, and that conversation hears once they are done with a page you wait for.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str = "List every browser tab, live or asleep, with its current URL, title, activity, and who has \
      its page now (`holder`): an agent that acts in it, or a person who uses it themselves.";
@@ -285,7 +286,8 @@ pub const HANDOFF_DESC: &str = "Wait for a person. With `instructions`, ask them
      is done. Without, wait until a page that a person uses themselves is yours again. After 25 s \
      it returns via \"timeout\" and the request stays on their screen for 10 minutes: call again \
      with its handoff_id to go on waiting, or say in the chat what you wait for and end your \
-     turn. Until they are done nothing else that you call for is done on that page. Human \
+     turn: your conversation gets a message once they are done, if the call or its tab names \
+     it. Until they are done nothing else that you call for is done on that page. Human \
      acknowledgment is not proof — verify the expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
 pub const HANDOFF_CONFIRM_DESC: &str = "Say that what browser::handoff asked a person for is done, by its handoff_id, or the oldest \
@@ -314,7 +316,8 @@ pub const SCREENCAST_START_ID: &str = "browser::screencast::start";
 pub const SCREENCAST_START_DESC: &str = "Internal: start the live viewport feed — frames arrive as calls of \
      browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the \
      newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it \
-     lapses. Console-UI plumbing; agents use browser::screenshot. Not an agent function.";
+     lapses. With preview, max_width and every_ms it asks for small pictures of a tab that may \
+     sleep meanwhile. Console-UI plumbing; agents use browser::screenshot. Not an agent function.";
 pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
@@ -592,6 +595,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
             recording::RECORDING_KEEP_ID,
             recording::RECORDING_KEEP_DESC,
         ),
+        spec::<wrong::WrongReadInput, wrong::WrongReadOutput>(
+            wrong::WRONG_READ_ID,
+            wrong::WRONG_READ_DESC,
+        ),
+        spec::<wrong::WrongDetailInput, crate::wrong::Detail>(
+            wrong::WRONG_DETAIL_ID,
+            wrong::WRONG_DETAIL_DESC,
+        ),
         spec::<hint::PickHintInput, hint::PickHintOutput>(PICK_HINT_ID, PICK_HINT_DESC),
         spec::<pick::PickStartInput, pick::AckOutput>(PICK_START_ID, PICK_START_DESC),
         spec::<pick::PickResolveInput, pick::AckOutput>(PICK_RESOLVE_ID, PICK_RESOLVE_DESC),
@@ -669,6 +680,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_execute(iii, sessions);
     register_handoff(iii, sessions);
     register_handoff_confirm(iii, sessions);
+    sessions.register_turn_over();
     register_console_read(iii, sessions);
     register_network_read(iii, sessions);
     register_history(iii, sessions);
@@ -682,6 +694,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_field(iii, sessions);
     register_ask(iii, sessions);
     recording::register(iii, sessions);
+    wrong::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
     register_pick_resolve(iii, sessions);
@@ -937,7 +950,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
-                        let (headless, console_entries) = match &live {
+                        let (headless, console_entries, wrong) = match &live {
                             Some(session) => {
                                 // Chromium holds Runtime.evaluate while a
                                 // navigation is pending: a tab still loading
@@ -957,9 +970,9 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner())
                                     .len() as u64;
-                                (session.headless, entries)
+                                (session.headless, entries, session.wrong.count())
                             }
-                            None => (headless_default, 0),
+                            None => (headless_default, 0, 0),
                         };
                         let title = tab.title();
                         let favicon = tab.favicon();
@@ -981,6 +994,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
+                            wrong,
                             handoffs: Vec::new(),
                             conversation_id: tab.conversation_id.clone(),
                             conversation: None,
@@ -2559,10 +2573,17 @@ fn register_handoff_confirm(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if req.handoff_id.is_none() && req.session_id.is_none() {
                     return Err(handler_err("pass handoff_id or session_id"));
                 }
+                // It knows that it is done, as it says so itself.
+                let agent = (!by_person).then(|| {
+                    let id = req.handoff_id.as_deref();
+                    let tab = id.and_then(|id| sx.read_holds(|holds| holds.tab_of(id)));
+                    let tab = tab.or_else(|| req.session_id.clone()).unwrap_or_default();
+                    sx.agent_of(&Caller::of_call(false, None), &tab)
+                });
                 let resolved = sx.confirm_handoff(
                     req.handoff_id.as_deref(),
                     req.session_id.as_deref(),
-                    by_person,
+                    agent.as_ref(),
                     How::Confirmed,
                 );
                 Ok::<_, Error>(handoff::HandoffConfirmOutput {
@@ -4302,6 +4323,29 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
+                if let Some(wish) = req.thumbnail().map_err(handler_err)?
+                    && let Some(lease) = &lease
+                {
+                    let tab = get_tab(&sx, &req.session_id)?;
+                    let live = sx.get(&tab.id);
+                    let engine = match &live {
+                        Some(live) => Some(live.engine()),
+                        // Not known now: the renewal tells.
+                        None => sx.next_engine(),
+                    };
+                    if engine == Some(crate::config::BrowserEngine::Lightpanda) {
+                        return Err(handler_err(
+                            "lightpanda draws no pages: a tab of it has no thumbnail",
+                        ));
+                    }
+                    // A viewer has one of the two, the one it asked for last.
+                    if let Some(live) = &live {
+                        sx.leave_viewer(live, &lease.viewer_id).await;
+                    }
+                    sx.previews
+                        .join(&sx.config.load(), &tab, live.is_some(), lease, wish);
+                    return Ok::<_, Error>(pick::AckOutput { ok: true });
+                }
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
@@ -4311,10 +4355,14 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // and caps the push rate by time in the pump). A named
                 // viewer's repeat only renews its lease.
                 let joined = match &lease {
-                    Some(lease) => sx
-                        .join_viewer(&session, lease, preview)
-                        .await
-                        .map_err(handler_err)?,
+                    Some(lease) => {
+                        let joined = sx
+                            .join_viewer(&session, lease, preview)
+                            .await
+                            .map_err(handler_err)?;
+                        sx.previews.leave(&session.id, &lease.viewer_id);
+                        joined
+                    }
                     None => {
                         sx.join_anonymous_viewer(&session, preview)
                             .await
@@ -4340,10 +4388,14 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sx = sx.clone();
             async move {
+                let viewer_id = req.viewer_id.as_deref().map(str::trim);
+                if let Some(viewer_id) = viewer_id {
+                    sx.previews.leave(&req.session_id, viewer_id);
+                }
                 if let Some(session) = sx.get(&req.session_id) {
                     // Release this viewer; the CDP screencast stops only if
                     // no other consumer (e.g. a recording) remains.
-                    let released = match req.viewer_id.as_deref().map(str::trim) {
+                    let released = match viewer_id {
                         Some(viewer_id) => sx.leave_viewer(&session, viewer_id).await,
                         None => {
                             sx.leave_anonymous_viewer(&session, req.preview.unwrap_or(false))
@@ -4627,7 +4679,7 @@ fn viewer_name(raw: Option<&str>) -> Result<Option<String>, Error> {
 /// What a viewer's call for a picture answers. Without one, `frame_seq` stays
 /// the viewer's own: it must not take a picture it was not given for seen.
 fn pulled_output(
-    session: &Session,
+    (width, height): (u32, u32),
     answer: crate::pull::Answer,
     since: Option<u64>,
 ) -> frame::FrameOutput {
@@ -4642,20 +4694,41 @@ fn pulled_output(
                 frame_seq: picture.seq,
                 timestamp: picture.timestamp,
                 active: true,
+                asleep: false,
             }
         }
-        Answer::Nothing | Answer::Gone => {
-            let (width, height) = session.viewport();
-            frame::FrameOutput {
-                frame: None,
-                width,
-                height,
-                frame_seq: since.unwrap_or(0),
-                timestamp: crate::session::now_ms(),
-                active: matches!(answer, Answer::Nothing),
-            }
-        }
+        Answer::Nothing | Answer::Gone => frame::FrameOutput {
+            frame: None,
+            width,
+            height,
+            frame_seq: since.unwrap_or(0),
+            timestamp: crate::session::now_ms(),
+            active: matches!(answer, Answer::Nothing),
+            asleep: false,
+        },
     }
+}
+
+/// `browser::frame` for one that looks at the tab's thumbnail.
+async fn thumbnail(
+    sessions: &Sessions,
+    req: &frame::FrameInput,
+    pull: &frame::PullRequest,
+) -> Result<frame::FrameOutput, Error> {
+    let tab = get_tab(sessions, &req.session_id)?;
+    let answer = sessions
+        .previews
+        .pull(&tab, &pull.viewer_id, req.since_frame, pull.wait)
+        .await;
+    let size = match sessions.get(&tab.id) {
+        Some(session) => Some(session.viewport()),
+        None => sessions.previews.size(&tab.id),
+    };
+    Ok(frame::FrameOutput {
+        // Not one that closed meanwhile.
+        asleep: sessions.get(&tab.id).is_none() && sessions.tab(&tab.id).is_some(),
+        ..pulled_output(size.unwrap_or_default(), answer, req.since_frame)
+    })
 }
 
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
@@ -4666,6 +4739,13 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let pull = req.pull().map_err(handler_err)?;
+                if let Some(pull) = &pull
+                    && req
+                        .preview
+                        .unwrap_or_else(|| sx.previews.looks(&req.session_id, &pull.viewer_id))
+                {
+                    return thumbnail(&sx, &req, pull).await;
+                }
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
@@ -4674,6 +4754,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         frame_seq: 0,
                         timestamp: 0,
                         active: false,
+                        asleep: false,
                     });
                 };
                 if let Some(pull) = pull {
@@ -4682,7 +4763,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .pulls
                         .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
                         .await;
-                    return Ok(pulled_output(&session, answer, req.since_frame));
+                    return Ok(pulled_output(session.viewport(), answer, req.since_frame));
                 }
                 let active = session.screencast_on();
                 let output = match sx.picture(&session).await {
@@ -4700,6 +4781,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             frame_seq: latest.seq,
                             timestamp: latest.timestamp,
                             active,
+                            asleep: false,
                         }
                     }
                     None => frame::FrameOutput {
@@ -4709,6 +4791,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         frame_seq: 0,
                         timestamp: 0,
                         active,
+                        asleep: false,
                     },
                 };
                 Ok::<_, Error>(output)
