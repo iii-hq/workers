@@ -187,6 +187,12 @@ it('follows a file that was only moved in the words, and saves nothing for it', 
   await boot('make @attachment(id="plan") it  red', 'plan')
   const off = onDraftReplaced('s_1', refilled)
   await open()
+  // The composer has it now: its chips say no place.
+  await act(async () =>
+    api.setDraftAttachments('s_1', [chip('plan')], { reason: 'hydrate' }),
+  )
+  await comeBack()
+  expect(refilled).not.toHaveBeenCalled()
   elsewhere('make  it @attachment(id="plan") red', 'plan')
   await comeBack()
   expect(text()).toBe('make  it  red')
