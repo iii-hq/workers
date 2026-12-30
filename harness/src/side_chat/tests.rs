@@ -2433,6 +2433,9 @@ async fn what_waits_on_the_person_wakes_the_main_conversation() {
     let sid = fake.open().await.session_id;
     gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
     let woken = fake.told(WAKE).await;
+    // And opens it, when it was settled.
+    let opened = fake.told("session::reopen").await;
+    assert_eq!(opened, json!({ "session_id": MAIN }));
     let item = fake
         .deps
         .needs_you

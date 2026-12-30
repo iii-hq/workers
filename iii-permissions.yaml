@@ -216,7 +216,8 @@ rules:
   # never an agent's. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
-  # So are settling one, snoozing it and sorting them into groups.
+  # So are settling any of them (an agent settles its own with
+  # harness::settle), snoozing one and sorting them into groups.
   - '!session::settle'
   - '!session::reopen'
   - '!session::snooze'
@@ -330,6 +331,7 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
+  - '!harness::on-session-settled'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.
@@ -713,6 +715,9 @@ rules:
   # saved folders).
   - harness::set-description
   - harness::todo
+  # Says that the calling conversation is done: the harness stamps its id, and
+  # the next message opens it again.
+  - harness::settle
   - harness::projects::list
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).

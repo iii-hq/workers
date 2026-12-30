@@ -428,8 +428,13 @@ async fn judge(
         return hooked;
     }
     let policy = CompiledPolicy::from(policy);
-    // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    // What reaches nothing but the turn's own conversation.
+    let own = [
+        crate::todo::TODO_ID,
+        crate::description::SET_DESCRIPTION_ID,
+        crate::functions::settle::ID,
+    ];
+    if own.contains(&function_id)
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {

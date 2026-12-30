@@ -202,6 +202,7 @@ async fn main() -> Result<()> {
     let handles = Arc::new(LifecycleObservers::new(
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
+        configuration::observe_session_settled(&iii),
     ));
 
     // LAST: observe configuration changes.
