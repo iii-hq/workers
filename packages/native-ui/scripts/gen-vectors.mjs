@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
- * vectors/surface.json, vectors/parts.json and vectors/screen.json: what the
- * hosts' own code for these rules of catalog.json must find, worked out by
- * the reference implementations here (region's and surface's are in
- * src/surface.mjs, those of parts in src/parts.mjs and its cases in
- * parts-vectors.mjs, those of a screen in screen-vectors.mjs).
+ * vectors/surface.json, vectors/parts.json, vectors/screen.json and
+ * vectors/message.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs, those of parts in
+ * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
+ * screen-vectors.mjs, those of a message in src/messages.mjs and
+ * message-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -182,6 +184,15 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
+ * message.json, `message`:
+ *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
+ *     calls}]}], message.fold: the messages of one answer. at, the place in
+ *     the answer's calls where it is drawn; calls, the places of its calls.
+ *     A call in none keeps its row.
+ *   heights: [{name, height, since, wants, most, held, now, is: {height,
+ *     again}}], message.height: what a message has (null before the first)
+ *     and since when, what its body wants, the most it may have, whether it
+ *     is pressed; is, what it has now, and when to ask once more.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -192,6 +203,7 @@ import * as surface from '../src/surface.mjs'
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
 import { formatJson } from './gen-conformance.mjs'
+import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
 
@@ -1485,6 +1497,7 @@ export function generateVectors() {
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
+    ['vectors/message.json', `${formatJson(messageVectors())}\n`],
   ]
 }
 

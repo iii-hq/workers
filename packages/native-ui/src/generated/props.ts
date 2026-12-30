@@ -173,6 +173,16 @@ export interface DividerProps extends CommonProps {
   zone?: Prop<string>
 }
 
+/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the one of its tile, on a dark and on a light look alike: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. */
+export interface BandProps extends CommonProps {
+  gap?: Prop<number>
+  /** As Column.align. */
+  align?: Prop<CrossAlign>
+  /** As Column.justify. */
+  justify?: Prop<MainArrange>
+  children?: JSX.Element
+}
+
 /** Text (10). */
 export interface TextProps extends CommonProps {
   text?: Prop<string>
@@ -1041,6 +1051,17 @@ export interface WidgetProps extends CommonProps {
   open?: Prop<string>
   /** The params of that page. */
   openParams?: Prop<JsonValue>
+  body?: JSX.Element
+  /** Slot 0 (`body`). */
+  children?: JSX.Element
+}
+
+/** Message (43). Catalogue 10: the root of a message of the Chat (the message section). The SDK makes it around what the view renders: a script doesn't. With nothing in its body the message can't be drawn (message.cant). */
+export interface MessageProps extends CommonProps {
+  /** The message in words, from its declaration's text, at most limits.maxMessageTextChars: what is found, copied, read aloud, and drawn where the body can't be. null: there is none. */
+  text?: Prop<string>
+  /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
+  left?: Prop<JsonValue>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element

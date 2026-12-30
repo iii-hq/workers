@@ -711,6 +711,24 @@ export const FLOWS = [
       await h.press('ask')
     },
   },
+  {
+    name: 'catalog10-message',
+    app: 'catalog10-message',
+    description:
+      'Catalogue 10, a message of the Chat: ready carries the declaration of "kept" (of two functions, when done, catalog 10) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, "kept", {calls: [{fn, input, output, state}]}, {kind: "message", w: 660, h: 480, session: "s1"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn\'t fatal; a third, whose call says nothing, has neither, and left is [0].',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      const put = (key, size) => ({ fn: 'demo::put', input: { bucket: 'shop', key }, output: { size } })
+      const inst = await h.mountMessage('kept', [put('mug.png', 48_210)])
+      const two = [put('mug.png', 48_210), { ...put('cap.png', 9_100), fn: 'demo::finish' }]
+      await h.setMessageCalls(inst, two)
+      await h.setMessageCalls(inst, [...two, { fn: 'demo::put', input: { bucket: 'shop' }, output: {} }])
+      await h.resizeMessage(inst, 300)
+      await h.press('open')
+      await h.mountMessage('kept', [put('broken', 1)])
+      await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {} }])
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */

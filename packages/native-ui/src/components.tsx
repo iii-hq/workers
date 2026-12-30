@@ -11,6 +11,7 @@ import { EVENTS } from './generated/events'
 import type {
   AvatarProps,
   BadgeProps,
+  BandProps,
   BlocksProps,
   BoxProps,
   ButtonProps,
@@ -38,6 +39,7 @@ import type {
   ListDetailProps,
   ListRowProps,
   MarkdownProps,
+  MessageProps,
   MeterProps,
   PageProps,
   PinProps,
@@ -318,6 +320,13 @@ function defaultOf(node: ElementNode, tag: number): unknown {
 export const Column = /* @__PURE__ */ make<ColumnProps>('Column')
 export const Row = /* @__PURE__ */ make<RowProps>('Row')
 export const Box = /* @__PURE__ */ make<BoxProps>('Box')
+
+/**
+ * A Column filled with the worker's own colour, its tile's (catalogue 10):
+ * what is in it is drawn in the ink of that colour. A Band in a Band is a
+ * shade deeper.
+ */
+export const Band = /* @__PURE__ */ make<BandProps>('Band')
 export const Scroll = /* @__PURE__ */ make<ScrollProps>('Scroll')
 export const Spacer = /* @__PURE__ */ make<SpacerProps>('Spacer')
 export const Divider = /* @__PURE__ */ make<DividerProps>('Divider')
@@ -612,6 +621,12 @@ export const ListDetail = /* @__PURE__ */ make<ListDetailProps>('ListDetail')
  * which never scrolls.
  */
 export const Widget = /* @__PURE__ */ make<WidgetProps>('Widget')
+
+/**
+ * Catalogue 10: the root of a message of the Chat. `defineMessage` makes it
+ * around what its view gives: an app doesn't write it.
+ */
+export const Message = /* @__PURE__ */ make<MessageProps>('Message')
 export const Sheet = /* @__PURE__ */ make<SheetProps>('Sheet')
 export const RemoteScreen = /* @__PURE__ */ placed<RemoteScreenProps>('RemoteScreen', 'region', 'onRegion')
 
