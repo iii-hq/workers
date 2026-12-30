@@ -142,6 +142,12 @@ export interface Attachment {
    * the place is not known.
    */
   offset?: number
+  /**
+   * Read after all the words of an older message, where a chip without a
+   * place was put too: its `offset` is the end, but nobody may have put it
+   * there, so the message shows it above the words.
+   */
+  trailing?: true
 }
 
 interface BaseMessage {

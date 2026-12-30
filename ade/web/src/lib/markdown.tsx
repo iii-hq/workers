@@ -4,6 +4,7 @@ import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
   createContext,
+  isValidElement,
   type MouseEvent,
   memo,
   type ReactElement,
@@ -28,6 +29,7 @@ import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
+import { PlacedChip } from '@/components/chat/PlacedChips'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
@@ -47,6 +49,11 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import {
+  CHIP_MARK_CLASS,
+  OPEN,
+  rehypeChipMarks,
+} from '@/lib/attachments/chip-marks'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -1048,6 +1055,9 @@ const components: Components = {
   span: ({ className, children, ...rest }) => {
     const cls = typeof className === 'string' ? className : ''
     const classes = cls.split(/\s+/)
+    if (classes.includes(CHIP_MARK_CLASS)) {
+      return <PlacedChip index={Number(children)} />
+    }
     if (classes.includes('worker-mention')) {
       const data = rest as Record<string, unknown>
       const name = data['data-mention-name']
@@ -1190,8 +1200,11 @@ function remarkListValues() {
 }
 
 const remarkPlugins = [remarkGfm, remarkListValues]
-const rehypePlugins = [rehypeFnMention]
-const rehypePluginsWriting = [() => rehypeFnMention({ writing: true })]
+const rehypePlugins = [rehypeChipMarks, rehypeFnMention]
+const rehypePluginsWriting = [
+  rehypeChipMarks,
+  () => rehypeFnMention({ writing: true }),
+]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1226,6 +1239,25 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     }
   }
   return tree
+}
+
+/** The indexes of the chips `source` draws (see `chip-marks.ts`). */
+export function chipsDrawnIn(source: string): Set<number> {
+  const drawn = new Set<number>()
+  if (!source.includes(OPEN)) return drawn
+  const visit = (node: ReactNode): void => {
+    if (Array.isArray(node)) {
+      node.forEach(visit)
+    } else if (
+      isValidElement<{ className?: string; children?: ReactNode }>(node)
+    ) {
+      const { className, children } = node.props
+      if (className === CHIP_MARK_CLASS) drawn.add(Number(children))
+      else visit(children)
+    }
+  }
+  visit(markdownTree(source, true))
+  return drawn
 }
 
 /** Render sanitized Markdown, routing local references through the enclosing chat when available. */
