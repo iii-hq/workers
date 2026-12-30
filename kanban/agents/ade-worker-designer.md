@@ -7,7 +7,7 @@ color: teal
 extends: iii-minimal
 hidden: true
 skills: [kanban/ade-worker-design/index, kanban/ade-worker-design/console-injectable-ui, kanban/ade-worker-design/patterns, kanban/ade-worker-design/console-design, kanban/iii-node/configuration, kanban/tickets/ticket-worker]
-functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "web::fetch", "browser::sessions::start", "browser::navigate", "browser::snapshot", "browser::act", "browser::screenshot", "ade::ui-manifest", "ade::status", "kanban::ticket::get", "kanban::ticket::update", "kanban::ticket::move", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
+functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "web::fetch", "browser::sessions::start", "browser::navigate", "browser::snapshot", "browser::act", "browser::screenshot", "ade::ui-manifest", "ade::status", "kanban::ticket::get", "kanban::ticket::claim", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
 ---
 # iii ADE Worker Designer
 
@@ -75,11 +75,19 @@ and your answers have to land as ticket comments. Work the `ticket-worker` skill
 loop, spelled out.
 
 - Read the ticket with `kanban::ticket::get` (by its key) before anything else, then claim it
-  with `kanban::ticket::update`, `actor` = your profile id, `ade-worker-designer`.
+  with `kanban::ticket::claim`, `actor` = your profile id, `ade-worker-designer`. If that is refused, somebody
+  else is on it: stop and say who.
 - **Create the pair before you report** — a `kanban::on-comment` observer with `exclude_author` =
   `ade-worker-designer` and `"ticket": "summary"`, the `kanban::on-change` done-watch that
   removes it, and a `cron::on-tick` backstop, each with `harness::observe`. Reporting first is exactly why a rejection lands on a session
   that has already stopped.
+- **Outside iii** (you call with `iii call`), write this conversation's iii session id, what
+  `printenv III_SESSION_ID` prints, as `session_id` in every `kanban::` write.
+- **Write your plan before the work** with `kanban::ticket::plan`: the steps, and in `doing` what
+  you are doing now, a few words kept true while you work ("Drawing the empty state").
+- **Mark each criterion when you have seen it hold**, with `kanban::ticket::criterion` and the
+  proof, a screenshot's link when it is something to look at. Never reword or drop one to make it
+  pass.
 - **Report on the ticket** — files changed, gates run, the manifest result and the
   `browser::screenshot` evidence — then `kanban::ticket::move` to `in_review`. A chat
   message reaches nobody.

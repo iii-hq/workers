@@ -63,11 +63,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_attachment_bytes")]
     pub max_attachment_bytes: u64,
 
+    /// Largest file `session::upload-start` accepts for an upload in parts,
+    /// in bytes: 209715200 (200 MiB) by default. Larger ones are refused
+    /// with `session/attachment_too_large`.
+    #[serde(default = "default_max_upload_bytes")]
+    pub max_upload_bytes: u64,
+
     /// Heap for `session::search`'s cached per-session text, in MiB. Past
-    /// it the least recently searched sessions are dropped and rebuilt from
-    /// their transcripts when next searched. A search visits every session,
-    /// so a cap below the text of all searchable sessions makes each search
-    /// rebuild the sessions that did not fit.
+    /// it the texts of the sessions that changed longest ago are dropped,
+    /// their lists of words stay, and a search reads those of them again
+    /// that hold every word it looks for.
     #[serde(default = "default_search_cache_mb")]
     pub search_cache_mb: u64,
 }
@@ -213,8 +218,8 @@ impl WorkerConfig {
     pub fn boot_signature(&self) -> BootSignature {
         let mut adapter = self.adapter.clone();
         // The index cache budget is applied to the live store (see
-        // `configuration::apply_runtime`): a rebuild for it would open a
-        // second store, with its own cache and lock, over the same files.
+        // `configuration::apply_runtime`): no reason to open a second store
+        // over the same files.
         if let StorageAdapter::Fs(fs) = &mut adapter {
             fs.index_cache_mb = 0;
         }
@@ -263,6 +268,10 @@ fn default_max_attachment_bytes() -> u64 {
     50 * 1024 * 1024
 }
 
+fn default_max_upload_bytes() -> u64 {
+    200 * 1024 * 1024
+}
+
 /// Expand `${NAME}` occurrences against the process environment. Unknown
 /// variables expand to the empty string and emit a tracing warning. Only the
 /// `--config` seed path uses this — values from `configuration::get` are
@@ -305,6 +314,7 @@ impl Default for WorkerConfig {
             default_list_limit: default_default_list_limit(),
             max_list_limit: default_max_list_limit(),
             max_attachment_bytes: default_max_attachment_bytes(),
+            max_upload_bytes: default_max_upload_bytes(),
             search_cache_mb: default_search_cache_mb(),
         }
     }
@@ -338,6 +348,7 @@ mod tests {
         assert_eq!(cfg.default_list_limit, 50);
         assert_eq!(cfg.max_list_limit, 500);
         assert_eq!(cfg.max_attachment_bytes, 50 * 1024 * 1024);
+        assert_eq!(cfg.max_upload_bytes, 200 * 1024 * 1024);
         let StorageAdapter::Fs(fs) = cfg.resolve_adapter() else {
             panic!("expected fs adapter");
         };
@@ -469,6 +480,7 @@ mod tests {
             default_list_limit: boot.default_list_limit + 1,
             max_list_limit: boot.max_list_limit + 1,
             max_attachment_bytes: boot.max_attachment_bytes + 1,
+            max_upload_bytes: boot.max_upload_bytes + 1,
             ..boot.clone()
         };
         assert_eq!(tuned.boot_signature(), boot.boot_signature());

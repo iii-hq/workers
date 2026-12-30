@@ -134,6 +134,11 @@
         "format": "int64",
         "type": "integer"
       },
+      "limited": {
+        "default": false,
+        "description": "pre_call: the session has limits of its own, by which the harness judges the call after its hooks. Absent from an older harness.",
+        "type": "boolean"
+      },
       "metadata": {
         "additionalProperties": true,
         "default": null,

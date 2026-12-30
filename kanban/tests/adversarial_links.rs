@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use iii_kanban::board::{TicketRow, delete_ticket, find_ticket, restore_ticket, row, ticket_links};
-use iii_kanban::config::normalize;
+use iii_kanban::config::{KanbanConfig, normalize};
 use iii_kanban::functions::TicketLinks;
 use iii_kanban::store::{Board, Comment, Ticket};
 use serde_json::{Value, json};
@@ -22,13 +22,11 @@ fn comment(ticket: &str, n: usize, body: &str) -> Comment {
     Comment {
         id: format!("c-{ticket}-{n}"),
         ticket_id: ticket.into(),
-        parent_id: None,
         body: body.into(),
         author: "user".into(),
+        owner: None,
         created_at: "2026-01-01T00:00:00.000Z".into(),
-        question: None,
-        answer: None,
-        recorded_by: None,
+        ..Comment::default()
     }
 }
 
@@ -48,18 +46,11 @@ fn mk(prefix: &str, number: u64, title: &str, description: &str, comments: &[&st
         description: description.into(),
         status: "backlog".into(),
         priority: "low".into(),
-        assignee: None,
-        labels: vec![],
-        pills: vec![],
-        parent_id: None,
-        project_id: None,
-        release_id: None,
         order: number,
         created_at: "2026-01-01T00:00:00.000Z".into(),
         updated_at: "2026-01-01T00:00:00.000Z".into(),
-        deleted_at: None,
         created_by: "user".into(),
-        activity: vec![],
+        ..Ticket::default()
     }
 }
 
@@ -609,6 +600,11 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
         "project_id",
         "release_id",
         "open_questions",
+        "milestone_ids",
+        "due_at",
+        "done_at",
+        "criteria",
+        "plan",
     ]
     .into_iter()
     .collect();
@@ -618,8 +614,14 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     let board = board_of(vec![mk("KAN", 1, "One", "KAN-2", &[]), cited]);
     let (mentions, mentioned_by) = ticket_links(&board, "KAN-1", "KAN").unwrap();
     let payload = serde_json::to_value(TicketLinks {
-        mentions: mentions.into_iter().map(|t| row(t, false)).collect(),
-        mentioned_by: mentioned_by.into_iter().map(|t| row(t, false)).collect(),
+        mentions: mentions
+            .into_iter()
+            .map(|t| row(&board, t, false, &KanbanConfig::default().stages()))
+            .collect(),
+        mentioned_by: mentioned_by
+            .into_iter()
+            .map(|t| row(&board, t, false, &KanbanConfig::default().stages()))
+            .collect(),
     })
     .unwrap();
     assert_eq!(payload["mentioned_by"], json!([]));
@@ -633,7 +635,12 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     assert_eq!(item["deleted_at"], Value::Null);
     assert!(item["order"].is_u64() && item["labels"].is_array());
     assert!(matches!(
-        row(find_ticket(&board, "KAN-2").unwrap(), false),
+        row(
+            &board,
+            find_ticket(&board, "KAN-2").unwrap(),
+            false,
+            &KanbanConfig::default().stages()
+        ),
         TicketRow::Summary(_)
     ));
     let schema = serde_json::to_value(schemars::schema_for!(TicketLinks)).unwrap();
