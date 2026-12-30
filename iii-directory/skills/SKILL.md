@@ -35,9 +35,13 @@ skills for installed workers, plus this worker and the `iii` engine which are
 always present. A skill you know exists stays invisible until its worker is
 downloaded, so when one is missing, install it and look again. With
 `auto_download` enabled the worker pulls the skills of every `compose::status`
-worker at boot, and again whenever a worker connects (it observes
-`engine::on-workers-changed`), so a worker added with `compose::add` appears
-once it is up, without a manual download. System-installed agent skills
+worker installed from the registry at boot, and again whenever a worker connects
+(it observes `engine::on-workers-changed`), so a package added with
+`compose::add` appears once it is up, without a manual download. A worker that
+runs from a folder (`path://`, version `local`) is left out. Unless asked to, do
+not download skills by its name: a registry package of that name may be another
+worker. Read its functions with `engine::functions::info`, or its own guide if
+the project has one under `local_skills_folder`. System-installed agent skills
 under the read-only `agents_skills_folder` (`.agents/skills` under
 `III_COMPOSE_DIR`, or the process current directory when standalone) are
 also always visible in `list`/`get` — they are skills, not workers, so they
@@ -102,7 +106,7 @@ never appear in `index` and `update`/`delete` refuse them.
 
 The base kit `iii/base` (the `default` profile and its skills) installs by itself in a project Compose runs, keeping every file that is already there. It is never updated by itself, and once removed it stays removed until someone installs it again.
 
-A failed call returns one plain sentence carrying a `Did you mean:` suggestion and a `Next:` function to call (codes `D110`/`D112`/`D210`/`D310`/`D311`, `D410` for a missing agent profile, `D416` for an agent `functions::add`/`remove` request with no valid function ids, `D417` for an agent `update` whose `expected_sha256` is not the file's any more, `D320` when the registry is unreachable, and on the write paths `D213` for content the next scan would skip, `D214`/`D114`/`D414` for a create whose name/id or target path is already taken, `D115` for a skill id the visibility filter or an agents namespace reserves, and `D116` for a write to a read-only system-installed skill; for kits `D510` unknown kit/version, `D511` a malformed kit ref, `D512` an expired or unknown plan, `D513` a missing or invalid file decision, a merged text that would not load included, `D514` a blocked plan, `D515` a Compose failure, `D516` content that changed since the plan, `D517` the ownership marker of a coding agent's skill another apply held for 5 s (no plan was made, or nothing was written: try again in a moment) or that could not be written (nothing was written: fix the problem the message names, then try again), `D521` the kit does not run on this iii: the message says whether to run `iii update` or install another version) — follow it instead of retrying the same input. Downloads overwrite file-by-file, so hand-edited extra files survive a re-pull.
+A failed call returns one plain sentence carrying a `Did you mean:` suggestion and a `Next:` function to call (codes `D110`/`D112`/`D210`/`D310`/`D311`, `D410` for a missing agent profile, `D416` for an agent `functions::add`/`remove` request with no valid function ids, or a list that cannot be changed without touching something else (nothing was written: send the whole file with `update`), `D417` for an agent `update` whose `expected_sha256` is not the file's any more, `D320` when the registry is unreachable, and on the write paths `D213` for content the next scan would skip, `D214`/`D114`/`D414` for a create whose name/id or target path is already taken, `D115` for a skill id the visibility filter or an agents namespace reserves, and `D116` for a write to a read-only system-installed skill; for kits `D510` unknown kit/version, `D511` a malformed kit ref, `D512` an expired or unknown plan, `D513` a missing or invalid file decision, a merged text that would not load included, `D514` a blocked plan, `D515` a Compose failure, `D516` content that changed since the plan, `D517` the ownership marker of a coding agent's skill another apply held for 5 s (no plan was made, or nothing was written: try again in a moment) or that could not be written (nothing was written: fix the problem the message names, then try again), `D521` the kit does not run on this iii: the message says whether to run `iii update` or install another version) — follow it instead of retrying the same input. Downloads overwrite file-by-file, so hand-edited extra files survive a re-pull.
 
 ## Change functions
 
