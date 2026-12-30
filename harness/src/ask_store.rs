@@ -656,7 +656,7 @@ pub async fn accept_card(
 
 /// [`accept`] for the turn `record` of iii's own loop: the entry names the
 /// agent that started a sub-agent, as the harness recorded it.
-/// `classed`: the agent named the question's class ([`crate::ask::names_class`]).
+/// `classed`: the agent itself named a plain class ([`crate::ask::names_class`]).
 pub(crate) async fn accept_from_turn(
     deps: &Deps,
     record: &crate::types::turn::TurnRecord,

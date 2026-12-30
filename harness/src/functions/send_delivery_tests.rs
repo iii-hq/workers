@@ -3877,6 +3877,11 @@ mod child_reports {
             ask[field] = value.clone();
         }
         let classed = crate::ask::names_class(&ask);
+        // The judge that reconciles arguments may make a class that doesn't
+        // exist a plain one.
+        if ask["about"]["class"] == "credentials" {
+            ask["about"]["class"] = json!("scope");
+        }
         let ask = serde_json::from_value(ask).unwrap();
         crate::ask_store::accept_from_turn(&stack.deps, &c, "q", &ask, classed)
             .await
@@ -4015,8 +4020,15 @@ mod child_reports {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_direct_parent_answers_and_only_plain_questions() {
         use crate::ask_store::AskState;
-        // The last one names none, so nobody said what is at stake.
-        let named = ["security", "publish", "external_cost", "data"];
+        // "credentials" doesn't exist, and the last one names none: nobody said
+        // that nothing is at stake.
+        let named = [
+            "security",
+            "publish",
+            "external_cost",
+            "data",
+            "credentials",
+        ];
         for class in named.map(Some).into_iter().chain([None]) {
             let stack = Stack::new().await;
             parent_agent(&stack, TurnStatus::Completed).await;
