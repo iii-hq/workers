@@ -1210,6 +1210,9 @@ function letGo(stream) {
   return all.length ? Promise.all(all) : undefined
 }
 
+/** A wheel that turns is told of this often. */
+const WHEEL_MS = 5000
+
 /** What a person wrote is in the page within this long after what was before
  * it, or what comes next no longer waits. */
 const WRITTEN_MS = 1000
@@ -1633,7 +1636,9 @@ function inputPump(stream) {
     wait()
     emit({ event: 'edit', stream_id: stream.id, batch: writing, field, edits })
   }
-  const pressed = () => emit({ event: 'pressed', stream_id: stream.id })
+  /** `touch`, `key`, `wheel`, or `up` for the end of one. */
+  const pressed = (what) => emit({ event: 'pressed', stream_id: stream.id, what })
+  let turned = -Infinity
 
   const take = (message) => {
     if (!stream.inputAllowed) return
@@ -1650,7 +1655,7 @@ function inputPump(stream) {
         kick()
         return
       case 't':
-        if (message.k !== 'm') pressed()
+        if (message.k !== 'm') pressed(message.k === 's' ? 'touch' : 'up')
         touch(message)
         return
       case 'm':
@@ -1669,7 +1674,7 @@ function inputPump(stream) {
         debuggees.get(stream.tabId)?.fling?.stop()
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
-        pressed()
+        pressed(message.t === 'd' ? 'touch' : 'up')
         if (message.t === 'd') held.buttons.add(message.button | 0)
         else held.buttons.delete(message.button | 0)
         send('Input.dispatchMouseEvent', {
@@ -1684,6 +1689,10 @@ function inputPump(stream) {
         return
       case 'w':
         debuggees.get(stream.tabId)?.fling?.stop()
+        if (performance.now() - turned > WHEEL_MS) {
+          turned = performance.now()
+          pressed('wheel')
+        }
         wheel({
           type: 'mouseWheel',
           ...onPage(message),
@@ -1704,7 +1713,7 @@ function inputPump(stream) {
           isKeypad: message.loc === 3,
         }
         const name = message.code || message.key
-        if (down) pressed()
+        if (down) pressed('key')
         if (!down) held.keys.delete(name)
         else if (!held.keys.has(name)) held.keys.set(name, key)
         send('Input.dispatchKeyEvent', {
@@ -1721,6 +1730,7 @@ function inputPump(stream) {
       }
       case 'i':
         if (typeof message.text === 'string' && message.text) {
+          pressed('key')
           send('Input.insertText', { text: message.text }).catch(() => {})
           kick()
         }

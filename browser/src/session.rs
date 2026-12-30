@@ -44,8 +44,8 @@ use crate::events::{
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
 use crate::functions::frame::ViewerLease;
-use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
+use crate::holder::{Deed, Kept};
 use crate::html_render::Renderer;
 use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
@@ -54,6 +54,7 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
+mod holds;
 mod windows;
 
 use windows::{Context, Windows};
@@ -643,6 +644,9 @@ pub struct Tab {
     pub proxy: Option<TabProxy>,
     /// Of a window that a site opened: where it came from.
     pub window: Option<Window>,
+    /// The conversation it was opened for (`crate::caller`), a window that of the
+    /// tab that opened it. It says whose page it is, and is no permission.
+    pub conversation_id: Option<String>,
 }
 
 /// How a download ended that this tab has not heard the beginning of.
@@ -685,6 +689,11 @@ struct TabRecord {
     nav: NavStack,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
+    /// What a person has of it (`crate::holder`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<Kept>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -722,6 +731,7 @@ impl Tab {
             downloads_dir,
             proxy: request.proxy.clone(),
             window: None,
+            conversation_id: request.conversation_id.clone(),
         }
     }
 
@@ -948,7 +958,7 @@ impl Tab {
         }
     }
 
-    fn record(&self) -> TabRecord {
+    fn record(&self, kept: Option<Kept>) -> TabRecord {
         TabRecord {
             id: self.id.clone(),
             url: self.url(),
@@ -964,6 +974,8 @@ impl Tab {
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
             window: self.window.clone(),
+            conversation_id: self.conversation_id.clone(),
+            kept,
         }
     }
 }
@@ -2445,18 +2457,6 @@ impl Session {
     }
 }
 
-/// A paused handoff waiting for confirmation: the sender resolves the
-/// `browser::handoff` call that parked on it. `session_id` lets a confirm
-/// addressed to a session find its pending handoff, and `waiting` is what a
-/// viewer shows of it.
-pub struct PendingHandoff {
-    pub session_id: String,
-    pub waiting: WaitingHandoff,
-    /// Registration order.
-    seq: u64,
-    pub confirm: tokio::sync::oneshot::Sender<()>,
-}
-
 /// A per-tab proxy is set on a CDP browser context, which only Chromium
 /// takes; refuse it on any other engine.
 pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
@@ -2481,6 +2481,10 @@ pub struct OpenRequest {
     pub ttl_ms: Option<u64>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
+    /// See `Tab::conversation_id`.
+    pub conversation_id: Option<String>,
+    /// An agent opens it: the page is its own from the start.
+    pub by_agent: bool,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
@@ -2503,10 +2507,8 @@ pub struct Sessions {
     /// exclusive: a tab in this set cannot be adopted again until its
     /// session stops.
     adopted_targets: Mutex<std::collections::HashSet<String>>,
-    /// Handoffs currently paused, keyed by handoff id. A confirm removes and
-    /// fires the sender; the parked `browser::handoff` handler then returns.
-    pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
-    handoff_counter: AtomicU64,
+    /// Who has each page.
+    holding: holds::Holding,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
@@ -2534,8 +2536,7 @@ impl Sessions {
             browser: tokio::sync::Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
-            pending_handoffs: Mutex::new(HashMap::new()),
-            handoff_counter: AtomicU64::new(0),
+            holding: holds::Holding::default(),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
@@ -2547,6 +2548,7 @@ impl Sessions {
             sessions.arm_expiry(&tab);
         }
         sessions.spawn_viewer_reaper();
+        sessions.spawn_holds_keeper();
         sessions.recordings.spawn_keeper();
         sessions
     }
@@ -2649,6 +2651,9 @@ impl Sessions {
             {
                 max_slot = max_slot.max(slot);
             }
+            if let Some(kept) = record.kept {
+                self.restore_hold(&record.id, kept);
+            }
             tabs.push(Arc::new(Tab {
                 id: record.id,
                 incognito: false,
@@ -2678,6 +2683,7 @@ impl Sessions {
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
                 window: record.window,
+                conversation_id: record.conversation_id,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2692,7 +2698,7 @@ impl Sessions {
                 .list_tabs()
                 .iter()
                 .filter(|tab| tab.persists())
-                .map(|tab| tab.record())
+                .map(|tab| tab.record(self.kept(tab)))
                 .collect(),
         };
         let path = self.store_path();
@@ -2796,6 +2802,10 @@ impl Sessions {
                 return Err(error);
             }
         };
+        // Told once its page is there: before, it would look asleep.
+        if request.by_agent {
+            self.tab_opened_by(&id, &request.conversation_id);
+        }
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
@@ -3408,6 +3418,7 @@ impl Sessions {
     }
 
     async fn emit_updated(&self, tab: &Tab, active: bool) {
+        let _in_order = self.holding.telling.lock().await;
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
@@ -3417,6 +3428,7 @@ impl Sessions {
                     active,
                     url: tab.url(),
                     title: tab.title(),
+                    holder: self.holder(&tab.id),
                     timestamp: now_ms(),
                 },
             )
@@ -3488,6 +3500,7 @@ impl Sessions {
         url: Option<String>,
         adopt_url_substring: Option<String>,
         read_only: bool,
+        conversation_id: Option<String>,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
         if self.live_count() as u64 >= cfg.max_sessions {
@@ -3568,6 +3581,7 @@ impl Sessions {
             downloads_dir: None,
             proxy: None,
             window: None,
+            conversation_id,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3778,15 +3792,10 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         let tab = self.remove_tab(id);
+        // Whoever waits for a person on it is told so.
+        self.tab_gone(id);
         if let Some(session) = &session {
             self.release_adopted_page(session);
-            // Drop any handoff parked on this session so its call unblocks
-            // (its receiver errors) instead of waiting for the full timeout
-            // against a dead page.
-            self.pending_handoffs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, h| h.session_id != id);
             session.shutdown().await;
         }
         let Some(tab) = tab else {
@@ -3804,90 +3813,6 @@ impl Sessions {
             self.shutdown_browser_soon().await;
         }
         true
-    }
-
-    /// Register a paused handoff and return what a viewer shows of it plus
-    /// the receiver the caller awaits. A confirm addressed to the same
-    /// session (or its id) fires the sender.
-    pub fn register_handoff(
-        &self,
-        session_id: &str,
-        instructions: &str,
-        confirm_label: &str,
-    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
-        let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        let timestamp = now_ms();
-        let waiting = WaitingHandoff {
-            // The time keeps a restarted worker from giving an id again: an
-            // answer to the earlier request must not count for this one.
-            handoff_id: format!("h{timestamp}-{seq}"),
-            instructions: instructions.to_string(),
-            confirm_label: confirm_label.to_string(),
-            timestamp,
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                waiting.handoff_id.clone(),
-                PendingHandoff {
-                    session_id: session_id.to_string(),
-                    waiting: waiting.clone(),
-                    seq,
-                    confirm: tx,
-                },
-            );
-        (waiting, rx)
-    }
-
-    /// The handoffs a session waits on, oldest first.
-    pub fn waiting_handoffs(&self, session_id: &str) -> Vec<WaitingHandoff> {
-        let pending = self
-            .pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut of_session: Vec<_> = pending
-            .values()
-            .filter(|h| h.session_id == session_id)
-            .collect();
-        of_session.sort_by_key(|h| h.seq);
-        of_session.into_iter().map(|h| h.waiting.clone()).collect()
-    }
-
-    /// Drop a pending handoff without confirming (timeout or session stop).
-    pub fn drop_handoff(&self, handoff_id: &str) {
-        self.pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(handoff_id);
-    }
-
-    /// Confirm a paused handoff: by exact id, or the oldest pending handoff
-    /// of a session. Returns the resolved handoff id, or None when nothing
-    /// matched (already confirmed, timed out, or wrong session).
-    pub fn confirm_handoff(
-        &self,
-        handoff_id: Option<&str>,
-        session_id: Option<&str>,
-    ) -> Option<String> {
-        let mut pending = self
-            .pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let key = match (handoff_id, session_id) {
-            (Some(id), _) => pending.contains_key(id).then(|| id.to_string()),
-            (None, Some(sid)) => pending
-                .iter()
-                .filter(|(_, h)| h.session_id == sid)
-                .min_by_key(|(_, h)| h.seq)
-                .map(|(k, _)| k.clone()),
-            (None, None) => None,
-        }?;
-        let handoff = pending.remove(&key)?;
-        // A closed receiver: the parked call is gone, and nobody hears it.
-        handoff.confirm.send(()).ok()?;
-        Some(key)
     }
 
     /// Hold the screencast on for a recording, whoever else watches, and
@@ -4523,15 +4448,21 @@ impl Sessions {
     /// other event back.
     fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
         use crate::live::HostEvent;
-        let (HostEvent::Pressed { stream_id } | HostEvent::Edit { stream_id, .. }) = &event else {
-            return Some(event);
+        let (deed, stream_id) = match &event {
+            HostEvent::Pressed { stream_id, what } => (what.deed(), stream_id),
+            HostEvent::Edit { stream_id, .. } => (Deed::Typed, stream_id),
+            _ => return Some(event),
         };
         let of = |session: Arc<Session>| {
             let viewer = session.fields.viewer_of(stream_id)?;
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
-        session.fields.person_acted();
+        self.person_did(&session.id, deed);
+        // Nothing in the page is for a wheel.
+        if deed != Deed::Scrolled {
+            session.fields.person_acted();
+        }
         let HostEvent::Edit {
             stream_id,
             batch,
@@ -7359,6 +7290,7 @@ mod tests {
             downloads_dir: None,
             proxy: None,
             window: None,
+            conversation_id: None,
         }
     }
 
@@ -7465,6 +7397,9 @@ mod tests {
 
     #[test]
     fn tab_store_round_trips_regular_tabs() {
+        let mut holds = crate::holder::Holds::default();
+        let (who, place) = (Some("s_1".to_string()), crate::holder::Place::default());
+        holds.take("b7", "phone", &who, place, crate::holder::Now::read());
         let record = TabRecord {
             id: "b7".to_string(),
             url: "https://a.test/".to_string(),
@@ -7484,6 +7419,8 @@ mod tests {
                 pending: None,
             },
             window: None,
+            conversation_id: Some("s_1".to_string()),
+            kept: holds.kept("b7"),
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -7496,6 +7433,18 @@ mod tests {
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
+        assert_eq!(back.tabs[0].conversation_id.as_deref(), Some("s_1"));
+        let kept = back.tabs[0].kept.clone().expect("what a person has");
+        let mut again = crate::holder::Holds::default();
+        again.restore("b7", kept);
+        assert_eq!(again.held("b7"), holds.held("b7"));
+
+        // A tab of a worker that knew of neither, and one that nobody has.
+        let old = r#"{"id":"b3","url":"https://a.test/","title":"A","created_ms":1}"#;
+        let old: TabRecord = serde_json::from_str(old).unwrap();
+        assert!(old.conversation_id.is_none() && old.kept.is_none());
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("conversation_id").is_none() && json.get("kept").is_none());
     }
 }
 

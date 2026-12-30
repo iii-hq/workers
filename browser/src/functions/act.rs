@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::field::ask::{AskKind, Asked};
+use crate::holder::Deed;
 use crate::session::Opened;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -73,6 +74,16 @@ pub const MAX_CLICK_COUNT: u32 = 3;
 pub const MAX_SCROLL_DELTA: f64 = 100_000.0;
 
 impl ActInput {
+    /// What a person did with it.
+    pub fn deed(&self) -> Deed {
+        match self.action.as_str() {
+            "type" | "press" => Deed::Typed,
+            "scroll" => Deed::Scrolled,
+            "hover" => Deed::Other,
+            _ => Deed::Touched,
+        }
+    }
+
     /// The clicks of a `click`, held to 1..`MAX_CLICK_COUNT`.
     pub fn clicks(&self) -> i64 {
         i64::from(self.click_count.unwrap_or(1).clamp(1, MAX_CLICK_COUNT))
@@ -97,7 +108,7 @@ impl ActInput {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ActOutput {
     /// False when nothing was done: the page waits for a person's answer.
     pub ok: bool,

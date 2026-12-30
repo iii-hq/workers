@@ -1,18 +1,34 @@
-//! `browser::handoff` and `browser::handoff::confirm` — pause a session for
-//! a step only a human can do (CAPTCHA, 2FA, payment). The handoff call
-//! parks until a human confirms it or the timeout elapses. A headless tab is
-//! seen only through a viewer, which shows the request beside the page and
-//! answers with a confirm call. A tab with a window of its own also gets an
-//! in-page banner, whose button reports itself through a CDP binding
-//! (`Runtime.addBinding` + `Runtime.bindingCalled`), so the parked call wakes
-//! on the click instead of re-reading the page.
+//! `browser::handoff` and `browser::handoff::confirm`: how an agent waits for a
+//! person. It asks them for a step only a human can do (CAPTCHA, 2FA, payment),
+//! or waits until a page they took is its again. The request outlives the call,
+//! so an agent whose call gave up goes on waiting with another one, and the
+//! person's button is still there. A headless tab is seen only through a viewer,
+//! which shows the request beside the page and answers with a confirm call. A tab
+//! with a window of its own also gets an in-page banner, whose button reports
+//! itself through a CDP binding (`Runtime.addBinding` + `Runtime.bindingCalled`).
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
+
+use super::{get_session, get_tab, in_page_confirm};
+use crate::caller::Caller;
+use crate::field::ask::Went;
+use crate::holder::{Ended, Held, How, Place, words};
+use crate::session::{Session, Sessions, now_ms};
 
 /// The page-global function (`Runtime.addBinding`) the continue control
 /// calls with its handoff id; each call arrives as `Runtime.bindingCalled`.
 pub const BINDING: &str = "__iiiHandoffDone";
+
+/// How long a call waits: less than `iii call` and the SDKs do for an answer
+/// (30 s), and at most a little less than the harness (300 s).
+pub const DEFAULT_WAIT_MS: u64 = 25_000;
+pub const MAX_WAIT_MS: u64 = 280_000;
 
 /// The words on the confirm button when the caller names none.
 pub const DEFAULT_CONFIRM_LABEL: &str = "Continue";
@@ -28,29 +44,56 @@ pub fn confirm_label(asked: Option<&str>) -> &str {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffInput {
     pub session_id: String,
-    /// What the human must do before the call continues. Shown beside the
-    /// live view, and in the page of a tab that has its own window.
-    pub instructions: String,
+    /// What the human must do, in a few words: they read it beside the page, on
+    /// a phone too. Leave it out to wait only until the page is yours again.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// Go on waiting for what an earlier call returned this for.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
     /// The words on the button that confirms, e.g. `I'm signed in`. Defaults
     /// to `Continue`.
     #[serde(default)]
     pub confirm_label: Option<String>,
-    /// Give up after this many ms and return `via: "timeout"` (clamped to
-    /// `max_timeout_ms`); set generously, a human is slow.
+    /// Return `via: "timeout"` after this many ms, 25000 unless you say and
+    /// 280000 at most. The request stays on their screen: call again with its
+    /// `handoff_id` to go on waiting.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HandoffOutput {
-    /// True when a human confirmed; false when the wait timed out.
+    /// True when the human said that it is done, or the page is yours again.
     pub confirmed: bool,
-    pub handoff_id: String,
-    /// How the confirmation arrived: `in_page`, `confirm_call`, or `timeout`.
+    /// Pass it to the next call to go on waiting for the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+    /// How it ended: `in_page` or `confirm_call` (the human said that it is
+    /// done), `given_back` (the page is yours again), `timeout` (not yet), or
+    /// `cancelled` (nothing is left to wait for, see `detail`).
     pub via: String,
-    /// The page URL when the wait ended, so the caller can verify the step
-    /// actually landed (human acknowledgment is not proof).
+    /// Where the page is now, so that you can verify the step actually landed
+    /// (human acknowledgment is not proof).
     pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Where it was when the person took it, or was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<Place>,
+    /// What happened, and what to do next.
+    pub detail: String,
+}
+
+/// `via`, for how a person's time with a page ended, or a request.
+pub fn resolved_via(how: How) -> &'static str {
+    match how {
+        How::Confirmed => "confirm_call",
+        How::InPage => "in_page",
+        How::GivenBack | How::Left => "given_back",
+        How::Expired => "timeout",
+        How::Replaced | How::Closed => "cancelled",
+    }
 }
 
 /// A handoff still waiting for its human, as `browser::sessions::list` shows
@@ -69,8 +112,8 @@ pub struct WaitingHandoff {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffConfirmInput {
-    /// Confirm a specific handoff by id. Omit to confirm the oldest
-    /// pending handoff of `session_id`.
+    /// Confirm a specific request by id. Omit to confirm the oldest one of
+    /// `session_id`.
     #[serde(default)]
     pub handoff_id: Option<String>,
     #[serde(default)]
@@ -79,7 +122,7 @@ pub struct HandoffConfirmInput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HandoffConfirmOutput {
-    /// True when a pending handoff matched and was resolved.
+    /// True when a request matched and is resolved.
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_id: Option<String>,
@@ -133,6 +176,230 @@ pub fn remove_script(handoff_id: &str) -> String {
     format!(
         "(() => {{ const el = document.getElementById('iii-handoff-' + {handoff_id:?}); if (el) el.remove(); return true; }})()"
     )
+}
+
+/// What a call waited for is over.
+enum Over {
+    /// A request, or a person's time with the page.
+    Ended(Ended),
+    /// What the page asked them is no longer theirs to answer, after so many ms.
+    Asked(Went, i64),
+    /// There was nothing to wait for.
+    Free,
+    Unknown,
+}
+
+/// Wait until no person has the tab, or is asked something by its page. `first`:
+/// what it waits for, for a call that gives up.
+async fn until_it_is_free(sessions: &Sessions, tab: &str, first: &mut Option<String>) -> Over {
+    let mut asked_them = None;
+    loop {
+        let ended = sessions
+            .until_holds(|holds| match holds.held(tab) {
+                Some(held) => {
+                    first.get_or_insert(held.id);
+                    None
+                }
+                None => Some(first.as_ref().and_then(|id| holds.ended(id)).cloned()),
+            })
+            .await;
+        let session = sessions.get(tab);
+        let asked = session.and_then(|session| Some((session.asks().theirs(None)?, session)));
+        let Some((time, session)) = asked else {
+            return match (ended, asked_them) {
+                (Some(ended), _) => Over::Ended(ended),
+                (None, Some((went, time))) => Over::Asked(went, time),
+                (None, None) => Over::Free,
+            };
+        };
+        let since = now_ms() - time.as_millis() as i64;
+        let went = session.asks().until_answered().await;
+        asked_them = Some((went, now_ms() - since));
+    }
+}
+
+async fn until_it_ends(sessions: &Sessions, id: &str) -> Over {
+    sessions
+        .until_holds(|holds| {
+            let lasts = holds.is_open(id) || holds.has_taken(id);
+            let ended = || holds.ended(id).cloned().map_or(Over::Unknown, Over::Ended);
+            (!lasts).then(ended)
+        })
+        .await
+}
+
+/// The banner in a tab that has its own window, until the request is over.
+fn show_in_page(sessions: &Arc<Sessions>, session: Arc<Session>, id: &str) {
+    let mut waiting = sessions.waiting_handoffs(&session.id).into_iter();
+    let Some(waiting) = waiting.find(|waiting| waiting.handoff_id == id) else {
+        return;
+    };
+    let sessions = sessions.clone();
+    tokio::spawn(async move {
+        let id = waiting.handoff_id.as_str();
+        tokio::select! {
+            () = in_page_confirm(&session, &waiting) => {
+                sessions.confirm_handoff(Some(id), None, true, How::InPage);
+            }
+            _ = until_it_ends(&sessions, id) => {}
+        }
+        // Best-effort and short: the answer is already in.
+        let removed = session.page.evaluate(remove_script(id));
+        let _ = timeout(Duration::from_secs(2), removed).await;
+    });
+}
+
+/// Where the page is, of a tab that may sleep or load.
+async fn place_of(sessions: &Sessions, id: &str) -> Option<Place> {
+    let mut place = sessions.tab(id)?.place();
+    if let Some(session) = sessions.get(id) {
+        let (url, title) = tokio::join!(
+            session.page.url(),
+            timeout(Duration::from_secs(2), session.page.get_title())
+        );
+        if let Some(url) = url.ok().flatten().filter(|url| !url.is_empty()) {
+            place.url = url;
+        }
+        if let Ok(Ok(title)) = title {
+            place.title = title.unwrap_or_default();
+        }
+    }
+    Some(place)
+}
+
+/// `browser::handoff`.
+pub(super) async fn wait_for_person(
+    sessions: &Arc<Sessions>,
+    req: HandoffInput,
+) -> Result<HandoffOutput, Error> {
+    let given = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+    let (instructions, handoff_id) = (given(req.instructions), given(req.handoff_id));
+    let wait = req.timeout_ms.unwrap_or(DEFAULT_WAIT_MS);
+    let until = tokio::time::Instant::now() + Duration::from_millis(wait.min(MAX_WAIT_MS));
+    let ended_with_tab = |id: &String| {
+        let ended = sessions.read_holds(|holds| holds.ended(id).cloned());
+        ended.filter(|ended| ended.tab == req.session_id)
+    };
+    if sessions.tab(&req.session_id).is_none()
+        && let Some(ended) = handoff_id.as_ref().and_then(ended_with_tab)
+    {
+        return Ok(told(sessions, &req.session_id, None, Some(Over::Ended(ended))).await);
+    }
+    let tab = get_tab(sessions, &req.session_id)?;
+    let who = sessions.agent_of(&Caller::of_call(false, None), &tab.id);
+    let is_known = |id: &String| {
+        sessions.read_holds(|holds| {
+            holds.is_open(id) || holds.has_taken(id) || holds.ended(id).is_some()
+        })
+    };
+    let mut waits_for = handoff_id.clone().filter(is_known);
+    if waits_for.is_none()
+        && let Some(instructions) = instructions
+    {
+        // Its viewer sees the page that the request is about.
+        let session = get_session(sessions, &tab.id).await?;
+        let label = confirm_label(req.confirm_label.as_deref());
+        let (id, is_new) = sessions.ask_person(&tab, &who, &instructions, label);
+        if is_new && !session.headless {
+            show_in_page(sessions, session, &id);
+        }
+        waits_for = Some(id);
+    } else if waits_for.is_none() && handoff_id.is_some() {
+        return Ok(told(sessions, &tab.id, handoff_id, Some(Over::Unknown)).await);
+    }
+    // What it asked for itself comes first.
+    let mut id =
+        waits_for.or_else(|| sessions.read_holds(|holds| holds.own_request(&tab.id, &who)));
+    tab.touch();
+    let waits = id.as_deref().map(|id| sessions.waits_for(id));
+    let over = {
+        let ends = async {
+            match id.clone() {
+                Some(id) => until_it_ends(sessions, &id).await,
+                None => until_it_is_free(sessions, &tab.id, &mut id).await,
+            }
+        };
+        tokio::select! {
+            over = ends => Some(over),
+            () = tokio::time::sleep_until(until) => None,
+        }
+    };
+    drop(waits);
+    tab.touch();
+    // One that ended at that very moment.
+    let ended = || sessions.read_holds(|holds| holds.ended(id.as_deref()?).cloned());
+    let over = over.or_else(|| ended().map(Over::Ended));
+    let is_free = matches!(over, Some(Over::Free));
+    let mut told = told(sessions, &tab.id, id, over).await;
+    if told.confirmed {
+        let (_, news) = sessions.news(&tab.id, &who);
+        // What else it waited for says so itself.
+        if let Some(news) = news.filter(|_| is_free) {
+            told.detail = format!("{} {news}", told.detail);
+        }
+    }
+    Ok(told)
+}
+
+/// The answer of a call that waited. `over`: none when it gave up.
+async fn told(
+    sessions: &Sessions,
+    tab: &str,
+    handoff_id: Option<String>,
+    over: Option<Over>,
+) -> HandoffOutput {
+    let place = place_of(sessions, tab).await.unwrap_or_default();
+    let held = sessions.held(tab);
+    let is_request = |held: &Held| held.asked.is_some();
+    let (confirmed, via, was, mut detail) = match &over {
+        Some(Over::Ended(ended)) => {
+            let via = resolved_via(ended.how);
+            let is_done = !matches!(ended.how, How::Expired | How::Replaced | How::Closed);
+            let was = (is_done && ended.tab == tab).then(|| ended.was.clone());
+            (is_done, via, was, words::over(ended, tab, &place))
+        }
+        Some(Over::Asked(went, time)) => {
+            let is_answered = *went == Went::Answered;
+            let via = if is_answered {
+                "given_back"
+            } else {
+                "cancelled"
+            };
+            (
+                is_answered,
+                via,
+                None,
+                words::asked_them(*went, *time, &place),
+            )
+        }
+        Some(Over::Free) => (true, "given_back", None, words::FREE.to_string()),
+        Some(Over::Unknown) => (false, "cancelled", None, words::UNKNOWN.to_string()),
+        None => {
+            let own = |id: &String| sessions.read_holds(|holds| holds.is_open(id));
+            let detail = match handoff_id.as_ref().is_some_and(own) {
+                true => words::NOT_DONE_YET.to_string(),
+                false => words::not_back_yet(held.as_ref(), now_ms()),
+            };
+            (false, "timeout", None, detail)
+        }
+    };
+    // An agent said that it is done, and the person is still there.
+    if let Some(held) = held.filter(|held| confirmed && !is_request(held)) {
+        detail = format!("{detail} {}", words::meanwhile(tab, &held, now_ms()));
+    }
+    let ended = match over {
+        Some(Over::Ended(ended)) => Some(ended.id),
+        _ => None,
+    };
+    HandoffOutput {
+        confirmed,
+        handoff_id: ended.or(handoff_id),
+        via: via.to_string(),
+        title: (!place.title.is_empty()).then_some(place.title),
+        url: place.url,
+        was,
+        detail,
+    }
 }
 
 #[cfg(test)]

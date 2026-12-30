@@ -151,6 +151,13 @@
         "description": "What was done, for the transcript.",
         "type": "string"
       },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "description": "False when nothing was done: the page waits for a person's answer.",
         "type": "boolean"
@@ -161,6 +168,13 @@
         "items": {
           "$ref": "#/definitions/Opened"
         }
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "definitions": {

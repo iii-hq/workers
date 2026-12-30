@@ -152,7 +152,12 @@ impl Asking {
     }
 
     async fn try_answer(&self, ask: &Value, answer: Value) -> Result<Value, String> {
-        let answer = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_answer": answer });
+        let answer = json!({
+            "session_id": self.id,
+            "ask_id": ask["id"],
+            "secret_answer": answer,
+            "by": "person",
+        });
         try_call(&self.client, "browser::ask::answer", answer).await
     }
 

@@ -328,6 +328,10 @@ struct Asking {
     /// When `browser::ask::get` was called, and when an observer was last seen.
     looked: Option<Instant>,
     seen: Option<Instant>,
+    /// When a person's screen called it, and the question a person answered
+    /// last.
+    person: Option<Instant>,
+    answered: Option<String>,
     /// The page (by the tab's generation) that asked lately, when, and whether
     /// it was told to stop.
     page: u64,
@@ -401,6 +405,20 @@ impl Asking {
     /// The browser's own window that is open.
     fn window(&self) -> Option<&Open> {
         self.open.iter().find(|open| matches!(open.of, Of::Dialog))
+    }
+
+    /// See `Asks::theirs`.
+    fn theirs(&self, id: Option<&str>) -> Option<&Open> {
+        let within = |at: Option<Instant>, time| at.is_some_and(|at| at.elapsed() < time);
+        if !within(self.person, LOOKED) && !within(self.seen, BACK) {
+            return None;
+        }
+        let theirs = |open: &&Open| {
+            let kinds = [AskKind::Confirm, AskKind::Prompt, AskKind::Leave];
+            open.waits && kinds.contains(&open.ask.kind)
+        };
+        let is_it = |open: &&Open| id.is_none_or(|id| open.ask.id == id);
+        self.open.iter().filter(theirs).find(is_it)
     }
 
     /// The question is over, with this answer.
@@ -506,6 +524,43 @@ impl Asks {
         let stands = |open: &Open| open.waits && matches!(open.of, Of::Dialog);
         let new = |open: &Open| from.is_none_or(|from| open.since >= from);
         inner.open.iter().any(|open| stands(open) && new(open))
+    }
+
+    /// How long the page waits already for the person who watches it to answer a
+    /// `confirm`, a `prompt` or whether to leave: no agent does that for them.
+    /// `id`: with this question.
+    pub fn theirs(&self, id: Option<&str>) -> Option<Duration> {
+        self.lock().theirs(id).map(|open| open.since.elapsed())
+    }
+
+    /// Back once nothing is theirs to answer.
+    pub async fn until_answered(&self) -> Went {
+        let mut last = String::new();
+        loop {
+            {
+                let inner = self.lock();
+                match inner.theirs(None) {
+                    Some(open) => last.clone_from(&open.ask.id),
+                    None if inner.answered.as_ref() == Some(&last) => return Went::Answered,
+                    None if inner.open.iter().any(|open| open.ask.id == last) => {
+                        return Went::Alone;
+                    }
+                    None => return Went::Gone,
+                }
+            }
+            tokio::time::sleep(TICK).await;
+        }
+    }
+
+    /// A person answers it.
+    pub fn is_answered(&self, id: &str) {
+        self.lock().answered = Some(id.to_string());
+    }
+
+    /// The questions that wait for a person.
+    pub fn count(&self) -> u32 {
+        let inner = self.lock();
+        inner.open.iter().filter(|open| open.waits).count() as u32
     }
 
     /// Back once it does.
@@ -1133,6 +1188,11 @@ impl Session {
     /// soon: a page that stands still answers nothing.
     pub async fn asks_observed(self: &Arc<Self>, emitter: &Arc<Emitter>) {
         self.asks().lock().seen = Some(Instant::now());
+        self.follow_asks(emitter).await;
+    }
+
+    /// For whoever answers: an agent that reads them may be the only one.
+    async fn follow_asks(self: &Arc<Self>, emitter: &Arc<Emitter>) {
         self.asks().changed.notify_one();
         let (session, emitter) = (self.clone(), emitter.clone());
         let followed = tokio::spawn(async move {
@@ -1149,7 +1209,7 @@ impl Session {
             return;
         }
         match (self.asks_watched(emitter), self.asks().are_on()) {
-            (true, false) => self.asks_observed(emitter).await,
+            (true, false) => self.follow_asks(emitter).await,
             // Frames in the frames of other sites are not told of.
             (true, true) => self.fields.follow_frames(None),
             (false, true) if self.asks().holds() => {}
@@ -1163,7 +1223,7 @@ impl Session {
                 drop(watch);
                 // Somebody came on the way, and took them for followed.
                 if self.asks_watched(emitter) {
-                    self.asks_observed(emitter).await;
+                    self.follow_asks(emitter).await;
                 }
             }
             (false, false) => {}
@@ -1181,9 +1241,19 @@ impl Session {
     }
 
     /// `browser::ask::get`.
-    pub async fn read_asks(self: &Arc<Self>, emitter: &Arc<Emitter>) -> Result<AskEvent, String> {
+    pub async fn read_asks(
+        self: &Arc<Self>,
+        emitter: &Arc<Emitter>,
+        by_person: bool,
+    ) -> Result<AskEvent, String> {
         if self.has_fields() {
-            self.asks().lock().looked = Some(Instant::now());
+            {
+                let mut inner = self.asks().lock();
+                inner.looked = Some(Instant::now());
+                if by_person {
+                    inner.person = inner.looked;
+                }
+            }
             // Not while a question holds the page: nothing in it answers.
             let stands = self.asks().lock().window().is_some();
             if !stands {
@@ -1729,6 +1799,58 @@ pub fn left_folders(temp: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asked(asks: &Asks, id: &str, kind: &str) {
+        let ask = serde_json::json!({ "id": id, "kind": kind, "site": "a.test", "by": "page" });
+        let mut inner = asks.lock();
+        inner.push(serde_json::from_value(ask).unwrap(), Of::Dialog);
+        inner.open.last_mut().unwrap().waits = true;
+    }
+
+    #[test]
+    fn what_a_person_who_watches_is_asked_is_theirs_to_answer() {
+        let asks = Asks::default();
+        asked(&asks, "a1", "list");
+        asked(&asks, "a2", "confirm");
+        assert!(asks.theirs(None).is_none(), "nobody watches");
+        asks.lock().looked = Some(Instant::now());
+        assert!(asks.theirs(None).is_none(), "an agent looks");
+        asks.lock().person = Some(Instant::now());
+        assert!(asks.theirs(None).is_some() && asks.theirs(Some("a2")).is_some());
+        assert!(asks.theirs(Some("a1")).is_none(), "an agent chooses, too");
+        assert_eq!(asks.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn whoever_waits_for_an_answer_hears_how_it_went() {
+        type Goes = fn(&mut Asking);
+        let ways: [(Goes, Went); 3] = [
+            (
+                |inner| {
+                    inner.answered = Some("a1".to_string());
+                    inner.close("a1", true);
+                },
+                Went::Answered,
+            ),
+            (|inner| drop(inner.close("a1", false)), Went::Gone),
+            (|inner| inner.person = None, Went::Alone),
+        ];
+        for (goes, went) in ways {
+            let asks = Asks::default();
+            asked(&asks, "a1", "confirm");
+            {
+                let mut inner = asks.lock();
+                inner.person = Some(Instant::now());
+                // Of another question, earlier.
+                inner.answered = Some("a0".to_string());
+            }
+            let (how, ()) = tokio::join!(asks.until_answered(), async {
+                tokio::time::sleep(TICK / 2).await;
+                goes(&mut asks.lock());
+            });
+            assert_eq!(how, went);
+        }
+    }
 
     #[test]
     fn a_file_keeps_its_name_and_nothing_of_a_path() {
