@@ -113,7 +113,7 @@ fn a_name_cannot_leave_its_place() {
 }
 
 /// Prevents: text nobody sees in a name, which the model would read; and an
-/// emoji taken apart for it.
+/// emoji that loses its colour for it.
 #[test]
 fn a_name_has_nothing_hidden_in_it() {
     for hidden in [
@@ -121,6 +121,8 @@ fn a_name_has_nothing_hidden_in_it() {
         '\u{180b}',
         '\u{180f}',
         '\u{200d}',
+        '\u{fe00}',
+        '\u{fe0e}',
         '\u{fff9}',
         '\u{fffb}',
         '\u{e0001}',
