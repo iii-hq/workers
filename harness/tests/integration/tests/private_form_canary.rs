@@ -9,6 +9,10 @@
 //! sent. A control value, said in the conversation on purpose, must be found
 //! in each of those places, or the search itself is not to be believed.
 //!
+//! With `PRIVATE_FORM_HOLD=<seconds>` it stops at the first form and leaves
+//! everything up, for an app under work to fill it in by hand; what the app
+//! typed is searched for in `PRIVATE_FORM_RUN_DIR` and in the app's folders.
+//!
 //! ```text
 //! PRIVATE_FORM_BIN_ROOT=<workers checkout>  # <worker>/target/debug/<worker>
 //! PRIVATE_FORM_POSTGRES=<host:port/database/user/password>  # optional: `database` too
@@ -39,6 +43,30 @@ const STREET: &str = "14 Quokka Canary Lane";
 const RECIPIENT: &str = "Leonora Canaryfield";
 const KEPT_HERE: &str = "qy_live_canary_conversation_b81e";
 const LATE: &str = "qy_live_canary_late_c40d9b";
+
+fn holds() -> bool {
+    std::env::var_os("PRIVATE_FORM_HOLD").is_some()
+}
+
+/// What an app reads the manager token with.
+fn shell(worker: &IIIClient) {
+    worker.register_function(
+        "shell::exec",
+        RegisterFunction::new_async(|input: Value| async move {
+            let args = input["args"].as_array().cloned().unwrap_or_default();
+            let ran = tokio::process::Command::new(input["command"].as_str().unwrap_or("false"))
+                .args(args.iter().filter_map(Value::as_str))
+                .output()
+                .await
+                .map_err(|e| Error::Handler(e.to_string()))?;
+            Ok::<_, Error>(json!({
+                "exit_code": ran.status.code(),
+                "stdout": String::from_utf8_lossy(&ran.stdout),
+                "stderr": String::from_utf8_lossy(&ran.stderr),
+            }))
+        }),
+    );
+}
 
 struct Stack {
     root: PathBuf,
@@ -81,8 +109,9 @@ impl Stack {
             // As loud as they can be: nothing may be in there either.
             .env("RUST_LOG", "debug")
             .env("III_TELEMETRY_ENABLED", "false")
-            // The vault is in its working folder, its key under `HOME`.
-            .env("III_SECRETS_MANAGER_TOKEN", TOKEN)
+            // The vault is in its working folder, its key under `HOME`: so is
+            // the token, where an app has to read it.
+            .envs((!holds()).then_some(("III_SECRETS_MANAGER_TOKEN", TOKEN)))
             .stdin(Stdio::null())
             .stdout(log("out"))
             .stderr(log("err"))
@@ -667,11 +696,6 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     // Nothing the person will type into, nor what they are asked for.
     assert!(!card.to_string().contains("Secret key"), "{card}");
 
-    let refused = chat.fill(&form, json!({ "key": REFUSED }), None).await;
-    assert_eq!(
-        refused,
-        json!({ "state": "waiting", "refused": { "field": "key", "message": "Quay refused [private].", "by_reader": true } })
-    );
     model.will(
         &chat.id,
         [
@@ -685,6 +709,19 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
             ),
             Says::Text("Paid."),
         ],
+    );
+    // For an app under work: the form waits for it, with everything behind it.
+    if let Ok(seconds) = std::env::var("PRIVATE_FORM_HOLD") {
+        let by_hand = connect(&url, "shell").await;
+        shell(&by_hand);
+        println!("{} waits at {url} for {seconds} seconds", chat.id);
+        tokio::time::sleep(Duration::from_secs(seconds.parse().unwrap())).await;
+        return;
+    }
+    let refused = chat.fill(&form, json!({ "key": REFUSED }), None).await;
+    assert_eq!(
+        refused,
+        json!({ "state": "waiting", "refused": { "field": "key", "message": "Quay refused [private].", "by_reader": true } })
     );
     let filled = chat.fill(&form, json!({ "key": KEY }), None).await;
     assert_eq!(filled, json!({ "state": "filled" }));
