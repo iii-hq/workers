@@ -278,7 +278,16 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+  const { descriptors, folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+
+  it('never has a second one beside a built-in that asks for a newer app, nor loses its messages for it', () => {
+    for (const { name, builtIn, draws, descriptor: d, has } of descriptors) {
+      const beside = d.v === 2 && builtIn.includes(d.replaces) && d.catalog > draws
+      if (beside || d.v > 2) expect(has, name).not.toBe('all')
+      if (beside) expect(has, name).toBe(d.messages ? 'messages' : 'nothing')
+    }
+    expect(new Set(descriptors.map((c: { has: string }) => c.has))).toEqual(new Set(['all', 'messages', 'nothing']))
+  })
 
   it('has every call in one message at most, in order, and each message where its first call is', () => {
     expect(folds.length).toBeGreaterThanOrEqual(10)

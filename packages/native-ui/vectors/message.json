@@ -1,4 +1,145 @@
 {
+  "descriptors": [
+    {
+      "name": "an app and what it draws in the Chat",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 1,
+        "catalog": 10,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "no app: its messages",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 1,
+        "catalog": 10,
+        "app": false,
+        "messages": 1
+      },
+      "has": "messages"
+    },
+    {
+      "name": "a newer app is there, and says so",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 1,
+        "catalog": 11,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "a newer one in the place of a built-in: that one stays",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "replaces": "storage",
+        "catalog": 11,
+        "app": true,
+        "messages": 1
+      },
+      "has": "messages"
+    },
+    {
+      "name": "and with no messages there is nothing of it",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "replaces": "storage",
+        "catalog": 11,
+        "app": true,
+        "messages": 0
+      },
+      "has": "nothing"
+    },
+    {
+      "name": "one the host can draw is there",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "replaces": "storage",
+        "catalog": 10,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "a newer one in the place of what the host has not",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "replaces": "ledger",
+        "catalog": 11,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "v 2 that replaces nothing",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "catalog": 11,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "v 1 replaces nothing, whatever it says",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 1,
+        "replaces": "storage",
+        "catalog": 11,
+        "app": true,
+        "messages": 1
+      },
+      "has": "all"
+    },
+    {
+      "name": "a replaces that is no key",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 2,
+        "replaces": 7,
+        "catalog": 10,
+        "app": true,
+        "messages": 1
+      },
+      "has": "nothing"
+    },
+    {
+      "name": "a v nobody knows yet",
+      "builtIn": ["chat", "storage"],
+      "draws": 10,
+      "descriptor": {
+        "v": 3,
+        "replaces": "storage",
+        "catalog": 10,
+        "app": true,
+        "messages": 1
+      },
+      "has": "nothing"
+    }
+  ],
   "folds": [
     {
       "name": "no calls",

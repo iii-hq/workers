@@ -1565,6 +1565,11 @@ defineApp({ messages: [report], pages: { root: Root } })
   (`NativeUi::messages`). A worker may have messages and no page anybody opens:
   leave `.app(…)` out there. An iii app of an older catalogue shows the rows of
   the calls as ever.
+- **A worker whose UI takes the place of something built in** (Storage's, one
+  day) says so in its descriptor: `v: 2` and `replaces: 'storage'`. An iii app
+  that can't draw that UI yet has its messages and keeps what it has built in,
+  without a second Storage beside it; one from before catalogue 10 refuses
+  `v: 2` whole and stays as it was.
 
 ### Home widgets (catalogue 4)
 

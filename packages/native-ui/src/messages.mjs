@@ -28,6 +28,18 @@ export function foldMessages(declarations, calls, most = 200) {
   return messages
 }
 
+/**
+ * `message.descriptor`: what a host has of a worker's `native_ui`: `'all'` of it, its `'messages'` alone, or `'nothing'`.
+ * `builtIn`: the keys of what the host has built in. `draws`: the newest catalogue its pages are drawn by.
+ */
+export function descriptorHas({ v = 1, replaces, catalog = 1, app = true, messages = 0 }, { builtIn, draws }) {
+  const known = v === 1 || (v === 2 && (replaces === undefined || (typeof replaces === 'string' && replaces !== '')))
+  if (!known) return 'nothing'
+  const stays = v === 2 && catalog > draws && builtIn.includes(replaces)
+  if (app && !stays) return 'all'
+  return messages ? 'messages' : 'nothing'
+}
+
 /** How tall the body of each i of a Crew is, in widths of it, over and over. */
 const CREW_TALL = [1.1, 1.65, 2.1, 1.35, 1.8]
 const CREW_MAX = 48

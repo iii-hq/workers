@@ -1,5 +1,5 @@
 /** The cases of vectors/message.json (gen-vectors.mjs says what each list holds). */
-import { crewOf, foldMessages, messageHeight } from '../src/messages.mjs'
+import { crewOf, descriptorHas, foldMessages, messageHeight } from '../src/messages.mjs'
 
 const FILE = { id: 'file', of: ['storage::putObject', 'storage::uploadFinish'], when: 'done', catalog: 10 }
 const RUN = { id: 'run', of: ['ci::start'], when: 'started', catalog: 10 }
@@ -53,7 +53,25 @@ const CREWS = [
 const cut = (v) => Math.round(v * 1000) / 1000
 const crew = ({ u, all, height }) => ({ u: cut(u), height: cut(height), all: all.map(({ x, h }) => [cut(x), cut(h)]) })
 
+const HOST = { builtIn: ['chat', 'storage'], draws: 10 }
+
+/** [name, descriptor]: `catalog` 11 is more than the host draws. */
+const DESCRIPTORS = [
+  ['an app and what it draws in the Chat', { v: 1, catalog: 10, app: true, messages: 1 }],
+  ['no app: its messages', { v: 1, catalog: 10, app: false, messages: 1 }],
+  ['a newer app is there, and says so', { v: 1, catalog: 11, app: true, messages: 1 }],
+  ['a newer one in the place of a built-in: that one stays', { v: 2, replaces: 'storage', catalog: 11, app: true, messages: 1 }],
+  ['and with no messages there is nothing of it', { v: 2, replaces: 'storage', catalog: 11, app: true, messages: 0 }],
+  ['one the host can draw is there', { v: 2, replaces: 'storage', catalog: 10, app: true, messages: 1 }],
+  ['a newer one in the place of what the host has not', { v: 2, replaces: 'ledger', catalog: 11, app: true, messages: 1 }],
+  ['v 2 that replaces nothing', { v: 2, catalog: 11, app: true, messages: 1 }],
+  ['v 1 replaces nothing, whatever it says', { v: 1, replaces: 'storage', catalog: 11, app: true, messages: 1 }],
+  ['a replaces that is no key', { v: 2, replaces: 7, catalog: 10, app: true, messages: 1 }],
+  ['a v nobody knows yet', { v: 3, replaces: 'storage', catalog: 10, app: true, messages: 1 }],
+]
+
 export const messageVectors = () => ({
+  descriptors: DESCRIPTORS.map(([name, descriptor]) => ({ name, ...HOST, descriptor, has: descriptorHas(descriptor, HOST) })),
   folds: FOLDS.map(([name, declarations, calls]) => ({ name, declarations, calls, messages: foldMessages(declarations, calls) })),
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
