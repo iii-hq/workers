@@ -135,14 +135,29 @@ describe('the shared terminal under tmux', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(known).toBe(3)
 
+      // Other letters in the same pane: another grid, which is waited for.
+      screen.setFontSize(18)
+      ask()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(known).toBe(3)
+      shared.props?.onResize(50, 30)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(known).toBe(4)
+      expect([screen.cols, screen.rows]).toEqual([50, 30])
+      // The same size again changes nothing.
+      screen.setFontSize(18)
+      ask()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(known).toBe(5)
+
       // Hidden again while it waits: it goes on once it is shown.
       element.clientWidth = 0
       ask()
       await vi.advanceTimersByTimeAsync(2_000)
-      expect(known).toBe(3)
+      expect(known).toBe(5)
       element.clientWidth = 503
       await vi.advanceTimersByTimeAsync(600)
-      expect(known).toBe(4)
+      expect(known).toBe(6)
     } finally {
       vi.useRealTimers()
     }

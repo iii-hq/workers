@@ -128,6 +128,7 @@ export function sharedScreen(
       ),
     )
   }
+  let shownSize = fontSize
   render(fontSize)
 
   return {
@@ -149,7 +150,12 @@ export function sharedScreen(
         if (focused()) terminal.focus()
       })
     },
-    setFontSize: render,
+    setFontSize: (size) => {
+      // Other letters, another grid, though the pane is as large as before.
+      if (size !== shownSize && measuredAt !== null) measuredAt = ''
+      shownSize = size
+      render(size)
+    },
     dispose: () => {
       if (disposed) return
       disposed = true
