@@ -2645,8 +2645,115 @@ async fn a_frame_that_comes_under_a_finger_never_moves_the_page() {
     client.shutdown_async().await;
 }
 
+/// A page that brings frames of another site: `bring(name, hides)`. `came` has
+/// the names of those that loaded.
+fn page_that_brings_frames() -> &'static str {
+    let far = other_site(&serve_html("<!doctype html><body style='background:#eee'>"));
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+         <div style='height:4000px'></div><script>window.came = []; window.bring = (name, hides) => {{\
+         const frame = document.createElement('iframe'); frame.hidden = hides; frame.src = '{far}';\
+         frame.onload = () => came.push(name); document.body.append(frame); return true }}</script>"
+    );
+    page.leak()
+}
+
+/// Whether the frame `name` of such a page has loaded.
+fn came(name: &str) -> String {
+    format!("came.includes('{name}')")
+}
+
+/// A finger that begins to scroll, and stays.
+const FINGER_DOWN: &str = "send('s', [[7, 90, 500]], 0);\
+    for (let i = 1; i <= 10; i++) { await wait(16); send('m', [[7, 90, 500 - i * 5]], i * 16) }";
+
+/// A frame of another site waits for the live view only while a finger is on
+/// the page: not under one that has gone, nor before the first. A second
+/// viewer's finger, which the page does not get, changes nothing of that. What
+/// waited comes in with the last finger, and the page's workers never wait.
+#[tokio::test]
+async fn frames_wait_only_while_a_finger_is_on_the_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let second = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "second", "scale": 1 });
+    watch(&client, &second, &viewer).await;
+    wait_for(&client, &second, "window.ch?.readyState === 'open'").await;
+
+    evaluate(&client, &id, "bring('before', true)").await;
+    wait_for(&client, &id, &came("before")).await;
+    for time in 0..2 {
+        let (under, after) = (format!("under {time}"), format!("after {time}"));
+        move_fingers(&client, &watcher, FINGER_DOWN).await;
+        evaluate(&client, &id, &format!("bring('{under}', true)")).await;
+        let works = "(async () => { const own = URL.createObjectURL(new Blob(['postMessage(1)']));\
+            await new Promise((done) => { new Worker(own).onmessage = done });\
+            await new OfflineAudioContext(1, 128, 44100).audioWorklet.addModule('data:text/javascript,1');\
+            return true })()";
+        assert_eq!(evaluate(&client, &id, works).await, true);
+        let other = format!("{FINGER_DOWN}; send('e', [], 400)");
+        move_fingers(&client, &second, &other).await;
+        // Longer than frames wait after a finger that leaves.
+        sleep(Duration::from_millis(900)).await;
+        assert_eq!(evaluate(&client, &id, &came(&under)).await, false);
+
+        move_fingers(&client, &watcher, "send('e', [], 2000)").await;
+        wait_for(&client, &id, &came(&under)).await;
+        sleep(Duration::from_millis(900)).await;
+        evaluate(&client, &id, &format!("bring('{after}', true)")).await;
+        wait_for(&client, &id, &came(&after)).await;
+    }
+    client.shutdown_async().await;
+}
+
+/// The live view's host goes while a finger is on the page, and a frame of
+/// another site waits for it. The extension keeps the tab's debugger then, and
+/// with it that frame and each to come (a payment, a login) stayed blank, for
+/// the agent as well; and the next viewer had no input. All come in, and the
+/// next viewer has the page.
+#[tokio::test]
+async fn frames_come_in_when_the_live_view_host_goes() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    for how in ["Page.close", "Page.reload", "Page.crash"] {
+        let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+        move_fingers(&client, &watcher, FINGER_DOWN).await;
+        evaluate(&client, &id, "bring('waits', true)").await;
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(evaluate(&client, &id, &came("waits")).await, false);
+        ask_host(&h, how, json!({})).await;
+
+        evaluate(&client, &id, "bring('agent', false)").await;
+        let both = format!("{} && {}", came("waits"), came("agent"));
+        wait_for(&client, &id, &both).await;
+
+        let next = open(&client, &serve_html(STATIC_PAGE)).await;
+        let viewer = json!({ "session_id": id, "viewer_id": "next", "scale": 1 });
+        watch(&client, &next, &viewer).await;
+        wait_for(&client, &next, "window.ch?.readyState === 'open'").await;
+        evaluate(&client, &id, "scrollTo(0, 0); bring('viewer', false)").await;
+        wait_for(&client, &id, &came("viewer")).await;
+        move_fingers(&client, &next, FINGER_DOWN).await;
+        wait_for(&client, &id, "scrollY > 0").await;
+        evaluate(&client, &id, "bring('finger', false)").await;
+        move_fingers(&client, &next, "send('e', [], 900)").await;
+        wait_for(&client, &id, &came("finger")).await;
+        call(&client, "browser::stream::stop", viewer).await;
+    }
+    client.shutdown_async().await;
+}
+
 /// A page without frames of other sites gets the fingers as they come: at
-/// once, as touches and nothing else, with nothing asked of the page.
+/// once, as touches, with nothing asked of the page. Chromium is told that a
+/// frame to come waits, once, and half a second after the last finger that
+/// none does.
 #[tokio::test]
 async fn a_page_without_frames_of_another_site_gets_only_touches() {
     let Some(h) = boot("").await else {
@@ -2667,7 +2774,7 @@ async fn a_page_without_frames_of_another_site_gets_only_touches() {
         }
         const touch = (k, p, ts) => stream.control.onmessage({ data: JSON.stringify({ t: 't', k, p, ts }) })
         const is = (what) => { if (sent.splice(0).join() !== what) throw new Error(what) }
-        touch('s', [[1, 60, 100]], 0); is('touchStart 1 60 100')
+        touch('s', [[1, 60, 100]], 0); is('Target.setAutoAttach,touchStart 1 60 100')
         for (const y of [90, 60, 20]) { touch('m', [[1, 60, y]], 100 - y); is('touchMove 1 60 ' + y) }
         touch('s', [[1, 60, 20], [2, 90, 20]], 90); is('touchStart 1 60 20 2 90 20')
         touch('m', [[1, 60, 20], [2, 95, 20]], 95); is('touchMove 1 60 20 2 95 20')
@@ -2675,7 +2782,7 @@ async fn a_page_without_frames_of_another_site_gets_only_touches() {
         touch('m', [[2, 95, 40]], 110); is('touchEnd,touchStart 2 95 20,touchMove 2 95 40')
         touch('e', [], 120); is('touchEnd')
         touch('s', [[1, 60, 100]], 200); touch('c', [], 210); is('touchStart 1 60 100,touchCancel')
-        await new Promise((done) => setTimeout(done, 700)); is('')
+        await new Promise((done) => setTimeout(done, 700)); is('Target.setAutoAttach,Target.setAutoAttach')
         chrome.debugger.sendCommand = real
     })()";
     in_host(&h, touches).await;
@@ -2757,23 +2864,27 @@ fn is_live_host(page: &Value) -> bool {
 
 /// Runs a script in the live view's host page, over its own debugger.
 async fn in_host(h: &Harness, expression: &str) {
+    let params = json!({ "expression": expression, "awaitPromise": true });
+    let answer = ask_host(h, "Runtime.evaluate", params).await;
+    let answer = answer.expect("an answer");
+    assert!(!answer.contains("exceptionDetails"), "{answer}");
+}
+
+/// A command to the live view's host page. None when it goes instead of
+/// answering.
+async fn ask_host(h: &Harness, method: &str, params: Value) -> Option<String> {
     let pages = open_pages(h).await;
     let host = pages.iter().find(|page| is_live_host(page));
     let url = host.expect("a host")["webSocketDebuggerUrl"].as_str();
     let (mut debugger, _) = tokio_tungstenite::connect_async(url.expect("a debugger"))
         .await
         .expect("a debugger");
-    let call = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": { "expression": expression, "awaitPromise": true }
-    });
+    let call = json!({ "id": 1, "method": method, "params": params });
     futures::SinkExt::send(&mut debugger, call.to_string().into())
         .await
         .expect("sent");
-    let answer = futures::StreamExt::next(&mut debugger).await;
-    let answer = answer.expect("an answer").expect("an answer").to_string();
-    assert!(!answer.contains("exceptionDetails"), "{answer}");
+    let answer = futures::StreamExt::next(&mut debugger).await?.ok()?;
+    Some(answer.to_string())
 }
 
 /// A viewer sends its size and starts its stream at once, also over a tab
