@@ -3,7 +3,8 @@
  * worker writes three shapes (memory/src/hooks.rs):
  *
  * - a recall: `<memory bank="b">`, a header naming the day it ran
- *   (`… recalled 2026-11-23 Monday; …`), then `- text (YYYY-MM-DD)` lines;
+ *   (`Memories recalled 2026-11-23 Monday (…):`), then `- text (YYYY-MM-DD)`
+ *   lines, undated when last stated on the recall day;
  * - the rules reminder, alone or after a recall's lines: a line opening with
  *   "Standing instructions — apply every one to this reply:" and the rules;
  * - a rules update: `<memory update="rules">`, a sentence, the new section.
@@ -33,6 +34,10 @@ const REMINDER_OPEN = 'Standing instructions — apply every one to this reply:'
 const RULES_UPDATE_LEAD = /^The memory rules changed\.[^:]*:\s*/
 const OPEN = /^<memory\s+(bank|update)="([^"]*)">\n?/
 const CLOSE = /\n?<\/memory>\s*$/
+// Current header (`Memories recalled 2026-11-23 Monday (…):`) and the older
+// one (`Relevant remembered memories (… recalled 2026-11-23 Monday; …):`).
+const RECALLED =
+  /^(?:Relevant remembered memories \(.*?recalled ([^;)]+)|Memories recalled ([^(]+)\()/
 const LINE = /^- (.*?)(?: \((\d{4}-\d{2}-\d{2})\))?$/
 
 export function parseMemoryNote(text: string): MemoryNote | null {
@@ -68,11 +73,9 @@ export function parseMemoryNote(text: string): MemoryNote | null {
       note.reminder = rest.join('\n').trim()
       break
     }
-    const recalled = line.match(
-      /^Relevant remembered memories \(.*?recalled ([^;)]+)/,
-    )
+    const recalled = line.match(RECALLED)
     if (recalled) {
-      note.recalled = recalled[1].trim()
+      note.recalled = (recalled[1] ?? recalled[2]).trim()
       continue
     }
     const item = line.match(LINE)
@@ -83,5 +86,8 @@ export function parseMemoryNote(text: string): MemoryNote | null {
     if (line.trim()) return null
   }
   if (note.memories.length === 0 && note.reminder === null) return null
+  // An undated line was last stated on the recall day.
+  const day = note.recalled?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null
+  for (const m of note.memories) m.date ??= day
   return note
 }
