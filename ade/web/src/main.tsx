@@ -19,6 +19,7 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { MessageBarSync } from '@/hooks/use-message-bar'
 import { ModelPickerLookSync } from '@/hooks/use-model-picker-look'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
@@ -149,6 +150,7 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
       <ModelPickerLookSync />
+      <MessageBarSync />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (

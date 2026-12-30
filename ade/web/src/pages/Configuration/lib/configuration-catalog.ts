@@ -1,4 +1,5 @@
 import { isFormatConfiguration } from '@/lib/date-time-configuration'
+import { isMessageBarConfiguration } from '@/lib/message-bar'
 import { isPartConfiguration } from '@/lib/part-entries'
 import type { ConfigurationSchemaView } from '../tabs/WorkersTab/api'
 
@@ -14,6 +15,7 @@ export function isOperatorConfiguration(
   return (
     !INTERNAL_CONFIGURATION_IDS.has(entry.id) &&
     !isFormatConfiguration(entry) &&
-    !isPartConfiguration(entry)
+    !isPartConfiguration(entry) &&
+    !isMessageBarConfiguration(entry)
   )
 }

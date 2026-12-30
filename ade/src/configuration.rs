@@ -315,6 +315,8 @@ pub async fn register_console_config(
 
 mod date_time;
 pub use date_time::register_date_time;
+mod message_bar;
+pub use message_bar::register_message_bar;
 mod parts;
 pub use parts::register_parts;
 
