@@ -1,6 +1,6 @@
 {
   "function_id": "browser::handoff",
-  "description": "Wait for a person. With `instructions`, ask them for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): they read it beside the tab's live view, with a button for when it is done. Without, wait until a page that a person uses themselves is yours again. After 25 s it returns via \"timeout\" and the request stays on their screen for 10 minutes: call again with its handoff_id to go on waiting, or say in the chat what you wait for and end your turn. Until they are done nothing else that you call for is done on that page. Human acknowledgment is not proof — verify the expected page state after it returns.",
+  "description": "Wait for a person. With `instructions`, ask them for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): they read it beside the tab's live view, with a button for when it is done. Without, wait until a page that a person uses themselves is yours again. After 25 s it returns via \"timeout\" and the request stays on their screen for 10 minutes: call again with its handoff_id to go on waiting, or say in the chat what you wait for and end your turn: your conversation gets a message once they are done, if the call or its tab names it. Until they are done nothing else that you call for is done on that page. Human acknowledgment is not proof — verify the expected page state after it returns.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "HandoffInput",
