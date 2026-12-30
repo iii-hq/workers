@@ -259,7 +259,7 @@ describe('the link on a row', () => {
       pendingApproval: true,
     })
     expect(toggle()?.title).toBe(
-      'Read a.ts\nWaiting for your approval · See how it retries',
+      'Read a.ts\nWaiting for your approval · Agent says: See how it retries',
     )
   })
 

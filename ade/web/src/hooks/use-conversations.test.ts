@@ -5,6 +5,7 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
+import { chatMentionViews } from '@/lib/mentions/live-views'
 import {
   applyEntryUpsert,
   transcriptToMessages,
@@ -15,7 +16,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation, Message } from '@/types/chat'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -711,6 +712,43 @@ describe('unordered directory events', () => {
       icon: 'code',
       color: 'blue',
     })
+  })
+
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
   })
 
   it('orders status and metadata independently because their payloads are partial', () => {
@@ -1454,6 +1492,24 @@ describe('mergeHydratedTranscript', () => {
       expect(merged.find((m) => m.id === 'e1:0')).toEqual(older[0])
     })
 
+    it('gives a call that was cut off no result of a later one with its id', () => {
+      const later = [
+        { ...call(true), entry_id: 'e9' },
+        { ...result(true), entry_id: 'r9' },
+      ]
+      const merged = mergeHydratedTranscript(
+        page([call(true), ...later]),
+        page([call(false)]),
+        [],
+        working,
+      )
+      const row = (id: string) =>
+        merged.find((m) => m.id === id) as FunctionCallMessage
+      expect(row('e1:0').resultEntryId).toBeUndefined()
+      expect(row('e1:0').unloaded).toBeFalsy()
+      expect(row('e9:0').resultEntryId).toBe('r9')
+    })
+
     it('keeps a result that only this window has', () => {
       const own: Message = { ...held, pendingApproval: false, output: 'noon' }
       const merged = mergeHydratedTranscript(
@@ -1939,6 +1995,7 @@ describe('appendMessageToConversation', () => {
         ...row,
         running: false,
         pendingApproval: true,
+        unresolvedTarget: false,
         sessionId: 'console-1',
         namespace: 'default',
       },

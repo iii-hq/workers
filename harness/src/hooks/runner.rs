@@ -1125,13 +1125,22 @@ async fn chain_post_turn(
 ) -> HookChainOutcome {
     let result = input["result"].clone();
     for binding in bindings {
-        if let Some(template) = &binding.payload {
-            // Template mode: no hook input, no mutations — a verdict.
-            let payload = crate::functions::observer_deliver::inject_at(
+        // Template mode: no hook input, no mutations — a verdict.
+        let payload = binding.payload.as_ref().map(|template| {
+            crate::functions::observer_deliver::inject_at(
                 template.clone(),
                 binding.result_into.as_deref().unwrap_or("/value"),
                 result.clone(),
-            );
+            )
+        });
+        let given = payload.as_ref().unwrap_or(&input);
+        if let Some(reason) = crate::limits::persons_only_without_folder(&binding.target, given) {
+            if let HookOutcome::Deny(reason) = on_error(binding, reason) {
+                return HookChainOutcome::deny(reason);
+            }
+            continue;
+        }
+        if let Some(payload) = payload {
             match invoker
                 .invoke_value(binding, HookPoint::PostTurn.input_name(), payload)
                 .await
@@ -2274,6 +2283,43 @@ mod tests {
         assert_eq!(outcome.decision, ChainDecision::Deny);
         assert_eq!(outcome.prompt.as_deref(), Some("Only 4 rows."));
         assert_eq!(invoker.calls()[0].1["value"], json!({ "rows": 4 }));
+    }
+
+    /// A validator is a call an observer delivers: it changes nothing that only
+    /// a person changes, whether the template says it or the turn's result, and
+    /// writes no file, since it carries no folder.
+    #[tokio::test]
+    async fn a_validator_changes_nothing_that_only_a_person_changes() {
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let file = json!({ "files": [{ "path": "a.md", "content": "x" }] });
+        let (empty, pipe) = (json!({}), json!({ "through": [] }));
+        let scope = json!(["approval_settings", "s_1", {}]);
+        for (target, template, into, result, called) in [
+            ("configuration::set", Some(&gate), "/value", &empty, 0),
+            ("configuration::set", Some(&empty), "", &gate, 0),
+            ("state::set", Some(&empty), "", &scope, 0),
+            ("coder::create-file", Some(&file), "/value", &empty, 0),
+            ("fp::pipe", Some(&pipe), "", &json!([[]]), 0),
+            ("fp::pipe", Some(&pipe), "/value", &json!([]), 1),
+            // The hook input names the session and the turn: all a revert needs.
+            ("shell::turns::revert", None, "/value", &empty, 0),
+            ("shell::turns::get", None, "/value", &empty, 1),
+        ] {
+            let invoker = Scripted::new(&[]);
+            let mut validator = binding(target, 0);
+            validator.functions = None;
+            validator.payload = template.cloned();
+            validator.result_into = Some(into.into());
+            let input = json!({ "point": "post_turn", "session_id": "s_1", "turn_id": "t_1", "result": result });
+            let outcome = run_chain(HookPoint::PostTurn, &invoker, vec![validator], input).await;
+            assert_eq!(invoker.calls().len(), called, "{target}");
+            let reason = outcome.reason.unwrap_or_default();
+            assert_eq!(
+                reason.contains("was not called"),
+                called == 0,
+                "{target}: {reason}"
+            );
+        }
     }
 
     fn ids_of(calls: &[(String, Value)]) -> Vec<&str> {

@@ -121,14 +121,21 @@ const rowState = (page: Page, key: string) =>
       : null
   }, key)
 
-/** Fraction of the viewport covered by rows, the worst frame while `run` goes. */
-const worstCoverage = async (page: Page, run: () => Promise<void>) => {
-  await page.evaluate((row) => {
+/** Fraction of the viewport covered by rows, the worst frame while `run` goes.
+ *  `asShown` looks at the end of each frame, at what it is about to show. The
+ *  list still works on it in its animation frame and when heights change. */
+const worstCoverage = async (
+  page: Page,
+  run: () => Promise<void>,
+  asShown = false,
+) => {
+  const probe = { row: ROW, asShown }
+  await page.evaluate(({ row, asShown }) => {
     const list = document.querySelector<HTMLElement>('[data-message-list]')
     if (!list) throw new Error('no list')
     const state = { min: 1, stop: false }
     ;(window as unknown as { __coverage: typeof state }).__coverage = state
-    const tick = () => {
+    const look = () => {
       const box = list.getBoundingClientRect()
       let covered = 0
       for (const el of list.querySelectorAll(row)) {
@@ -139,10 +146,22 @@ const worstCoverage = async (page: Page, run: () => Promise<void>) => {
         )
       }
       state.min = Math.min(state.min, covered / box.height)
-      if (!state.stop) requestAnimationFrame(tick)
+    }
+    const tick = () => {
+      if (state.stop) return
+      const stack = asShown ? list.querySelector('.chat-message-stack') : null
+      // A new observer reports once, after the ones that are there already. On
+      // a row it would stay silent if that row leaves in this frame.
+      if (stack) {
+        new ResizeObserver((_, observer) => {
+          observer.disconnect()
+          look()
+        }).observe(stack)
+      } else look()
+      requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
-  }, ROW)
+  }, probe)
   await run()
   return page.evaluate(() => {
     const state = (
@@ -298,6 +317,39 @@ test.describe('transcript window', () => {
       await page.evaluate(() => window.__transcript?.append(15))
       await page.waitForTimeout(1200)
     })
+    expect(worst).toBeGreaterThan(0.5)
+    await expectAtTail(page)
+  })
+
+  test('no frame of the glide after a burst is shown without its rows', async ({
+    page,
+  }) => {
+    await open(page, 'turns=60')
+    const worst = await worstCoverage(
+      page,
+      async () => {
+        await page.evaluate(() => window.__transcript?.append(15))
+        await page.waitForTimeout(1200)
+      },
+      true,
+    )
+    expect(worst).toBeGreaterThan(0.5)
+    await expectAtTail(page)
+  })
+
+  test('a burst of rows leaves no empty frame without motion either', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await open(page, 'turns=60')
+    const worst = await worstCoverage(
+      page,
+      async () => {
+        await page.evaluate(() => window.__transcript?.append(15))
+        await page.waitForTimeout(600)
+      },
+      true,
+    )
     expect(worst).toBeGreaterThan(0.5)
     await expectAtTail(page)
   })
@@ -737,6 +789,50 @@ test.describe('transcript window', () => {
             ?.querySelector('[data-approval-actions]'),
       ),
     ).toBe(true)
+  })
+
+  test('a jump lands on its card while the list still scrolls', async ({
+    page,
+  }) => {
+    await open(page, 'turns=200')
+    await page.evaluate(() => window.__transcript?.holdForApproval(40))
+    await settle(page)
+    await scrollTo(page, Math.floor((await metrics(page)).scrollHeight / 2))
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const list = document.querySelector('[data-message-list]')
+          list?.addEventListener(
+            'scroll',
+            () =>
+              setTimeout(() => {
+                document
+                  .querySelector<HTMLElement>(
+                    'button[aria-label="jump to action required"]',
+                  )
+                  ?.click()
+                resolve()
+              }),
+            { once: true },
+          )
+          list?.scrollBy(0, 5)
+        }),
+    )
+    await settle(page)
+    const off = await page.evaluate(() => {
+      const middle = (el: Element | null | undefined) => {
+        const rect = el?.getBoundingClientRect()
+        return rect ? rect.top + rect.height / 2 : Number.NaN
+      }
+      return Math.abs(
+        middle(
+          document
+            .querySelector('[data-approval-actions]')
+            ?.closest('[data-message-id]'),
+        ) - middle(document.querySelector('[data-message-list]')),
+      )
+    })
+    expect(off).toBeLessThan(20)
   })
 
   test('a far landing reaches a row never mounted, tall rows or not', async ({
@@ -1203,7 +1299,7 @@ test.describe('sidebar window', () => {
 
   test('a chat changing section keeps its open dialog', async ({ page }) => {
     await openList(page, 300)
-    // 26 hours old: an older bucket, and new activity moves it to Today.
+    // Two days old: an older bucket, and new activity moves it to Today.
     await page.locator(chat(26)).dblclick()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()

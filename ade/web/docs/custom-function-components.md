@@ -242,6 +242,9 @@ const renderer: FunctionCallRenderer = {
   tryRenderPreview: (message) => renderApprovalPreview(message),
   tryRenderDisplay: (message) => renderCompactReceipt(message),
   metadata: { display: true }, // only for results worth keeping inline
+  // `asksPerson: true` for a card that needs the person, `reportsFailure: true`
+  // if `rowSummary` can say `failed` of a call that succeeded: at a reduced
+  // level of detail the chat then keeps the card, and looks for the failure.
 }
 
 export default function setup(host: Host) {
@@ -420,7 +423,7 @@ const showRequestPaneAbove =
 
 | Case | Request pane above | Running slot | Done body |
 |------|-------------------|--------------|-----------|
-| Pending + preview | Hidden | — | — |
+| Pending + preview | Hidden, behind "Show raw"; shown when the preview draws nothing | — | — |
 | Pending, no preview | Shown | — | — |
 | Running + custom | Hidden | Custom | — |
 | Running, no custom | Shown | Response JSON | — |

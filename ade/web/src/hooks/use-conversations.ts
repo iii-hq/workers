@@ -82,8 +82,13 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
-import { getMentionViewState } from '@/lib/mentions/views'
+import {
+  getMentionViewState,
+  mentionDeleted,
+  mentionRenamed,
+} from '@/lib/mentions/views'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -107,8 +112,8 @@ import {
 } from '@/lib/sessions/delete-tree'
 import {
   applyEntryUpsert,
+  applyMessagePatch,
   belongsToEntry,
-  carryLiveCall,
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
@@ -121,6 +126,7 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import { appendWaitingCall, keepCalls } from '@/lib/sessions/held-calls'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -154,7 +160,6 @@ import {
   type ConversationMetadataEdits,
   DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
-  type FunctionCallMessage,
   isConversationKind,
   type Message,
   type MessagePatch,
@@ -1290,6 +1295,7 @@ function conversationFromMeta(
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
+    serverTitled: Boolean(meta.title),
     titleManual: md.title_manual === true,
     ...conversationProjectFields(meta.description, md),
     kind: isConversationKind(meta.kind) ? meta.kind : 'user',
@@ -1398,11 +1404,16 @@ export function applyConversationMetadataEvent(
       conversation.started === true && !conversation.legacySkillMigration,
     )
   const movedTo = movedWorkingDir(conversation.workingDir, md)
+  // Without a title it goes by its id, as when it is read (`conversationFromMeta`).
+  const titleCleared = !event.title && conversation.serverTitled === true
   const next: Conversation = {
     ...conversation,
     ...(movedTo ? { workingDir: movedTo } : {}),
-    title: event.title || conversation.title,
-    titleManual: md.title_manual === true || conversation.titleManual,
+    title:
+      event.title || (titleCleared ? event.session_id : conversation.title),
+    serverTitled: Boolean(event.title),
+    titleManual:
+      md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(event.description, md),
     harness: moved ? event.harness : conversation.harness,
     model:
@@ -1682,6 +1693,7 @@ export function mergeConversationMeta(
   if (metadataIsStale) {
     Object.assign(merged, {
       title: existing.title,
+      serverTitled: existing.serverTitled,
       titleManual: existing.titleManual,
       description: existing.description,
       descriptionBy: existing.descriptionBy,
@@ -1786,46 +1798,11 @@ function hasNoAsk(c: Conversation): boolean {
   )
 }
 
-/**
- * A held call whose own row came in just before: the view that asks for the
- * new row hasn't drawn it yet. The row gets the request, the chat no second one.
- */
-function requestOnRow(
-  messages: Message[],
-  request: FunctionCallMessage,
-): Message[] | undefined {
-  const at = messages
-    .map((m) => (m.role === 'function-call' ? m.functionCallId : undefined))
-    .lastIndexOf(request.functionCallId)
-  const row = messages[at]
-  if (row?.role !== 'function-call') return undefined
-  // Over already: the request came late.
-  if (isCallSettled(row)) return messages
-  const held: FunctionCallMessage = {
-    ...row,
-    pendingApproval: true,
-    running: false,
-    sessionId: request.sessionId ?? row.sessionId,
-    namespace: request.namespace,
-    calledNamespace: row.calledNamespace ?? request.calledNamespace,
-    filesystemAccess: request.filesystemAccess,
-  }
-  return messages.map((m, index) => (index === at ? held : m))
-}
-
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
   now = Date.now(),
 ): Conversation {
-  if (
-    message.role === 'function-call' &&
-    message.functionCallId &&
-    message.pendingApproval
-  ) {
-    const messages = requestOnRow(c.messages, message)
-    if (messages) return { ...c, messages, updatedAt: now }
-  }
   const existingIndex = c.messages.findIndex((item) => item.id === message.id)
   const existing = existingIndex === -1 ? undefined : c.messages[existingIndex]
   const preservesDurableNotice =
@@ -1835,7 +1812,9 @@ export function appendMessageToConversation(
     existing.provisional !== true
   const messages =
     existingIndex === -1
-      ? [...c.messages, message]
+      ? message.role === 'function-call' && message.pendingApproval
+        ? appendWaitingCall(c.messages, message, c.id)
+        : [...c.messages, message]
       : preservesDurableNotice
         ? c.messages
         : c.messages.map((item, index) =>
@@ -1978,7 +1957,11 @@ export interface ConversationsApi {
    */
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
-  updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  updateMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   /**
    * This message's send failed: the chat stops waiting for its turn, and its
    * row leaves the thread unless the message may have arrived (`keepRow`).
@@ -2101,7 +2084,9 @@ export function cancelHydrationRunsForSessions(
     each is inserted right after the row it followed in the window (`order`,
     default `live`), or before the row it preceded. Appending them used to
     pull every such row down to the bottom again on each re-hydration, so an
-    old failure card and compaction notice sat under all newer messages. */
+    old failure card and compaction notice sat under all newer messages.
+
+    A call that waits for a person is one row: see `keepCalls`. */
 export function mergeHydratedTranscript(
   fetched: Message[],
   live: Message[],
@@ -2124,64 +2109,11 @@ export function mergeHydratedTranscript(
       parents,
     )
   }
-  // A call can wait for approval here before its entry arrives; its row then
-  // has an id of this window's own. The page's row takes it over, so that the
-  // call doesn't stand there twice. No page says that a call still waits: an
-  // open request stays open on every read after that.
-  const paged = new Set(messages.map((m) => entryIdOfMessage(m.id)))
-  const takenOver = new Set<string>()
-  messages = messages.map((row) => {
-    if (row.role !== 'function-call' || !row.functionCallId) return row
-    let m = row
-    const entryId = entryIdOfMessage(m.id)
-    const same = live.filter(
-      (l): l is FunctionCallMessage =>
-        l.role === 'function-call' && l.functionCallId === m.functionCallId,
-    )
-    // A row of an entry is `<entry>:<n>`; another entry's is another call.
-    const own = same.find(
-      (l) => entryIdOfMessage(l.id) === l.id && !paged.has(l.id),
-    )
-    if (own) takenOver.add(own.id)
-    // Only the approval may have said that the call is for another machine.
-    const away = same.find(
-      (l) => (l === own || belongsToEntry(l.id, entryId)) && l.calledNamespace,
-    )
-    if (away && !m.calledNamespace)
-      m = { ...m, calledNamespace: away.calledNamespace }
-    if (own && (own.output !== undefined || !isCallSettled(m)))
-      return carryLiveCall(m, own)
-    // An update brought the call whole while the read left its result out:
-    // the window may have that result already.
-    const whole = same.find(
-      (l) =>
-        belongsToEntry(l.id, entryId) && !l.unloaded && l.output !== undefined,
-    )
-    if (whole && m.unloaded && m.input !== undefined) {
-      return {
-        ...m,
-        output: whole.output,
-        durationMs: whole.durationMs,
-        running: false,
-        unloaded: false,
-      }
-    }
-    const held = same.find(
-      (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
-    )
-    if (!held || m.unloaded || isCallSettled(m) || isCallSettled(held)) return m
-    return {
-      ...m,
-      pendingApproval: true,
-      running: false,
-      sessionId: held.sessionId ?? m.sessionId,
-      namespace: held.namespace,
-      filesystemAccess: held.filesystemAccess,
-    }
-  })
+  const calls = keepCalls(messages, live, opts.sessionId)
+  messages = calls.messages
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
-    if (takenOver.has(m.id)) continue
+    if (calls.joined.has(m.id)) continue
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)
@@ -2210,9 +2142,12 @@ export function mergeHydratedTranscript(
     if (!pageElided || rows.some(isPlaceholder)) continue
     // The page may know what the window missed: that a held call is over. Its
     // result is not on the page, so the row asks for it once it is opened.
+    // Only rows of this entry: a later turn can use the same id again.
     const paged = new Map(
       messages.flatMap((m) =>
-        m.role === 'function-call' && m.functionCallId
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
           ? [[m.functionCallId, m] as const]
           : [],
       ),
@@ -2554,6 +2489,14 @@ export function useConversationOpener(input: {
     requestRef.current = { id, previous: latest.current.activeId }
     latest.current.select(id)
   }, [])
+}
+
+/** A held chat's title is newer here than where its mentions read it: a rename
+ * reaches them with the next render only. */
+function tellMentionsOfDelete(held: readonly Conversation[], id: string) {
+  const chat = held.find((conversation) => conversation.id === id)
+  const label = chat && chatMentionViews([chat]).get(id)?.label
+  mentionDeleted('session', id, label)
 }
 
 export function useConversations(
@@ -3255,6 +3198,8 @@ export function useConversations(
                 return {
                   ...conversation,
                   draft: false,
+                  serverTitled:
+                    Boolean(event.title) || conversation.serverTitled,
                   serverMetaUpdatedAt: Math.max(
                     conversation.serverMetaUpdatedAt ?? -Infinity,
                     event.created_at,
@@ -3274,6 +3219,7 @@ export function useConversations(
             const stub: Conversation = {
               id: event.session_id,
               title: event.title || event.session_id,
+              serverTitled: Boolean(event.title),
               model: null,
               messages: [],
               status: event.status,
@@ -3300,6 +3246,12 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
+          mentionRenamed(
+            'session',
+            event.session_id,
+            chatLabel(event.title),
+            event.timestamp,
+          )
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           const current = conversationsRef.current.find(
@@ -3441,6 +3393,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          tellMentionsOfDelete(conversationsRef.current, event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -3945,6 +3898,8 @@ export function useConversations(
 
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
+      // A chat picked before that is still being read must not come back.
+      pendingSelectIdRef.current = null
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
@@ -4315,6 +4270,9 @@ export function useConversations(
       )
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
+      // First, while their titles are still known.
+      for (const deletedId of deletedIds)
+        tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
@@ -4599,12 +4557,14 @@ export function useConversations(
   )
 
   const updateMessage = useCallback(
-    (id: string, messageId: string, patch: MessagePatch) =>
+    (
+      id: string,
+      messageId: string,
+      patch: MessagePatch | ((message: Message) => MessagePatch),
+    ) =>
       patchConversation(id, (c) => ({
         ...c,
-        messages: c.messages.map((m) =>
-          m.id === messageId ? ({ ...m, ...patch } as Message) : m,
-        ),
+        messages: applyMessagePatch(c.messages, messageId, patch),
         updatedAt: Date.now(),
       })),
     [patchConversation],

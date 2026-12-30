@@ -101,17 +101,11 @@ const isSame = (a: Spell, b: Spell) =>
 export const isTroubleOver = (message: Message) =>
   message.role === 'system' && message.trouble?.state === 'over'
 
-/** A turn failed on it, also once a later one got through. After a try of
- *  iii's own the same turn went on. */
-export function turnFailedOn(message: Message): boolean {
-  if (message.role !== 'system') return false
-  const { trouble } = message
-  if (!trouble) return message.kind === 'turn-failure'
-  return (
-    trouble.state !== 'over' ||
-    trouble.events.some((event) => event.kind === 'turn-failure')
-  )
-}
+/** The turn it stands in ended on it, also once a later one got through. After
+ *  a try of iii's own the turn goes on. */
+export const turnFailedOn = (message: Message): boolean =>
+  message.role === 'system' &&
+  (message.trouble?.events.at(-1) ?? message).kind === 'turn-failure'
 
 const sameEvents = (a: readonly SystemMessage[], b: readonly SystemMessage[]) =>
   a.length === b.length && a.every((event, i) => event === b[i])

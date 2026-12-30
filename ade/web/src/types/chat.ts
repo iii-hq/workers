@@ -271,6 +271,20 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   description?: string
   input: unknown
+  /**
+   * `input` is what the approval gate holds: the transcript has other
+   * arguments, or this window has no transcript of the call. The gate cuts
+   * long values and masks secrets; one that stands in the same place in the
+   * transcript is put back.
+   */
+  inputExcerpt?: boolean
+  /**
+   * What the agent wrote, where `input` may not be it: the approval gate holds
+   * another request, or the transcript doesn't say which part of the arguments
+   * was sent (a call under its target's own name that can be read as the
+   * wrapper's). A card must not show it as the request that runs.
+   */
+  writtenInput?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -293,6 +307,8 @@ export interface FunctionCallMessage extends BaseMessage {
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** The turn a held call belongs to, as the gate names it. Only on rows the page made for the gate. */
+  turnId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
   /**
@@ -581,7 +597,8 @@ export type Message =
 /**
  * Loose patch shape passed to updateMessage(). Lists every patchable field
  * across every Message variant; consumers pass only what they need. `id`,
- * `role`, and `createdAt` are never patchable.
+ * `role`, and `createdAt` are never patchable. A patch that reads the message
+ * is passed as a function of it (`applyMessagePatch`).
  */
 export interface MessagePatch {
   content?: string
@@ -594,6 +611,12 @@ export interface MessagePatch {
   running?: boolean
   output?: unknown
   pendingApproval?: boolean
+  /** The gate's record of a waiting call, over what the transcript says. */
+  functionId?: string
+  unresolvedTarget?: boolean
+  input?: unknown
+  inputExcerpt?: boolean
+  writtenInput?: unknown
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string
@@ -806,6 +829,10 @@ export interface Conversation {
   started?: boolean
   /** Raw SessionMeta.metadata, retained because session::set-meta replaces it. */
   sessionMetadata?: Record<string, unknown>
+  /** The server holds a title for it. Only then does an empty one in an event
+   *  mean that it was cleared; else the chat keeps the one it has here until
+   *  one is stored. */
+  serverTitled?: boolean
   /** Last authoritative SessionMeta/event timestamp; excludes local UI edits. */
   serverMetaUpdatedAt?: number
   /** Last authoritative title/metadata timestamp for unordered events. */

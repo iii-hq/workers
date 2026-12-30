@@ -17,6 +17,7 @@ pub mod manifest;
 pub mod native_ui;
 pub mod obscura;
 pub mod pdf_render;
+pub mod recorder;
 pub mod scrapling;
 pub mod session;
 pub mod snapshot;
