@@ -1,0 +1,4 @@
+{
+  "extends": "@iii-dev/native-ui/tsconfig.test.json",
+  "include": ["test", "vitest.config.mjs"]
+}

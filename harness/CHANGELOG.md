@@ -20,6 +20,9 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **`harness::harnesses::list` says which agents read a file's name in the
+  sentence** (`capabilities.attachment_mentions`): an app writes
+  `@attachment(id="…")` into a message only for those. iii's own does.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -693,6 +696,14 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A new worker's functions are there at once.** The harness reads the engine's
+  functions again when a worker announces itself, with every schema, and when
+  functions change. When the first was slow and ended last, it put the older
+  list back: a harness or function that had just come was missing for every chat
+  until the next change. The reads take turns now, the harness's first one too,
+  and changes that come during one are read together after it. A call the engine
+  doesn't answer keeps what there is, and what was missing is read again. At its
+  start the harness listens for changes before it reads, for functions and skills.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
