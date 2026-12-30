@@ -461,28 +461,72 @@ describe('a menu that was closed', () => {
     expect(rows()).toEqual(['review'])
   })
 
+  it('stays closed when its line goes back by an undo', async () => {
+    await render(undefined, undefined, { initialText: '- a\n  - b\n- /rev' })
+    await type('i')
+    await press('Escape')
+    const before = editor().state.doc
+    await press('Tab')
+    await history()
+    expect(editor().state.doc.eq(before)).toBe(true)
+    expect(rows()).toEqual([])
+  })
+
   it('stays closed when a paste is undone and done again', async () => {
     await render()
     await paste('see /rev')
+    now += 5_000
+    await type(' now')
+    await history()
+    expect(words()).toBe('see /rev')
+    expect(rows()).toEqual([])
     await history()
     expect(words()).toBe('')
     await history(true)
     expect(words()).toBe('see /rev')
     expect(rows()).toEqual([])
-    // What is typed instead of the redo is a question again.
+  })
+
+  it('is no reason to close one that was typed, also by an undo', async () => {
+    await open('/rev')
+    now += 5_000
+    await act(async () => {
+      const { view } = editor()
+      view.dispatch(view.state.tr.delete(1, view.state.selection.to))
+    })
+    await paste('/tidy')
+    expect(rows()).toEqual([])
     await history()
-    await type('see /rev')
+    await history()
+    expect(words()).toBe('/rev')
     expect(rows()).toEqual(['review'])
   })
 
-  it('stays closed for a paste behind a style an undo has opened up', async () => {
+  it('asks again for the same words typed anew', async () => {
+    await render()
+    await paste('/rev')
+    await act(async () => {
+      const { view } = editor()
+      view.dispatch(view.state.tr.delete(1, view.state.selection.to))
+    })
+    await type('/rev')
+    now += 5_000
+    await type(' now')
+    await history()
+    expect(words()).toBe('/rev')
+    expect(rows()).toEqual(['review'])
+  })
+
+  // The paste is an edit appended to an empty one then.
+  it('stays closed for a paste beside a style an undo has opened up', async () => {
     await render()
     await type('so **bold**')
+    now += 5_000
     await type(' x')
     await history()
-    await history()
+    expect(words()).toBe('so **bold**')
     await paste(' /rev')
-    expect(words()).toMatch(/\/rev$/)
+    expect(words()).toMatch(/ \/rev$/)
     expect(rows()).toEqual([])
   })
 })

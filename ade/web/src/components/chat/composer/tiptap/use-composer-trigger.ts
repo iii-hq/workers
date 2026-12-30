@@ -1,7 +1,7 @@
 import type { Editor } from '@tiptap/core'
 import { isHistoryTransaction } from '@tiptap/pm/history'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AtMatch, useAtTrigger } from '@/lib/mentions/at-trigger'
 import { caretShift, isDraftLoad, isWrittenElsewhere } from './draft'
 import { isPasted } from './paste'
@@ -34,8 +34,13 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
-  /** Those that an undo took out, for as long as a redo can bring them back. */
-  const undone = useRef<number[]>([])
+  /** The drafts in which a sign was closed: an undo or redo can bring one back. */
+  const closedIn = useRef<Array<{ doc: EditorState['doc']; from: number }>>([])
+  const remember = useCallback((doc: EditorState['doc'], signs: number[]) => {
+    const added = signs.map((from) => ({ doc, from }))
+    // As many as the undo history has steps.
+    closedIn.current = [...closedIn.current, ...added].slice(-100)
+  }, [])
   /** Where the signs stand that were followed before this edit. */
   const followed = useRef<Array<number | null>>([])
   // A draft that was put in whole asks for nothing until it is edited.
@@ -67,14 +72,6 @@ export function useComposerTrigger(
           const { pos, deletedAfter } = tr.mapping.mapResult(from)
           return deletedAfter ? from : pos
         })
-      }
-      const history = all.some(isHistoryTransaction)
-      if (history) {
-        dismissed.current.push(...undone.current)
-      } else if (
-        all.some((tr) => tr.docChanged && tr.getMeta('addToHistory') !== false)
-      ) {
-        undone.current = []
       }
       if (isWrittenElsewhere(editor)) return
       if (transaction && isDraftLoad(transaction)) untouched.current = doc
@@ -126,11 +123,15 @@ export function useComposerTrigger(
         dropAt()
       }
       // An Escape counts as long as its sign or its search is there.
-      const there = (from: number) => from === next?.from || from === searched
-      if (history) {
-        undone.current = dismissed.current.filter((from) => !there(from))
+      dismissed.current = dismissed.current.filter(
+        (from) => from === next?.from || from === searched,
+      )
+      if (all.some(isHistoryTransaction)) {
+        for (const known of closedIn.current) {
+          const there = known.from === next?.from || known.from === searched
+          if (there && known.doc.eq(doc)) dismissed.current.push(known.from)
+        }
       }
-      dismissed.current = dismissed.current.filter(there)
       // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
       // into an open menu, the text is searched for.
       if (all.some(isPasted)) {
@@ -144,6 +145,13 @@ export function useComposerTrigger(
       const closed = !next || dismissed.current.includes(next.from)
       const shown = editor.isFocused && !closed ? next : null
       followed.current = [shown?.from ?? null, searched]
+      if (all.some((tr) => tr.docChanged)) {
+        // The same words typed anew are a question of their own.
+        closedIn.current = closedIn.current.filter(
+          (known) => known.from !== shown?.from || !known.doc.eq(doc),
+        )
+        remember(doc, dismissed.current)
+      }
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
@@ -165,13 +173,16 @@ export function useComposerTrigger(
       editor.off('transaction', follow)
       editor.off('blur', follow)
     }
-  }, [editor, ownCommands, hasFiles, hasPulls, followAt, dropAt])
+  }, [editor, ownCommands, hasFiles, hasPulls, followAt, dropAt, remember])
 
   return {
     trigger,
     at,
     dismiss: () => {
-      if (trigger) dismissed.current.push(trigger.from)
+      if (trigger) {
+        dismissed.current.push(trigger.from)
+        if (editor) remember(editor.state.doc, [trigger.from])
+      }
       setTrigger(null)
     },
     now: () => {
