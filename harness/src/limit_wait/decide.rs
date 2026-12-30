@@ -201,6 +201,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         untimed_since_ms: None,
         room_at_ms: None,
         early: None,
+        rule_early: None,
     }
 }
 
@@ -335,6 +336,7 @@ fn waits_until(ended: &Ended, limit: &Limit, now: i64) -> Option<i64> {
 
 fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {
     wait.early = None;
+    wait.rule_early = None;
     wait.shown.state = WaitState::Waiting;
     wait.shown.due_at_ms = Some(at);
     wait.shown.step = step;
@@ -355,6 +357,35 @@ fn wait_step(wait: &mut Wait, step: usize, now: i64) {
     match (at, u8::try_from(step)) {
         (Some(at), Ok(step)) => wait_until(wait, at, Some(step)),
         _ => end_wait(wait, WaitState::GaveUp),
+    }
+}
+
+/// The rule changed the account: look now, or restore the time if it was undone.
+pub(super) fn default_changed(wait: &mut Wait, follows: bool, now: i64) {
+    if wait.shown.state != WaitState::Waiting
+        || !wait.shown.reason.is_limit()
+        || !wait.shown.can_carry_on
+        || follows && wait.shown.trying.is_some()
+    {
+        return;
+    }
+    if !follows {
+        if let Some(early) = wait.rule_early.take() {
+            wait.shown.due_at_ms = Some(early.due_at_ms);
+            wait.shown.step = early.step;
+            // The lock holder found no turn running, even if a start was noted.
+            wait.shown.trying = None;
+        }
+    } else if wait.rule_early.is_none()
+        && let Some(due_at_ms) = wait.shown.due_at_ms
+    {
+        wait.rule_early = Some(Early {
+            due_at_ms,
+            step: wait.shown.step,
+        });
+        wait.shown.due_at_ms = Some(due_at_ms.min(now));
+        // The last try was on the old account.
+        wait.shown.last_tried_at_ms = None;
     }
 }
 
@@ -401,6 +432,7 @@ pub(super) fn wait_for_reset(wait: &mut Wait, by: AskedBy, now: i64) -> bool {
 /// Nothing starts by itself any more: `state` says why.
 pub(super) fn end_wait(wait: &mut Wait, state: WaitState) {
     wait.early = None;
+    wait.rule_early = None;
     wait.shown.state = state;
     wait.shown.due_at_ms = None;
     wait.shown.step = None;
@@ -423,7 +455,7 @@ pub(super) fn is_due(wait: &Wait, now: i64) -> bool {
 }
 
 pub(super) fn is_late(wait: &Wait, now: i64) -> bool {
-    let due = wait.early.map(|early| early.due_at_ms);
+    let due = wait.early.or(wait.rule_early).map(|early| early.due_at_ms);
     due.or(wait.shown.due_at_ms)
         .is_some_and(|due| now - due > MAX_LATE_MS)
 }

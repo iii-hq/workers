@@ -50,6 +50,8 @@ use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::functions::harnesses;
 
+#[cfg(test)]
+pub(crate) use feed::deliver;
 pub use feed::projects_changed;
 
 pub const LIST_ID: &str = "harness::accounts::list";

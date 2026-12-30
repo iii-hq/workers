@@ -581,3 +581,34 @@ fn a_turn_that_asked_nobody_is_no_refusal() {
     assert_eq!((wait.refused, wait.met_at_ms()), (1, reset));
     assert_eq!(wait.shown.state, WaitState::Waiting);
 }
+
+// Prevents: an account hint losing a wait, reviving a stopped one or delaying a new account.
+#[test]
+fn the_rule_makes_a_wait_due_once_and_an_undo_restores_its_time() {
+    let mut wait = waiting(Some(NOW + HOUR));
+    wait.shown.last_tried_at_ms = Some(NOW - 1);
+    let before = wait.clone();
+    default_changed(&mut wait, true, NOW);
+    assert!(is_due(&wait, NOW));
+    assert_eq!(wait.picked, before.picked);
+    let due = wait.clone();
+    default_changed(&mut wait, true, NOW + 1);
+    assert_eq!(wait, due);
+    default_changed(&mut wait, false, NOW + 1);
+    assert_eq!(stands(&wait), stands(&before));
+    assert!(wait.rule_early.is_none());
+    let mut interrupted = tried_by(due, Trier::Harness);
+    default_changed(&mut interrupted, false, NOW + 1);
+    assert_eq!(stands(&interrupted), stands(&before));
+    assert!(interrupted.shown.trying.is_none());
+    for state in [WaitState::Off, WaitState::GaveUp, WaitState::Late] {
+        end_wait(&mut wait, state);
+        let before = wait.clone();
+        default_changed(&mut wait, true, NOW);
+        assert_eq!(wait, before);
+    }
+    let mut trying = tried_by(waiting(Some(NOW + HOUR)), Trier::Harness);
+    let before = trying.clone();
+    default_changed(&mut trying, true, NOW);
+    assert_eq!(trying, before);
+}

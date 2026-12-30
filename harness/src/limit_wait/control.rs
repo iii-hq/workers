@@ -226,7 +226,11 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
     };
     let last = crate::child_report::read_child(deps, session_id, None).await?;
     let picked = match &last {
-        Some(last) => account::next_account(deps, last).await.ok().flatten(),
+        Some(last) => account::next_account(deps, last)
+            .await
+            .ok()
+            .flatten()
+            .map(|account| account.id),
         None => None,
     };
     let now = AgentMessage::now_ms();
@@ -396,6 +400,60 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str, op: &str) {
         });
         if let Err(error) = looked.await {
             tracing::warn!(session_id = %shown.session_id, %error, "could not wake a chat that waits for a sign-in");
+        }
+    }
+}
+
+/// A default changed: only waits that follow that family's rule become due.
+pub(crate) async fn default_changed(deps: &Deps, family: &str) {
+    if !deps.limit_waits.any() {
+        return;
+    }
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read chats waiting for an account rule");
+            return;
+        }
+    };
+    for wait in waits {
+        if wait.shown.state != WaitState::Waiting
+            || !wait.shown.reason.is_limit()
+            || !wait.shown.can_carry_on
+            || wait.shown.trying.is_some()
+        {
+            continue;
+        }
+        let session_id = &wait.shown.session_id;
+        let looked = async {
+            let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
+                return Ok::<(), HarnessError>(());
+            };
+            let next = account::next_account(deps, &last).await?;
+            if next
+                .as_ref()
+                .is_none_or(|account| account.family() != family)
+                || !account::follows_rule(deps, &wait, next.as_ref()).await?
+            {
+                return Ok(());
+            }
+            let now = AgentMessage::now_ms();
+            store::update(deps, session_id, |current| {
+                Ok(current.cloned().map(|mut current| {
+                    // A turn or a press may have changed the wait while we read.
+                    if current == wait {
+                        decide::default_changed(&mut current, true, now);
+                    }
+                    current
+                }))
+            })
+            .await?;
+            deps.limit_waits.look_again();
+            Ok(())
+        }
+        .await;
+        if let Err(error) = looked {
+            tracing::warn!(%session_id, %error, "could not follow a waiting chat's account rule");
         }
     }
 }

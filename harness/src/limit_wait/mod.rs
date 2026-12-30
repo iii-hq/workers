@@ -39,8 +39,8 @@ pub use control::{
     WaitingForProvider, WaitsFor, carry_on, dont_wait, list,
 };
 pub(crate) use control::{
-    EndNoted, end_noted, for_a_send, setting_changed, sign_in_changed, stopped, waiting,
-    waiting_after,
+    EndNoted, default_changed, end_noted, for_a_send, setting_changed, sign_in_changed, stopped,
+    waiting, waiting_after,
 };
 pub use run::run;
 pub use store::SCOPE;
@@ -190,8 +190,8 @@ struct Wait {
     #[serde(default)]
     asked_meanwhile: bool,
     /// The account it goes on with: the one that hit the limit, or the one the
-    /// person saw when they asked it to wait. On another one ([`account`]),
-    /// nothing starts by itself.
+    /// person saw when they asked it to wait. Only a send or the person's
+    /// automatic default rule lets it start on another one ([`account`]).
     #[serde(default)]
     picked: Option<String>,
     /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
@@ -207,6 +207,9 @@ struct Wait {
     /// It looks before its time because of that: what it goes back to.
     #[serde(default)]
     early: Option<Early>,
+    /// The original time, in case the rule's switch is undone before the try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rule_early: Option<Early>,
 }
 
 /// What a chat waited for before it looked early ([`decide::room_again`]).

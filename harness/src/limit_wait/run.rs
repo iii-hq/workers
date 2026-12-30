@@ -284,6 +284,22 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if let Some(state) = ends_as(deps, &wait, &last, now).await? {
         return leave(deps, session_id, state).await;
     }
+    if wait.rule_early.is_some() {
+        let next = account::next_account(deps, &last).await?;
+        // The switch was undone: it waits on, for its own time.
+        if !account::on_another(&wait, next.as_ref()) {
+            store::update(deps, session_id, |current| {
+                Ok(current.cloned().map(|mut current| {
+                    if current == wait {
+                        decide::default_changed(&mut current, false, now);
+                    }
+                    current
+                }))
+            })
+            .await?;
+            return Ok(Look::Later);
+        }
+    }
     if let ChildTurn::Iii(_) = &last {
         for needed in TURN_NEEDS {
             if deps.function_known_absent(needed).await {
@@ -321,7 +337,9 @@ async fn ends_as(
     // The person picked another account meanwhile, for the chat, its project or
     // everything. That limit is not its, and nothing starts by itself on what
     // they only just chose. What a send asked for goes on without them.
-    let goes_on = next == wait.picked || wait.shown.by == AskedBy::Send;
+    let goes_on = !account::on_another(wait, next.as_ref())
+        || wait.shown.by == AskedBy::Send
+        || account::follows_rule(deps, wait, next.as_ref()).await?;
     Ok((!goes_on).then_some(WaitState::Off))
 }
 
@@ -372,9 +390,28 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         session_id: session_id.to_string(),
         report_to_parent: None,
     };
-    let Err(error) = Box::pin(retry_locked(deps, &request, Trier::Harness)).await else {
-        tracing::info!(session_id, "a chat carries on after its usage limit");
-        return Ok(Look::Started);
+    let wait = store::get(deps, session_id).await?;
+    let started = Box::pin(retry_locked(deps, &request, Trier::Harness)).await;
+    let error = match started {
+        Ok(started) => {
+            // iii's loop says it at its first step, when its account is known.
+            if let Some(wait) = wait
+                && let Ok(Some(ChildTurn::Foreign(turn))) =
+                    crate::child_report::read_child(deps, session_id, None).await
+                && turn.turn_id == started.turn_id
+                && turn.status == TurnStatus::Running
+                && turn.error_notice.is_none()
+                && account::on_another(&wait, turn.account.as_ref())
+                && let Some(account) = turn.account.as_ref()
+                && let Err(error) =
+                    account::switched_notice(deps, &wait, account, &turn.turn_id).await
+            {
+                tracing::warn!(session_id, %error, "could not note the account the chat carried on with");
+            }
+            tracing::info!(session_id, "a chat carries on after its usage limit");
+            return Ok(Look::Started);
+        }
+        Err(error) => error,
     };
     match error.rejected_code().as_deref() {
         // Someone's press came first.

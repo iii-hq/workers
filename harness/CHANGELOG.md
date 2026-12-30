@@ -40,6 +40,10 @@
   of its own, or a send with `options.carry_on`, waits for the time this chat or another
   one on the same model and account was told, without asking the provider, and starts then by
   itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
+- **A waiting chat follows the person's automatic account rule.** When the latest
+  automatic switch moved the default from its account to the one its next turn would
+  use, it carries on at once and names both accounts in one notice. Pins and manual
+  choices keep their behaviour; a switch undone before the start sends nothing early.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.
