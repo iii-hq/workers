@@ -381,6 +381,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **fx 0.0.13 runs in the mode its chat shows, and Antigravity on the model its
   chat shows, from the first message.** Each is written once for every session
   the worker opens.
+- **An agent with several providers runs the picked model.** Goose and others list
+  other models with each provider. The provider picked in the chat is now set
+  before the model, so the new provider's own default no longer answers.
 - **A Kiro chat runs on the model picked for it.** The worker sets it also
   before Kiro lists its models, and after one of Kiro's agents, which brings its
   own. It waits up to 2 s for Kiro to confirm it; if Kiro names another, or
