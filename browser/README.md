@@ -1492,12 +1492,14 @@ them for it. A `browser::screencast::start` with `preview: true`, a
 - A tab asleep answers with its last picture and `asleep: true`; `active` stays
   true while the lease does. The picture is taken as the tab goes to sleep and
   kept in `<data_dir>/previews` until the tab closes or
-  `browser::clear-browser-data` runs, so it is there after a restart too. An
-  incognito tab never sleeps: its pictures stay in memory and go with it.
+  `browser::clear-browser-data` runs, so it is there after a restart too, as wide
+  as it was taken, whatever `max_width` asks. An incognito tab never sleeps: its
+  pictures stay in memory and go with it.
   Where an origin policy denies `access` or `downloads`, no picture outlasts
   the page.
 - When somebody watches the same tab, the thumbnails are made from their
-  screencast.
+  screencast. One `viewer_id` has a thumbnail or a screen of a tab, the one it
+  started last.
 - Lightpanda draws no pages, so the start is refused there, also for a tab
   asleep that would open in it.
 

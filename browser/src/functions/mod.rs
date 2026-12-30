@@ -4308,13 +4308,19 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 {
                     let tab = get_tab(&sx, &req.session_id)?;
                     let live = sx.get(&tab.id);
-                    let engine = live
-                        .as_ref()
-                        .map_or_else(|| sx.next_engine(), |live| live.engine());
-                    if engine == crate::config::BrowserEngine::Lightpanda {
+                    let engine = match &live {
+                        Some(live) => Some(live.engine()),
+                        // Not known now: the renewal tells.
+                        None => sx.next_engine(),
+                    };
+                    if engine == Some(crate::config::BrowserEngine::Lightpanda) {
                         return Err(handler_err(
                             "lightpanda draws no pages: a tab of it has no thumbnail",
                         ));
+                    }
+                    // A viewer has one of the two, the one it asked for last.
+                    if let Some(live) = &live {
+                        sx.leave_viewer(live, &lease.viewer_id).await;
                     }
                     sx.previews
                         .join(&sx.config.load(), &tab, live.is_some(), lease, wish);
@@ -4329,10 +4335,14 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // and caps the push rate by time in the pump). A named
                 // viewer's repeat only renews its lease.
                 let joined = match &lease {
-                    Some(lease) => sx
-                        .join_viewer(&session, lease, preview)
-                        .await
-                        .map_err(handler_err)?,
+                    Some(lease) => {
+                        let joined = sx
+                            .join_viewer(&session, lease, preview)
+                            .await
+                            .map_err(handler_err)?;
+                        sx.previews.leave(&session.id, &lease.viewer_id);
+                        joined
+                    }
                     None => {
                         sx.join_anonymous_viewer(&session, preview)
                             .await

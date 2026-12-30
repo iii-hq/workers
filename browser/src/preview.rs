@@ -92,6 +92,8 @@ pub struct Casts {
     last: AtomicI64,
     /// The last small one's. None is 0.
     small: AtomicI64,
+    /// How wide its pictures are at most.
+    small_width: AtomicI64,
 }
 
 impl Casts {
@@ -113,6 +115,16 @@ impl Casts {
     pub fn is_small(&self, number: i64) -> bool {
         self.last.fetch_max(number, Ordering::Relaxed);
         number > 0 && self.small.load(Ordering::Relaxed) == number
+    }
+
+    /// Whether a picture with the big screencast's number is of the small one
+    /// before it: Chromium numbers a picture once it is encoded
+    /// (`PageHandler::ScreencastFrameEncoded`), and the big one may have started
+    /// since. It is no wider than those were, and the big one's pictures of this
+    /// page, `asked` pixels wide, are.
+    pub fn left_by_small(&self, width: u32, asked: f64) -> bool {
+        let small = self.small_width.load(Ordering::Relaxed) + 1;
+        i64::from(width) <= small && asked > (small + 1) as f64
     }
 }
 
@@ -226,10 +238,14 @@ impl Thumb {
     fn give(&self, tab: &Tab, taken: Taken) -> bool {
         let mut inner = self.lock();
         let shown = std::mem::replace(&mut inner.shown, true);
-        let same = inner
-            .last
-            .as_mut()
-            .filter(|last| last.frame.data == taken.picture.data);
+        let size = |picture: &Picture| {
+            let page = &picture.metadata;
+            (page.device_width, page.device_height)
+        };
+        // A blank page looks the same at another size.
+        let same = inner.last.as_mut().filter(|last| {
+            last.frame.data == taken.picture.data && size(&last.frame) == size(&taken.picture)
+        });
         let news = same.is_none();
         if let Some(last) = same.filter(|_| shown) {
             last.url = taken.url;
@@ -292,6 +308,11 @@ impl Previews {
 
     fn files(&self) -> MutexGuard<'_, u64> {
         self.files.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How often a person cleared the pictures.
+    pub fn cleared(&self) -> u64 {
+        *self.files()
     }
 
     fn thumb(&self, id: &str) -> Arc<Thumb> {
@@ -446,8 +467,8 @@ impl Previews {
     }
 
     /// The tab goes to sleep: take its last picture while there is a page,
-    /// show it, and keep it.
-    pub async fn keep(&self, sessions: &Sessions, session: &Session) {
+    /// show it, and keep it. `cleared` is from before its page was looked up.
+    pub async fn keep(&self, sessions: &Sessions, session: &Session, cleared: u64) {
         // What does not sleep closes, and its picture with it. A page that is
         // still loading is not what the tab showed.
         if !session.tab.persists() || session.restoring.load(Ordering::Relaxed) {
@@ -456,36 +477,43 @@ impl Previews {
         let thumb = self.thumb(&session.id);
         let width = thumb.wish().map_or(DEFAULT_MAX_WIDTH, |w| w.max_width);
         let taking = async {
-            match session.newest_frame().filter(|_| session.screencast_on()) {
+            let big = session.newest_frame();
+            // One of the page before is not what the tab shows.
+            match big.filter(|big| session.screencast_on() && big.url == session.tab.url()) {
                 Some(big) => shrink_apart(big, width).await,
                 None => capture(session, width).await,
             }
         };
         thumb.lock().leaves = true;
-        self.keep_taken(&sessions.config, &session.tab, &thumb, taking)
+        self.keep_taken(&sessions.config, &session.tab, &thumb, cleared, taking)
             .await;
         self.drop_if_closed(sessions, &session.tab);
     }
 
     /// Take the last picture of a tab that sleeps now, show it and keep it,
-    /// unless the pictures are cleared meanwhile, or a rule comes, or the page
-    /// goes elsewhere.
+    /// unless a rule comes meanwhile, or the page goes elsewhere. None is left
+    /// when the pictures were cleared since they were `cleared` times.
     async fn keep_taken(
         &self,
         config: &SharedConfig,
         tab: &Tab,
         thumb: &Thumb,
+        cleared: u64,
         taking: impl Future<Output = Option<Taken>>,
     ) {
-        let cleared = *self.files();
         let taken = tokio::time::timeout(LAST_LIMIT, taking).await;
         let files = self.files();
+        if *files != cleared {
+            // Nor one that its painter still had.
+            return self.drop_picture(&tab.id, thumb);
+        }
         // Told again, now that it sleeps.
         thumb.lock().shown = false;
         let config = config.load();
-        let taken = taken.ok().flatten().filter(|taken| {
-            *files == cleared && taken.url == tab.url() && may_keep(&config, &taken.url)
-        });
+        let taken = taken
+            .ok()
+            .flatten()
+            .filter(|taken| taken.url == tab.url() && may_keep(&config, &taken.url));
         match taken {
             Some(taken) => {
                 thumb.give(tab, taken);
@@ -568,22 +596,25 @@ impl Previews {
     }
 
     /// Delete the pictures of tabs that are no more, and those an operator's
-    /// rule does not let stay: at the start, and when the rules change.
+    /// rule does not let stay: at the start, and when the rules change. Each is
+    /// judged by the page it shows, where the tab may not be any more.
     pub fn sweep(&self, config: &WorkerConfig, tabs: &[Arc<Tab>]) {
         let _files = self.files();
+        for thumb in tabs.iter().filter_map(|tab| self.known(&tab.id)) {
+            let last = thumb.lock().last.as_ref().map(|last| last.url.clone());
+            if last.is_some_and(|url| !may_keep(config, &url)) {
+                Self::drop_shown(&thumb);
+                // A page that is open is drawn anew.
+                thumb.changed.notify_one();
+            }
+        }
         let Ok(files) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for path in files.flatten().map(|file| file.path()) {
-            let tab = tabs.iter().find(|tab| path == self.path(&tab.id));
-            let stays = tab.is_some_and(|tab| may_keep(config, &tab.url()));
-            // The tab may be awake, and elsewhere since it slept.
-            if stays && read(&path).is_some_and(|stored| may_keep(config, &stored.url)) {
-                continue;
-            }
-            let _ = std::fs::remove_file(&path);
-            if let Some(thumb) = tab.filter(|_| !stays).and_then(|tab| self.known(&tab.id)) {
-                Self::drop_shown(&thumb);
+            let known = tabs.iter().any(|tab| path == self.path(&tab.id));
+            if !known || read(&path).is_none_or(|stored| !may_keep(config, &stored.url)) {
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
@@ -1020,7 +1051,7 @@ impl Painter {
             self.silence.broken();
             let taken = Taken {
                 picture: (*picture).clone(),
-                url: self.session.tab.url(),
+                url: self.session.tab.url_of(&picture),
             };
             self.waiting = Some((Instant::now(), taken));
         }
@@ -1055,6 +1086,7 @@ impl Painter {
             // Another engine may have one number for all.
             Ok(number) if self.session.engine() == BrowserEngine::Chromium => {
                 casts.small.store(number, Ordering::Relaxed);
+                casts.small_width.store(i64::from(width), Ordering::Relaxed);
                 self.number = Some(number);
             }
             Ok(_) => {}
@@ -1174,6 +1206,37 @@ mod tests {
         assert!(casts.is_small(3));
     }
 
+    #[test]
+    fn a_small_picture_with_the_big_screencasts_number_is_known_by_its_width() {
+        let casts = Casts::default();
+        assert!(!casts.left_by_small(340, 1_280.0), "no small one yet");
+        casts.small_width.store(340, Ordering::Relaxed);
+        assert!(casts.left_by_small(340, 1_280.0));
+        assert!(!casts.left_by_small(1_280, 1_280.0));
+        assert!(
+            !casts.left_by_small(2_560, 1_280.0),
+            "a denser browser's own"
+        );
+        // As wide as the big one's are: no loss, whosever it is.
+        assert!(!casts.left_by_small(320, 320.0));
+        assert!(!casts.left_by_small(340, 341.4));
+    }
+
+    #[test]
+    fn a_blank_page_of_another_size_is_news() {
+        let tab = Tab::new("b1", &crate::session::OpenRequest::default(), None);
+        let thumb = Thumb::default();
+        let blank = |width, height| Taken {
+            picture: picture_of(jpeg(340, 200), width, height),
+            url: tab.url(),
+        };
+        assert!(thumb.give(&tab, blank(680.0, 400.0)));
+        assert!(!thumb.give(&tab, blank(680.0, 400.0)));
+        assert!(thumb.give(&tab, blank(1_360.0, 800.0)));
+        let last = thumb.lock().last.clone().unwrap();
+        assert_eq!((last.width(), last.density), (1_360, 0.25));
+    }
+
     /// A tab, and previews of its own directory, gone with it.
     struct Kept(Previews, Arc<Tab>, SharedConfig);
 
@@ -1190,6 +1253,11 @@ mod tests {
         /// The tab sleeps, and `meanwhile` its picture is taken. Whether there
         /// is one in memory, and on the disk.
         async fn sleeps(&self, meanwhile: impl FnOnce()) -> (bool, bool) {
+            self.slept(self.0.cleared(), meanwhile).await
+        }
+
+        /// It began to when the pictures were `cleared` so often.
+        async fn slept(&self, cleared: u64, meanwhile: impl FnOnce()) -> (bool, bool) {
             let Self(previews, tab, config) = self;
             let thumb = previews.thumb(&tab.id);
             let taking = async {
@@ -1198,13 +1266,28 @@ mod tests {
                 meanwhile();
                 Some(Taken { picture, url })
             };
-            previews.keep_taken(config, tab, &thumb, taking).await;
+            previews
+                .keep_taken(config, tab, &thumb, cleared, taking)
+                .await;
             let in_memory = thumb.lock().last.is_some();
             (in_memory, previews.path(&tab.id).exists())
         }
 
         fn goes(&self, url: &str) {
             self.1.set_location(url, None);
+        }
+
+        /// The tab's painter has a picture of the page as it is.
+        fn paints(&self, height: u32) -> bool {
+            let taken = Taken {
+                picture: picture_of(jpeg(340, height), 412.0, 760.0),
+                url: self.1.url(),
+            };
+            self.0.thumb("b1").give(&self.1, taken)
+        }
+
+        fn in_memory(&self) -> bool {
+            self.0.thumb("b1").lock().last.is_some()
         }
 
         /// An operator lets nothing of this site be kept.
@@ -1239,6 +1322,12 @@ mod tests {
         assert_eq!(kept.sleeps(|| ()).await, (true, true));
         clear();
         assert!(!kept.0.path("b1").exists());
+
+        // All of it done before the picture is taken, and the painter had one.
+        let cleared = kept.0.cleared();
+        clear();
+        assert!(kept.paints(100));
+        assert_eq!(kept.slept(cleared, || ()).await, (false, false));
     }
 
     #[tokio::test]
@@ -1256,15 +1345,16 @@ mod tests {
         // picture goes, that of the page now stays.
         assert_eq!(kept.sleeps(|| ()).await, (true, true));
         kept.goes("https://other.example/");
-        let thumb = kept.0.thumb("b1");
-        let now = Taken {
-            picture: picture_of(jpeg(340, 200), 412.0, 760.0),
-            url: kept.1.url(),
-        };
-        assert!(thumb.give(&kept.1, now));
+        assert!(kept.paints(200));
         kept.denies("https://shop.example");
         assert!(!kept.0.path("b1").exists());
-        assert!(thumb.lock().last.is_some());
+        assert!(kept.in_memory());
+        // The page now gave none yet: the newest is still of the one before.
+        kept.goes("https://shop.example/");
+        assert!(kept.paints(300));
+        kept.goes("https://other.example/");
+        kept.denies("https://shop.example");
+        assert!(!kept.in_memory());
     }
 
     #[test]

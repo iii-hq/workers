@@ -450,6 +450,43 @@ async fn a_thumbnail_is_made_of_what_a_watcher_sees() {
     client.shutdown_async().await;
 }
 
+/// A viewer has a thumbnail or a screen, the one it asked for last: a small
+/// picture in the place of a screen, or a tab that stays awake for a thumbnail,
+/// is neither.
+#[tokio::test]
+async fn a_viewer_has_one_of_the_two_and_the_last_it_asked_for() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = phone(&client, &serve_html(ONE_COLOUR)).await;
+    let mut one = Cell::of(&client, &id, "one");
+    one.start().await;
+    one.sees(RED).await;
+
+    let screen = json!({ "session_id": id, "viewer_id": "one", "scale": 2 });
+    call(&client, "browser::screencast::start", screen).await;
+    let pull = json!({ "session_id": id, "viewer_id": "one", "since_frame": 0, "wait_ms": 1_000 });
+    let by = Instant::now() + Duration::from_secs(8);
+    loop {
+        let answer = call(&client, "browser::frame", pull.clone()).await;
+        if answer["frame"].as_str().map(image_size) == Some((824, 1520)) {
+            break;
+        }
+        assert!(Instant::now() < by, "no picture of a screen");
+    }
+    assert_eq!(one.ask(0).await["active"], false, "no thumbnail any more");
+    assert!(screencast_active(&client, &id).await);
+
+    one.start().await;
+    assert!(!screencast_active(&client, &id).await);
+    paint(&client, &id, "#0c0").await;
+    let green = one.sees(GREEN).await;
+    assert_eq!(image_size(green["frame"].as_str().unwrap()).0, 340);
+    client.shutdown_async().await;
+}
+
 /// The same for one who watches by video, where Chromium films the page: the
 /// thumbnail has a screencast of its own beside it.
 #[tokio::test]

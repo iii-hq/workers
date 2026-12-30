@@ -577,6 +577,23 @@ impl NavStack {
     }
 }
 
+/// Where a tab is, where it was before, and since when (Unix ms).
+struct Address {
+    url: String,
+    before: String,
+    since_ms: i64,
+}
+
+impl Address {
+    fn of(url: String) -> Self {
+        Self {
+            before: url.clone(),
+            url,
+            since_ms: 0,
+        }
+    }
+}
+
 /// The durable tab: what the tab strip shows and what a page is reopened
 /// from. Regular tabs are persisted to `tabs.json`; incognito and attached
 /// tabs live only in memory.
@@ -623,7 +640,7 @@ pub struct Tab {
     /// every renderer process (a cross-site navigation, a wake), so they
     /// cannot name refs themselves.
     dom_counter: AtomicU64,
-    url: Mutex<String>,
+    address: Mutex<Address>,
     title: Mutex<String>,
     /// The page's icon for the tab strip, as a `data:` URL; empty when it has
     /// none or it could not be read.
@@ -725,7 +742,7 @@ impl Tab {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
-            url: Mutex::new("about:blank".to_string()),
+            address: Mutex::new(Address::of("about:blank".to_string())),
             title: Mutex::new(String::new()),
             favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
@@ -762,8 +779,25 @@ impl Tab {
         self.last_used_ms.load(Ordering::Relaxed) as i64
     }
 
+    fn address(&self) -> std::sync::MutexGuard<'_, Address> {
+        self.address.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     pub fn url(&self) -> String {
-        self.url.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.address().url.clone()
+    }
+
+    /// The address of the page that a screencast's picture shows. It waits for
+    /// its turn to be read, and the tab may have gone elsewhere meanwhile: by
+    /// the time that Chromium gives it, one from before that is of the page
+    /// before.
+    pub(crate) fn url_of(&self, picture: &ScreencastFrameEvent) -> String {
+        let taken = picture.metadata.timestamp.as_ref();
+        let address = self.address();
+        if taken.is_some_and(|taken| *taken.inner() * 1_000.0 < address.since_ms as f64) {
+            return address.before.clone();
+        }
+        address.url.clone()
     }
 
     pub fn title(&self) -> String {
@@ -792,7 +826,11 @@ impl Tab {
 
     pub fn set_location(&self, url: &str, title: Option<&str>) {
         if !url.is_empty() {
-            *self.url.lock().unwrap_or_else(|p| p.into_inner()) = url.to_string();
+            let mut address = self.address();
+            if address.url != url {
+                address.before = std::mem::replace(&mut address.url, url.to_string());
+                address.since_ms = now_ms();
+            }
         }
         if let Some(title) = title {
             *self.title.lock().unwrap_or_else(|p| p.into_inner()) = title.to_string();
@@ -2154,13 +2192,17 @@ impl Session {
     /// pixels times `density` (±2 px for Chromium's rounding), so a frame
     /// rendered at the previous size, or squeezed into it, never passes.
     /// Elsewhere (a headful window, a browser the worker did not launch,
-    /// whose pixel density it does not know) the aspect must match within 2%.
+    /// whose pixel density it does not know) the aspect must match within 2%,
+    /// and it must not be a late one of the thumbnails' (`Casts::left_by_small`).
     fn frame_fits(&self, frame: &ScreencastFrameEvent, jpeg: &[u8], density: f64) -> bool {
         let known = matches!(self.backing, Backing::Shared(_)) && self.headless;
+        let size = jpeg_size(jpeg);
         if !known {
-            return frame_matches_metadata(frame, jpeg);
+            let page = frame.metadata.device_width * density;
+            return frame_matches_metadata(frame, jpeg)
+                && size.is_none_or(|(width, _)| !self.casts.left_by_small(width, page));
         }
-        let Some((width, height)) = jpeg_size(jpeg) else {
+        let Some((width, height)) = size else {
             return false;
         };
         let expected = |css: f64| (css * density).ceil();
@@ -2708,7 +2750,7 @@ impl Sessions {
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
                 dom_counter: AtomicU64::new(0),
-                url: Mutex::new(record.url),
+                address: Mutex::new(Address::of(record.url)),
                 title: Mutex::new(record.title),
                 // Older versions kept an icon's address when they could not
                 // read the icon itself.
@@ -3183,12 +3225,12 @@ impl Sessions {
     }
 
     /// The engine a page would open in now: a running browser is reused
-    /// whatever the config says since. Waits for no launch, which is of the
-    /// configured one.
-    pub fn next_engine(&self) -> BrowserEngine {
-        let running = self.browser.try_lock().ok();
-        let running = running.and_then(|slot| slot.as_ref().map(|shared| shared.engine));
-        running.unwrap_or_else(|| self.config.load().engine)
+    /// whatever the config says since. None while one starts or closes, which
+    /// nobody waits for.
+    pub fn next_engine(&self) -> Option<BrowserEngine> {
+        let slot = self.browser.try_lock().ok()?;
+        let running = slot.as_ref().map(|shared| shared.engine);
+        Some(running.unwrap_or_else(|| self.config.load().engine))
     }
 
     /// The shared browser, launched on first use. `headful` overrides the
@@ -3530,6 +3572,9 @@ impl Sessions {
     }
 
     async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) {
+        // Before the page is looked up: a person's clearing passes over one that
+        // is on its way to sleep.
+        let cleared = self.previews.cleared();
         let Some(session) = self.get(id) else {
             return;
         };
@@ -3546,7 +3591,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         if reason == "idle" {
-            self.previews.keep(self, &session).await;
+            self.previews.keep(self, &session, cleared).await;
         }
         session.shutdown().await;
         self.window_left(&session.tab);
@@ -3639,7 +3684,9 @@ impl Sessions {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
-            url: Mutex::new(url.clone().unwrap_or_else(|| "about:blank".to_string())),
+            address: Mutex::new(Address::of(
+                url.clone().unwrap_or_else(|| "about:blank".to_string()),
+            )),
             title: Mutex::new(String::new()),
             favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
@@ -3963,6 +4010,8 @@ impl Sessions {
             session
                 .screencast_consumers
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            // The thumbnail made room for nothing.
+            self.previews.cast_changed(&session.id);
             return Err(format!("screencast start failed: {e}"));
         }
         drop(cast);
@@ -5219,8 +5268,11 @@ impl Sessions {
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
         self.html_renderer.close().await;
+        let cleared = self.previews.cleared();
         let live = self.live_sessions();
-        let kept = live.iter().map(|session| self.previews.keep(self, session));
+        let kept = live
+            .iter()
+            .map(|session| self.previews.keep(self, session, cleared));
         futures::future::join_all(kept).await;
         for session in live {
             self.sleep_inner(&session.id, "stopped", false).await;
@@ -6554,11 +6606,14 @@ async fn spawn_event_pumps(
                 };
                 if let Some(event) = next {
                     // For the thumbnails (`crate::preview`), also when it was
-                    // under way as the big screencast took over.
+                    // under way as the big screencast took over. One that was
+                    // still being encoded then has this one's number:
+                    // `frame_fits` knows it by its size.
                     if s.casts.is_small(event.session_id) || sx.previews.casting(&s.id) {
                         continue;
                     }
                     s.cast_frames.fetch_add(1, Ordering::Relaxed);
+                    let url = s.tab.url_of(&event);
                     let ack = cdp_page::ScreencastFrameAckParams::new(event.session_id);
                     if let Err(e) = s.page.execute(ack).await {
                         tracing::debug!(session_id = %s.id, error = %e, "screencast ack failed");
@@ -6590,7 +6645,7 @@ async fn spawn_event_pumps(
                     }
                     // With the density and the address it came at: the cast, and
                     // the page, may be others by the time it goes out.
-                    held = Some((event, density, s.tab.url()));
+                    held = Some((event, density, url));
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
@@ -7089,6 +7144,60 @@ mod tests {
         }
     }
 
+    // Prevents: the picture of one site kept as another's, whose rules let it.
+    #[test]
+    fn a_picture_read_late_has_the_address_of_its_own_page() {
+        let picture = |timestamp| ScreencastFrameEvent {
+            data: String::new().into(),
+            metadata: cdp_page::ScreencastFrameMetadata {
+                offset_top: 0.0,
+                page_scale_factor: 1.0,
+                device_width: 412.0,
+                device_height: 760.0,
+                scroll_offset_x: 0.0,
+                scroll_offset_y: 0.0,
+                timestamp,
+            },
+            session_id: 1,
+        };
+        let now = || Some(cdp_network::TimeSinceEpoch::new(now_ms() as f64 / 1_000.0));
+        let soon = || std::thread::sleep(std::time::Duration::from_millis(3));
+        let tab = Tab::new("b1", &OpenRequest::default(), None);
+        tab.arrive("https://a.example/");
+        let first = picture(now());
+        assert_eq!(tab.url_of(&first), "https://a.example/");
+        soon();
+        tab.arrive("https://b.example/");
+        // The same address told twice is no other page.
+        soon();
+        let second = picture(now());
+        soon();
+        tab.set_location("https://b.example/", None);
+        assert_eq!(tab.url_of(&first), "https://a.example/");
+        assert_eq!(tab.url_of(&second), "https://b.example/");
+        assert_eq!(tab.url_of(&picture(None)), "https://b.example/");
+    }
+
+    // Prevents: a thumbnail refused by a setting that the browser about to be
+    // there was not started with.
+    #[tokio::test]
+    async fn the_engine_is_unknown_while_the_browser_starts_or_closes() {
+        let dir = create_private_temp_dir("iii-browser-test", "engine", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            engine: BrowserEngine::Lightpanda,
+            data_dir: dir.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.into_shared(), emitter, iii);
+        let starts = sessions.browser.lock().await;
+        assert_eq!(sessions.next_engine(), None);
+        drop(starts);
+        assert_eq!(sessions.next_engine(), Some(BrowserEngine::Lightpanda));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // Prevents: an idle browser that nobody closes, because the stop that would
     // have closed it answered while a launch was going on.
     #[tokio::test]
@@ -7389,7 +7498,7 @@ mod tests {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
-            url: Mutex::new(url.to_string()),
+            address: Mutex::new(Address::of(url.to_string())),
             title: Mutex::new(title.to_string()),
             favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
