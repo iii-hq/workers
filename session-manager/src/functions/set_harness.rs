@@ -1,10 +1,11 @@
 //! `session::set-harness` — move a session to another harness.
 //!
 //! Internal: harness::switch calls it between turns. It stores the new
-//! harness and removes the metadata keys the old harness owned (a switch
-//! names `model`, `thinking_level`, `speed`) in one write under the session's
-//! write lock, so readers never see the new harness with the old agent's
-//! settings.
+//! harness, records the one it replaces in `SessionMeta.earlier_harnesses`
+//! when that one ran, and removes the metadata keys the old harness owned (a
+//! switch names `model`, `thinking_level`, `speed`) in one write under the
+//! session's write lock, so readers never see the new harness with the old
+//! agent's settings.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -424,6 +424,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::notices::LIST_DESC,
         |d, r| async move { crate::notices::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -1050,6 +1071,7 @@ mod tests {
             crate::notices::ON_CHANGED_FN,
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -1125,6 +1147,10 @@ mod tests {
             "harness::notices::shown",
             "harness::notices::list",
             "harness::notices::on-changed",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",

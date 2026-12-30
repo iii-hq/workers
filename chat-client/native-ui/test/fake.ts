@@ -1,0 +1,215 @@
+/** A chat-client worker with two people, for the pages to talk to. */
+import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
+import { inject } from 'vitest'
+import type { Ask, ChatEvent, Conversation, Machine, Message, Person, Status, ThreadItem } from '../../ui/src/api'
+
+const ana = { name: 'ana', display_name: 'Ana' }
+const bia = { name: 'bia', display_name: 'Bia' }
+
+export function message(id: string, seq: number, text: string, more: Partial<Message> = {}): Message {
+  return {
+    id,
+    conversation: 'general',
+    seq,
+    person: bia,
+    mine: more.person?.name === 'ana',
+    at: 1_798_000_000_000 + seq * 1000,
+    text,
+    thread: null,
+    files: [],
+    mentions_me: false,
+    agent: false,
+    edited: false,
+    deleted: false,
+    happened: null,
+    reactions: [],
+    replies: null,
+    sending: null,
+    error: null,
+    outbox_id: null,
+    doubt: null,
+    ...more,
+  }
+}
+
+function talk(id: string, kind: Conversation['kind'], title: string, more: Partial<Conversation> = {}): Conversation {
+  return {
+    id,
+    kind,
+    title,
+    topic: '',
+    people: [ana, bia],
+    member: true,
+    main: id === 'general',
+    archived: false,
+    muted: false,
+    unread: 0,
+    mentions: 0,
+    last: null,
+    at: 1_798_000_000_000,
+    seen: 0,
+    locked: 0,
+    blocked: null,
+    ...more,
+  }
+}
+
+export const person = (of: { name: string; display_name: string }, more: Partial<Person> = {}): Person => ({
+  ...of,
+  avatar_url: null,
+  me: of.name === 'ana',
+  admin: false,
+  active: true,
+  in_chat: true,
+  key_changed: false,
+  verified: false,
+  ...more,
+})
+
+export function world() {
+  const status: Status = {
+    stage: 'ready',
+    online: true,
+    error: null,
+    team: { id: 'team:1', name: 'ana', host: 'server' },
+    teams: [],
+    me: ana,
+    machine: "Ana's Mac",
+    pairing_code: null,
+    max_file_bytes: 1000,
+    code_not_kept: false,
+  }
+  return {
+    status,
+    conversations: [
+      talk('general', 'open', 'general', { unread: 2, mentions: 1, seen: 1 }),
+      talk('secret', 'private', 'secret'),
+      talk('news', 'open', 'news', { member: false }),
+      talk('dm', 'direct', 'Bia'),
+    ],
+    people: [person(ana), person(bia)] as Person[],
+    machines: [{ id: 'm1', name: "Ana's Mac", this: true, recovery: false, added_at: 0, new: false }] as Machine[],
+    waiting: [] as Ask[],
+    threads: [] as ThreadItem[],
+    /** The recovery code the worker still has in memory. */
+    code: null as string | null,
+    messages: [
+      message('a', 1, 'first'),
+      message('b', 2, 'line one\nline two'),
+      message('c', 3, 'mine', { person: ana }),
+    ] as Message[],
+    /** What the app called, without the reading. */
+    done: [] as [string, Record<string, unknown>][],
+    threadSeen: 0,
+    /** Functions that fail, with what they say. */
+    failing: {} as Record<string, string>,
+  }
+}
+
+export type World = ReturnType<typeof world>
+
+export async function open(w: World, ui: Record<string, unknown> = {}) {
+  const does = (name: string, answer: (p: any) => unknown = () => ({ ok: true })) =>
+    [
+      `chat-client::${name}`,
+      (p: Record<string, unknown>) => {
+        w.done.push([name, p])
+        if (w.failing[name]) throw new HostError('SOME_CODE', `SOME_CODE: ${w.failing[name]}`)
+        return answer(p)
+      },
+    ] as const
+  const reads = (name: string, answer: (p: any) => unknown) => [`chat-client::${name}`, answer] as const
+  const host = await createTestHost({
+    bundle: inject('bundle'),
+    ns: 'chat-client',
+    now: 1_798_000_100_000,
+    ui: ui as never,
+    calls: Object.fromEntries([
+      reads('status', () => {
+        if (w.failing.status) throw new HostError('function_not_found', w.failing.status)
+        return w.status
+      }),
+      reads('conversation::list', () => ({ conversations: w.conversations })),
+      reads('person::list', () => ({ people: w.people })),
+      reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
+      reads('thread::list', () => ({ threads: w.threads })),
+      reads('recovery::pending', () => ({ recovery_code: w.code })),
+      reads('message::list', (p) => ({
+        messages: w.messages
+          .filter((m) => m.conversation === p.conversation && !m.thread && (!p.before || m.seq < p.before))
+          .slice(-p.limit),
+        more_before:
+          w.messages.filter((m) => m.conversation === p.conversation && (!p.before || m.seq < p.before)).length >
+          p.limit,
+        more_after: false,
+      })),
+      reads('thread::get', (p) => ({
+        message: w.messages.find((m) => m.id === p.message) ?? null,
+        replies: w.messages.filter((m) => m.thread === p.message),
+        seen: w.threadSeen,
+      })),
+      reads('message::search', (p) => ({
+        hits: w.messages
+          .filter((m) => m.text.includes(p.query))
+          .map((m) => ({ message: m, title: 'general', kind: 'open' })),
+      })),
+      reads('person::safety', () => ({ number: '11111 22222', verified: false, key_changed: false })),
+      reads('file::part', ({ offset, length }) => {
+        const all = Buffer.alloc(3000, 1)
+        return { data: all.subarray(offset, offset + length).toString('base64'), size: all.length, mime: 'image/png' }
+      }),
+      does('conversation::read'),
+      does('thread::read'),
+      does('machine::seen'),
+      does('team::leave'),
+      does('recovery::kept', () => {
+        w.status = { ...w.status, code_not_kept: false }
+        return { ok: true }
+      }),
+      does('conversation::join'),
+      does('conversation::mute'),
+      does('conversation::leave'),
+      does('conversation::create', (p) => {
+        const made = talk('made', p.private ? 'private' : 'open', p.name)
+        w.conversations.push(made)
+        return made
+      }),
+      does('conversation::open-direct', () => w.conversations.find((c) => c.id === 'dm')),
+      does('message::send'),
+      does('message::edit'),
+      does('message::react'),
+      does('message::delete'),
+      does('message::retry'),
+      does('message::discard'),
+      does('machine::approve', () => {
+        w.waiting = []
+        return { ok: true }
+      }),
+      does('machine::dismiss'),
+      does('machine::remove'),
+      does('person::verify'),
+      does('person::trust'),
+      does('typing'),
+      does('team::join', () => {
+        w.status = { ...w.status, stage: 'new_person' }
+        return w.status
+      }),
+      does('team::use'),
+      does('setup::create', () => {
+        w.status = { ...w.status, stage: 'ready' }
+        return { recovery_code: 'ABCD-EFGH' }
+      }),
+      does('setup::recover'),
+      does('setup::ask-again'),
+      does('setup::come-back'),
+    ]) as never,
+  })
+  await host.mount('root')
+  await host.tick(20)
+  const say = async (event: ChatEvent) => {
+    await host.emitObserved('chat-client::on-event', event as never)
+    await host.tick(20)
+  }
+  const did = (name: string) => w.done.filter(([n]) => n === name).map(([, p]) => p)
+  return { host, say, did }
+}

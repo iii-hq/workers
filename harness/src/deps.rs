@@ -29,6 +29,9 @@ pub struct Deps {
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
     pub topology: Arc<tokio::sync::Mutex<()>>,
+    /// Taken before `topology` by a takeover of a held observer id
+    /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
+    pub takeovers: Arc<tokio::sync::Mutex<()>>,
     pub deletion_commands: SessionLocks,
     pub turn_activity: SessionLocks,
     pub deletion_changed: Arc<tokio::sync::Notify>,
@@ -77,6 +80,9 @@ pub struct Deps {
     /// What the person is told when they aren't looking; see
     /// [`crate::notices`].
     pub notices: crate::notices::Notices,
+    /// The jobs `shell::exec_bg` left running, by conversation; see
+    /// [`crate::background`].
+    pub background: crate::background::Background,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
@@ -100,6 +106,7 @@ impl Deps {
         let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
+            takeovers: Arc::new(tokio::sync::Mutex::new(())),
             deletion_commands: SessionLocks::new(),
             turn_activity: SessionLocks::new(),
             deletion_changed: Arc::new(tokio::sync::Notify::new()),
@@ -128,6 +135,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             notices: crate::notices::Notices::default(),
+            background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),

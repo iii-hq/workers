@@ -52,7 +52,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus};
+use crate::types::{AgentMessage, CustomPayload, EarlierHarness, JsonMap, SessionStatus};
 use crate::wakes::NextWake;
 
 pub const ON_CREATED_FN: &str = "session::on-created";
@@ -125,6 +125,9 @@ pub struct SessionCreatedEvent {
     /// none was, which reads as `metadata.agent`, then `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses`: a fork starts with its source's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     pub created_at: i64,
 }
 
@@ -187,6 +190,11 @@ pub struct MetaUpdatedEvent {
     /// holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses` after this write, on every meta write;
+    /// absent when there are none and from an older session-manager, so a
+    /// reader keeps the ones it holds (a move never empties them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     pub timestamp: i64,
 }
 
@@ -838,7 +846,11 @@ mod tests {
                     description: "d".into(),
                     status: SessionStatus::Idle,
                     forked_from: Some("s_0".into()),
-                    harness: Some("iii".into()),
+                    harness: Some("codex".into()),
+                    earlier_harnesses: Some(vec![EarlierHarness {
+                        harness: "iii".into(),
+                        message_count: 2,
+                    }]),
                     created_at: 7,
                 }),
                 session_metadata: Some(map(json!({ "owner": "u_1" }))),
