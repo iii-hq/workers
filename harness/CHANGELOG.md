@@ -732,6 +732,12 @@
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A finished answer is kept while the session store is away.** The last write of
+  an answer was tried once. When `session-manager` was restarting or slow at that
+  moment, the step ran again: the model answered a second time, billed again, and
+  the first answer was overwritten. When its storage failed, the turn ended as
+  failed. The write is tried again for about a minute now. It and the write of a
+  function's result are also tried again when the store went away during the call.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
