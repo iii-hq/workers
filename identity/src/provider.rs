@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::config::check_provider;
 use crate::team::Account;
 
 /// The provider looked at the token and the answer is no.
@@ -85,6 +86,64 @@ async fn ask<T: DeserializeOwned>(
         .map_err(|_| coded(UNAVAILABLE, format!("{function_id} gave an unknown answer")))
 }
 
+/// The one provider whose worker is on this engine. Who opens a team's link has set nothing, and with one account to
+/// come with there is nothing to choose.
+pub async fn only_one(iii: &IIIClient) -> Result<String, Error> {
+    let list = iii
+        .call(CallRequest {
+            function_id: "engine::functions::list".into(),
+            payload: json!({ "prefix": "identity-", "include_internal": true }),
+            action: None,
+            timeout_ms: Some(TIMEOUT_MS),
+        })
+        .await
+        .map_err(|_| {
+            coded(
+                UNAVAILABLE,
+                "the engine did not say which accounts are here",
+            )
+        })?;
+    let mut here = providers(&list, &iii.namespace().unwrap_or_default());
+    match (here.pop(), here.is_empty()) {
+        (Some(provider), true) => Ok(provider),
+        (Some(last), false) => Err(Error::Handler(format!(
+            "this machine has more than one kind of account ({}, {last}): set `provider` in the identity settings",
+            here.join(", ")
+        ))),
+        (None, _) => Err(Error::Handler(
+            "this machine has no account to come with: add the worker of one, such as iii-cloud, or ask for an invite"
+                .into(),
+        )),
+    }
+}
+
+fn providers(functions: &Value, here: &str) -> Vec<String> {
+    let mut found: Vec<String> = functions["functions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|function| same_namespace(function["namespace"].as_str().unwrap_or(here), here))
+        .filter_map(|function| {
+            let id = function["function_id"].as_str()?;
+            let provider = id.strip_prefix("identity-")?.strip_suffix("::token")?;
+            check_provider(provider).ok()?;
+            Some(provider.to_string())
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The engine names the default namespace; a worker's own may be left empty.
+pub fn same_namespace(one: &str, other: &str) -> bool {
+    let named = |namespace: &str| match namespace.trim() {
+        "" => "default".to_string(),
+        namespace => namespace.to_string(),
+    };
+    named(one) == named(other)
+}
+
 pub async fn token(iii: &IIIClient, provider: &str, audience: &str) -> Result<Token, Error> {
     ask(iii, provider, "token", json!({ "audience": audience })).await
 }
@@ -97,4 +156,26 @@ pub async fn verify(
 ) -> Result<Account, Error> {
     let payload = json!({ "token": token, "audience": audience });
     ask(iii, provider, "verify", payload).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_provider_is_known_by_the_function_it_registers() {
+        let row = |id: &str, namespace: &str| json!({ "function_id": id, "namespace": namespace });
+        let list = json!({ "functions": [
+            row("identity-iii-cloud::verify", "default"),
+            row("identity-iii-cloud::token", "default"),
+            row("identity-acme::token", "another"),
+            row("identity-invite::token", "default"),
+            row("identity-::token", "default"),
+            row("identity-old::token::x", "default"),
+            row("identity::token", "default"),
+        ] });
+        assert_eq!(providers(&list, ""), ["iii-cloud"]);
+        assert_eq!(providers(&list, "another"), ["acme"]);
+        assert!(providers(&json!({}), "").is_empty());
+    }
 }
