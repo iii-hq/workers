@@ -171,6 +171,7 @@ export function MicButton({
   phase,
   level = 0,
   shortcut,
+  disabled = false,
 }: {
   pointer: MicPointer
   className: string
@@ -180,8 +181,11 @@ export function MicButton({
   level?: number
   /** Key label shown in the idle tooltip. */
   shortcut?: string
+  /** The running dictation is another box's. */
+  disabled?: boolean
 }) {
-  const { listening, errorFlash } = pointer
+  const { errorFlash } = pointer
+  const listening = pointer.listening && !disabled
   const state = phase ?? (listening ? 'listening' : 'idle')
   const classes = [className, listening ? 'listening' : '', `is-${state}`].filter(Boolean).join(' ')
   const idleTip = shortcut ? `Dictate · ${shortcut}` : 'Dictate'
@@ -193,6 +197,7 @@ export function MicButton({
       tooltip={tip}
       title={errorFlash ?? undefined}
       aria-pressed={listening}
+      disabled={disabled}
       style={{ '--voice-level': level } as React.CSSProperties}
       className={classes}
       onPointerDown={(event?: React.PointerEvent) => {
@@ -208,7 +213,14 @@ export function MicButton({
       // browser synthesizes after the tap would then land on the composer and
       // open the keyboard. Suppress that ghost click.
       onTouchEnd={(event: React.TouchEvent) => event.preventDefault()}
-      onClick={(event: React.MouseEvent) => event.stopPropagation()}
+      onClick={(event: React.MouseEvent) => {
+        event.stopPropagation()
+        // The keyboard and a screen reader press without a pointer.
+        if (event.detail !== 0) return
+        if (state === 'idle' || state === 'error') setDictationStartedByTouch(false)
+        pointer.onPointerDown()
+        pointer.onPointerUp()
+      }}
       onContextMenu={(event: { preventDefault(): void }) => event.preventDefault()}
     >
       <Mic />

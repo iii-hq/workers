@@ -24,6 +24,12 @@
   failed stays until you decide about it.
 - **A microphone that hears nothing says so** while you speak: unplugged, muted,
   or stopped by the browser for a call.
+- **A mic in every box where sentences are written.** A comment, a commit
+  message, a card's description: it stands in the corner of the box with the
+  cursor, on the console's pages and the workers' own, and what you say goes in
+  at the cursor; an open chat doesn't show that recording as its own. Boxes that
+  turn the spelling check off, as those for code and keys do, get none, and
+  neither does one inside `data-dictation="off"`.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

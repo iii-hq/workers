@@ -31,6 +31,11 @@ Three surfaces, one worker:
    does Enter.
    Escape throws the recording away. What could not be written is kept, also
    while you dictate on, until you try again, throw it away or close the page.
+   Every other box where sentences are written has the mic too, in its corner,
+   while the cursor is in it: comments, commit messages, descriptions, on the
+   workers' pages as well. The words go in at the cursor, and an open
+   chat doesn't show that recording as its own. A box that turns the spelling check off, as those for code and keys do, gets none; a page can say
+   so with `data-dictation="off"`.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words

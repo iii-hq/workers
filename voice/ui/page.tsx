@@ -5,6 +5,7 @@
  * own `style` asset. `setup(host)` creates one shared dictation controller and
  * registers the voice page, its palette commands, the mic (in the composer
  * toolbar when the console has that slot, otherwise as a chat-header chip),
+ * the mic in every other box where sentences are written,
  * the live-transcript row above the composer, the way back to a dictation as it was said, what to do when the mic
  * cannot listen, and the read-aloud turn summary.
  */
@@ -14,6 +15,7 @@ import { AsSaidBar, createVoiceAsSaid } from './src/as-said'
 import { createVoiceSessionChip } from './src/chip'
 import { createVoiceComposerAction } from './src/composer'
 import { createVoiceConfigForm } from './src/configuration'
+import { installFieldMic } from './src/field-mic'
 import { installDictationKeys } from './src/keys'
 import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
@@ -28,6 +30,7 @@ export default function setup(host: Host) {
   // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
   const asSaid = new AsSaid()
   const keys = installDictationKeys(host, controller, asSaid)
+  const removeFieldMic = installFieldMic(host, controller, keys)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -60,7 +63,7 @@ export default function setup(host: Host) {
   const inComposer = typeof chat?.registerComposerAction === 'function'
   if (inComposer) chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
   else chat?.registerSessionChip(createVoiceSessionChip(host, controller))
-  chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer))
+  chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer, keys.forField))
   chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
   chat?.registerTurnSummary?.(createVoiceTurnSummary(host))
   host.overlays?.register({
@@ -75,6 +78,7 @@ export default function setup(host: Host) {
   })
 
   return () => {
+    removeFieldMic()
     keys.dispose()
     asSaid.end()
     void controller.cancel()
