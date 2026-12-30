@@ -107,3 +107,15 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
     assert_eq!(other.model.as_deref(), Some("a::project"));
     assert_eq!(other.template, None);
 }
+
+#[test]
+fn null_leaves_the_thinking_of_a_kind_or_scope_out() {
+    let settings = &WritingConfig::json_schema()["properties"];
+    for block in ["kinds", "scopes"] {
+        let thinking = &settings[block]["additionalProperties"]["properties"]["thinking"];
+        let values = thinking["enum"].as_array().unwrap();
+        assert!(values.contains(&Value::Null), "{block}: {thinking}");
+        let saved = json!({ block: { "a": { "thinking": null } } });
+        assert!(WritingConfig::from_json(&saved).is_ok(), "{block}");
+    }
+}

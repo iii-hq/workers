@@ -106,8 +106,9 @@ fn explain(error: &Error) -> Error {
             "router/no_model" => {
                 return fail(
                     CODE_NO_MODEL,
-                    "nothing can write this right now: sign in to a provider, check llm-router's \
-                     Writing settings, or try again later",
+                    "nothing can write this right now: sign in to a provider, check \
+                     `writing` and `small_models` in llm-router's configuration entry, or try \
+                     again later",
                 );
             }
             "router/bad_answer" => return no_text(),

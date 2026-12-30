@@ -93,7 +93,7 @@ same caller-supplied `request_id`.
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
-agents — see [Security model](#security-model).
+agents or waits for the person — see [Security model](#security-model).
 
 ### Error conventions
 
@@ -271,16 +271,25 @@ has its key, or a sign-in of its own, counts. For a model several providers
 have, one with its own sign-in (a subscription) goes before one paid by an API
 key.
 
+The router can't see whether a provider's own sign-in still works. After a
+sign-out or an expired login the provider still counts while its models are
+listed, and `small` fails until you sign in again or take the provider out of
+`small_models`.
+
 Nobody outside the list is asked. Without the setting the built-in order
 counts: GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Antigravity's
-default model, then every provider's default model. Leave `default` out, and
-only what you list gets a text; `[]` means no small model at all.
+default model, then every provider's default model. That one can be a large
+model that costs more. Leave `default` out, and only what you list gets a text;
+`[]` means no small model at all.
 
 - With `local_only: true` it is the first model of a provider that runs on this
   machine.
 - When none is usable, the call fails with `router/no_model`.
 - Only one model is asked. When it fails, the call fails; the next one of the
   list is not tried.
+- The choice doesn't look at `response_format`. For structured output, list only
+  models that support it, or the call fails with
+  `router/structured_output_unsupported`.
 - `small` has this meaning in `router::complete` alone, not in `router::chat`,
   `router::route`, `router::count_tokens` or `router::models::*`. With a
   `provider`, or as `provider::small`, it is the literal name of a model.
@@ -393,8 +402,9 @@ that isn't in it fails with `router/no_model`, also with `instructions`.
 
 1. The chosen model, when there is one: `writing.model`, or the model that the
    settings of the kind or the scope name. It is looked up in the catalog like
-   an entry of `small_models`, and asked as you typed it when the catalog lacks
-   it.
+   an entry of `small_models`. Written as `provider::model`, it is asked as you
+   typed it even when the catalog lacks it; a bare name or `provider::default`
+   that matches no usable provider is skipped.
 2. The models of `small_models`, in order.
 
 Nobody else is asked. With an empty `small_models` only the chosen model gets a
@@ -426,7 +436,16 @@ An older router doesn't have the functions: the engine answers
 They are the block `writing` of the [router's entry](#configuration). The
 router's settings page has no fields for them, nor for `small_models`: change
 them with `configuration::set`, which replaces the whole entry, or in the
-entry's YAML file under `./config`. A change applies to the next call.
+entry's YAML file, `./config/llm-router.yaml`. There they go under the line
+`value:` that the file already has; keep its other lines.
+`iii call configuration::get id=llm-router` shows what counts. A change applies
+to the next call.
+
+The engine replaces `${NAME}` in every setting with that environment variable,
+also in a style, a rule or a template. When the variable is unset and has no
+default (`${NAME:default}`), the router can't read its settings: it keeps the
+previous ones, and doesn't start the next time. To keep the literal text
+`${NAME}`, write `${NAME:${NAME}}`, which works while no such variable is set.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -443,17 +462,18 @@ a call, the last one that has a setting wins; within a scope, the setting of
 the kind does. What no setting says comes from the worker that brings the kind.
 
 ```yaml
-small_models: [gpt-6-luna, claude-haiku-5-5]
-writing:
-  style: Plain words, no exclamation marks
-  kinds:
-    commit:
-      instructions: Use Conventional Commits
-  scopes:
-    repo:owner/name:
-      kinds:
-        commit:
-          model: claude-code::claude-haiku-5-5
+value:
+  small_models: [gpt-6-luna, claude-haiku-5-5]
+  writing:
+    style: Plain words, no exclamation marks
+    kinds:
+      commit:
+        instructions: Use Conventional Commits
+    scopes:
+      repo:owner/name:
+        kinds:
+          commit:
+            model: claude-code::claude-haiku-5-5
 ```
 
 `router::title` uses the settings of the kind `title`, whatever the text is,
@@ -462,10 +482,21 @@ come first.
 
 `small_models` and `writing` decide who gets a text, so an invalid value never
 falls back to a default. A field that doesn't exist inside `writing` is invalid
-too. The last valid value stays; when there is none, because the router started
-with it, `router::title` and `router::draft` fail with `router/no_model` and
-name the field, and so does the model `small` when `small_models` is the invalid
-one.
+too.
+
+- **While the router runs**, `configuration::set` refuses the value. An edit of
+  the YAML file is ignored: the engine logs a warning, the last valid settings
+  stay, and the next time the router registers its entry they replace the edit
+  in the file.
+- **When the engine starts with it in the file**, the router starts and chats
+  work. `router::title` and `router::draft` fail with `router/no_model` and name
+  the field, `router::kinds` does when `writing` is the invalid one, and so does
+  the model `small` when `small_models` is. Until the value is corrected, no
+  other change of the entry reaches the router either, such as a new provider
+  key. A valid entry applies at once, without a restart.
+
+Any other invalid setting of the entry, such as `smal_models`, stops the
+router's start, with `SCHEMA_INVALID` and the reason in its log.
 
 ### Privacy
 
@@ -633,7 +664,7 @@ file. In-run agents may only **read** the catalog and provider list:
   `router::provider::check`, and direct `provider::*` calls.
 - **No rule there, so the person is asked:** `router::speak`,
   `router::transcribe`, `router::transcribe_live`, `router::talk`,
-  `router::talk::options` and `router::voices::list`.
+  `router::talk::options`, `router::voices::list` and `router::kinds`.
 
 Worker-to-worker calls bypass the agent gate, so the harness, context-manager,
 and provider workers reach the full surface — only in-run agents are

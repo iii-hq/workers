@@ -27,7 +27,7 @@ use crate::chat::abort::make_abort;
 use crate::chat::chat::{ChatFnInput, ChatPipeline};
 use crate::chat::complete::make_complete;
 use crate::chat::inflight::InflightMap;
-use crate::config::entry::{EntryWriteLock, read_entry_value, register_entry};
+use crate::config::entry::{EntryWriteLock, read_entry_at_boot, register_entry};
 use crate::config::on_changed::make_on_config_changed;
 use crate::config::schema::provider_entry_schema;
 use crate::config::state::{ConfigCell, new_config_cell, snapshot};
@@ -88,7 +88,7 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         provider_schemas.insert(rec.declaration.id.clone(), schema);
     }
     register_entry(&iii, &provider_schemas).await?;
-    let config = new_config_cell(read_entry_value(&iii).await?);
+    let config = new_config_cell(read_entry_at_boot(&iii, &provider_schemas).await?);
 
     // Provider follow-ups share one debounce, and `secret://` / `env://` references
     // resolve through the `secrets` worker into an in-memory cache whose

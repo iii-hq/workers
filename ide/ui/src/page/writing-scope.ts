@@ -42,7 +42,7 @@ const TIMEOUT_MS = 5_000
 /** A setting that may count can't be passed over in silence: it can name
     another model, and the text would go to the wrong one. */
 const unread = (what: string, cause: string) =>
-  new Error(`Nothing was sent to a model, because ${what} can't be read and may have Writing settings of its own. Try again. (${cause})`)
+  new Error(`Nothing was sent to a model, because ${what} can't be read and may have settings of its own for texts. Try again. (${cause})`)
 
 async function listProjects(host: Host): Promise<Project[]> {
   try {

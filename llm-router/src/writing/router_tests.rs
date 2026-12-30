@@ -15,6 +15,15 @@ async fn two_models() -> Arc<ChatPipeline> {
     Arc::new(pipeline(entry, &providers).await)
 }
 
+fn titled(model: &str) -> CompleteResponse {
+    let answer = json!({ "provider": "far", "model": model, "message": {
+        "role": "assistant",
+        "content": [{ "type": "text", "text": "{\"title\":\"Dentist call\"}" }],
+        "stop_reason": "end", "provider": "far", "model": model, "timestamp": 7,
+    } });
+    serde_json::from_value(answer).unwrap()
+}
+
 #[tokio::test]
 async fn the_lists_have_the_shape_of_the_functions() {
     let router = InProcess::new(two_models().await);
@@ -49,12 +58,7 @@ async fn a_slow_completion_times_out_and_is_ended_before_the_next() {
             tokio::spawn(async move { running.wait_for_abort(Duration::from_secs(600)).await });
             return Box::pin(std::future::pending());
         }
-        let answer = json!({ "provider": "far", "model": model, "message": {
-            "role": "assistant",
-            "content": [{ "type": "text", "text": "{\"title\":\"Dentist call\"}" }],
-            "stop_reason": "end", "provider": "far", "model": model, "timestamp": 7,
-        } });
-        Box::pin(async move { Ok(serde_json::from_value(answer).unwrap()) })
+        Box::pin(async move { Ok(titled(&model)) })
     });
     let config = snapshot(&pipeline.config);
     let settings = config.settings();
@@ -75,4 +79,50 @@ async fn a_slow_completion_times_out_and_is_ended_before_the_next() {
     let asked = asked.lock().unwrap();
     let asked: Vec<&str> = asked.iter().map(|(model, _)| &**model).collect();
     assert_eq!(asked, ["near-1", "far-1"]);
+}
+
+/// Prevents a completion that never began from being taken for one that still
+/// writes, after which nobody else is asked.
+#[tokio::test]
+async fn a_time_out_of_the_setup_asks_the_next_model() {
+    let complete: Complete = Box::new(|call: ChatCall| {
+        Box::pin(async move {
+            match &*call.model {
+                "near-1" => Err(Error::Timeout),
+                model => Ok(titled(model)),
+            }
+        })
+    });
+    let pipeline = two_models().await;
+    let router = InProcess { pipeline, complete };
+    let request = title::parse(json!({ "kind": "note", "text": "Call the dentist" })).unwrap();
+    let small = ["near::default", "far::default"].map(String::from);
+    let written = title::write(&router, &Default::default(), &small, &request, 7)
+        .await
+        .unwrap();
+    assert_eq!(written.model, "far::far-1");
+}
+
+/// Prevents a text still paid for after its caller, which waits 120 s, left.
+#[tokio::test(start_paused = true)]
+async fn models_that_all_stall_end_within_the_total() {
+    let ids = ["a", "b", "c", "d"];
+    let providers = ids.map(|id| (id, json!("remote"), "m-1"));
+    let small = ids.map(|id| format!("{id}::default"));
+    let pipeline = Arc::new(pipeline(json!({ "small_models": small }), &providers).await);
+    let inflight = pipeline.inflight.clone();
+    let complete: Complete = Box::new(move |call: ChatCall| {
+        let running = inflight.reserve(&call.request_id.unwrap()).unwrap();
+        tokio::spawn(async move { running.wait_for_abort(Duration::from_secs(600)).await });
+        Box::pin(std::future::pending())
+    });
+    let router = InProcess { pipeline, complete };
+    let request = title::parse(json!({ "kind": "note", "text": "Call the dentist" })).unwrap();
+    let started = tokio::time::Instant::now();
+    let error = title::write(&router, &Default::default(), &small, &request, 7)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "router/no_model");
+    let took = started.elapsed();
+    assert!(took <= Duration::from_secs(100), "{took:?}");
 }

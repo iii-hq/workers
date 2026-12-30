@@ -27,8 +27,6 @@ const MAX_OUTPUT_TOKENS: u64 = 8_192;
 
 /// What the models are asked.
 pub struct Ask {
-    /// For the router's own records, such as `writing-title`.
-    pub purpose: &'static str,
     pub system_prompt: String,
     pub message: String,
 }
@@ -200,7 +198,6 @@ fn completion(ask: &Ask, thinking: Thinking, candidate: &Candidate, now_ms: i64)
         "max_output_tokens": MAX_OUTPUT_TOKENS,
         // The next model is a better second try than the same one, later.
         "retry_max": 1,
-        "metadata": { "purpose": ask.purpose },
     });
     if let Some(level) = thinking.level() {
         payload["thinking_level"] = json!(level);

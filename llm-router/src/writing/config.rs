@@ -2,7 +2,8 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaSettings;
+use schemars::r#gen::{SchemaGenerator, SchemaSettings};
+use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -44,6 +45,7 @@ pub struct KindSettings {
     pub model: Option<String>,
     /// How hard the model thinks.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "optional_thinking")]
     pub thinking: Option<Thinking>,
     /// Your own rules for this kind. They win over the built-in ones.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +70,7 @@ pub struct ScopeSettings {
     pub model: Option<String>,
     /// How hard the model thinks here.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "optional_thinking")]
     pub thinking: Option<Thinking>,
     /// Settings of one kind of text here, by its id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -115,6 +118,15 @@ pub enum Thinking {
     Medium,
     High,
     Xhigh,
+}
+
+/// An inlined enum lists its values, and schemars leaves null out of them.
+fn optional_thinking(generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = Option::<Thinking>::json_schema(generator).into_object();
+    if let Some(values) = &mut schema.enum_values {
+        values.push(Value::Null);
+    }
+    schema.into()
 }
 
 impl Thinking {

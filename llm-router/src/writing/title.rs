@@ -89,7 +89,6 @@ pub async fn write(
         .map(str::trim)
         .filter(|title| !title.is_empty());
     let ask = Ask {
-        purpose: "writing-title",
         system_prompt: title_prompt::title_prompt(&request.kind, &rules, max_chars, previous),
         message: match previous {
             Some(_) => title_prompt::conversation_message(&request.text),

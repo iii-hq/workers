@@ -132,7 +132,6 @@ pub async fn write(
     }
     let previous = request.previous.as_deref();
     let ask = Ask {
-        purpose: "writing-draft",
         system_prompt: DraftPrompt {
             label: kind
                 .as_ref()

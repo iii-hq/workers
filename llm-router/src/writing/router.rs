@@ -14,7 +14,7 @@ use crate::chat::chat::{ChatCall, ChatPipeline};
 use crate::chat::complete::make_complete;
 use crate::small;
 use crate::surface;
-use crate::types::errors::invalid_request_from_serde;
+use crate::types::errors::{RouterCode, RouterError, invalid_request_from_serde};
 use crate::types::router::CompleteResponse;
 
 pub const MODELS_ID: &str = surface::MODELS_LIST_ID;
@@ -54,7 +54,16 @@ impl InProcess {
             MODELS_ID => json!(small::models(&self.pipeline).await),
             COMPLETE_ID => {
                 let call = serde_json::from_value(payload).map_err(invalid_request_from_serde)?;
-                json!((self.complete)(call).await?)
+                // Here nothing was started. Only the time-out of `Router::call`
+                // means that a model may still write.
+                let answer = (self.complete)(call).await.map_err(|error| match error {
+                    Error::Timeout => {
+                        let why = "The response stream could not be started. Try again.";
+                        RouterError::new(RouterCode::StreamSetupFailed, why).into()
+                    }
+                    other => other,
+                });
+                json!(answer?)
             }
             ABORT_ID => {
                 let call = serde_json::from_value(payload).map_err(invalid_request_from_serde)?;

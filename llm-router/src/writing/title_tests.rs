@@ -20,6 +20,7 @@ async fn the_first_model_of_the_order_writes() {
     let asked = router.asked.lock().unwrap();
     assert_eq!(asked[0]["provider"], "codex");
     assert_eq!(asked[0]["thinking_level"], "low");
+    assert_eq!(asked[0]["retry_max"], 1);
     assert!(asked[0].get("session_id").is_none());
 }
 

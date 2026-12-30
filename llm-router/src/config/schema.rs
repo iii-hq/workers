@@ -184,6 +184,8 @@ mod tests {
     fn the_writing_block_is_strict_and_needs_no_definitions() {
         let schema = compose_entry_schema(&BTreeMap::new());
         assert!(!schema.to_string().contains("$ref"));
+        // A misspelled `small_models` must not mean the built-in order.
+        assert_eq!(schema["additionalProperties"], false);
         let writing = &schema["properties"]["writing"];
         let scope = &writing["properties"]["scopes"]["additionalProperties"];
         for block in [
