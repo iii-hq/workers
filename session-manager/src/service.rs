@@ -5122,7 +5122,10 @@ mod tests {
             assert_eq!(String::from_utf16_lossy(&units[from..to]), said);
             let docs = service.search_docs.lock().unwrap();
             let with_texts = docs.docs.values().filter(|c| c.doc.has_texts()).count();
-            assert_eq!(with_texts, 1, "{asked}: only the chat that can match is read");
+            assert_eq!(
+                with_texts, 1,
+                "{asked}: only the chat that can match is read"
+            );
         }
     }
 
