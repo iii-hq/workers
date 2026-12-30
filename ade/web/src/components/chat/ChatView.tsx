@@ -9,8 +9,10 @@ import {
 import {
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -139,10 +141,13 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
-import { chatWindowSession } from '@/lib/chat-window-identity'
-import { becomeWindow } from '@/lib/chat-window-target'
+import {
+  ComposerMayFocus,
+  useChatWindowEntry,
+} from '@/lib/chat-windows-context'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { onComposerRefill, refillComposers } from '@/lib/composer-refill'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -540,12 +545,6 @@ const unsureCopies = new Map<
   QueuedRow & { attachments: Attachment[] }
 >()
 
-/**
- * Remount the composers of each chat's open views, also for a draft that a
- * view that is gone put back.
- */
-const composerRefills = new Map<string, Set<() => void>>()
-
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -569,6 +568,7 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
+  const windowEntry = useChatWindowEntry(side ? null : conversation)
   // Beside the title in the header: read-only, or a non-default agent.
   const headerAside = readOnly
     ? 'Read-only'
@@ -1150,6 +1150,7 @@ export function ChatView({
   // This view is keyed by conversation, so mounting IS opening a session:
   // the caret belongs in the composer, on the devices where that is free.
   const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY)
+  const mayFocus = useContext(ComposerMayFocus)
 
   /* What the model on the other end can do with a picture, read at send time
  rather than closed over: the send and edit-queued callbacks are built
@@ -1277,6 +1278,8 @@ export function ChatView({
   // only checked after that: a send it turns away goes back into the draft, and the Composer
   // remounts to pick the text and chips up again.
   const [composerGeneration, setComposerGeneration] = useState(0)
+  /** What the composer was filled with, or what was written in it since. */
+  const composerWordsRef = useRef('')
   const composerGenerationRef = useRef(composerGeneration)
   composerGenerationRef.current = composerGeneration
   // The composer a returned message came back in takes the caret only from
@@ -1291,13 +1294,15 @@ export function ChatView({
       })
       setComposerGeneration((generation) => generation + 1)
     }
-    const refills = composerRefills.get(conversation.id) ?? new Set()
-    composerRefills.set(conversation.id, refills.add(refill))
-    const off = onDraftReplaced(conversation.id, refill)
+    const offDraft = onDraftReplaced(conversation.id, refill)
+    const offComposer = onComposerRefill(
+      conversation.id,
+      refill,
+      () => composerWordsRef.current,
+    )
     return () => {
-      off()
-      refills.delete(refill)
-      if (refills.size === 0) composerRefills.delete(conversation.id)
+      offDraft()
+      offComposer()
     }
   }, [conversation.id])
   // Answers waiting until the chat can send (`Composer`). One that still
@@ -1319,11 +1324,7 @@ export function ChatView({
       for (const { settled } of held) settled()
       // Another view of the chat shows it too, or its next letter would save
       // over it. One that opens in this same moment is there a turn later.
-      queueMicrotask(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      queueMicrotask(() => refillComposers(conversation.id))
     },
     [conversation.id],
   )
@@ -2640,8 +2641,13 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new composer takes the draft as it is now.
+  useLayoutEffect(() => {
+    composerWordsRef.current = composerInitialText ?? ''
+  }, [conversation.id, composerGeneration])
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      composerWordsRef.current = text
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
@@ -2674,7 +2680,7 @@ export function ChatView({
       )
       if (!all) return
       conversationsCtx?.setDraftAttachments(conversation.id, all, change)
-      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
+      refillComposers(conversation.id)
     },
     [conversationsCtx, conversation.id, composerGeneration],
   )
@@ -2755,11 +2761,7 @@ export function ChatView({
       putBack(conversation.id, [copy])
       // At once: a key pressed before the composer is replaced would save
       // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      flushSync(() => refillComposers(conversation.id))
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
@@ -4978,17 +4980,16 @@ export function ChatView({
           className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
           menu={
-            conversation.id === chatWindowSession()
+            windowEntry
               ? [
                   {
                     id: 'chat-window',
-                    label: 'Return to main window',
+                    label: windowEntry.label,
                     icon: <AppWindow aria-hidden />,
-                    onSelect: () =>
-                      void becomeWindow('#/', {
-                        kind: 'chat',
-                        id: conversation.id,
-                      }),
+                    disabled: windowEntry.disabled,
+                    // The row's end, where a key would be, says why it is off.
+                    shortcut: windowEntry.hint,
+                    onSelect: windowEntry.run,
                   },
                 ]
               : undefined
@@ -5678,9 +5679,9 @@ export function ChatView({
                   (composerGeneration > 0 &&
                   refilled.generation === composerGeneration
                     ? refilled.hadCaret
-                    : side
-                      ? side.autoFocus === true
-                      : focusComposerOnOpen) && !harnessBlocked
+                    : mayFocus &&
+                      (side ? side.autoFocus === true : focusComposerOnOpen)) &&
+                  !harnessBlocked
                 }
                 externalInput={!side}
                 composerId={composerId}

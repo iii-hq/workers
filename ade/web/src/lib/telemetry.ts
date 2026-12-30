@@ -18,7 +18,7 @@
  *
  * No text a user wrote is sent: command ids that can hold paths or titles are
  * reduced to their kind, chat screens to `chat`, URLs lose their hash and
- * query string, and session replay masks every text node and input and blocks
+ * query string, the page's title is left out, and session replay masks every text node and input and blocks
  * media. An exception keeps only its error type and stack frames: its message
  * can hold what a user typed.
  */
@@ -125,7 +125,8 @@ export async function initTelemetry(): Promise<void> {
  * cover the initial and session entry ones. */
 const REFERRER_PROPERTY = /referr/
 
-/** The `before_send` hook: no referrer is sent, no URL keeps its query string
+/** The `before_send` hook: no referrer is sent, nor the page's title, which
+ * posthog-js adds to every `$pageview` and which can name a chat, no URL keeps its query string
  * or hash, since any parameter can hold a path or a token
  * (`mask_personal_data_properties` only masks known ad identifiers), and
  * exceptions keep only their type. URLs are found at any depth: web vitals
@@ -135,6 +136,7 @@ export function scrubEvent(event: CaptureResult | null): CaptureResult | null {
   for (const props of [event.properties, event.$set, event.$set_once])
     for (const key of Object.keys(props ?? {}))
       if (REFERRER_PROPERTY.test(key)) delete props?.[key]
+  delete event.properties?.title
   event.properties = stripUrls(event.properties)
   if (event.$set) event.$set = stripUrls(event.$set)
   if (event.$set_once) event.$set_once = stripUrls(event.$set_once)

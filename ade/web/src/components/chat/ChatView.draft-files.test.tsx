@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { refillComposers } from '@/lib/composer-refill'
 import type { Attachment, Conversation } from '@/types/chat'
 
 /** A chip that came with the session gets its bytes, or it could not be sent whole. */
@@ -153,6 +154,17 @@ it.each([
 ])('also when %s', async (_what, draw) => {
   await draw()
   await answer()
+  await answer()
+  expect(await files[0].file?.text()).toBe('a,b')
+})
+
+it('also when another window added the file', async () => {
+  const [added] = files
+  files = []
+  await act(async () => root.render(<Page />))
+  await answer()
+  files = [added]
+  await act(async () => refillComposers(chat.id))
   await answer()
   expect(await files[0].file?.text()).toBe('a,b')
 })

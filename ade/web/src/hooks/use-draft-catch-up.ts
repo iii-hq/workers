@@ -39,8 +39,14 @@ export function useDraftCatchUp({
   isSaving,
   setConversations,
   save,
+  revision,
+  caughtUp,
 }: {
   enabled: boolean
+  /** Window news and explicit handoffs supersede an older background read. */
+  revision: (id: string) => number
+  /** Keep the window-sync books in step with an accepted session read. */
+  caughtUp: (id: string, more: boolean) => void
   /** The chats that are open in this window (server-backed ones). */
   watched: readonly string[]
   conversationsRef: RefObject<Conversation[]>
@@ -84,6 +90,7 @@ export function useDraftCatchUp({
         text: saved?.text ?? first?.text ?? '',
         files: saved?.attachmentIds ?? first?.files ?? [],
       }
+      const turn = revision(id)
       const ours = new Set<string>()
       written.current.set(id, ours)
       lastKey.current.set(id, Date.now())
@@ -93,7 +100,8 @@ export function useDraftCatchUp({
         if (current) written.current.delete(id)
       })
       const open = chatNow()
-      if (!current || !meta || !open || open.draft) return
+      if (!current || revision(id) !== turn || !meta || !open || open.draft)
+        return
       // As the composer has it: a file's place is no part of the words.
       const held = draftFromMeta(meta)
       const parked = held.draftAttachments ?? []
@@ -136,6 +144,7 @@ export function useDraftCatchUp({
           text: there.text,
           attachmentIds: [...there.files],
         })
+      caughtUp(id, more)
       setConversations((list) =>
         list.map((c) =>
           c.id === id
@@ -156,6 +165,8 @@ export function useDraftCatchUp({
       draftTextsRef,
       lastSavedDraftRef,
       setConversations,
+      revision,
+      caughtUp,
     ],
   )
 

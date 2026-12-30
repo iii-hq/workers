@@ -4,16 +4,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
-import { setChatWindowSessionForTests } from '@/lib/chat-window-identity'
+import { ChatWindows } from '@/lib/chat-windows'
+import { noDrafts } from '@/lib/chat-windows.testkit'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
-  become: vi.fn(),
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
-}))
-vi.mock('@/lib/chat-window-target', async (original) => ({
-  ...(await original<object>()),
-  becomeWindow: mocks.become,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: mocks.call }),
@@ -69,6 +66,7 @@ let host: HTMLDivElement
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('BroadcastChannel', class {})
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('min-width'),
     addEventListener: vi.fn(),
@@ -81,28 +79,34 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   document.body.innerHTML = ''
-  setChatWindowSessionForTests(null)
   vi.unstubAllGlobals()
 })
 
 /** The chat's ⋯ menu, opened: its rows. */
-async function menu(own: string | null) {
-  setChatWindowSessionForTests(own)
+async function menu(own: string | null, conversation = chat) {
+  const windows = new ChatWindows({
+    own,
+    window,
+    openChannel: () => null,
+    become: vi.fn(),
+  })
   const noop = vi.fn()
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={chat}
-          backend={{ id: 'real', stream: vi.fn() } as unknown as ChatBackend}
-          modelOptions={[]}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={noop}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
+        <ChatWindowsProvider windows={windows} store={noDrafts as never}>
+          <ChatView
+            conversation={conversation}
+            backend={{ id: 'real', stream: vi.fn() } as unknown as ChatBackend}
+            modelOptions={[]}
+            onUpdateModel={noop}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={noop}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+          />
+        </ChatWindowsProvider>
       </TooltipProvider>,
     ),
   )
@@ -112,16 +116,27 @@ async function menu(own: string | null) {
       ?.click(),
   )
   const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-  return rows
+  return { windows, rows }
 }
 
-it('leads back to the main window, with this chat in front', async () => {
-  const rows = await menu('s_1')
-  expect(rows.map((row) => row.textContent)).toEqual(['Return to main window'])
+it("opens the chat's own window from its header", async () => {
+  const { windows, rows } = await menu(null)
+  const open = vi.spyOn(windows, 'open').mockImplementation(() => {})
+  expect(rows.map((row) => row.textContent)).toEqual(['Open in its own window'])
   await act(async () => rows[0].click())
-  expect(mocks.become).toHaveBeenCalledWith('#/', { kind: 'chat', id: 's_1' })
+  expect(open).toHaveBeenCalledWith('s_1')
 })
 
-it('has no such row in a main window', async () => {
-  expect(await menu(null)).toEqual([])
+it('leads back to the main window from there', async () => {
+  const { windows, rows } = await menu('s_1')
+  const back = vi.spyOn(windows, 'returnToMain').mockResolvedValue()
+  expect(rows.map((row) => row.textContent)).toEqual(['Return to main window'])
+  await act(async () => rows[0].click())
+  expect(back).toHaveBeenCalledOnce()
+})
+
+it('says why a chat nobody has sent anything in stays', async () => {
+  const { rows } = await menu(null, { ...chat, draft: true, started: false })
+  expect(rows[0].textContent).toContain('Send a message first')
+  expect(rows[0].getAttribute('aria-disabled')).toBe('true')
 })

@@ -370,3 +370,61 @@ it('keeps its words when there is only a file over there', async () => {
   await wait(600)
   expect(setSessionDraft).toHaveBeenLastCalledWith('s_1', 'long', ['plan'])
 })
+
+it('ignores an older catch-up answer after another window supplies its draft', async () => {
+  await boot('before')
+  const answer = answersLater()
+  await open()
+  await act(async () => api.heardDraft({
+    id: 's_1',
+    page: 'other-window',
+    n: 1,
+    since: 0,
+    heard: {},
+    savedAt: Date.now(),
+    text: 'newer window words',
+    files: [],
+    over: { text: 'before', attachmentIds: [] },
+  }))
+  await answer(session('older phone words'))
+  expect(text()).toBe('newer window words')
+  await wait(600)
+  expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+it('does not resurrect a saved draft after a catch-up read replaced it', async () => {
+  await boot('before')
+  await open()
+  await type('my old words')
+  await wait(600)
+  elsewhere('the phone replaced them')
+  await comeBack()
+  expect(text()).toBe('the phone replaced them')
+  await act(async () => api.heardDraft({
+    id: 's_1',
+    page: 'other-window',
+    n: 1,
+    since: 0,
+    heard: {},
+    savedAt: Date.now(),
+    text: 'the next edit',
+    files: [],
+    over: { text: 'the phone replaced them', attachmentIds: [] },
+  }))
+  expect(text()).toBe('the next edit')
+})
+
+it('reads attachment positions through the same parser during a window handoff', async () => {
+  await boot()
+  elsewhere('make @attachment(id="plan") red', 'plan')
+  await act(async () => api.readDraft('s_1'))
+  expect(text()).toBe('make  red')
+  expect(api.getDraftAttachments('s_1')).toMatchObject([
+    { attachmentId: 'plan', offset: 'make '.length },
+  ])
+  await open()
+  await comeBack()
+  expect(text()).toBe('make  red')
+  expect(files()).toEqual(['plan'])
+  expect(setSessionDraft).not.toHaveBeenCalled()
+})
