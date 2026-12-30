@@ -382,6 +382,7 @@ describe('a chat that could not be read', () => {
     await act(async () =>
       events.handlers?.onMetaUpdated?.({
         session_id: 'c5',
+        title: 'c5',
         timestamp: 200,
         metadata: { archived_at: 200 },
       } as never),
