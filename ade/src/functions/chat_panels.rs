@@ -9,6 +9,8 @@
 //!
 //! Which chat is calling decides where a page is shown, nothing else.
 
+use std::sync::{Mutex, PoisonError};
+
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -249,8 +251,12 @@ pub fn close_everywhere(layout: &mut Value, screen: &str, now: i64) -> bool {
     closed
 }
 
-/// Whether panels belong to chats (`tabs.follow_chat`). On when it can't be
-/// read: that is the default. Asked once, an open doesn't wait for retries.
+/// What `tabs.follow_chat` said when it could be read last.
+static FOLLOWED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether panels belong to chats (`tabs.follow_chat`). While it can't be read
+/// it stays what it was last, and the log says so. Asked once, an open doesn't
+/// wait for retries.
 pub async fn follow_chat(iii: &IIIClient) -> bool {
     let request = CallRequest {
         function_id: "configuration::get".to_string(),
@@ -259,14 +265,26 @@ pub async fn follow_chat(iii: &IIIClient) -> bool {
         timeout_ms: Some(LOOKUP_TIMEOUT_MS),
     };
     let answer: Result<Value, Error> = iii.call(request.namespace("default")).await;
-    answer
-        .ok()
-        .and_then(|answer| {
-            answer
+    let mut last = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+    follows(answer, &mut last)
+}
+
+/// The setting in `answer`, on where the entry doesn't name it: that is the
+/// default, and it counts too for a setting nobody could read yet.
+fn follows(answer: Result<Value, Error>, last: &mut Option<bool>) -> bool {
+    match answer {
+        Ok(entry) => *last.insert(
+            entry
                 .pointer("/value/tabs/follow_chat")
                 .and_then(Value::as_bool)
-        })
-        .unwrap_or(true)
+                .unwrap_or(true),
+        ),
+        Err(error) => {
+            let follow_chat = last.unwrap_or(true);
+            tracing::warn!(%error, follow_chat, "tabs.follow_chat could not be read");
+            follow_chat
+        }
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +302,21 @@ mod tests {
 
     fn opened(layout: &mut Value, chat: &str, screen: &str, id: &impl Fn() -> String) -> bool {
         open(layout, chat, screen, Direction::Right, None, id, 7)
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_read_stays_what_it_was() {
+        let entry = |tabs: Value| Ok(json!({ "value": { "tabs": tabs } }));
+        let lost = || Err(Error::Timeout);
+        let mut last = None;
+        // Never read yet: the default.
+        assert!(follows(lost(), &mut last));
+        assert_eq!(last, None);
+        assert!(!follows(entry(json!({ "follow_chat": false })), &mut last));
+        assert!(!follows(lost(), &mut last));
+        // An entry without the key is the default again.
+        assert!(follows(entry(json!({})), &mut last));
+        assert!(follows(lost(), &mut last));
     }
 
     #[test]
