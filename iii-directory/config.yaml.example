@@ -16,7 +16,7 @@
 # kit_agents_skills_folder, function_search_mode and all function_search_judge_* options). Topology fields require a
 # worker restart (skills_folder, local_skills_folder, agents_folder,
 # global_agents_folder, agents_skills_folder, global_agents_skills_folder,
-# auto_download, function_search_model_path, function_search_model_download).
+# global_claude_skills_folder, auto_download, function_search_model_path, function_search_model_download).
 #
 # When omitted entirely, the worker seeds the built-in defaults
 # (skills_folder: skills, agents_folder: agents,
@@ -53,6 +53,11 @@ agents_folder: ./agents
 # Skill folders a kit copied there (kit_agents_skills_folder) are left out.
 # global_agents_skills_folder: ~/.agents/skills
 
+# Read-only skills of Claude Code, so that one set serves every agent. Same scan
+# and contract; where ~/.agents/skills has a skill of the same name, that one is
+# served. `null` (or "") leaves the folder unread.
+# global_claude_skills_folder: ~/.claude/skills
+
 # Where a kit's skills for coding agents go (hot-reloadable). A kit that ships
 # `skills/claude-code/<name>/SKILL.md` gets each such folder copied to
 # `<this>/<name>/` as well as to its iii skills, so the agents' sessions on this
@@ -65,9 +70,10 @@ agents_folder: ./agents
 # kit_agents_skills_folder: ~/.agents/skills
 
 # At boot, and whenever a worker connects, download the skills and profiles of
-# the installed workers. In a project Compose runs, also install the base kit
-# (iii/base: the `default` profile and its skills) if the project does not have
-# it and did not remove it. Changing it requires a restart.
+# the workers installed from the registry (not of `path://` ones). In a project
+# Compose runs, also install the base kit (iii/base: the `default` profile and
+# its skills) if the project does not have it and did not remove it. Changing it
+# requires a restart.
 # auto_download: true
 
 # Workers registry base URL — used by `directory::skills::download` and

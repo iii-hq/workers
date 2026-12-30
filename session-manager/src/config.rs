@@ -70,10 +70,9 @@ pub struct WorkerConfig {
     pub max_upload_bytes: u64,
 
     /// Heap for `session::search`'s cached per-session text, in MiB. Past
-    /// it the least recently searched sessions are dropped and rebuilt from
-    /// their transcripts when next searched. A search visits every session,
-    /// so a cap below the text of all searchable sessions makes each search
-    /// rebuild the sessions that did not fit.
+    /// it the texts of the sessions that changed longest ago are dropped,
+    /// their lists of words stay, and a search reads those of them again
+    /// that hold every word it looks for.
     #[serde(default = "default_search_cache_mb")]
     pub search_cache_mb: u64,
 }
@@ -219,8 +218,8 @@ impl WorkerConfig {
     pub fn boot_signature(&self) -> BootSignature {
         let mut adapter = self.adapter.clone();
         // The index cache budget is applied to the live store (see
-        // `configuration::apply_runtime`): a rebuild for it would open a
-        // second store, with its own cache and lock, over the same files.
+        // `configuration::apply_runtime`): no reason to open a second store
+        // over the same files.
         if let StorageAdapter::Fs(fs) = &mut adapter {
             fs.index_cache_mb = 0;
         }

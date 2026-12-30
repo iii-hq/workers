@@ -65,6 +65,7 @@ const INLINE_ERROR_POINTERS = new Set([
   '/global_agents_folder',
   '/agents_skills_folder',
   '/global_agents_skills_folder',
+  '/global_claude_skills_folder',
   '/registry_url',
   '/download_timeout_ms',
   '/registry_cache_ttl_ms',
@@ -182,6 +183,15 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             placeholder="~/.agents/skills"
             hint="Read-only skills shared by every project."
             value={asString(value.global_agents_skills_folder)}
+            onChange={setString}
+            errors={props.errors}
+          />
+          <TextField
+            field="global_claude_skills_folder"
+            label="Claude Code's skills folder"
+            placeholder="~/.claude/skills"
+            hint="Read-only. Its skills are there for iii's agents too. To leave them out, set it to null in the worker's configuration."
+            value={asString(value.global_claude_skills_folder)}
             onChange={setString}
             errors={props.errors}
           />

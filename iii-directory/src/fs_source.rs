@@ -835,86 +835,6 @@ pub(crate) fn normalize_function_ids(ids: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// One YAML scalar for a list item: bare when YAML cannot misread it (ids
-/// like `coder::tree` qualify — a `:` not followed by a space is plain
-/// text), double-quoted JSON otherwise (valid YAML, round-trips exactly).
-fn yaml_list_scalar(value: &str) -> String {
-    let bare = !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'))
-        && !value.starts_with(['-', '.', ':', '/'])
-        && !value.ends_with(':');
-    if bare {
-        value.to_string()
-    } else {
-        serde_json::to_string(value).expect("a string always serializes")
-    }
-}
-
-/// Rewrite ONE top-level string-list field of a frontmatter block, leaving
-/// every other byte of the file — other keys, comments, the body — exactly
-/// as it was. The field is written in block style (`key:` + `  - item`
-/// lines), replacing the existing field in place whatever style it used,
-/// appended to the block when absent, and removed entirely when `values`
-/// is empty. Requires a frontmatter block (every agent profile has one).
-/// This is what `directory::agents::functions::add` / `::remove` write
-/// with, so a targeted edit never disturbs the rest of the author's file.
-pub fn set_frontmatter_string_list(
-    content: &str,
-    key: &str,
-    values: &[String],
-) -> Result<String, String> {
-    let (fm_text, body) = split_frontmatter(content);
-    let Some(fm_text) = fm_text else {
-        return Err("missing YAML frontmatter (expected --- ... --- block at file start)".into());
-    };
-    let eol = if content.starts_with("---\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut lines: Vec<String> = fm_text
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_string())
-        .collect();
-    // `key:` / `key :` at column 0 — never `key_other:`.
-    let is_header = |line: &str| {
-        line.strip_prefix(key)
-            .is_some_and(|rest| rest.trim_start().starts_with(':'))
-    };
-    // The header plus its indented or blank continuation lines (block list
-    // items, wrapped flow lists); trailing blank lines stay with the block.
-    let range = lines.iter().position(|line| is_header(line)).map(|start| {
-        let mut end = start + 1;
-        while end < lines.len()
-            && (lines[end].trim().is_empty() || lines[end].starts_with([' ', '\t']))
-        {
-            end += 1;
-        }
-        while end > start + 1 && lines[end - 1].trim().is_empty() {
-            end -= 1;
-        }
-        (start, end)
-    });
-    let mut replacement: Vec<String> = Vec::new();
-    if !values.is_empty() {
-        replacement.push(format!("{key}:"));
-        replacement.extend(
-            values
-                .iter()
-                .map(|value| format!("  - {}", yaml_list_scalar(value))),
-        );
-    }
-    match range {
-        Some((start, end)) => {
-            lines.splice(start..end, replacement);
-        }
-        None => lines.extend(replacement),
-    }
-    Ok(format!("---{eol}{}{eol}---{eol}{body}", lines.join(eol)))
-}
-
 /// Normalize parsed frontmatter into an [`FsAgent`] row — the one place the
 /// trim / empty-means-absent rules live, shared by the scanner, the
 /// profiles bundled with the worker, and the write paths (so a write
@@ -1428,56 +1348,6 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, contents).unwrap();
-    }
-
-    // ── set_frontmatter_string_list ──────────────────────────────────
-
-    #[test]
-    fn string_list_rewrite_inserts_replaces_and_removes_in_place() {
-        let original = "---\nname: X\n# keep me\nskills: [a, b]\ncolor: blue\n---\nBody.\n";
-        // Absent → appended to the block, block style, body untouched.
-        let added = set_frontmatter_string_list(
-            original,
-            "functions",
-            &["coder::tree".to_string(), "needs#quote".to_string()],
-        )
-        .unwrap();
-        assert_eq!(
-            added,
-            "---\nname: X\n# keep me\nskills: [a, b]\ncolor: blue\nfunctions:\n  - coder::tree\n  - \"needs#quote\"\n---\nBody.\n"
-        );
-        let fm = parse_agent_frontmatter(&added).unwrap();
-        assert_eq!(fm.skills, vec!["a", "b"]);
-        assert_eq!(fm.functions, vec!["coder::tree", "needs#quote"]);
-
-        // Present (block style) → replaced in place, neighbours untouched.
-        let replaced =
-            set_frontmatter_string_list(&added, "functions", &["fp::pipe".to_string()]).unwrap();
-        assert_eq!(
-            replaced,
-            "---\nname: X\n# keep me\nskills: [a, b]\ncolor: blue\nfunctions:\n  - fp::pipe\n---\nBody.\n"
-        );
-        // Present (flow style, mid-block) → replaced in place too.
-        let flow = set_frontmatter_string_list(&replaced, "skills", &["c".to_string()]).unwrap();
-        assert_eq!(
-            flow,
-            "---\nname: X\n# keep me\nskills:\n  - c\ncolor: blue\nfunctions:\n  - fp::pipe\n---\nBody.\n"
-        );
-        // Empty → the field disappears.
-        let removed = set_frontmatter_string_list(&flow, "functions", &[]).unwrap();
-        assert_eq!(
-            removed,
-            "---\nname: X\n# keep me\nskills:\n  - c\ncolor: blue\n---\nBody.\n"
-        );
-        // A key that merely shares a prefix is not the field.
-        let prefixed = "---\nname: X\nfunctions_extra: [z]\n---\n";
-        let out =
-            set_frontmatter_string_list(prefixed, "functions", &["a::b".to_string()]).unwrap();
-        assert_eq!(
-            out,
-            "---\nname: X\nfunctions_extra: [z]\nfunctions:\n  - a::b\n---\n"
-        );
-        assert!(set_frontmatter_string_list("no frontmatter\n", "functions", &[]).is_err());
     }
 
     #[test]
@@ -2189,6 +2059,37 @@ mod tests {
         assert_eq!(ids, vec!["mine/index"]);
         assert!(skipped.is_empty());
         assert_eq!(agents_namespaces(agents.path()), vec!["mine"]);
+    }
+
+    /// Prevents: a skill listed twice because the person linked or copied it
+    /// for two agents, and one kept for Claude Code that nobody else has.
+    #[test]
+    fn a_skill_kept_for_two_agents_is_served_once() {
+        let agents = tempfile::tempdir().unwrap();
+        let claude = tempfile::tempdir().unwrap();
+        write_fixture(
+            agents.path(),
+            "both/SKILL.md",
+            "---\nname: both\n---\nFor all.",
+        );
+        write_fixture(agents.path(), "copied/SKILL.md", "First.");
+        write_fixture(claude.path(), "copied/SKILL.md", "Second.");
+        write_fixture(claude.path(), "alone/SKILL.md", "Claude Code's.");
+        write_fixture(claude.path(), "from-a-kit/SKILL.md", "A kit's.");
+        write_fixture(claude.path(), "from-a-kit/.iii-kit.json", "{}");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(agents.path().join("both"), claude.path().join("both")).unwrap();
+        let roots = [agents.path().to_path_buf(), claude.path().to_path_buf()];
+        let nothing = Path::new("/no/such/dir");
+        let (skills, skipped) = merge_agents_roots(Vec::new(), nothing, nothing, &roots);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let served: Vec<_> = skills.iter().map(|s| s.abs_path.as_path()).collect();
+        let expected = [
+            claude.path().join("alone/SKILL.md"),
+            agents.path().join("both/SKILL.md"),
+            agents.path().join("copied/SKILL.md"),
+        ];
+        assert_eq!(served, expected);
     }
 
     #[test]

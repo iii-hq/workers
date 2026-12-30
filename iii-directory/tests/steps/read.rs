@@ -268,6 +268,15 @@ fn get_fails_mentioning(world: &mut IiiSkillsWorld, needle: String) {
 
 #[when("I index skills")]
 async fn index_skills(world: &mut IiiSkillsWorld) {
+    index_with(world, json!({})).await;
+}
+
+#[when(regex = r#"^I index skills without "([^"]+)"$"#)]
+async fn index_skills_without(world: &mut IiiSkillsWorld, name: String) {
+    index_with(world, json!({ "without": [name] })).await;
+}
+
+async fn index_with(world: &mut IiiSkillsWorld, payload: Value) {
     world.stash.remove(LAST_INDEX);
     let Some(iii) = world.iii.clone() else {
         return;
@@ -275,7 +284,7 @@ async fn index_skills(world: &mut IiiSkillsWorld) {
     if let Ok(v) = iii
         .call(CallRequest {
             function_id: "directory::skills::index".to_string(),
-            payload: json!({}),
+            payload,
             action: None,
             timeout_ms: Some(5_000),
         })
@@ -322,4 +331,22 @@ fn index_body_lacks(world: &mut IiiSkillsWorld, needle: String) {
         !body.contains(&needle),
         "expected index body NOT to contain {needle:?}; got:\n{body}"
     );
+}
+
+#[then(regex = r#"^the index response says it left out "([^"]+)"$"#)]
+fn index_left_out(world: &mut IiiSkillsWorld, name: String) {
+    if world.iii.is_none() {
+        return;
+    }
+    let v = world.stash.get(LAST_INDEX).expect("no index recorded");
+    assert_eq!(v["without"], json!([name]), "{v:?}");
+}
+
+#[then(regex = r#"^the index response has no "([^"]+)"$"#)]
+fn index_has_no(world: &mut IiiSkillsWorld, key: String) {
+    if world.iii.is_none() {
+        return;
+    }
+    let v = world.stash.get(LAST_INDEX).expect("no index recorded");
+    assert!(v.get(&key).is_none(), "{v:?}");
 }

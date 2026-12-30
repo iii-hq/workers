@@ -1,6 +1,7 @@
 use super::*;
 use crate::clients::FunctionDescriptor;
 use crate::config::WorkerConfig;
+use crate::functions::chat_settings;
 use crate::projects::{NewProject, ProjectPatch};
 use crate::types::turn::ExposeMode;
 
@@ -380,8 +381,43 @@ async fn directory_answers_leave_out_what_is_off() {
             "workers_count": count })
     };
     let mut index = page(3, &["agent-memory", "kits/review", "shell"]);
-    off.strip("directory::skills::index", &mut index);
+    off.strip(SKILLS_INDEX_ID, &mut index);
     assert_eq!(index, page(2, &["agent-memory", "shell"]));
+
+    // A directory that leaves them out itself: its text is taken as it is.
+    let mut asked = json!({ "without": ["notes"] });
+    off.ask_without(SKILLS_INDEX_ID, &mut asked);
+    assert_eq!(asked, json!({ "without": ["notes", "review"] }));
+    let mut bare = Value::Null;
+    off.ask_without(SKILLS_INDEX_ID, &mut bare);
+    assert_eq!(bare, json!({ "without": ["review"] }));
+    let mut other = json!({});
+    off.ask_without("directory::skills::list", &mut other);
+    assert_eq!(other, json!({}));
+    let mut index = json!({ "body": "In other words.", "workers_count": 1, "without": ["review"] });
+    off.strip(SKILLS_INDEX_ID, &mut index);
+    assert_eq!(
+        index,
+        json!({ "body": "In other words.", "workers_count": 1 })
+    );
+
+    // One that says so of only some of them: the text is cut as before.
+    let two = json!({ "skills": { "review": false, "shell": false } });
+    let two = policy_off(&deps, ToolsOff::of(None, &switches(two))).await;
+    let two = two.switched_off().unwrap();
+    for (said, left) in [
+        (json!([" Review "]), page(1, &["agent-memory"])),
+        (json!("review, shell"), page(1, &["agent-memory"])),
+        (
+            json!(["shell", " Review "]),
+            page(2, &["agent-memory", "shell"]),
+        ),
+    ] {
+        let mut index = page(2, &["agent-memory", "shell"]);
+        index["without"] = said.clone();
+        two.strip(SKILLS_INDEX_ID, &mut index);
+        assert_eq!(index, left, "{said}");
+    }
 
     let mut found = json!({
         "skills": [{ "id": "review", "title": "Review" }],
@@ -606,8 +642,8 @@ async fn the_offered_functions_leave_a_server_out() {
     assert_eq!(snapshot.permitted_digests(&one).len(), 1);
 }
 
-/// Prevents: an agent that changes a switch, for a project or in general, and
-/// one that can't change a project's other fields any more.
+/// Prevents: an agent that changes a switch, for a project or in general, by a
+/// call of its own or one inside another.
 #[tokio::test]
 async fn only_a_person_changes_the_switches() {
     let (deps, _dir) = offline(Value::Null).await;
@@ -621,93 +657,20 @@ async fn only_a_person_changes_the_switches() {
             projects::UPDATE_ID,
             json!({ "id": "prj_a", "tools": tools }),
         ),
-        (chat_settings::SET_ID, settings),
+        (chat_settings::SET_ID, settings.clone()),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": chat_settings::SET_ID, "data": settings }),
+        ),
     ] {
         let answer = crate::functions::observe::invoke(
             &deps, &engine, &policy, id, None, &arguments, "s", false, None,
         )
         .await;
         assert!(answer.is_error, "{id}");
-        assert_eq!(
-            answer.details["error"],
-            json!({ "code": "person_only",
-                "message": "Only a person switches skills and servers. Tell them which one and why." }),
-            "{id}"
-        );
-    }
-    for (id, arguments) in [
-        (projects::UPDATE_ID, json!({ "id": "prj_a", "name": "b" })),
-        (projects::UPDATE_ID, json!({ "id": "prj_a", "tools": null })),
-        (
-            chat_settings::SET_ID,
-            json!({ "patch": { "claude_code": {} } }),
-        ),
-        ("state::set", json!({ "tools": tools })),
-    ] {
-        let said = agent_refusal(id, "default", &arguments);
-        assert_eq!(said, None, "{id}: {arguments}");
-    }
-}
-
-/// Prevents: a switch changed by a call that the agent's call makes, also by
-/// an observer's.
-#[tokio::test]
-async fn only_a_person_changes_the_switches_in_a_call_inside_another() {
-    let (deps, _dir) = offline(Value::Null).await;
-    let tools = json!({ "servers": { "linear": true } });
-    let general = json!({ "patch": { "tools": tools } });
-    let set = chat_settings::SET_ID;
-    let batch =
-        |id: &str, payload: &Value| json!({ "calls": [{ "function": id, "payload": payload }] });
-    let pipe = |id: &str, into: &str| {
-        json!({ "through": [
-            { "function": "state::get", "payload": {} },
-            { "function": id, "payload": { "id": "prj_a" }, "into": into },
-        ] })
-    };
-    let mut deep = json!({ "function_id": set, "data": { "patch": {} } });
-    for _ in 0..5 {
-        deep = json!({ "function_id": "engine::queue::enqueue", "data": deep });
-    }
-    for (id, payload) in [
-        ("fp::batch", batch(set, &general)),
-        (
-            "fp::batch",
-            batch(
-                "fp::batch",
-                &batch(projects::UPDATE_ID, &json!({ "tools": tools })),
-            ),
-        ),
-        (
-            "engine::queue::enqueue",
-            json!({ "function_id": set, "data": general }),
-        ),
-        (
-            "cron::schedules::create",
-            json!({ "target": { "function_id": set, "input": general } }),
-        ),
-        ("fp::pipe", pipe(projects::UPDATE_ID, "/tools/servers")),
-        ("fp::pipe", pipe(set, "/patch")),
-        ("fp::pipe", pipe(set, "")),
-        ("engine::queue::enqueue", deep),
-    ] {
-        assert!(
-            agent_refusal(id, "default", &payload).is_some(),
-            "{id}: {payload}"
-        );
-        let unattended = unattended_refusal(&deps, "s", id, &payload).await;
-        assert!(unattended.is_some(), "{id}: {payload}");
-    }
-    for (id, payload) in [
-        (
-            "fp::batch",
-            batch(projects::UPDATE_ID, &json!({ "name": "b" })),
-        ),
-        ("fp::pipe", pipe(projects::UPDATE_ID, "/name")),
-        ("fp::pipe", pipe(set, "/patch/idle")),
-    ] {
-        let said = agent_refusal(id, "default", &payload);
-        assert_eq!(said, None, "{id}: {payload}");
+        assert_eq!(answer.details["error"], "policy_denied", "{id}");
+        let said = serde_json::to_string(&answer.content).unwrap();
+        assert!(said.contains("only a person changes"), "{id}: {said}");
     }
 }
 

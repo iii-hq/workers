@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::{chat_settings, projects};
+use crate::functions::projects;
 use crate::policy::CompiledPolicy;
 use crate::projects::Project;
 use crate::skills::{SKILLS_GET_ID, SkillsSnapshot};
@@ -33,6 +33,10 @@ use crate::window::Window;
 
 /// The key on a project's record and in the Chat settings.
 pub const FIELD: &str = "tools";
+
+const SKILLS_INDEX_ID: &str = "directory::skills::index";
+/// In the index's input what to leave out, in its answer what was.
+const WITHOUT: &str = "without";
 
 /// What can be switched, as `harness::projects::list` tells clients.
 pub const KINDS: [&str; 2] = ["skills", "servers"];
@@ -235,37 +239,7 @@ fn find<'a>(off: &'a [OffName], name: &str) -> Option<&'a OffName> {
     off.iter().find(|off| key(&off.name) == wanted)
 }
 
-const PERSON_ONLY: &str = "Only a person switches skills and servers. Tell them which one and why.";
 const TOO_DEEP: &str = "it makes too many calls inside one another";
-
-/// Why an agent's call is refused: only a person changes the switches, also by
-/// a call that this one makes.
-pub(crate) fn agent_refusal(
-    function_id: &str,
-    namespace: &str,
-    arguments: &Value,
-) -> Option<String> {
-    crate::limits::find_call(function_id, namespace, arguments, |id, payload, landing| {
-        writes_switches(id, payload, landing).then(|| PERSON_ONLY.to_string())
-    })
-    .unwrap_or_else(|_| Some(format!("`{function_id}` was not run: {TOO_DEEP}.")))
-}
-
-/// Whether the call changes a switch, or may: another step's result lands
-/// where the switches are.
-fn writes_switches(function_id: &str, payload: &Value, landing: Option<&str>) -> bool {
-    let at = match function_id {
-        projects::CREATE_ID | projects::UPDATE_ID => "/tools",
-        chat_settings::SET_ID => "/patch/tools",
-        _ => return false,
-    };
-    let within = |inner: &str, outer: &str| {
-        let rest = inner.strip_prefix(outer);
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    landing.is_some_and(|landing| within(at, landing) || within(landing, at))
-        || payload.pointer(at).is_some_and(|tools| !tools.is_null())
-}
 
 // ── what is off for a conversation ──
 
@@ -384,8 +358,7 @@ pub async fn policy_with(
 }
 
 /// Why `function_id`, called with `payload` for `session_id` outside a turn (an
-/// observer's target or condition), is refused: it changes a switch, or an MCP
-/// server it reaches is off.
+/// observer's target or condition), is refused: an MCP server it reaches is off.
 pub async fn unattended_refusal(
     deps: &Deps,
     session_id: &str,
@@ -393,10 +366,7 @@ pub async fn unattended_refusal(
     payload: &Value,
 ) -> Option<String> {
     let namespace = crate::clients::engine::resolve_namespace(function_id, None);
-    if let Some(refusal) = agent_refusal(function_id, &namespace, payload) {
-        return Some(refusal);
-    }
-    let reaches_a_server = |id: &str, _: &Value, _: Option<&str>| server_of(id).map(drop);
+    let reaches_a_server = |id: &str| server_of(id).map(drop);
     if crate::limits::find_call(function_id, &namespace, payload, reaches_a_server) == Ok(None) {
         return None;
     }
@@ -413,7 +383,7 @@ fn call_refusal(
     payload: &Value,
     refusal: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    crate::limits::find_call(function_id, namespace, payload, |id, _, _| {
+    crate::limits::find_call(function_id, namespace, payload, |id| {
         let refusal = refusal(id)?;
         Some(match id == function_id {
             true => refusal,
@@ -495,6 +465,21 @@ impl SwitchedOff {
         ))
     }
 
+    /// Have the directory leave out of its index what is off. One that doesn't know
+    /// `without` answers all of it, and [`Self::strip`] takes it out.
+    pub fn ask_without(&self, function_id: &str, arguments: &mut Value) {
+        if function_id != SKILLS_INDEX_ID || self.off.skills.is_empty() {
+            return;
+        }
+        let asked = arguments.get(WITHOUT).and_then(Value::as_array);
+        let mut without = asked.cloned().unwrap_or_default();
+        without.extend(self.off.skills.iter().map(|skill| json!(skill.name)));
+        if !arguments.is_object() {
+            *arguments = json!({});
+        }
+        arguments[WITHOUT] = Value::Array(without);
+    }
+
     /// Take what is off out of a directory function's `answer`. The refusal
     /// when the answer itself is a skill that is off: the directory also
     /// finds one by another spelling of its id, so its answer decides, and by
@@ -508,7 +493,18 @@ impl SwitchedOff {
                 return self.skill_refusal(id, name);
             }
             "directory::skills::list" => self.strip_rows(answer),
-            "directory::skills::index" => self.strip_index(answer),
+            SKILLS_INDEX_ID => {
+                // One that says it left all of them out has done it.
+                let without = answer.as_object_mut()?.remove(WITHOUT);
+                let without = without.as_ref().and_then(Value::as_array);
+                let is_left_out = |off: &OffName| {
+                    let mut names = without.into_iter().flatten().filter_map(Value::as_str);
+                    names.any(|name| key(name) == key(&off.name))
+                };
+                if !self.off.skills.iter().all(is_left_out) {
+                    self.strip_index(answer);
+                }
+            }
             "directory::search_functions" => {
                 self.strip_rows(answer);
                 self.strip_workers(answer);
@@ -545,8 +541,8 @@ impl SwitchedOff {
         });
     }
 
-    /// The index is one text with a block per worker, each naming the id that
-    /// loads its skill.
+    /// The index of a directory that doesn't know `without`: one text with a block
+    /// per worker, each naming the id that loads its skill.
     fn strip_index(&self, answer: &mut Value) {
         let Some(body) = answer.get("body").and_then(Value::as_str) else {
             return;
