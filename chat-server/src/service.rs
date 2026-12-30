@@ -44,6 +44,8 @@ pub struct Caller {
 #[derive(Debug, Clone)]
 pub struct Push {
     pub to: BTreeSet<String>,
+    /// What the whole team reads: also for a machine that waits to be let in.
+    pub open: bool,
     pub event: Event,
 }
 
@@ -120,6 +122,19 @@ impl Service {
         Ok(vec![inner.changed(everyone)?])
     }
 
+    /// A machine proved which one of the chat it is.
+    pub fn came_in(&self, caller: &Caller) -> Res<()> {
+        match (&caller.door, &caller.machine) {
+            (Some(door), Some(machine)) => self.lock().store.note_door(&caller.name, door, machine),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this connection is told of what everybody on the team reads.
+    pub fn hears_open(&self, caller: &Caller) -> bool {
+        self.lock().may_look(caller).unwrap_or(false)
+    }
+
     /// The signing key of a machine this person has in use.
     pub fn machine_key(&self, person: &str, machine: &str) -> Option<String> {
         let inner = self.lock();
@@ -156,10 +171,29 @@ impl Service {
         let machine = caller
             .machine
             .as_deref()
-            .filter(|machine| inner.chain(me).is_some_and(|c| c.active(machine).is_some()))
-            .ok_or_else(|| {
-                ChatError::new("MACHINE_NOT_IN_USE", "This machine is not in the chat.")
-            })?;
+            .filter(|machine| inner.in_use(me, machine));
+        let Some(machine) = machine else {
+            if inner.may_look(caller)? {
+                match function_id {
+                    api::STATE => return inner.glance(me, args(payload)?, now),
+                    api::ENTRIES => {
+                        let get: EntriesGet = args(payload)?;
+                        inner.open_talk(&get.conversation)?;
+                        return inner.entries(me, get);
+                    }
+                    api::FILE_GET => {
+                        let get: FileGet = args(payload)?;
+                        inner.open_talk(&get.conversation)?;
+                        return inner.file_get(me, get);
+                    }
+                    _ => {}
+                }
+            }
+            return Err(ChatError::new(
+                "MACHINE_NOT_IN_USE",
+                "This machine is not in the chat.",
+            ));
+        };
         match function_id {
             api::MACHINE_DISMISS => inner.machine_dismiss(me, args(payload)?),
             api::MACHINE_LEAVE => inner.machine_leave(me, machine, args(payload)?),
@@ -202,6 +236,7 @@ impl Inner {
         self.version = version;
         Ok(Push {
             to,
+            open: true,
             event: Event::State { version },
         })
     }
@@ -216,6 +251,34 @@ impl Inner {
         } else {
             conversation.members.clone()
         }
+    }
+
+    fn in_use(&self, person: &str, machine: &str) -> bool {
+        self.chain(person)
+            .is_some_and(|c| c.active(machine).is_some())
+    }
+
+    /// Whether a machine that is not in the chat reads the open channels: a new one of somebody who is in it, while
+    /// it waits to be let in. Not one that was in and was taken out, whatever keys it shows now.
+    fn may_look(&self, caller: &Caller) -> Res<bool> {
+        if self.chain(&caller.name).is_none() {
+            return Ok(false);
+        }
+        let Some(door) = &caller.door else {
+            return Ok(true);
+        };
+        let before = self.store.came_by(&caller.name, door)?;
+        Ok(
+            (before.is_empty() || before.iter().any(|m| self.in_use(&caller.name, m)))
+                && !self.store.is_refused(&caller.name, door)?,
+        )
+    }
+
+    fn open_talk(&self, id: &str) -> Res<()> {
+        let talk = self.talks.get(id);
+        talk.filter(|talk| talk.conversation.kind == Kind::Open)
+            .map(drop)
+            .ok_or_else(not_found)
     }
 
     fn talk(&self, person: &str, id: &str) -> Res<&Talk> {
@@ -463,6 +526,54 @@ impl Inner {
 
     /* reading */
 
+    fn people(&self) -> Res<Vec<PersonRecord>> {
+        let chains = self.store.chains()?.into_iter();
+        Ok(chains
+            .map(|(person, chains)| PersonRecord { person, chains })
+            .collect())
+    }
+
+    /// The state for a machine that waits to be let in. Of the person's private conversations it learns how many there
+    /// are, and not with whom.
+    fn glance(&self, me: &str, get: StateGet, now: i64) -> Outcome {
+        let is_open = |id: &String| self.open_talk(id).is_ok();
+        let talks = || self.talks.values();
+        let heads = talks()
+            .filter(|t| t.conversation.kind == Kind::Open)
+            .map(|t| (t.conversation.id.clone(), t.head))
+            .collect();
+        let locked = talks()
+            .map(|t| &t.conversation)
+            .filter(|c| c.kind.sealed() && !c.archived && c.may_read(me))
+            .count();
+        let full = if get.known == Some(self.version) {
+            None
+        } else {
+            let mut reads = self.store.reads(me)?;
+            reads.retain(|id, _| is_open(id));
+            let mut threads = self.store.threads_read(me)?;
+            threads.retain(|read| is_open(&read.conversation));
+            let mut muted = self.store.mutes(me)?;
+            muted.retain(is_open);
+            Some(FullState {
+                team: self.team.clone(),
+                people: self.people()?,
+                reads,
+                threads,
+                muted,
+                locked: Some(locked as u32),
+                ..FullState::default()
+            })
+        };
+        let state = StateAnswer {
+            version: self.version,
+            now,
+            heads,
+            full,
+        };
+        Ok((answer(state)?, Vec::new()))
+    }
+
     fn state(&self, me: &str, machine: &str, get: StateGet, now: i64) -> Outcome {
         let heads = self
             .talks
@@ -473,16 +584,10 @@ impl Inner {
         let full = if get.known == Some(self.version) {
             None
         } else {
-            let people = self
-                .store
-                .chains()?
-                .into_iter()
-                .map(|(person, chains)| PersonRecord { person, chains })
-                .collect();
             let chain = self.chains.get(me).map_or(0, Vec::len) - 1;
             Some(FullState {
                 team: self.team.clone(),
-                people,
+                people: self.people()?,
                 keys: self
                     .store
                     .batches(get.keys_after)?
@@ -502,6 +607,7 @@ impl Inner {
                     .map(|(_, leave)| leave)
                     .collect(),
                 boxes: self.store.boxes(me, chain, machine)?,
+                locked: None,
             })
         };
         let state = StateAnswer {
@@ -686,6 +792,7 @@ impl Inner {
         }
 
         let readers = self.readers(&talk);
+        let open = talk.kind == Kind::Open;
         self.talks.insert(
             talk.id.clone(),
             Talk {
@@ -700,6 +807,7 @@ impl Inner {
         }
         pushes.push(Push {
             to: readers,
+            open,
             event: Event::Entry { entry: stored },
         });
         Ok((answer(appended)?, pushes))
@@ -880,6 +988,7 @@ impl Inner {
         let pushes = if self.store.mark_read(me, &mark)? {
             vec![Push {
                 to: Self::only(me),
+                open: false,
                 event: Event::Read {
                     conversation: mark.conversation,
                     thread: mark.thread,
@@ -913,6 +1022,7 @@ impl Inner {
         }
         let push = Push {
             to,
+            open: false,
             event: Event::Typing {
                 conversation: typing.conversation,
                 thread: typing.thread,

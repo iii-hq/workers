@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS leaves (
   PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused (
   person TEXT NOT NULL, machine TEXT NOT NULL, PRIMARY KEY (person, machine)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS doors (
+  person TEXT NOT NULL, door TEXT NOT NULL, machine TEXT NOT NULL,
+  PRIMARY KEY (person, door, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
   person TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL,
   PRIMARY KEY (person, conversation, thread)) WITHOUT ROWID;
@@ -212,6 +215,24 @@ impl Store {
             .prepare_cached("SELECT 1 FROM refused WHERE person = ?1 AND machine = ?2")
             .and_then(|mut s| s.exists([person, machine]))
             .map_err(broken)
+    }
+
+    /// A machine of the chat came in by this place on the team.
+    pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors VALUES (?1, ?2, ?3)",
+            [person, door, machine],
+        )
+        .map(drop)
+    }
+
+    pub fn came_by(&self, person: &str, door: &str) -> Res<Vec<String>> {
+        Ok(rows!(
+            self.db,
+            "SELECT machine FROM doors WHERE person = ?1 AND door = ?2",
+            [person, door],
+            |r| r.get(0)
+        ))
     }
 
     pub fn drop_ask(&self, person: &str, machine: &str) -> Res<bool> {

@@ -103,6 +103,11 @@ struct JoinInput {
     name: Option<String>,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+struct TeamLink {
+    link: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 struct UseInput {
     /// A team of `chat-client::status`: its `id`.
@@ -873,6 +878,23 @@ fn teams(chat: &Arc<Chat>) {
             }
             chat.wake();
             Ok(chat.status())
+        },
+    );
+    add(
+        chat,
+        "chat-client::team::find",
+        Some("Find your team's chat"),
+        "Look for the teams this person's account leads to, for a machine that is on none. The chats they are in from another machine are opened here; the others can be joined with `chat-client::team::join` and their `address`, without an invite.",
+        async |chat: Arc<Chat>, _: Empty| chat.find().await,
+    );
+    add(
+        chat,
+        "chat-client::team::link",
+        None,
+        "Internal: the link that brings somebody with an account on the team's server into this chat, to share it. Null for a team that takes invites only.",
+        async |chat: Arc<Chat>, _: Empty| {
+            let link = chat.link().await?;
+            Ok(TeamLink { link })
         },
     );
     add(

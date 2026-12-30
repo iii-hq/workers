@@ -232,6 +232,10 @@ impl Session {
         };
         let answer: PersonGetAnswer = match self.ask(PERSON_GET, get).await {
             Err(error) if error.code == "MACHINE_REFUSED" => {
+                if self.stage() != Stage::Refused {
+                    // What it read of the open channels while it waited.
+                    self.core().store.wipe(None)?;
+                }
                 self.set_stage(Stage::Refused);
                 return Ok(Stage::Refused);
             }
@@ -267,6 +271,7 @@ impl Session {
                 if now_ms() - asked > ASK_AGAIN_MS {
                     self.ask_to_come_in().await?;
                 }
+                self.look_in().await?;
             }
             Stage::Removed => self.core().store.wipe(None)?,
             Stage::Ready => {
@@ -293,10 +298,27 @@ impl Session {
             return Err(ChatError::invalid("nothing was started over"));
         }
         {
-            let core = self.core();
+            let mut core = self.core();
             core.store.wipe(Some(&core.me))?;
+            core.version = None;
         }
         self.enter().await.map(drop)
+    }
+
+    /// Reads the open channels while this machine waits to be let in. Not on a server from before it let them, nor once
+    /// this machine was taken out.
+    async fn look_in(&self) -> Res<()> {
+        let _line = self.line.lock().await;
+        match self.pull().await {
+            Err(error) if error.code == "MACHINE_NOT_IN_USE" => Ok(()),
+            other => other,
+        }
+    }
+
+    /// While this machine waits to be let in and reads the open channels: how many private conversations wait with it.
+    pub fn locked(&self) -> Option<u32> {
+        let waits = self.stage() == Stage::NewMachine;
+        waits.then(|| self.core().locked).flatten()
     }
 
     fn machine(&self) -> Machine {
@@ -387,10 +409,10 @@ impl Session {
         Ok(())
     }
 
-    /// When this machine came in: what was said before is no news to it.
+    /// When this machine came in: what was said before is no news to it, and nothing is before it is in.
     pub fn since(&self) -> i64 {
         let since = self.core().store.get(READY).ok().flatten();
-        since.and_then(|at| at.parse().ok()).unwrap_or(0)
+        since.and_then(|at| at.parse().ok()).unwrap_or(i64::MAX)
     }
 
     /// Lets this new machine in with the recovery code.
@@ -661,6 +683,7 @@ impl Session {
 
     async fn pull(&self) -> Res<()> {
         let mut lists = false;
+        let inside = self.stage() == Stage::Ready;
         // A message may come from a machine added a moment ago: then the state is read once more.
         for round in 0..3 {
             let get = {
@@ -676,9 +699,12 @@ impl Session {
                 let reads = full.reads.clone();
                 let threads = full.threads.clone();
                 let muted = full.muted.clone();
+                if core.locked != full.locked {
+                    self.note(Note::Status);
+                }
                 core.take_state(state.version, full)?;
                 let id = core.keys.id();
-                if core.own()?.active(&id).is_none() {
+                if inside && core.own()?.active(&id).is_none() {
                     return Err(ChatError::new(
                         "MACHINE_NOT_IN_USE",
                         "This machine is not in the chat.",
@@ -698,7 +724,9 @@ impl Session {
                 }
                 let changed = core.retry_waiting()?;
                 drop(core);
-                self.tell_of_machines()?;
+                if inside {
+                    self.tell_of_machines()?;
+                }
                 lists = true;
                 for (conversation, ids) in changed {
                     self.note(Note::Messages { conversation, ids });
@@ -1353,6 +1381,10 @@ impl Session {
     }
 
     pub async fn tell_read_marks(&self) -> Res<()> {
+        // Those of a machine that waits to be let in go out once it is in.
+        if self.stage() != Stage::Ready {
+            return Ok(());
+        }
         self.tell_reads().await
     }
 
