@@ -367,6 +367,7 @@ mod tests {
             seq,
             timestamp: 0,
             density: 1.0,
+            url: String::new(),
         }
     }
 

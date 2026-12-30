@@ -4,8 +4,8 @@
 //! `every_ms`, read with `browser::frame`).
 //!
 //! Whoever looks at thumbnails does not watch their tabs: they sleep when
-//! their time comes, make room for others, and are never woken for it. A tab
-//! asleep shows its last picture, which outlives its page and the worker.
+//! their time comes, and make room for others. A tab asleep stays asleep, and
+//! shows its last picture, which outlives its page and the worker.
 //!
 //! Where a picture comes from, cheapest first:
 //!
@@ -17,23 +17,27 @@
 //!   core against 22%);
 //! - Chromium gives a page one screencast. When somebody watches the tab, the
 //!   thumbnail is made from theirs.
+//! - a screencast that fell silent is not waited for: the page is captured now
+//!   and then (`Silence`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::page as cdp_page;
+use chromiumoxide::error::CdpError;
 use chromiumoxide::listeners::EventStream;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::config::{WorkerConfig, origin_policy_for};
+use crate::config::{BrowserEngine, SharedConfig, WorkerConfig, origin_policy_for};
 use crate::functions::frame::ViewerLease;
 use crate::pull::{Answer, Pulls};
 use crate::session::{
@@ -58,12 +62,97 @@ const MOVES: usize = 3;
 /// page is captured instead.
 const FIRST_PICTURE: Duration = Duration::from_millis(600);
 const CAPTURE_LIMIT: Duration = Duration::from_millis(1_500);
-/// The same when a tab goes to sleep: another may be waiting for its place.
+/// A page whose screencast is silent is looked at this often at least, or once a
+/// turn.
+const LONGEST_LOOK: Duration = Duration::from_secs(60);
+/// The time for a capture when a tab goes to sleep: another may be waiting for
+/// its place.
 const LAST_LIMIT: Duration = Duration::from_millis(700);
 /// How long a tab that woke is shown as it slept while its page loads.
 const LOAD_LIMIT: Duration = Duration::from_secs(3);
 
 type Picture = cdp_page::EventScreencastFrame;
+
+/// A picture, and the tab's address when it was taken: by the time it is given
+/// the tab may be elsewhere, under another rule of the operator's.
+struct Taken {
+    picture: Picture,
+    url: String,
+}
+
+/// Chromium numbers the screencasts of a page, one after another, and puts the
+/// number on their pictures. Counted here as well, a picture of the small one
+/// is known for one however late it comes.
+#[derive(Default)]
+pub struct Casts {
+    last: AtomicI64,
+    /// The last small one's. None is 0.
+    small: AtomicI64,
+}
+
+impl Casts {
+    /// Start one, and return its number. Called with `cast` held.
+    pub async fn start(
+        &self,
+        page: &Page,
+        start: cdp_page::StartScreencastParams,
+    ) -> Result<i64, CdpError> {
+        let number = self.last.load(Ordering::Relaxed) + 1;
+        page.execute(start).await?;
+        self.last.fetch_max(number, Ordering::Relaxed);
+        Ok(number)
+    }
+
+    /// Whether a picture is of the last small screencast. Every picture is asked
+    /// about: one that Chromium started and gave an error for sets the count
+    /// right.
+    pub fn is_small(&self, number: i64) -> bool {
+        self.last.fetch_max(number, Ordering::Relaxed);
+        number > 0 && self.small.load(Ordering::Relaxed) == number
+    }
+}
+
+/// How far the small screencast is believed when it says nothing. Chromium can
+/// go silent on one that a navigation's commit overtook (`revive_silent_cast`
+/// is for the big one), and then no change of the page is told any more. One that
+/// starts begins with a picture, so without that it may be silent.
+#[derive(Debug, Default)]
+struct Silence {
+    /// Captures that stood in for its pictures, since it gave one or the page
+    /// changed.
+    captures: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Then {
+    /// Start the screencast once more.
+    StartAgain,
+    /// Take the page for one that moves: a new screencast for each picture, and
+    /// a capture where that gives none.
+    EachTurn,
+    /// Capture the page again after so many turns.
+    Look(u32),
+}
+
+impl Silence {
+    /// A capture stood in. `news`: the page changed since the last picture.
+    fn captured(&mut self, news: bool) -> Then {
+        self.captures += 1;
+        match self.captures {
+            1 => Then::StartAgain,
+            _ if news => {
+                self.captures = 1;
+                Then::EachTurn
+            }
+            // 4 turns, 8, 16, 32 from then on.
+            many => Then::Look(1 << many.min(5)),
+        }
+    }
+
+    fn broken(&mut self) {
+        self.captures = 0;
+    }
+}
 
 /// What one viewer asks of its thumbnail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,18 +182,12 @@ struct Thumb {
 #[derive(Default)]
 struct Inner {
     lookers: HashMap<String, Looker>,
-    /// The newest picture, and the page it shows.
-    last: Option<Last>,
+    /// The newest picture.
+    last: Option<LatestFrame>,
     /// Whether those who look were given it.
     shown: bool,
     /// The page is about to go: its last picture is taken, or being taken.
     leaves: bool,
-}
-
-#[derive(Clone)]
-struct Last {
-    picture: LatestFrame,
-    url: String,
 }
 
 /// The last picture of a tab, on the disk.
@@ -136,21 +219,20 @@ impl Thumb {
     }
 
     /// The page as it is now. False when that is what the last picture shows.
-    fn give(&self, tab: &Tab, picture: Picture) -> bool {
+    fn give(&self, tab: &Tab, taken: Taken) -> bool {
         let mut inner = self.lock();
-        let news = inner
-            .last
-            .as_ref()
-            .is_none_or(|last| last.picture.frame.data != picture.data);
         let shown = std::mem::replace(&mut inner.shown, true);
-        if !news && shown {
+        let same = inner
+            .last
+            .as_mut()
+            .filter(|last| last.frame.data == taken.picture.data);
+        let news = same.is_none();
+        if let Some(last) = same.filter(|_| shown) {
+            last.url = taken.url;
             return false;
         }
-        let picture = number(tab, picture, now_ms());
-        inner.last = Some(Last {
-            picture: picture.clone(),
-            url: tab.url(),
-        });
+        let picture = number(tab, taken, now_ms());
+        inner.last = Some(picture.clone());
         drop(inner);
         self.pulls.offer(&picture);
         news
@@ -158,7 +240,8 @@ impl Thumb {
 }
 
 /// A picture as `Pulls` takes them, the next of its tab.
-fn number(tab: &Tab, picture: Picture, timestamp: i64) -> LatestFrame {
+fn number(tab: &Tab, taken: Taken, timestamp: i64) -> LatestFrame {
+    let Taken { picture, url } = taken;
     let across = STANDARD
         .decode(AsRef::<str>::as_ref(&picture.data))
         .ok()
@@ -171,6 +254,7 @@ fn number(tab: &Tab, picture: Picture, timestamp: i64) -> LatestFrame {
         seq: tab.next_frame_seq(),
         timestamp,
         density,
+        url,
     }
 }
 
@@ -186,6 +270,10 @@ fn may_keep(config: &WorkerConfig, url: &str) -> bool {
 pub struct Previews {
     /// The last picture of each tab that outlives its page, a file each.
     dir: PathBuf,
+    /// Held while the last pictures are written, read or deleted. Counts how
+    /// often a person cleared them: one that was taken before is not kept after.
+    /// Locked before `tabs` and a thumbnail, never with the worker's tabs held.
+    files: Mutex<u64>,
     tabs: Mutex<HashMap<String, Arc<Thumb>>>,
 }
 
@@ -193,8 +281,13 @@ impl Previews {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             dir: data_dir.join("previews"),
+            files: Mutex::default(),
             tabs: Mutex::default(),
         }
+    }
+
+    fn files(&self) -> MutexGuard<'_, u64> {
+        self.files.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn thumb(&self, id: &str) -> Arc<Thumb> {
@@ -240,17 +333,20 @@ impl Previews {
                 wish,
             };
             let before = inner.lookers.insert(lease.viewer_id.clone(), looker);
-            let changed = before.as_ref().is_none_or(|before| before.wish != wish);
-            if changed {
+            // One that stops meanwhile is out of both.
+            if before.is_none() {
+                thumb.pulls.join(&lease.viewer_id);
+            }
+            if before.as_ref().is_none_or(|before| before.wish != wish) {
                 thumb.changed.notify_one();
             }
             before.is_none()
         };
         if !live {
+            let _files = self.files();
             self.show_last(config, tab, &thumb);
         }
         if joined {
-            thumb.pulls.join(&lease.viewer_id);
             tracing::debug!(session_id = %tab.id, viewer_id = %lease.viewer_id, "a viewer looks at the thumbnail");
         }
     }
@@ -260,7 +356,8 @@ impl Previews {
         let Some(thumb) = self.known(id) else {
             return;
         };
-        if thumb.lock().lookers.remove(viewer_id).is_some() {
+        let mut inner = thumb.lock();
+        if inner.lookers.remove(viewer_id).is_some() {
             thumb.pulls.leave(viewer_id);
             thumb.changed.notify_one();
         }
@@ -312,7 +409,7 @@ impl Previews {
     pub fn size(&self, id: &str) -> Option<(u32, u32)> {
         let thumb = self.known(id)?;
         let inner = thumb.lock();
-        let picture = &inner.last.as_ref()?.picture;
+        let picture = inner.last.as_ref()?;
         Some((picture.width(), picture.height()))
     }
 
@@ -354,26 +451,47 @@ impl Previews {
         }
         let thumb = self.thumb(&session.id);
         let width = thumb.wish().map_or(DEFAULT_MAX_WIDTH, |w| w.max_width);
-        let taken = async {
+        let taking = async {
             match session.newest_frame().filter(|_| session.screencast_on()) {
-                Some(big) => shrink_apart(big.frame, width).await,
+                Some(big) => shrink_apart(big, width).await,
                 None => capture(session, width).await,
             }
         };
         thumb.lock().leaves = true;
-        let taken = tokio::time::timeout(LAST_LIMIT, taken).await;
+        self.keep_taken(&sessions.config, &session.tab, &thumb, taking)
+            .await;
+        self.drop_if_closed(sessions, &session.tab);
+    }
+
+    /// Take the last picture of a tab that sleeps now, show it and keep it,
+    /// unless the pictures are cleared meanwhile, or a rule comes, or the page
+    /// goes elsewhere.
+    async fn keep_taken(
+        &self,
+        config: &SharedConfig,
+        tab: &Tab,
+        thumb: &Thumb,
+        taking: impl Future<Output = Option<Taken>>,
+    ) {
+        let cleared = *self.files();
+        let taken = tokio::time::timeout(LAST_LIMIT, taking).await;
+        let files = self.files();
         // Told again, now that it sleeps.
         thumb.lock().shown = false;
+        let config = config.load();
+        let taken = taken.ok().flatten().filter(|taken| {
+            *files == cleared && taken.url == tab.url() && may_keep(&config, &taken.url)
+        });
         match taken {
-            Ok(Some(picture)) => {
-                thumb.give(&session.tab, picture);
+            Some(taken) => {
+                thumb.give(tab, taken);
             }
-            _ => {
-                tracing::debug!(session_id = %session.id, "no last picture of the tab");
-                self.show_last(&sessions.config.load(), &session.tab, &thumb);
+            None => {
+                tracing::debug!(session_id = %tab.id, "no last picture of the tab");
+                self.show_last(&config, tab, thumb);
             }
         }
-        self.keep_last(sessions, &session.tab);
+        self.write_last(&config, tab, thumb);
     }
 
     /// Write the newest picture of a tab whose page is gone.
@@ -381,28 +499,40 @@ impl Previews {
         let Some(thumb) = self.known(&tab.id).filter(|_| tab.persists()) else {
             return;
         };
-        if !may_keep(&sessions.config.load(), &tab.url()) {
-            return self.drop_picture(&tab.id, &thumb);
+        {
+            let _files = self.files();
+            self.write_last(&sessions.config.load(), tab, &thumb);
+        }
+        self.drop_if_closed(sessions, tab);
+    }
+
+    /// Closed meanwhile: whoever closed it found no file yet.
+    fn drop_if_closed(&self, sessions: &Sessions, tab: &Tab) {
+        if sessions.tab(&tab.id).is_none() {
+            let _ = std::fs::remove_file(self.path(&tab.id));
+        }
+    }
+
+    /// Called with `files` held, as all that follows.
+    fn write_last(&self, config: &WorkerConfig, tab: &Tab, thumb: &Thumb) {
+        if !may_keep(config, &tab.url()) {
+            return self.drop_picture(&tab.id, thumb);
         }
         let last = thumb.lock().last.clone();
         // One of another page would lie about this one.
         let Some(last) = last.filter(|last| last.url == tab.url()) else {
-            return self.drop_picture(&tab.id, &thumb);
+            return self.drop_picture(&tab.id, thumb);
         };
-        let frame = &last.picture.frame;
+        let frame = &last.frame;
         let stored = Stored {
-            url: last.url,
             width: frame.metadata.device_width,
             height: frame.metadata.device_height,
-            timestamp: last.picture.timestamp,
+            timestamp: last.timestamp,
             frame: String::from(frame.data.clone()),
+            url: last.url,
         };
         if let Err(error) = self.write(&tab.id, &stored) {
             tracing::warn!(session_id = %tab.id, %error, "keeping the tab's last picture failed");
-        }
-        // Closed meanwhile: whoever closed it found no file yet.
-        if sessions.tab(&tab.id).is_none() {
-            let _ = std::fs::remove_file(self.path(&tab.id));
         }
     }
 
@@ -419,8 +549,11 @@ impl Previews {
         let _ = std::fs::remove_file(self.path(id));
     }
 
-    /// The person cleared what the browser knows: no tab has a picture.
+    /// The person cleared what the browser knows: no tab has a picture, and
+    /// none gets one that was taken before.
     pub fn clear(&self) -> std::io::Result<()> {
+        let mut files = self.files();
+        *files += 1;
         for thumb in self.all() {
             Self::drop_shown(&thumb);
         }
@@ -433,16 +566,19 @@ impl Previews {
     /// Delete the pictures of tabs that are no more, and those an operator's
     /// rule does not let stay: at the start, and when the rules change.
     pub fn sweep(&self, config: &WorkerConfig, tabs: &[Arc<Tab>]) {
+        let _files = self.files();
         let Ok(files) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for path in files.flatten().map(|file| file.path()) {
             let tab = tabs.iter().find(|tab| path == self.path(&tab.id));
-            if tab.is_some_and(|tab| may_keep(config, &tab.url())) {
+            let stays = tab.is_some_and(|tab| may_keep(config, &tab.url()));
+            // The tab may be awake, and elsewhere since it slept.
+            if stays && read(&path).is_some_and(|stored| may_keep(config, &stored.url)) {
                 continue;
             }
             let _ = std::fs::remove_file(&path);
-            if let Some(thumb) = tab.and_then(|tab| self.known(&tab.id)) {
+            if let Some(thumb) = tab.filter(|_| !stays).and_then(|tab| self.known(&tab.id)) {
                 Self::drop_shown(&thumb);
             }
         }
@@ -469,31 +605,28 @@ impl Previews {
         let picture = match inner.last.take() {
             Some(last) if last.url == tab.url() => LatestFrame {
                 seq: tab.next_frame_seq(),
-                ..last.picture
+                ..last
             },
             _ => {
-                let Some(stored) = self.read(&tab.id).filter(|s| s.url == tab.url()) else {
+                let stored = read(&self.path(&tab.id));
+                let Some(stored) = stored.filter(|stored| stored.url == tab.url()) else {
                     return;
                 };
-                let picture = picture_of(stored.frame, stored.width, stored.height);
-                number(tab, picture, stored.timestamp)
+                let taken = Taken {
+                    picture: picture_of(stored.frame, stored.width, stored.height),
+                    url: stored.url,
+                };
+                number(tab, taken, stored.timestamp)
             }
         };
         inner.shown = true;
-        inner.last = Some(Last {
-            picture: picture.clone(),
-            url: tab.url(),
-        });
+        inner.last = Some(picture.clone());
         drop(inner);
         thumb.pulls.offer(&picture);
     }
 
     fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
-    }
-
-    fn read(&self, id: &str) -> Option<Stored> {
-        serde_json::from_slice(&std::fs::read(self.path(id)).ok()?).ok()
     }
 
     fn write(&self, id: &str, stored: &Stored) -> std::io::Result<()> {
@@ -509,6 +642,10 @@ impl Previews {
         std::fs::write(&part, serde_json::to_vec(stored)?)?;
         std::fs::rename(&part, &path)
     }
+}
+
+fn read(path: &Path) -> Option<Stored> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 fn picture_of(jpeg: String, width: f64, height: f64) -> Picture {
@@ -546,19 +683,23 @@ fn shrink(big: &Picture, width: u32) -> Option<Picture> {
     Some(as_it_is(STANDARD.encode(small)))
 }
 
-async fn shrink_apart(big: Arc<Picture>, width: u32) -> Option<Picture> {
-    tokio::task::spawn_blocking(move || shrink(&big, width))
-        .await
-        .ok()?
+async fn shrink_apart(big: LatestFrame, width: u32) -> Option<Taken> {
+    let small = tokio::task::spawn_blocking(move || shrink(&big.frame, width));
+    let picture = small.await.ok()??;
+    Some(Taken {
+        picture,
+        url: big.url,
+    })
 }
 
 /// A picture of the page now, without a screencast.
-async fn capture(session: &Session, width: u32) -> Option<Picture> {
+async fn capture(session: &Session, width: u32) -> Option<Taken> {
     let (across, _) = session.viewport();
     let densest = session
         .shared_browser()
         .map_or(1.0, |shared| shared.frame_density);
     let density = (f64::from(width) / f64::from(across.max(1))).min(densest);
+    let url = session.tab.url();
     let captured = {
         // As in `expect_fresh_frame`: no resize in between.
         let _emulation = session.emulation.lock().await;
@@ -567,8 +708,14 @@ async fn capture(session: &Session, width: u32) -> Option<Picture> {
     let picture = captured
         .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no thumbnail"))
         .ok()?;
+    // Of which of the two pages is it?
+    if session.tab.url() != url {
+        return None;
+    }
     // A browser the worker did not launch captures at its own density.
-    shrink_apart(Arc::new(picture), width).await
+    let small = tokio::task::spawn_blocking(move || shrink(&picture, width));
+    let picture = small.await.ok()??;
+    Some(Taken { picture, url })
 }
 
 /// Whether a picture is whole and of the page as it lays out now. Right after
@@ -606,12 +753,15 @@ impl Sessions {
             casts: None,
             running: None,
             first_by: None,
+            silence: Silence::default(),
+            number: None,
             waiting: None,
             unanswered: Vec::new(),
             ended: None,
             looked_at: None,
             failures: 0,
-            big_seen: 0,
+            fresh: false,
+            big_seen: (0, 0),
             moving: false,
         };
         painter.run().await;
@@ -627,10 +777,16 @@ struct Painter {
     big: tokio::sync::watch::Receiver<Option<LatestFrame>>,
     /// The width the small screencast runs at.
     running: Option<u32>,
-    /// It just began, and owes its first picture.
+    /// When to capture the page, if it says nothing until then: it just began,
+    /// and owes its first picture, or it is not believed.
     first_by: Option<Instant>,
+    silence: Silence,
+    /// Its number, where the engine counts as Chromium does.
+    number: Option<i64>,
+    /// It began, and gave no picture yet: that is `first_by`'s to see to.
+    fresh: bool,
     /// A picture whose turn has not come, and when it came itself.
-    waiting: Option<(Instant, Arc<Picture>)>,
+    waiting: Option<(Instant, Taken)>,
     /// Pictures Chromium has no answer to: the numbers of their screencast.
     unanswered: Vec<i64>,
     /// The number of the last screencast that ended: a picture of it that
@@ -638,8 +794,9 @@ struct Painter {
     ended: Option<i64>,
     looked_at: Option<Instant>,
     failures: u32,
-    /// The big screencast's last picture that was looked at.
-    big_seen: u64,
+    /// The big screencast's last picture that was looked at, and how wide the
+    /// small one was made of it.
+    big_seen: (u64, u32),
     moving: bool,
 }
 
@@ -673,15 +830,21 @@ impl Painter {
     }
 
     /// True when the page changed since the last one.
-    fn give(&mut self, picture: Option<Picture>) -> bool {
+    fn give(&mut self, taken: Option<Taken>) -> bool {
         self.looked_at = Some(Instant::now());
-        self.failures = match picture {
+        self.failures = match taken {
             Some(_) => 0,
             None => self.failures + 1,
         };
         // Its last picture is not this one's to change.
-        let picture = picture.filter(|_| !self.thumb.lock().leaves);
-        picture.is_some_and(|picture| self.thumb.give(&self.session.tab, picture))
+        let taken = taken.filter(|_| !self.thumb.lock().leaves);
+        taken.is_some_and(|taken| self.thumb.give(&self.session.tab, taken))
+    }
+
+    /// Somebody began to look, and has no picture: on a page that stands still
+    /// none comes by itself.
+    fn owes(&self) -> bool {
+        !self.thumb.lock().shown
     }
 
     /// A page that changes once a turn would be shown as late as its first
@@ -695,13 +858,10 @@ impl Painter {
     async fn follow_the_big_one(&mut self, wish: Wish) {
         self.settle();
         self.moving = false;
-        let news = |seen| move |big: &LatestFrame| big.seq != seen;
-        if self
-            .session
-            .newest_frame()
-            .filter(news(self.big_seen))
-            .is_none()
-        {
+        let (seen, width) = self.big_seen;
+        let owes = self.owes() || width < wish.max_width;
+        let newest = self.session.newest_frame();
+        if newest.is_none_or(|big| big.seq == seen && !owes) {
             tokio::select! {
                 more = self.big.changed() => if more.is_err() {
                     std::future::pending::<()>().await;
@@ -716,16 +876,18 @@ impl Painter {
         }
         // The newest of now, not of before the wait.
         if let Some(big) = self.session.newest_frame() {
-            self.big_seen = big.seq;
+            self.big_seen = (big.seq, wish.max_width);
             let waited = now_ms().saturating_sub(big.timestamp).max(0) as u64;
-            let small = shrink_apart(big.frame, wish.max_width).await;
+            let small = shrink_apart(big, wish.max_width).await;
             self.give(small);
             self.catch_up(Duration::from_millis(waited), wish);
         }
     }
 
     async fn as_it_changes(&mut self, wish: Wish) {
-        if self.running != Some(wish.max_width) || !self.thumb.casting.load(Ordering::Relaxed) {
+        let owes = !self.fresh && self.waiting.is_none() && self.owes();
+        let runs = self.running == Some(wish.max_width);
+        if !runs || owes || !self.thumb.casting.load(Ordering::Relaxed) {
             if self.failures > 0 {
                 tokio::select! {
                     _ = tokio::time::sleep_until(self.due(wish)) => {}
@@ -745,12 +907,7 @@ impl Painter {
             Some(picture) = heard(&mut self.casts) => self.took(picture),
             _ = tokio::time::sleep_until(due), if self.waiting.is_some() => {}
             _ = tokio::time::sleep_until(first_by), if self.first_by.is_some() => {
-                self.first_by = None;
-                let picture = self.capture(wish).await;
-                self.give(picture);
-                // Still none: the page may stand still, and tell nothing.
-                self.first_by = (self.failures > 0).then(|| self.due(wish));
-                return;
+                return self.stand_in(wish).await;
             }
             _ = self.thumb.changed.notified() => return,
         }
@@ -758,12 +915,41 @@ impl Painter {
             self.moving = true;
             self.stop().await;
         } else if Instant::now() >= due
-            && let Some((came, picture)) = self.waiting.take()
+            && let Some((came, taken)) = self.waiting.take()
         {
             let waited = came.elapsed();
-            self.give(Some((*picture).clone()));
+            self.give(Some(taken));
             self.catch_up(waited, wish);
             self.answer().await;
+        }
+    }
+
+    /// The screencast owes a picture: capture the page instead.
+    async fn stand_in(&mut self, wish: Wish) {
+        let picture = self.capture(wish).await;
+        let news = self.give(picture);
+        let looked = self.looked_at.unwrap_or_else(Instant::now);
+        self.first_by = Some(self.due(wish));
+        if self.failures > 0 {
+            return;
+        }
+        match self.silence.captured(news) {
+            Then::StartAgain => {
+                tracing::debug!(session_id = %self.session.id, "the small screencast is silent; starting it again");
+                // Not started: the next turn sees why.
+                if self.start(wish.max_width).await {
+                    self.first_by = self.first_by.max(Some(self.due(wish)));
+                }
+            }
+            Then::EachTurn => {
+                self.moving = true;
+                self.stop().await;
+            }
+            Then::Look(turns) => {
+                let after = (wish.every * turns).min(wish.every.max(LONGEST_LOOK));
+                self.first_by = Some(looked + after);
+                self.fresh = false;
+            }
         }
     }
 
@@ -783,7 +969,7 @@ impl Painter {
                 }
             }
         }
-        let mut picture = self.waiting.take().map(|(_, picture)| (*picture).clone());
+        let mut picture = self.waiting.take().map(|(_, taken)| taken);
         self.stop().await;
         if self.session.screencast_on() {
             return;
@@ -795,7 +981,7 @@ impl Painter {
         self.moving = self.give(picture) || !started;
     }
 
-    async fn capture(&self, wish: Wish) -> Option<Picture> {
+    async fn capture(&self, wish: Wish) -> Option<Taken> {
         tokio::time::timeout(CAPTURE_LIMIT, capture(&self.session, wish.max_width))
             .await
             .ok()?
@@ -810,7 +996,13 @@ impl Painter {
         let width = self.running.unwrap_or(0);
         if shows_the_page(&self.session, &picture, width) {
             self.first_by = None;
-            self.waiting = Some((Instant::now(), picture));
+            self.fresh = false;
+            self.silence.broken();
+            let taken = Taken {
+                picture: (*picture).clone(),
+                url: self.session.tab.url(),
+            };
+            self.waiting = Some((Instant::now(), taken));
         }
     }
 
@@ -838,12 +1030,22 @@ impl Painter {
         // Before the start: its first picture can overtake the answer.
         self.casts = self.session.page.event_listener().await.ok();
         self.thumb.casting.store(true, Ordering::Relaxed);
-        if let Err(error) = self.session.page.execute(start).await {
-            tracing::debug!(session_id = %self.session.id, %error, "no small screencast");
-            self.thumb.casting.store(false, Ordering::Relaxed);
-            return false;
+        let casts = &self.session.casts;
+        match casts.start(&self.session.page, start).await {
+            // Another engine may have one number for all.
+            Ok(number) if self.session.engine() == BrowserEngine::Chromium => {
+                casts.small.store(number, Ordering::Relaxed);
+                self.number = Some(number);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(session_id = %self.session.id, %error, "no small screencast");
+                self.thumb.casting.store(false, Ordering::Relaxed);
+                return false;
+            }
         }
         self.running = Some(width);
+        self.fresh = true;
         self.first_by = Some(Instant::now() + FIRST_PICTURE);
         true
     }
@@ -862,9 +1064,10 @@ impl Painter {
     /// The small screencast is over.
     fn settle(&mut self) {
         self.casts = None;
-        self.ended = self.unanswered.pop().or(self.ended);
+        self.ended = self.number.take().or(self.ended);
         self.unanswered.clear();
         self.running = None;
+        self.fresh = false;
         self.first_by = None;
         self.waiting = None;
     }
@@ -923,6 +1126,124 @@ mod tests {
         assert_eq!(shrink(&small, 340).unwrap().data, small.data);
         assert_eq!(shrink(&small, 341).unwrap().data, small.data);
         assert!(shrink(&picture_of("nothing".to_string(), 1.0, 1.0), 340).is_none());
+    }
+
+    #[test]
+    fn a_silent_screencast_is_started_once_more_and_then_looked_after() {
+        let mut silence = Silence::default();
+        assert_eq!(silence.captured(true), Then::StartAgain);
+        let looks: Vec<Then> = (0..5).map(|_| silence.captured(false)).collect();
+        assert_eq!(looks, [4, 8, 16, 32, 32].map(Then::Look));
+        assert_eq!(silence.captured(true), Then::EachTurn);
+        assert_eq!(silence.captured(false), Then::Look(4));
+        silence.broken();
+        assert_eq!(silence.captured(false), Then::StartAgain);
+    }
+
+    #[test]
+    fn a_late_picture_of_the_small_screencast_is_known_for_one() {
+        let casts = Casts::default();
+        assert!(!casts.is_small(0), "no small one yet");
+        // The third, after two that a start gave an error for.
+        assert!(!casts.is_small(2));
+        assert_eq!(casts.last.load(Ordering::Relaxed), 2);
+        casts.small.store(3, Ordering::Relaxed);
+        assert!(casts.is_small(3));
+        assert!(!casts.is_small(4), "the big one after it");
+        assert!(casts.is_small(3));
+    }
+
+    /// A tab, and previews of its own directory, gone with it.
+    struct Kept(Previews, Arc<Tab>, SharedConfig);
+
+    impl Kept {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "iii-browser-test-previews-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            let tab = Tab::new("b1", &crate::session::OpenRequest::default(), None);
+            Self(Previews::new(&dir), Arc::new(tab), SharedConfig::default())
+        }
+
+        /// The tab sleeps, and `meanwhile` its picture is taken. Whether there
+        /// is one in memory, and on the disk.
+        async fn sleeps(&self, meanwhile: impl FnOnce()) -> (bool, bool) {
+            let Self(previews, tab, config) = self;
+            let thumb = previews.thumb(&tab.id);
+            let taking = async {
+                let picture = picture_of(jpeg(340, 627), 412.0, 760.0);
+                let url = tab.url();
+                meanwhile();
+                Some(Taken { picture, url })
+            };
+            previews.keep_taken(config, tab, &thumb, taking).await;
+            let in_memory = thumb.lock().last.is_some();
+            (in_memory, previews.path(&tab.id).exists())
+        }
+
+        fn goes(&self, url: &str) {
+            self.1.set_location(url, None);
+        }
+
+        /// An operator lets nothing of this site be kept.
+        fn denies(&self, origin: &str) {
+            let no_downloads = OriginPolicy {
+                downloads: Some(OriginPolicyDecision::Deny),
+                ..OriginPolicy::default()
+            };
+            let rules = [(origin.to_string(), no_downloads)];
+            let config = Arc::new(WorkerConfig {
+                origin_policies: Some(std::collections::BTreeMap::from(rules)),
+                ..WorkerConfig::default()
+            });
+            self.2.store(config.clone());
+            self.0.sweep(&config, std::slice::from_ref(&self.1));
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let data_dir = self.0.dir.parent().unwrap();
+            let _ = std::fs::remove_dir_all(data_dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_taken_before_the_pictures_are_cleared_is_not_kept_after() {
+        let kept = Kept::new();
+        assert_eq!(kept.sleeps(|| ()).await, (true, true));
+        let clear = || kept.0.clear().unwrap();
+        assert_eq!(kept.sleeps(clear).await, (false, false));
+        assert_eq!(kept.sleeps(|| ()).await, (true, true));
+        clear();
+        assert!(!kept.0.path("b1").exists());
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_kept_under_the_rules_of_its_own_page() {
+        let kept = Kept::new();
+        // The rule comes while the picture is taken: there is no file to sweep.
+        kept.goes("https://look.example/a");
+        let rule = || kept.denies("https://look.example");
+        assert_eq!(kept.sleeps(rule).await, (false, false));
+        // The page goes from there to a site without a rule meanwhile.
+        let leaves = || kept.goes("https://shop.example/");
+        assert_eq!(kept.sleeps(leaves).await, (false, false));
+
+        // Kept, and awake elsewhere as the rule for the first site comes: its
+        // picture goes, that of the page now stays.
+        assert_eq!(kept.sleeps(|| ()).await, (true, true));
+        kept.goes("https://other.example/");
+        let thumb = kept.0.thumb("b1");
+        let now = Taken {
+            picture: picture_of(jpeg(340, 200), 412.0, 760.0),
+            url: kept.1.url(),
+        };
+        assert!(thumb.give(&kept.1, now));
+        kept.denies("https://shop.example");
+        assert!(!kept.0.path("b1").exists());
+        assert!(thumb.lock().last.is_some());
     }
 
     #[test]

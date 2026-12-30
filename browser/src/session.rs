@@ -49,7 +49,7 @@ use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
-use crate::preview::Previews;
+use crate::preview::{Casts, Previews};
 use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
@@ -389,6 +389,8 @@ pub struct LatestFrame {
     pub timestamp: i64,
     /// Pixels of the picture per CSS pixel of the page.
     pub density: f64,
+    /// The tab's address when the picture was taken.
+    pub url: String,
 }
 
 type ScreencastFrameEvent = cdp_page::EventScreencastFrame;
@@ -695,7 +697,7 @@ struct TabStore {
 }
 
 impl Tab {
-    fn new(id: &str, request: &OpenRequest, downloads_dir: Option<PathBuf>) -> Self {
+    pub(crate) fn new(id: &str, request: &OpenRequest, downloads_dir: Option<PathBuf>) -> Self {
         Self {
             id: id.to_string(),
             incognito: request.incognito,
@@ -1431,6 +1433,8 @@ pub struct Session {
     /// Frames Chromium sent (published or dropped): how the worker tells a
     /// live cast from one Chromium has gone silent on.
     cast_frames: AtomicU64,
+    /// The numbers of its screencasts, big and small.
+    pub(crate) casts: Casts,
     /// Phone emulation in force (`browser::resize` with `mobile: true`):
     /// touch input and an Android user agent on top of the mobile viewport.
     mobile: AtomicBool,
@@ -1956,10 +1960,15 @@ impl Session {
     /// way a frame goes out, for the screencast pump and the worker's own
     /// capture alike; numbered under the slot's lock so the slot and the
     /// push only ever move forward.
-    async fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+    async fn publish_frame(
+        &self,
+        frame: Arc<ScreencastFrameEvent>,
+        density: f64,
+        url: String,
+    ) -> LatestFrame {
         let latest = {
             let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
-            let latest = self.numbered(frame, density);
+            let latest = self.numbered(frame, density, url);
             *slot = Some(latest.clone());
             self.frames.send_replace(Some(latest.clone()));
             latest
@@ -1986,12 +1995,13 @@ impl Session {
         self.rest.forget();
     }
 
-    fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+    fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64, url: String) -> LatestFrame {
         LatestFrame {
             frame,
             seq: self.tab.next_frame_seq(),
             timestamp: now_ms(),
             density,
+            url,
         }
     }
 
@@ -2181,7 +2191,7 @@ impl Session {
         if let Some((max_width, max_height)) = limits {
             params = params.max_width(max_width).max_height(max_height);
         }
-        self.page.execute(params.build()).await?;
+        self.casts.start(&self.page, params.build()).await?;
         self.cast_density
             .store(density.to_bits(), Ordering::Relaxed);
         *self.cast_limits.lock().unwrap_or_else(|p| p.into_inner()) = limits;
@@ -3058,6 +3068,7 @@ impl Sessions {
             cast_limits: Mutex::new(None),
             cast: tokio::sync::Mutex::new(()),
             cast_frames: AtomicU64::new(0),
+            casts: Casts::default(),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
@@ -3150,6 +3161,15 @@ impl Sessions {
             tracing::info!(session_id = %victim.id, "sleeping tab to make room");
             self.sleep_inner(&victim.id.clone(), "idle", false).await;
         }
+    }
+
+    /// The engine a page would open in now: a running browser is reused
+    /// whatever the config says since. Waits for no launch, which is of the
+    /// configured one.
+    pub fn next_engine(&self) -> BrowserEngine {
+        let running = self.browser.try_lock().ok();
+        let running = running.and_then(|slot| slot.as_ref().map(|shared| shared.engine));
+        running.unwrap_or_else(|| self.config.load().engine)
     }
 
     /// The shared browser, launched on first use. `headful` overrides the
@@ -3629,6 +3649,7 @@ impl Sessions {
             cast_limits: Mutex::new(None),
             cast: tokio::sync::Mutex::new(()),
             cast_frames: AtomicU64::new(0),
+            casts: Casts::default(),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
@@ -4045,6 +4066,7 @@ impl Sessions {
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
                 let density = session.frame_limits().0;
+                let url = session.tab.url();
                 let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
@@ -4057,7 +4079,7 @@ impl Sessions {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
                     Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
-                        let published = session.publish_frame(Arc::new(frame), density).await;
+                        let published = session.publish_frame(Arc::new(frame), density, url).await;
                         tracing::debug!(
                             session_id = %session.id,
                             frame_seq = published.seq,
@@ -4116,6 +4138,7 @@ impl Sessions {
                 return Some(latest);
             }
             let density = session.frame_limits().0;
+            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
             let frame = captured
                 .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
@@ -4126,7 +4149,7 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner());
             // The frames of a screencast that started meanwhile are newer.
             if !session.screencast_on() {
-                *slot = Some(session.numbered(Arc::new(frame), density));
+                *slot = Some(session.numbered(Arc::new(frame), density, url));
             }
             slot.clone()
         };
@@ -4197,6 +4220,7 @@ impl Sessions {
             // and the picture.
             let emulation = session.emulation.lock().await;
             let density = session.sharp_density();
+            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
             drop(emulation);
             match captured {
@@ -4204,7 +4228,7 @@ impl Sessions {
                     failed = 0;
                     let now = tokio::time::Instant::now();
                     session.rest.captured(&capture, now, || {
-                        let sharp = session.numbered(Arc::new(frame), density);
+                        let sharp = session.numbered(Arc::new(frame), density, url);
                         session.pulls.offer(&sharp);
                     });
                 }
@@ -6544,7 +6568,7 @@ async fn spawn_event_pumps(
             // (the settled page after a resize or a navigation) is always
             // delivered. Dropping it instead left a stale picture on a
             // static page.
-            let mut held: Option<(Arc<ScreencastFrameEvent>, f64)> = None;
+            let mut held: Option<(Arc<ScreencastFrameEvent>, f64, String)> = None;
             loop {
                 let wait = std::time::Duration::from_millis(
                     (FRAME_MIN_INTERVAL_MS - (now_ms() - last_push_ms))
@@ -6558,8 +6582,10 @@ async fn spawn_event_pumps(
                     _ = tokio::time::sleep(wait), if held.is_some() => None,
                 };
                 if let Some(event) = next {
-                    if sx.previews.casting(&s.id) {
-                        continue; // for the thumbnails (`crate::preview`)
+                    // For the thumbnails (`crate::preview`), also when it was
+                    // under way as the big screencast took over.
+                    if s.casts.is_small(event.session_id) || sx.previews.casting(&s.id) {
+                        continue;
                     }
                     s.cast_frames.fetch_add(1, Ordering::Relaxed);
                     let ack = cdp_page::ScreencastFrameAckParams::new(event.session_id);
@@ -6591,14 +6617,14 @@ async fn spawn_event_pumps(
                         );
                         continue;
                     }
-                    // With the density it came at: the cast may be another one
-                    // by the time it goes out.
-                    held = Some((event, density));
+                    // With the density and the address it came at: the cast, and
+                    // the page, may be others by the time it goes out.
+                    held = Some((event, density, s.tab.url()));
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
                 }
-                let Some((event, density)) = held.take() else {
+                let Some((event, density, url)) = held.take() else {
                     continue;
                 };
                 last_push_ms = now_ms();
@@ -6606,7 +6632,7 @@ async fn spawn_event_pumps(
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint, and a recording
                 // reads the same channel at its own pace.
-                s.publish_frame(event, density).await;
+                s.publish_frame(event, density, url).await;
             }
         }));
     }

@@ -4239,10 +4239,10 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 {
                     let tab = get_tab(&sx, &req.session_id)?;
                     let live = sx.get(&tab.id);
-                    if live
+                    let engine = live
                         .as_ref()
-                        .is_some_and(|s| s.engine() == crate::config::BrowserEngine::Lightpanda)
-                    {
+                        .map_or_else(|| sx.next_engine(), |live| live.engine());
+                    if engine == crate::config::BrowserEngine::Lightpanda {
                         return Err(handler_err(
                             "lightpanda draws no pages: a tab of it has no thumbnail",
                         ));
