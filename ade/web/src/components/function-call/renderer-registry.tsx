@@ -34,6 +34,7 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
+import { withoutRemovedOutputs } from '@/components/function-call/removed-output'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -232,11 +233,14 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   }
 }
 
-/** The dispatch order for a set of injected registrations (fenced first). */
+/** The dispatch order for a set of injected registrations (fenced first).
+ *  None of them is handed an output that was removed. */
 export function functionCallRenderers(
   injected: readonly RegisteredRenderer[],
 ): readonly FunctionCallRenderer[] {
-  return [...injected.map(fenceInjected), ...FIRST_PARTY_RENDERERS]
+  return [...injected.map(fenceInjected), ...FIRST_PARTY_RENDERERS].map(
+    withoutRemovedOutputs,
+  )
 }
 
 /**

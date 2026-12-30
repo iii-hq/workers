@@ -29,6 +29,9 @@ const EMERGENCY_PREVIEW_CHARS: usize = 160;
 
 const EMERGENCY_RETRIEVAL_HINT: &str =
     "The original result remains in the session transcript; retrieve it by function_call_id.";
+/// The hint for a result session-manager cut the output of.
+const REMOVED_OUTPUT_HINT: &str =
+    "The original output was removed to save disk space; re-call the function if still needed.";
 
 #[derive(Debug, Clone)]
 pub struct PruneParams {
@@ -456,6 +459,11 @@ fn emergency_reference(message: &AgentMessage, original_tokens: u64) -> AgentMes
         .expect("serializing an AgentMessage containing serde_json::Value cannot fail");
     let sha256 = format!("{:x}", Sha256::digest(&serialized));
     let preview = emergency_preview(content, details);
+    let retrieval_hint = if details.get("output_removed").is_some() {
+        REMOVED_OUTPUT_HINT
+    } else {
+        EMERGENCY_RETRIEVAL_HINT
+    };
     let reference = json!({
         "kind": "function_result_reference",
         "function_id": function_id,
@@ -464,7 +472,7 @@ fn emergency_reference(message: &AgentMessage, original_tokens: u64) -> AgentMes
         "original_estimated_tokens": original_tokens,
         "sha256": sha256,
         "preview": preview,
-        "retrieval_hint": EMERGENCY_RETRIEVAL_HINT,
+        "retrieval_hint": retrieval_hint,
     });
     let rendered = format!(
         "[function result reduced for context budget] {}",
@@ -1526,6 +1534,35 @@ mod tests {
             details["context_reference"]["sha256"]
                 .as_str()
                 .is_some_and(|hash| hash.len() == 64)
+        );
+    }
+
+    /// Prevents: the model asking for an output nobody has any more.
+    #[test]
+    fn emergency_reference_of_a_removed_output_does_not_offer_the_original() {
+        let mut message: AgentMessage = serde_json::from_value(json!({
+            "role": "function_result",
+            "function_call_id": "call-removed",
+            "function_id": "shell::run",
+            "content": [{ "type": "text", "text": "note".repeat(10_000) }],
+            "details": { "output_removed": { "original_bytes": 9_000, "at": 1 } },
+            "is_error": false,
+            "timestamp": 9
+        }))
+        .unwrap();
+
+        emergency_reduce(std::slice::from_mut(&mut message), 1, &HeuristicEstimator);
+
+        let AgentMessage::FunctionResult {
+            content, details, ..
+        } = &message
+        else {
+            panic!("result message kind changed");
+        };
+        assert!(!text_of(content).contains("session transcript"));
+        assert_eq!(
+            details["context_reference"]["retrieval_hint"],
+            REMOVED_OUTPUT_HINT
         );
     }
 

@@ -1,0 +1,23 @@
+{
+  "function_id": "session::tool-output::on-night",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What the observer delivers. Nothing in it is read: a caller could send it too.",
+    "title": "NightTick",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "started": {
+        "description": "Whether a pass was started: only for a delivery to the worker's own observer of `cron::on-tick`, never for a call.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "started"
+    ],
+    "title": "NightTickResponse",
+    "type": "object"
+  }
+}

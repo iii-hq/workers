@@ -31,8 +31,8 @@ use session_manager::functions::{
     Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
     ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
-    upload_chunk, upload_finish, upload_start, upload_status,
+    set_harness, set_meta, set_status, sizes, tool_output_report, unarchive, update_message,
+    upload_abort, upload_chunk, upload_finish, upload_start, upload_status,
 };
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
@@ -291,6 +291,9 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
         "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
+        "session::tool-output::report" => {
+            out(tool_output_report::handle(deps, parse(payload)?).await)
+        }
         "session::search" => out(search::handle(deps, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
         "session::attachments::mention::search" => {

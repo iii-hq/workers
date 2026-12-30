@@ -108,6 +108,79 @@ async fn append_assistant_message(world: &mut SessionWorld, session_id: String) 
         .await;
 }
 
+/// As the harness stores a message an app sent: under its key.
+#[given(regex = r#"^a message "([^"]+)" sent by an app appended to "([^"]+)"$"#)]
+async fn append_sent_message(world: &mut SessionWorld, text: String, session_id: String) {
+    let session_id = world.substitute(&session_id);
+    world
+        .call_pure(
+            "session::append",
+            json!({
+                "session_id": session_id,
+                "entry_id": format!("e_idem_{}", text.replace(' ', "-")),
+                "message": {
+                    "role": "user",
+                    "content": [{ "type": "text", "text": text }],
+                    "timestamp": 0
+                }
+            }),
+        )
+        .await;
+    must_succeed(world, "a sent message appended").await;
+}
+
+#[given(regex = r#"^an answer of turn "([^"]+)" appended to "([^"]+)"$"#)]
+async fn append_answer_of_turn(world: &mut SessionWorld, turn_id: String, session_id: String) {
+    let session_id = world.substitute(&session_id);
+    world
+        .call_pure(
+            "session::append",
+            json!({
+                "session_id": session_id,
+                "origin": { "turn_id": turn_id },
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "done" }],
+                    "stop_reason": "end",
+                    "model": "test-model",
+                    "provider": "test-provider",
+                    "timestamp": 0
+                }
+            }),
+        )
+        .await;
+    must_succeed(world, "an answer appended").await;
+}
+
+#[given(regex = r#"^a "([^"]+)" result of (\d+) characters appended to "([^"]+)"$"#)]
+async fn append_function_result(
+    world: &mut SessionWorld,
+    function_id: String,
+    characters: usize,
+    session_id: String,
+) {
+    let session_id = world.substitute(&session_id);
+    let text: String = "word ".chars().cycle().take(characters).collect();
+    world
+        .call_pure(
+            "session::append",
+            json!({
+                "session_id": session_id,
+                "message": {
+                    "role": "function_result",
+                    "function_call_id": "call_1",
+                    "function_id": function_id,
+                    "content": [{ "type": "text", "text": text }],
+                    "details": null,
+                    "is_error": false,
+                    "timestamp": 0
+                }
+            }),
+        )
+        .await;
+    must_succeed(world, "a result appended").await;
+}
+
 #[given(regex = r#"^a custom entry of type "([^"]+)" appended to "([^"]+)"$"#)]
 #[when(regex = r#"^I append a custom entry of type "([^"]+)" to "([^"]+)"$"#)]
 async fn append_custom_entry(world: &mut SessionWorld, custom_type: String, session_id: String) {

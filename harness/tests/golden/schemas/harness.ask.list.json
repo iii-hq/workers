@@ -582,10 +582,17 @@
           "$ref": "#/definitions/Entry"
         },
         "type": "array"
+      },
+      "unreadable": {
+        "description": "Stored entries of any session this harness could not read, whatever the request's filters: above 0, a question can be missing here.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
       }
     },
     "required": [
-      "entries"
+      "entries",
+      "unreadable"
     ],
     "title": "ListResponse",
     "type": "object"

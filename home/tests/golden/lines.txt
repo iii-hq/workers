@@ -765,6 +765,8 @@ session::store::put-meta  never
 session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
+session::tool-output::on-night  asks
+session::tool-output::report  asks
 session::unarchive  asks
 session::update-message  never
 session::upload-abort  asks

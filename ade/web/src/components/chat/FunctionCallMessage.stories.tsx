@@ -166,6 +166,31 @@ const fcallDoneMulti: FCallType = {
   createdAt: Date.now(),
 }
 
+const fcallOutputRemoved: FCallType = {
+  id: 'f3-removed',
+  role: 'function-call',
+  functionId: 'shell::exec',
+  description: 'Running the test suite',
+  input: { command: 'pnpm', args: ['test'] },
+  output: {
+    content: [
+      {
+        type: 'text',
+        text: '[Output of shell::exec removed to save disk space: was 182 KB]',
+      },
+    ],
+    details: {
+      output_removed: {
+        original_bytes: 186_368,
+        at: Date.now(),
+        exit_code: 0,
+      },
+    },
+  },
+  durationMs: 41_200,
+  createdAt: Date.now(),
+}
+
 /** Denied at the approval gate: the gate's DenialEnvelope rides in the error
  *  details — the call never ran, so the header makes no "called" claim. */
 const fcallDenied: FCallType = {
@@ -384,6 +409,11 @@ export const DoneExpanded: Story = {
 export const DoneMultiFieldExpanded: Story = {
   name: 'called · multi-field (expanded)',
   args: { message: fcallDoneMulti, defaultOpen: true },
+}
+
+export const OutputRemoved: Story = {
+  name: 'called · output removed (expanded)',
+  args: { message: fcallOutputRemoved, defaultOpen: true },
 }
 
 export const DeniedNeverRan: Story = {

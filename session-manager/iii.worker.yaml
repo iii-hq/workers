@@ -9,5 +9,8 @@ bin: session-manager
 tags: [session, conversation, chat, history]
 description: Durable, reactive, branching store of typed conversation entries with six observable session event functions.
 
+# cron, harness and approval-gate are not dependencies: only the nightly
+# clean-up of old tool output needs them, it is off by default, and without
+# them it deletes nothing.
 dependencies:
   configuration: "latest"
