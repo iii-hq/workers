@@ -217,7 +217,8 @@ describe('live child session', () => {
   // The ADE tells a turn from these, and reads the same file in its own test.
   it('opens a turn with its prompt and names its entries as written down', async () => {
     const file = new URL('../../harness/tests/golden/transcript-ids.json', import.meta.url);
-    const { prefix } = JSON.parse(readFileSync(file, 'utf8')).claude_code_child as { prefix: string };
+    const ids = JSON.parse(readFileSync(file, 'utf8'));
+    const { prefix } = ids.claude_code_child as { prefix: string };
     const fake = fakeIii();
     await run(
       fake,

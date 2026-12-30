@@ -2797,12 +2797,14 @@ this worker, of claude-code and of the ADE read:
 
 | Entry | Id | What it says |
 |---|---|---|
-| A reply of a turn on this worker's loop | `e_<turn_id>_<step>_assistant` | The turn it belongs to. |
+| A reply of a turn on this worker's loop, or of an agent that acp-client runs | `e_<turn_id>_<step>_assistant` | The turn it belongs to. |
 | A message sent with an idempotency key | `e_idem_<key>` | It was sent, so it can start a turn. So was the notice that a background task of Claude Code ended, whose key starts with `cc_wake_`. |
 | A message that waited in the queue | `e_<queued_id>`, `e_q_…` | The same. |
+| A message sent with neither | `e_<32 hex digits>` | The same. |
 | What a sub-agent that claude-code runs wrote | `cc-<uuid>` | It names no turn. Each of its turns opens with its prompt, a user message, so that stands for the turn. |
 
-A forked chat gives its copies ids of their own, which name no turn.
+A forked chat gives its copies new ids, `e_<32 hex digits>` too. So a copied reply
+names no turn, and a copied message still reads as one that was sent.
 
 ### A sub-agent in another harness
 

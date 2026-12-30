@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import ids from '../../../../harness/tests/golden/transcript-ids.json'
 import type { FunctionCallMessage, Message } from '@/types/chat'
+import ids from '../../../../harness/tests/golden/transcript-ids.json'
 import {
   assistantHeaderIds,
   formatReplyClock,
