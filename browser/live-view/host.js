@@ -573,10 +573,32 @@ const WATCHER = `(() => {
   }, { capture: true, passive: true })
 })()`
 
+/** The extension keeps a tab's debugger when this page closes, crashes or is
+ * loaded anew: nothing that waited there (`holdFrames`) would come in, and the
+ * next host could not attach. So each lets go of what one before it left. */
+const freed = getTargets()
+  .then((targets) => {
+    const tabs = targets.filter(({ attached, tabId }) => attached && tabId)
+    // Refused for a tab that only another client is on.
+    return Promise.allSettled(tabs.map(({ tabId }) => chrome.debugger.detach({ tabId })))
+  })
+  .then(() => emit({ event: 'holds', on: false }))
+  .catch(() => {})
+
 async function attachDebugger(tabId) {
   let debuggee = debuggees.get(tabId)
   if (!debuggee) {
-    debuggee = { tabId, target: { tabId }, refs: 0, scale: 1, frames: new Map() }
+    debuggee = {
+      tabId,
+      target: { tabId },
+      refs: 0,
+      scale: 1,
+      // For fingers over frames of other sites (see `seeFrames`).
+      frames: new Map(),
+      known: null,
+      touches: new Set(),
+      holds: false,
+    }
     debuggees.set(tabId, debuggee)
     debuggee.ready = watchPage(debuggee)
   }
@@ -594,6 +616,7 @@ async function attachDebugger(tabId) {
 
 /** Attach to the tab, and have it report what a picture cannot show. */
 async function watchPage({ target }) {
+  await freed
   await chrome.debugger.attach(target, '1.3')
   const send = (method, params) => chrome.debugger.sendCommand(target, method, params)
   // The watcher runs in an isolated world the page cannot see, on this
@@ -613,15 +636,68 @@ async function watchPage({ target }) {
     worldName: 'iii-live',
     runImmediately: true,
   })
-  // The page's frames of other sites (see `seeFrames`), those there and those
-  // to come. Nothing is asked of their sessions.
-  settle('Target.setAutoAttach', {
-    autoAttach: true,
-    waitForDebuggerOnStart: false,
-    flatten: true,
-    filter: [{ type: 'iframe' }],
-  })
+  settle('Target.setAutoAttach', FRAMES)
 }
+
+/** Tells of the page's frames of other sites (see `seeFrames`), those there and
+ * those to come. Nothing is asked of their sessions but to come in. */
+const FRAMES = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+  filter: [{ type: 'iframe' }],
+}
+/** The same, and those to come wait to be let in. The page's workers do too,
+ * told of or not, so they are told of. */
+const FRAMES_HELD = {
+  ...FRAMES,
+  waitForDebuggerOnStart: true,
+  filter: ['iframe', 'worker', 'worklet'].map((type) => ({ type })),
+}
+/** How long after the last finger frames still wait: the next one is often
+ * there by then. */
+const HELD_AFTER_MS = 500
+
+/**
+ * A finger is on the page: a frame of another site that comes waits for
+ * `letIn`. Only then, and the worker looks after this page meanwhile (`holds`):
+ * nobody else lets in what waits, and without this page a payment or a login
+ * would stay blank, for the agent as well.
+ */
+function holdFrames(debuggee) {
+  if (debuggee.holds) return
+  debuggee.holds = true
+  tellHolds()
+  chrome.debugger.sendCommand(debuggee.target, 'Target.setAutoAttach', FRAMES_HELD).catch(() => {})
+}
+
+/** The finger is gone. All of it goes off and on again: with the waiting alone
+ * off, a frame that waits just then loses its session and never comes in. */
+async function freeFrames(debuggee) {
+  await new Promise((resolve) => setTimeout(resolve, HELD_AFTER_MS))
+  await Promise.all(debuggee.touches)
+  // The tab may have another by now: a viewer that went and came back.
+  if (debuggees.get(debuggee.tabId) !== debuggee) return
+  if (debuggee.hand || !debuggee.holds) return
+  debuggee.holds = false
+  // They are told of again, as new.
+  debuggee.known = new Map(debuggee.frames)
+  const send = (params) => chrome.debugger.sendCommand(debuggee.target, 'Target.setAutoAttach', params)
+  await Promise.allSettled([send({ ...FRAMES, autoAttach: false, filter: undefined }), send(FRAMES)])
+  debuggee.known = null
+  tellHolds()
+}
+
+let toldHolds = false
+function tellHolds() {
+  const on = [...debuggees.values()].some(({ holds }) => holds)
+  if (on !== toldHolds) emit({ event: 'holds', on })
+  toldHolds = on
+}
+
+/** What waits comes in. */
+const comeIn = (tabId, sessionId) =>
+  chrome.debugger.sendCommand({ tabId, sessionId }, 'Runtime.runIfWaitingForDebugger').catch(() => {})
 
 function detachDebugger(tabId) {
   const debuggee = debuggees.get(tabId)
@@ -629,25 +705,31 @@ function detachDebugger(tabId) {
   debuggee.refs--
   if (debuggee.refs <= 0) {
     debuggees.delete(tabId)
-    chrome.debugger.detach(debuggee.target).catch(() => {})
+    // What waits comes in with this.
+    chrome.debugger.detach(debuggee.target).then(tellHolds, tellHolds)
   }
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe') {
+  if (method === 'Target.attachedToTarget' && params) {
     const debuggee = debuggees.get(source.tabId)
-    if (!debuggee) return
-    const { frames, hand } = debuggee
+    const { sessionId, targetInfo, waitingForDebugger } = params
+    if (!debuggee || targetInfo?.type !== 'iframe') {
+      if (waitingForDebugger) comeIn(source.tabId, sessionId)
+      return
+    }
+    const { frames } = debuggee
     if (frames.size >= FRAMES_MOST) {
       const all = [...frames.values()]
       frames.delete((all.find(({ box }) => box === null) ?? all[0]).id)
     }
-    const id = params.targetInfo.targetId
-    const frame = { id, session: params.sessionId, came: performance.now() }
+    const id = targetInfo.targetId
+    // One that waits is new, also where it is: it went to another site.
+    const known = waitingForDebugger ? undefined : debuggee.known?.get(id)
+    const came = waitingForDebugger || known ? 0 : performance.now()
+    const frame = Object.assign(known ?? { id }, { session: sessionId, came, gone: false })
     frames.set(id, frame)
-    // It may have come under a finger.
-    const finger = hand?.last ?? hand?.landed
-    if (finger) seeFrames(debuggee, finger, [frame])
+    if (!known) letIn(debuggee, frame, waitingForDebugger)
     return
   }
   if (method === 'Target.detachedFromTarget') {
@@ -682,6 +764,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   const debuggee = debuggees.get(source.tabId)
   if (!debuggee) return
   debuggees.delete(source.tabId)
+  tellHolds()
   // Closed tab: the capture ends too and closes the streams. Anything else
   // (another client took it over): attach again so input keeps working.
   if (reason === 'target_closed') return
@@ -814,8 +897,9 @@ const TOUCH_SLOP = 8
  * `box` is where the frame is in the picture, and `seen` where the finger was
  * when that was asked. `still`: the finger moves and the frame doesn't, or
  * nobody knows yet.
- * `came`: when it did, until it was seen once. `asking`: what waits for the
- * page's answer, `FRAMES_MS` at most.
+ * `came`: when it did, until it was seen once, for one that did not wait to be
+ * let in (`letIn`). `asking`: what waits for the page's answer, `FRAMES_MS` at
+ * most.
  */
 function seeFrames(debuggee, seen, frames) {
   const send = (method, params) => chrome.debugger.sendCommand(debuggee.target, method, params)
@@ -830,6 +914,11 @@ function seeFrames(debuggee, seen, frames) {
   }
   const note = (frame, asking, box) => {
     if (frame.asking !== asking) return
+    // The page has a frame nowhere for some ms while it takes it up.
+    if (!box && frame.came && performance.now() - frame.came < FRAMES_MS) {
+      frame.asking = null
+      return
+    }
     const same = frame.box && box?.every((edge, i) => Math.abs(edge - frame.box[i]) < 1)
     if (!frame.seen || Math.hypot(seen.x - frame.seen.x, seen.y - frame.seen.y) > 1) {
       frame.still = !frame.seen || !!same
@@ -890,6 +979,44 @@ function seeMove(debuggee, finger) {
     near.push(...frames.slice(0, FRAMES_AT_ONCE))
   }
   seeFrames(debuggee, finger, [...new Set(near)])
+}
+
+/**
+ * A frame of another site that comes while a finger is on the page. Chromium
+ * looks up what is under a touch only when the page has painted next, so the
+ * touches on their way as the frame shows would be read as places in it, and
+ * the page jump by its place. So Chromium has the frame wait with its document
+ * (`holdFrames`: nothing of it shows, and no touch goes to it),
+ * until it is known where it is, a finger over it is a mouse, and the touches
+ * sent before that are answered. What may still be a tap, or a pinch, ends
+ * first. One that is nowhere may show at any moment (a bar that hides until it
+ * has loaded): it waits for the finger to leave. A page that is stuck keeps its
+ * frames waiting, but could not show them either. Without a finger on the page
+ * they come at once.
+ */
+async function letIn(debuggee, frame, held) {
+  const waits = () => {
+    const { hand } = debuggee
+    if (!hand || hand.mouse || frame.gone || debuggees.get(debuggee.tabId) !== debuggee) return false
+    // `trail` is empty with several fingers.
+    if (!frame.box || !hand.trail.length) return true
+    return !!hand.landed && frameUnder(debuggee, hand.last) === frame
+  }
+  try {
+    do {
+      // Soon again, for the page has it nowhere for some ms while it takes it
+      // up; then now and then: many never show. A finger that moves asks too.
+      for (let pause = 16; waits(); pause = FRAMES_EVERY_MS) {
+        const { last, landed } = debuggee.hand
+        if (!(performance.now() - frame.asked < pause)) await seeFrames(debuggee, last ?? landed, [frame])
+        if (waits()) await new Promise((resolve) => setTimeout(resolve, pause))
+      }
+      debuggee.hand?.leaves?.(frame)
+      await Promise.all(debuggee.touches)
+    } while (waits())
+  } finally {
+    if (held) comeIn(debuggee.tabId, frame.session)
+  }
 }
 
 /** The frame of another site that a finger is over, as they were last seen.
@@ -988,6 +1115,8 @@ function takeHand(stream, begin) {
     landed: null,
     /** Where the page last had it. */
     last: undefined,
+    /** A frame comes in under it: it leaves the page's touches (`letIn`). */
+    leaves: null,
     /** When the first finger landed. */
     since: performance.now(),
     /** The frames with something over them (`seeCover`). */
@@ -1010,6 +1139,7 @@ function takeHand(stream, begin) {
       return (performance.timeOrigin + last) / 1000
     },
   }
+  holdFrames(debuggee)
   return debuggee.hand
 }
 
@@ -1021,11 +1151,23 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
   if (debuggee?.hand?.stream !== stream) return undefined
   const { mouse, down } = debuggee.hand
   debuggee.hand = null
+  freeFrames(debuggee)
   if (mouse) return mouse.leave(type === 'touchCancel', timestamp)
   if (!down) return undefined
-  return chrome.debugger
-    .sendCommand(debuggee.target, 'Input.dispatchTouchEvent', { type, touchPoints: [], timestamp })
+  return dispatchTouch(debuggee, type, [], timestamp)
+}
+
+/** A touch for the page. Resolves once the page has it; `letIn` waits for all
+ * that are on their way, but not for an answer that went with its page. */
+function dispatchTouch({ target, touches }, type, touchPoints, timestamp) {
+  const sent = chrome.debugger
+    .sendCommand(target, 'Input.dispatchTouchEvent', { type, touchPoints, timestamp })
     .catch(() => {})
+  const lost = new Promise((resolve) => setTimeout(resolve, FRAMES_LOST_MS))
+  const known = Promise.race([sent, lost])
+  touches.add(known)
+  known.then(() => touches.delete(known))
+  return sent
 }
 
 /** The viewer is gone, or may be: fingers, mouse buttons and keys it holds
@@ -1141,8 +1283,10 @@ function inputPump(stream) {
     turn(params)
   }
 
-  const sendTouch = (type, touchPoints, timestamp) =>
-    send('Input.dispatchTouchEvent', { type, touchPoints, timestamp }).catch(() => {})
+  const sendTouch = (type, touchPoints, timestamp) => {
+    const debuggee = debuggees.get(stream.tabId)
+    return debuggee ? dispatchTouch(debuggee, type, touchPoints, timestamp) : Promise.resolve()
+  }
   let touchesOut = 0
   /** The moves that wait go as slots come free, and all of them before what
    * comes after them (`all`). */
@@ -1317,6 +1461,9 @@ function inputPump(stream) {
     const hand = takeHand(stream, begins)
     if (!hand) return
     const debuggee = debuggees.get(stream.tabId)
+    hand.leaves ??= (frame) => {
+      if (hand.down && !hand.mouse && frameUnder(debuggee, hand.last) === frame) leaveTouches(hand)
+    }
     const timestamp = hand.time(ts)
     if (debuggee.fling && begins) {
       // A finger that stops a flick clicks nothing.
@@ -1352,6 +1499,14 @@ function inputPump(stream) {
     })
   }
 
+  /** The page's touches are over for a finger that scrolls: a frame of another
+   * site is where it is now. The wheel goes on from there. */
+  const leaveTouches = (hand, timestamp) => {
+    flushMoves(true)
+    sendTouch('touchCancel', [], timestamp)
+    hand.mouse = mouseHand(hand, hand.last, null)
+  }
+
   /** Fingers that landed or moved: true when they were not for the page's
    * touches, because of a frame of another site. */
   const overFrames = (hand, kind, points, timestamp) => {
@@ -1383,7 +1538,7 @@ function inputPump(stream) {
     // Fingers that both landed on the page keep what is under them.
     if (points.length > 1) return false
     seeMove(debuggee, finger)
-    // One that just came may be under the finger: known in a moment.
+    // One that came unasked may be under the finger: known in a moment.
     const now = performance.now()
     const came = [...debuggee.frames.values()].some((one) => one.came && now - one.came < FRAMES_MS)
     const over = !came && frameUnder(debuggee, finger)
@@ -1392,9 +1547,7 @@ function inputPump(stream) {
     hand.last = last
     // Still a tap, of what it landed on.
     if (came || hand.landed) return true
-    flushMoves(true)
-    sendTouch('touchCancel', [], timestamp)
-    hand.mouse = mouseHand(hand, last, null)
+    leaveTouches(hand, timestamp)
     hand.mouse.move(points)
     return true
   }
