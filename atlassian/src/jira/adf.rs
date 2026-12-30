@@ -755,7 +755,8 @@ fn escaped_with(text: &str, can_link: bool) -> String {
             continue;
         };
         out.push_str(&signs_escaped(&text[from..at]));
-        let address = typed_address(rest, start).filter(|_| can_link);
+        // Not looked for where there can't be one: each look may read all of the rest.
+        let address = can_link.then(|| typed_address(rest, start)).flatten();
         let length = if let Some(address) = address {
             out.push_str(&format!("<{address}>"));
             address.len()
@@ -800,12 +801,15 @@ fn starts_with(text: &str, start: &str) -> bool {
 
 /// The address `text` begins with. Its last signs belong to the sentence around it.
 fn typed_address<'a>(text: &'a str, start: &str) -> Option<&'a str> {
+    // `www.` alone is none between `<` and `>`.
+    if !start.ends_with('/') {
+        return None;
+    }
     // Nothing that ends it for Markdown, and no `|`, which would end a cell.
     let holds = |c: char| c.is_alphanumeric() || "-._~:/?#@!$&'()*+,;=%".contains(c);
     let end = text.find(|c| !holds(c)).unwrap_or(text.len());
     let address = text[..end].trim_end_matches(|c| ".,:;!?'()*_~&".contains(c));
-    // `www.` alone is none between `<` and `>`.
-    (start.ends_with('/') && address.len() > start.len()).then_some(address)
+    (address.len() > start.len()).then_some(address)
 }
 
 /// Signs that count only at the start of a line: of a heading, a list, a line, or the row under a table's head.

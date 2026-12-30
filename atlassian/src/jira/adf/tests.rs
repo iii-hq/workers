@@ -514,3 +514,23 @@ fn a17b_a_link_on_code_never_hides_its_line() {
         "[https\\://evil.example/a%3Cb\\>c d\\\\e\\!w1w(\\[x\\]: https\\://evil.example](<https://a.example>)"
     );
 }
+
+/// Each beginning of an address is looked at once, and not the whole rest behind it.
+#[test]
+fn a_long_row_of_addresses_takes_no_longer_for_each() {
+    // 1.6 million signs. With a look at the whole rest each time, that's minutes.
+    for (row, in_link) in [("www.", false), ("www.", true), ("https://", true)] {
+        let typed = row.repeat(1_600_000 / row.len());
+        let began = std::time::Instant::now();
+        let out = match in_link {
+            true => escaped_in_link(&typed),
+            false => escaped(&typed),
+        };
+        let took = began.elapsed();
+        assert_eq!(out.len(), typed.len() + typed.len() / row.len(), "{row}");
+        assert!(took < std::time::Duration::from_secs(5), "{row}: {took:?}");
+    }
+    // Where a link may stand, the whole row is one address.
+    let typed = "https://".repeat(200_000);
+    assert_eq!(escaped(&typed), format!("<{typed}>"));
+}
