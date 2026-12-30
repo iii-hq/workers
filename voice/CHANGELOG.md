@@ -180,6 +180,9 @@
 - **A model that will not answer leaves the dictation as it was said.** The router
   tells a refusal as an end like any other, and its apology, or a piece cut by a
   filter, could be taken for the clean-up.
+- **Dictating leaves the computer's microphone volume as it is.** Chrome turned the
+  system's own input volume down for a loud voice, and it stayed down in every other
+  app. Voice lifts a quiet voice by itself, only in the sound that it listens to.
 - **A question that nobody waits for is taken back.** Past the time of the clean-up
   llm-router went on with it, and its provider charged for an answer that nobody
   read.

@@ -215,9 +215,10 @@ export async function startCapture(options: StartCaptureOptions): Promise<Captur
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      // The browser's own gain control first (it acts on the analog input
-      // level where it can); `applyAutoGain` lifts what is still quiet.
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      // Not the browser's gain control: Chrome's turns the computer's own
+      // input volume down for a loud voice and leaves it there, for every
+      // other app too. `applyAutoGain` changes only this copy of the sound.
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
     })
   } catch (err) {
     audioContext.close().catch(() => {})
