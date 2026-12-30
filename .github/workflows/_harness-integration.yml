@@ -118,12 +118,19 @@ jobs:
           echo "III_ENGINE_VERSION=$version" >> "$GITHUB_ENV"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
+      # The approval gate is no part of the runner's stack: one Playwright spec
+      # starts it, so it travels beside the bundle.
+      - name: List the binaries
+        id: binaries
+        run: echo "names=$(.github/scripts/harness_stack_bundle.sh list | xargs) approval-gate" >> "$GITHUB_OUTPUT"
+
       # One entry per binary, keyed by the content it is built from: a change
       # to one worker recompiles that worker and the ones that depend on it.
       - name: Build integration stack once
         id: stack
         uses: ./.github/actions/harness-stack
         with:
+          binaries: ${{ steps.binaries.outputs.names }}
           profile: ${{ inputs.profile }}
           bin-dir: target/harness-stack-bin
           rustflags: ${{ inputs.coverage && '-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' || '' }}
@@ -149,6 +156,14 @@ jobs:
           name: harness-stack-bundle
           path: target/harness-stack.tar.zst
           compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload approval gate
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: approval-gate-bin
+          path: target/harness-stack-bin/approval-gate
           retention-days: 3
           if-no-files-found: error
 
@@ -301,6 +316,16 @@ jobs:
           echo "STACK_BIN_DIR=$GITHUB_WORKSPACE/target/harness-stack/bin" >> "$GITHUB_ENV"
           echo "III_ENGINE_VERSION=$(jq -er '.engine_version' target/harness-stack/manifest.json)" >> "$GITHUB_ENV"
 
+      - name: Download approval gate
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: approval-gate-bin
+          path: target/approval-gate-bin
+
+      # An artifact does not keep the executable bit.
+      - name: Make the approval gate executable
+        run: chmod 0755 target/approval-gate-bin/approval-gate
+
       - name: Install Console web dependencies
         working-directory: ade/web
         run: pnpm install --frozen-lockfile
@@ -331,6 +356,7 @@ jobs:
           CRON_BIN: ${{ github.workspace }}/target/harness-stack/bin/cron
           STATE_BIN: ${{ github.workspace }}/target/harness-stack/bin/state
           DATABASE_BIN: ${{ github.workspace }}/target/harness-stack/bin/database
+          APPROVAL_GATE_BIN: ${{ github.workspace }}/target/approval-gate-bin/approval-gate
           CONSOLE_E2E_ARTIFACTS_DIR: ${{ github.workspace }}/target/console-e2e
           LLVM_PROFILE_FILE: ${{ inputs.coverage && format('{0}/target/coverage/profraw/%m_%p%c.profraw', github.workspace) || '' }}
         run: pnpm test:e2e --shard=${{ matrix.shard }}/3
