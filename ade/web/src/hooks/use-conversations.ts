@@ -2687,6 +2687,9 @@ export function useConversations(
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
   /** The stored files a session came with, before this tab changed its list. */
   const loadedDraftFilesRef = useRef(new Map<string, Attachment[]>())
+  /** Where the files stood in each draft when it was last read, whichever way:
+      opening a chat, or its return from a window of its own. */
+  const draftPlacesRef = useRef(new Map<string, string>())
   /** The session refused files of the draft: see where it is set. */
   const storeAgainRef = useRef((_id: string, _attachmentIds: string[]) => {})
   /** Chips stored again, until a save with them got through: refused once
@@ -2737,6 +2740,7 @@ export function useConversations(
         lastSaved: lastSavedDraftRef.current,
         sent: sentDraftsRef.current,
         failed: unsavedDraftsRef.current,
+        places: draftPlacesRef.current,
         cancel: (id) => {
           if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
         },
@@ -5501,6 +5505,7 @@ export function useConversations(
     draftTextsRef,
     draftAttachmentsRef,
     loadedDraftFilesRef,
+    draftPlacesRef,
     lastSavedDraftRef,
     isSaving: savesDraft,
     setConversations,

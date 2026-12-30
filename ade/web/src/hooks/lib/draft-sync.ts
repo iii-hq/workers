@@ -118,6 +118,9 @@ export interface DraftBooks {
   sent: Map<string, SavedDraft[]>
   /** The last save, where it failed. */
   failed: Map<string, PendingDraft>
+  /** Where the files stood in each draft when it was last read or shown: the
+   *  chips a composer reports don't tell. */
+  places: Map<string, string>
   /** Drop the save that waits for the person to stop typing. */
   cancel: (id: string) => void
   /** Save what the store has for `id`, as if it had just been written. */
@@ -133,7 +136,7 @@ const newPageId = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 export function createDraftSync(books: DraftBooks) {
-  const { texts, attachments, lastSaved, sent, failed } = books
+  const { texts, attachments, lastSaved, sent, failed, places } = books
   const page = newPageId()
   let n = 0
   let since = Date.now()
@@ -296,17 +299,13 @@ export function createDraftSync(books: DraftBooks) {
     }
   }
 
-  /** Where the files stood in the draft that was put last: the chips a
-   *  composer reports don't tell. */
-  const spots = new Map<string, string>()
-
   /** Show `next` as the draft of `id`; files only this page has stay. */
   const put = (id: string, next: Draft) => {
     const { text, chips } = draftOf(id)
     const had = { text, files: storedFiles(chips) }
-    const places = placesOf(next.files)
-    const moved = places !== '' && places !== spots.get(id)
-    if (moved) spots.set(id, places)
+    const spots = placesOf(next.files)
+    const moved = spots !== '' && spots !== places.get(id)
+    if (moved) places.set(id, spots)
     if (!moved && sameVersion(versionOf(next), versionOf(had))) {
       // A composer may still show what a list read since has replaced.
       publishLiveDraft(id, next.text)
@@ -476,7 +475,7 @@ export function createDraftSync(books: DraftBooks) {
         sent,
         failed,
         mine,
-        spots,
+        places,
       ])
         book.delete(id)
       for (const marks of [changed, unread, doubt]) marks.delete(id)
