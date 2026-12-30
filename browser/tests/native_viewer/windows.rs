@@ -32,8 +32,8 @@ const NEXT: &str = "<!doctype html><title>Next</title><meta name=viewport conten
       opener?.postMessage('here', '*'); alone = !opener; first = navigator.userAgent</script>";
 
 /// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms, and
-/// `/asks` and `/endless`, which ask before they are pages, and `/stands`, which
-/// is busy.
+/// `/asks` and `/endless`, which ask before they are pages, `/stands`, which is
+/// busy, and `/brief?20`, which closes itself after 20 ms.
 fn serve_next(wait: u64) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
@@ -65,6 +65,10 @@ fn serve_next(wait: u64) -> String {
                     false if asked.starts_with(b"GET /stands") => (
                         "text/html",
                         "<title>Stands</title><script>for (const at = Date.now(); Date.now() - at < 20000;);</script>",
+                    ),
+                    false if asked.starts_with(b"GET /brief") => (
+                        "text/html",
+                        "<title>Brief</title><script>setTimeout(() => close(), Number(location.search.slice(1)))</script>",
                     ),
                     false => ("text/html", NEXT),
                 };
@@ -596,5 +600,145 @@ async fn a_window_that_asks_at_once_is_a_tab_all_the_same() {
     refused(&act, "it asks one thing after another");
     assert_eq!(on.list().await.len(), 1);
     assert!(on.draws(&on.id).await > 5);
+    on.client.shutdown_async().await;
+}
+
+impl Opening {
+    /// Open a window at `path` of the next site, `after` ms from now.
+    async fn opens(&self, path: &str, after: u32) {
+        let open = format!(
+            "setTimeout(() => window.open('{}{path}'), {after}); true",
+            self.next
+        );
+        evaluate(&self.client, &self.id, &open).await;
+    }
+
+    /// The tabs but for the first, once every page of a window is one of them.
+    async fn windows(&self, h: &Harness) -> Vec<Value> {
+        let start = Instant::now();
+        loop {
+            let pages = open_pages(h).await;
+            let of_them = |page: &&Value| page["url"].as_str().unwrap().contains(&self.next);
+            let pages = pages.iter().filter(of_them).count();
+            let mut tabs = self.list().await;
+            tabs.retain(|tab| tab["session_id"] != self.id.as_str());
+            if tabs.len() == pages {
+                return tabs;
+            }
+            let waited = start.elapsed() < Duration::from_secs(5);
+            assert!(waited, "{pages} pages, and the tabs {tabs:?}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// What was told of windows until now: each that stopped had started before.
+    async fn told(&mut self) -> (Vec<String>, Vec<String>) {
+        sleep(Duration::from_millis(300)).await;
+        let all = |events: &mut UnboundedReceiver<Value>| {
+            let events = std::iter::from_fn(|| events.try_recv().ok());
+            let told = |event: Value| {
+                let id = event["session_id"].as_str().unwrap().to_string();
+                (id, event["timestamp"].as_i64().unwrap())
+            };
+            events.map(told).collect::<Vec<_>>()
+        };
+        let (started, stopped) = (all(&mut self.started), all(&mut self.stopped));
+        for (id, at) in &stopped {
+            let start = started.iter().find(|(other, _)| other == id);
+            let (_, start) = start.unwrap_or_else(|| panic!("{id} never started: {started:?}"));
+            assert!(start <= at, "{id} started {start}, and stopped {at}");
+        }
+        let ids = |told: Vec<(String, i64)>| told.into_iter().map(|(id, _)| id).collect();
+        (ids(started), ids(stopped))
+    }
+}
+
+/// A window that closes itself while it becomes a tab was one before it ended,
+/// or nobody hears of it.
+#[tokio::test]
+async fn a_window_that_closes_at_once_starts_before_it_stops() {
+    let Some(h) = boot("  max_sessions: 40\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    // About as long as it takes to be one, however busy the machine is.
+    for n in 0..60 {
+        on.opens(&format!("brief?{}", n * 10), 0).await;
+        if n % 6 == 5 {
+            sleep(Duration::from_millis(300)).await;
+        }
+    }
+    let start = Instant::now();
+    while !on.windows(&h).await.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "one stays");
+        sleep(Duration::from_millis(50)).await;
+    }
+    let (mut started, mut stopped) = on.told().await;
+    started.sort();
+    stopped.sort();
+    assert_eq!(started, stopped);
+    // One that goes holds up none of those that come after it.
+    assert!(started.len() > 20, "{} became tabs", started.len());
+    on.client.shutdown_async().await;
+}
+
+/// Whoever closes a tab as soon as they can know of it closes its page.
+#[tokio::test]
+async fn a_window_closed_as_it_comes_leaves_no_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    for _ in 0..12 {
+        on.opens("", 0).await;
+        let start = Instant::now();
+        let id = loop {
+            assert!(start.elapsed() < Duration::from_secs(5), "no window");
+            if let Some(tab) = on.list().await.get(1) {
+                break tab["session_id"].clone();
+            }
+        };
+        let stop = json!({ "session_id": id });
+        call(&on.client, "browser::sessions::stop", stop).await;
+        assert!(on.windows(&h).await.is_empty());
+    }
+    let (started, stopped) = on.told().await;
+    assert_eq!((started.len(), &started), (12, &stopped));
+    on.client.shutdown_async().await;
+}
+
+/// A browser that goes while a window becomes a tab leaves none that is awake
+/// and has no page.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_goes_leaves_no_window_awake() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let on = Opening::on(&h, json!({}), 0).await;
+    for after in [30, 50, 70, 90, 110] {
+        on.opens("", 0).await;
+        sleep(Duration::from_millis(after)).await;
+        // `<host>-<pid>`
+        let lock = h.data_dir.join("data/browser/profile/SingletonLock");
+        let lock = std::fs::read_link(lock).expect("the browser's lock");
+        let pid = lock.to_str().unwrap().rsplit('-').next().unwrap().parse();
+        // SAFETY: plain libc call on the Chromium that the worker above started.
+        unsafe { libc::kill(pid.expect("a pid"), libc::SIGKILL) };
+        let start = Instant::now();
+        while on.list().await[0]["active"] == true {
+            assert!(start.elapsed() < Duration::from_secs(10), "still there");
+            sleep(Duration::from_millis(50)).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        for tab in on.list().await {
+            assert_eq!(tab["active"], false, "{after} ms: {tab}");
+        }
+        // It wakes in a browser of its own.
+        wait_for(&on.client, &on.id, "document.readyState === 'complete'").await;
+    }
     on.client.shutdown_async().await;
 }

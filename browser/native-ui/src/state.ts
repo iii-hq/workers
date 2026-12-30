@@ -88,7 +88,10 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
   return rows
 }
 
-/** A tab just opened, kept in the list until a read lists it (a read may have started before it). */
+/**
+ * A tab just opened, kept in the list until a read that began after it says
+ * whether it is there: its stop may have been heard before its start.
+ */
 let held: SessionInfo | null = null
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
@@ -136,8 +139,10 @@ export async function refresh(): Promise<void> {
   reading = true
   try {
     const news = handoffNews
+    const known = held
     const list = await browser.list()
     const current = news === handoffNews
+    if (held === known) held = null
     applyList(list, current)
     if (!current) readAgain = true
     setListError(null)
@@ -164,10 +169,10 @@ export function refreshSoon(ms = 150): void {
 
 function applyList(fresh: SessionInfo[], handoffsCurrent: boolean): void {
   let list = fresh
-  if (held) {
-    const id = held.session_id
-    if (list.some((s) => s.session_id === id)) held = null
-    else list = [...list, held]
+  const opened = held
+  if (opened) {
+    if (list.some((s) => s.session_id === opened.session_id)) held = null
+    else list = [...list, opened]
   }
   const ids = new Set(list.map((s) => s.session_id))
   for (const id of [...closing]) if (!ids.has(id)) closing.delete(id)

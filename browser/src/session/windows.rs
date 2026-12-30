@@ -27,6 +27,8 @@ const LATE: Duration = Duration::from_millis(300);
 const GONE: Duration = Duration::from_secs(1);
 /// How long a window may take to be a tab, for the act that opened it.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// How long Chromium may take to hand the page of a window over.
+const HANDED: Duration = Duration::from_secs(30);
 /// A window that asks more often than this before it is a tab is closed.
 const MAX_EARLY: usize = 20;
 /// A window whose site has answered is closed when it says nothing for this
@@ -123,6 +125,16 @@ impl Windows {
     async fn until(&self, most: Duration, done: impl FnMut(&HashMap<String, Coming>) -> bool) {
         let mut coming = self.0.subscribe();
         let _ = tokio::time::timeout(most, coming.wait_for(done)).await;
+    }
+
+    /// Back once a window is gone. What its page is asked then may have no answer
+    /// for as long as the browser is given for one.
+    async fn goes(&self, target: &str) {
+        let gone = |coming: &HashMap<String, Coming>| {
+            let window = coming.get(target);
+            window.is_none_or(|window| window.gone)
+        };
+        let _ = self.0.subscribe().wait_for(gone).await;
     }
 
     /// Back once a window should have said something.
@@ -413,10 +425,14 @@ impl Sessions {
     /// The windows, awake or asleep, that pages of these tabs opened on their
     /// own.
     fn own_windows(&self, first: &str) -> usize {
+        // Before the tabs: one that is no more on its way is among them.
+        let coming = self.windows.0.borrow().clone();
         let tabs = self.list_tabs();
-        let is_tab = |target: &str| self.session_of(target).is_some();
+        let is_tab = |target: &str| {
+            let session = self.session_of(target);
+            session.is_some_and(|session| tabs.iter().any(|tab| tab.id == session.id))
+        };
         let own = |window: &Window| window.first == first && window.by == By::Page;
-        let coming = self.windows.0.borrow();
         let coming = coming.iter().filter(|(target, window)| {
             !window.gone && window.first == first && window.by == By::Page && !is_tab(target)
         });
@@ -452,6 +468,7 @@ impl Sessions {
             window.is_none_or(|window| window.gone)
         };
         let is_gone = || gone(&self.windows.0.borrow());
+        let until = Instant::now() + HANDED;
         let page = loop {
             let page = {
                 let browser = shared.browser.lock().await;
@@ -460,7 +477,9 @@ impl Sessions {
             match page {
                 Ok(page) => break page,
                 Err(_) if is_gone() => return Ok(()),
-                Err(CdpError::NotFound) => tokio::time::sleep(Duration::from_millis(10)).await,
+                Err(CdpError::NotFound) if Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 Err(error) => return Err(format!("its page did not open: {error}")),
             }
         };
@@ -478,6 +497,7 @@ impl Sessions {
             () = self.windows.stands(target) => {
                 return Err("it stands still, maybe at a question".to_string());
             }
+            () = self.windows.goes(target) => return Ok(()),
         };
         // That it is gone, or where it is, is heard a little later.
         self.windows
@@ -521,8 +541,6 @@ impl Sessions {
             by: window.by,
         });
         let tab = Arc::new(tab);
-        self.put_beside(&tab);
-        self.arm_expiry(&tab);
         let asked = answers
             .as_ref()
             .map(|answers| answers.asked.borrow().clone());
@@ -530,12 +548,36 @@ impl Sessions {
         if let Some(context) = &context {
             context.tabs.fetch_add(1, Ordering::Relaxed);
         }
-        let live = self.make_live(&tab, shared, page, context, false).await;
+        let mut live = {
+            let (sessions, tab, shared) = (self.clone(), tab.clone(), shared.clone());
+            let live = async move {
+                let live = sessions.make_live(&tab, &shared, page, context, false);
+                live.await.map(|(session, _)| session)
+            };
+            tokio::spawn(live)
+        };
+        let live = tokio::select! {
+            live = &mut live => live.unwrap_or_else(|error| Err(error.to_string())),
+            // Every tab that wakes waits for `awake`.
+            () = self.windows.goes(target) => {
+                let sessions = self.clone();
+                tokio::spawn(async move {
+                    if let Ok(Ok(session)) = live.await {
+                        sessions.forget(&session).await;
+                    }
+                });
+                return Ok(());
+            }
+        };
+        // A browser that went takes with it the tabs that were awake by then.
+        let runs = {
+            let running = self.browser.lock().await;
+            running.as_ref().is_some_and(|now| Arc::ptr_eq(now, shared))
+        };
         drop(awake);
         let session = match live {
-            Ok((session, _)) => session,
+            Ok(session) => session,
             Err(error) => {
-                self.remove_tab(&id);
                 self.windows.until(LATE, gone).await;
                 return if is_gone() { Ok(()) } else { Err(error) };
             }
@@ -543,24 +585,34 @@ impl Sessions {
         for asked in asked.iter().flatten() {
             session.asks().asked_before(asked, answer_to(asked));
         }
-        self.dress(&opener, &session).await;
+        tokio::select! {
+            () = self.dress(&opener, &session) => {}
+            () = self.windows.goes(target) => {}
+        }
         drop(answers);
         // The document that came before the worker listened.
         let url = session.page.url().await.ok().flatten().unwrap_or_default();
         if !url.is_empty() {
             tab.arrive(&url);
         }
+        // Nobody knows of the tab before it is listed here, with its page there,
+        // and whoever closes it from then on waits until its start is told.
         let denied = self.denied(&url);
-        if denied.is_some() || is_gone() {
-            // Nobody has heard of the tab yet.
-            self.live
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&id);
-            self.remove_tab(&id);
-            session.shutdown().await;
+        let over = denied.is_some() || !runs || is_gone();
+        let start = tab.start.lock().await;
+        let is_listed = {
+            let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            let is_listed = !over && live.contains_key(&id);
+            if is_listed {
+                self.put_beside(&tab);
+            }
+            is_listed
+        };
+        if !is_listed {
+            self.forget(&session).await;
             return denied.map_or(Ok(()), Err);
         }
+        self.arm_expiry(&tab);
         let (url, by) = (tab.url(), window.by);
         opener.note_opened(Opened {
             session_id: Some(id.clone()),
@@ -582,12 +634,24 @@ impl Sessions {
         };
         let emitter = &self.emitter;
         emitter.emit(EventKind::SessionStarted, &id, &started).await;
+        drop(start);
         if !tab.is_new_window() {
             note_navigation(self, &session, &url).await;
         } else if tab.persists() {
             self.persist();
         }
         Ok(())
+    }
+
+    /// Close the page of a window that is no tab, unless that is done.
+    async fn forget(&self, session: &Session) {
+        let was_live = {
+            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            live.remove(&session.id).is_some()
+        };
+        if was_live {
+            session.shutdown().await;
+        }
     }
 
     /// A window is as big as the page that opened it, and as much of a phone.
@@ -676,14 +740,18 @@ impl Sessions {
     }
 
     /// The tab must not sleep: somebody is at it (`Session::watched`), or a
-    /// window of its is open, which may have something to tell it.
+    /// window of its is open, which may have something to tell it, or it is a
+    /// window itself that is no tab yet.
     pub(super) fn is_needed(&self, session: &Session) -> bool {
         let id = &session.id;
         let is_from = |window: &Window| window.opener == *id;
+        let is_or_opened = |coming: &HashMap<String, Coming>| {
+            coming.iter().any(|(target, window)| {
+                !window.gone && (session.has_target(target) || session.has_target(&window.opener))
+            })
+        };
         session.watched()
-            || self
-                .windows
-                .any(|window| session.has_target(&window.opener))
+            || is_or_opened(&self.windows.0.borrow())
             || self
                 .live_sessions()
                 .iter()

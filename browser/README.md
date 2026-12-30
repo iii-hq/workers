@@ -1792,7 +1792,8 @@ Limits:
 - The first request of a window leaves before the worker reaches it, so a phone
   gets what the site gives a computer, at the size of a phone. A reload asks
   again as a phone. With a Chromium of a provider, and on Windows, that request
-  may say `HeadlessChrome`, which some sites refuse.
+  may say `HeadlessChrome`, which some sites refuse. One to a site that the
+  origin rules forbid has left too when the window is closed for it.
 - What a window asks (`alert`, `confirm`, `prompt`) before it is a tab is
   answered at once, for nobody: an `alert` is accepted, the rest refused.
   `asked` of the first `browser::act` there says so. A window that asks more

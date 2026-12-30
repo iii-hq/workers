@@ -596,6 +596,8 @@ pub struct Tab {
     /// The `ttl_ms` timer: sleeps until `created_ms + ttl_ms`, then closes
     /// the tab. Aborted when the tab closes first.
     expiry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Kept while a site's window is told as a tab: its end is told after.
+    start: tokio::sync::Mutex<()>,
     /// Screencast frame cursor. On the tab, not the page, so a viewer that
     /// ignores frames older than the last one it saw keeps working after
     /// the tab slept and woke into a fresh page.
@@ -703,6 +705,7 @@ impl Tab {
             last_used_ms: AtomicU64::new(now_ms() as u64),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
             field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
@@ -2656,6 +2659,7 @@ impl Sessions {
                 last_used_ms: AtomicU64::new(now_ms() as u64),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
+                start: tokio::sync::Mutex::default(),
                 frame_seq: AtomicU64::new(0),
                 field_rev: AtomicU64::new(0),
                 ref_counter: AtomicU64::new(0),
@@ -3313,10 +3317,15 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&session.id);
             session.detach().await;
+            // A window on its way to be a tab: nobody knows of it.
+            if self.tab(&session.id).is_none() {
+                continue;
+            }
             if session.tab.persists() {
                 self.emit_updated(&session.tab, false).await;
             } else {
                 self.remove_tab(&session.id);
+                drop(session.tab.start.lock().await);
                 self.emit_stopped(&session.id, "crashed").await;
             }
         }
@@ -3542,6 +3551,7 @@ impl Sessions {
             last_used_ms: AtomicU64::new(now as u64),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
             field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
@@ -3788,6 +3798,7 @@ impl Sessions {
             self.persist();
         }
         self.window_left(&tab);
+        drop(tab.start.lock().await);
         self.emit_stopped(id, reason).await;
         if close_browser {
             self.shutdown_browser_soon().await;
@@ -5306,9 +5317,7 @@ async fn launch_resolved(
     // browser says what it wants to, and Windows prints no version.
     let user_agent = match headless && provided.is_none() && !cfg!(windows) {
         true => {
-            let path = resolved.path.clone();
-            let version = move || crate::functions::doctor::chromium_version(&path);
-            let version = tokio::task::spawn_blocking(version).await.ok().flatten();
+            let version = crate::functions::doctor::version_soon(&resolved.path).await;
             version.and_then(|version| resize::plain_user_agent(&version))
         }
         false => None,
@@ -6544,7 +6553,7 @@ async fn spawn_event_pumps(
             let sx = sessions.clone();
             tasks.push(tokio::spawn(async move {
                 while let Some(event) = events.next().await {
-                    let own = main_frame.as_ref().is_none_or(|id| *id == event.frame_id);
+                    let own = main_frame.as_ref() == Some(&event.frame_id);
                     if !sx.downloads_here(&s, own, &event.frame_id).await {
                         continue;
                     }
@@ -7297,6 +7306,7 @@ mod tests {
             last_used_ms: AtomicU64::new(1),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
             field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),

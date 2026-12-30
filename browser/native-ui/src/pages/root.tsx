@@ -26,7 +26,14 @@ import {
   StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
-import { LIFECYCLE, listen, type Navigated, type SessionStarted, type SessionStopped, type SessionUpdated } from '../api'
+import {
+  LIFECYCLE,
+  listen,
+  type Navigated,
+  type SessionStarted,
+  type SessionStopped,
+  type SessionUpdated,
+} from '../api'
 import { readable } from '../format'
 import {
   closeTab,

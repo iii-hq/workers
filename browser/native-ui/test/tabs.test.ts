@@ -267,6 +267,37 @@ describe('live', () => {
     expect(host.find('screen').props?.session).toBe('t1')
   })
 
+  it('keeps no row of a window whose end was heard before its start', async () => {
+    const { host } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    const window = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    await host.emitObserved('browser::on-session-stopped', { session_id: 'w1', reason: 'closed' })
+    await host.emitObserved('browser::on-session-started', { ...window, by: 'person' })
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('t1')
+    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 't2', 'header:incognito', 't3'])
+  })
+
+  it('keeps a window that a read on its way does not know yet', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    let answer = (_: unknown) => {}
+    fake.overrides['browser::sessions::list'] = () => new Promise((done) => (answer = done))
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    const window = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    await host.emitObserved('browser::on-session-started', { ...window, by: 'person' })
+    delete fake.overrides['browser::sessions::list']
+    const before = [...fake.tabs]
+    fake.tabs.splice(1, 0, { title: '', active: true, ...window })
+    answer({ sessions: before })
+    await host.tick(0)
+    expect(host.find('screen').props?.session).toBe('w1')
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('w1')
+    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 'w1', 't2', 'header:incognito', 't3'])
+  })
+
   it('stops listening while hidden and reads again when visible', async () => {
     const { host, fake } = await start({ tabs: TABS })
     await host.env({ visible: false })
