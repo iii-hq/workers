@@ -676,6 +676,8 @@ function holdFrames(debuggee) {
 async function freeFrames(debuggee) {
   await new Promise((resolve) => setTimeout(resolve, HELD_AFTER_MS))
   await Promise.all(debuggee.touches)
+  // The tab may have another by now: a viewer that went and came back.
+  if (debuggees.get(debuggee.tabId) !== debuggee) return
   if (debuggee.hand || !debuggee.holds) return
   debuggee.holds = false
   // They are told of again, as new.
@@ -722,7 +724,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       frames.delete((all.find(({ box }) => box === null) ?? all[0]).id)
     }
     const id = targetInfo.targetId
-    const known = debuggee.known?.get(id)
+    // One that waits is new, also where it is: it went to another site.
+    const known = waitingForDebugger ? undefined : debuggee.known?.get(id)
     const came = waitingForDebugger || known ? 0 : performance.now()
     const frame = Object.assign(known ?? { id }, { session: sessionId, came, gone: false })
     frames.set(id, frame)

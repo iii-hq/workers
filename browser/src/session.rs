@@ -4358,22 +4358,27 @@ impl Sessions {
 
     /// While frames of a page wait for the live view's host (a finger is on
     /// the page): one that goes or hangs meanwhile would leave them blank, also
-    /// for an agent, so another takes its place at once, and lets them in.
+    /// for an agent, so another takes its place at once, and lets them in. One
+    /// that answers again may stay (`live_host`), and is watched on.
     /// (Boxed: it may open a host, and a host starts it.)
     fn mind_waiting_frames(
         self: Arc<Self>,
         shared: Arc<SharedBrowser>,
     ) -> futures::future::BoxFuture<'static, ()> {
         Box::pin(async move {
-            let Some(host) = shared.live_host.lock().await.clone() else {
-                return;
-            };
-            if !host.left_frames_waiting().await {
-                return;
-            }
             let why = CallError::Gone("the live-view host went with frames waiting".to_string());
-            if let Err(error) = self.live_host(&shared, Some((&host, &why))).await {
-                tracing::warn!(%error, "webrtc live view: frames may wait for a host that is gone");
+            loop {
+                let Some(host) = shared.live_host.lock().await.clone() else {
+                    return;
+                };
+                // Nothing waits for a new one.
+                if !host.left_frames_waiting().await {
+                    return;
+                }
+                if let Err(error) = self.live_host(&shared, Some((&host, &why))).await {
+                    tracing::warn!(%error, "webrtc live view: frames may wait for a host that is gone");
+                    return;
+                }
             }
         })
     }

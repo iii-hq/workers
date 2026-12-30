@@ -2750,6 +2750,108 @@ async fn frames_come_in_when_the_live_view_host_goes() {
     client.shutdown_async().await;
 }
 
+/// A viewer that goes with a finger on the page and is back at once: what the
+/// old one's finger left to do half a second later (2.5 s here, for the new
+/// finger to be there by then) does not reach the new one's, and a frame that
+/// comes under that waits.
+#[tokio::test]
+async fn frames_wait_under_the_finger_of_a_stream_that_starts_over() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let later = "{ const real = setTimeout; globalThis.setTimeout = (then, ms, ...args) =>\
+        real(then, ms === HELD_AFTER_MS ? 2500 : ms, ...args) }";
+    in_host(&h, later).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+    call(&client, "browser::stream::stop", viewer.clone()).await;
+    let gone = Instant::now();
+    evaluate(&client, &watcher, "pc.close(); true").await;
+    watch(&client, &watcher, &viewer).await;
+    wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    sleep(Duration::from_millis(2900).saturating_sub(gone.elapsed())).await;
+
+    evaluate(&client, &id, "bring('under', true)").await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(evaluate(&client, &id, &came("under")).await, false);
+    move_fingers(&client, &watcher, "send('e', [], 4000)").await;
+    wait_for(&client, &id, &came("under")).await;
+    client.shutdown_async().await;
+}
+
+/// A frame that comes from another site again under a new finger (it was on the
+/// page's own meanwhile) waits like a new one, though it is one of those the
+/// host was about to be told of again as the last finger left (`known`, which
+/// the answer kept back here leaves there): it comes in with the finger down.
+#[tokio::test]
+async fn a_frame_that_comes_again_under_a_finger_comes_in() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    evaluate(&client, &id, "bring('goes', false)").await;
+    wait_for(&client, &id, &came("goes")).await;
+    let kept = "{ const real = chrome.debugger.sendCommand; let offs = 0
+        chrome.debugger.sendCommand = async (target, method, params) => {
+            const answer = await real.call(chrome.debugger, target, method, params)
+            if (params?.autoAttach === false) await new Promise(() => offs++)
+            return answer
+        }
+        globalThis.offs = () => offs }";
+    in_host(&h, kept).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    move_fingers(&client, &watcher, "send('e', [], 900)").await;
+    let off =
+        "(async () => { while (!offs()) await new Promise((done) => setTimeout(done, 20)) })()";
+    in_host(&h, off).await;
+
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    let goes = "{ const frame = document.querySelector('iframe'); const far = frame.src;\
+        frame.onload = () => { came = []; frame.onload = () => came.push('goes'); frame.src = far };\
+        came = []; frame.src = '/' } true";
+    evaluate(&client, &id, goes).await;
+    wait_for(&client, &id, &came("goes")).await;
+    client.shutdown_async().await;
+}
+
+/// A host that hangs with two viewers and answers again is kept, and still
+/// looked after: when it hangs once more under the same finger, what waits
+/// for it comes in.
+#[tokio::test]
+async fn a_host_that_hangs_again_under_a_finger_is_replaced() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let (id, watcher) = phone_by_video(&client, &serve_html(page_that_brings_frames())).await;
+    let second = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "second", "scale": 1 });
+    watch(&client, &second, &viewer).await;
+    move_fingers(&client, &watcher, FINGER_DOWN).await;
+    evaluate(&client, &id, "bring('waits', true)").await;
+    let hosts = live_hosts(&h).await;
+    let hangs = |ms: u32| {
+        format!(
+            "setTimeout(() => {{ const end = performance.now() + {ms}; while (performance.now() < end); }}, 50)"
+        )
+    };
+    // Given up on after 4 to 5 s, and asked once more for 2.
+    in_host(&h, &hangs(5200)).await;
+    sleep(Duration::from_millis(6500)).await;
+    assert_eq!(live_hosts(&h).await, hosts, "another host");
+    assert_eq!(evaluate(&client, &id, &came("waits")).await, false);
+    in_host(&h, &hangs(600_000)).await;
+    wait_for(&client, &id, &came("waits")).await;
+    client.shutdown_async().await;
+}
+
 /// A page without frames of other sites gets the fingers as they come: at
 /// once, as touches, with nothing asked of the page. Chromium is told that a
 /// frame to come waits, once, and half a second after the last finger that
