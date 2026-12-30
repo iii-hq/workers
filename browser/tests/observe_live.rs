@@ -286,7 +286,7 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
             Duration::from_secs(10),
             client.call(CallRequest {
                 function_id: "engine::functions::list".into(),
-                payload: json!({}),
+                payload: json!({ "include_internal": true }),
                 action: None,
                 timeout_ms: Some(10_000),
             }),
