@@ -74,6 +74,13 @@
           "null"
         ]
       },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "title": {
         "type": [
           "string",

@@ -58,6 +58,8 @@ const COMES: Duration = Duration::from_millis(500);
 const MAX_OPEN: usize = 8;
 /// Questions remembered for the acts that caused them, and for how long.
 const MAX_ASKED: usize = 20;
+/// Of those that a person answered.
+const MAX_ANSWERED: usize = 8;
 const ASKED_FOR: Duration = Duration::from_secs(60);
 /// Characters of a page's words.
 const MAX_MESSAGE: usize = 2_000;
@@ -328,10 +330,10 @@ struct Asking {
     /// When `browser::ask::get` was called, and when an observer was last seen.
     looked: Option<Instant>,
     seen: Option<Instant>,
-    /// When a person's screen called it, and the question a person answered
-    /// last.
+    /// When a person's screen called it, and the last questions that a person
+    /// answered.
     person: Option<Instant>,
-    answered: Option<String>,
+    answered: VecDeque<String>,
     /// The page (by the tab's generation) that asked lately, when, and whether
     /// it was told to stop.
     page: u64,
@@ -539,22 +541,18 @@ impl Asks {
         loop {
             {
                 let inner = self.lock();
-                match inner.theirs(None) {
-                    Some(open) => last.clone_from(&open.ask.id),
-                    None if inner.answered.as_ref() == Some(&last) => return Went::Answered,
-                    None if inner.open.iter().any(|open| open.ask.id == last) => {
-                        return Went::Alone;
-                    }
-                    None => return Went::Gone,
+                let still = inner.open.iter().find(|open| open.ask.id == last);
+                match (inner.theirs(None), still) {
+                    (Some(open), _) => last.clone_from(&open.ask.id),
+                    // Whether that goes through is not known yet.
+                    (None, Some(open)) if open.answering => {}
+                    (None, Some(_)) => return Went::Alone,
+                    (None, None) if inner.answered.contains(&last) => return Went::Answered,
+                    (None, None) => return Went::Gone,
                 }
             }
             tokio::time::sleep(TICK).await;
         }
-    }
-
-    /// A person answers it.
-    pub fn is_answered(&self, id: &str) {
-        self.lock().answered = Some(id.to_string());
     }
 
     /// The questions that wait for a person.
@@ -1216,7 +1214,7 @@ impl Session {
             (false, true) => {
                 // The page hears that nothing was chosen.
                 for id in self.asks().of_fields() {
-                    let _ = self.give_answer(&id, Answer::with(false), false).await;
+                    let _ = self.give_answer(&id, Answer::with(false), By::Page).await;
                 }
                 let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
@@ -1418,7 +1416,7 @@ impl Session {
             let session = self.clone();
             tokio::spawn(async move {
                 let answer = Answer::with(ok);
-                if let Err(error) = session.give_answer(&id, answer, false).await {
+                if let Err(error) = session.give_answer(&id, answer, By::Page).await {
                     tracing::debug!(session_id = %session.id, %error, "a page's question was not answered");
                 }
             });
@@ -1473,11 +1471,16 @@ impl Session {
     }
 
     /// `browser::ask::answer`: false when nothing waits for it any more.
-    pub async fn answer_ask(self: &Arc<Self>, id: &str, answer: Answer) -> Result<bool, String> {
+    pub async fn answer_ask(
+        self: &Arc<Self>,
+        id: &str,
+        answer: Answer,
+        by: By,
+    ) -> Result<bool, String> {
         if answer.ok != Some(false) {
             self.end_denied(id).await?;
         }
-        self.give_answer(id, answer, true).await
+        self.give_answer(id, answer, by).await
     }
 
     /// The rules may be others than when files were asked for: then the page
@@ -1494,7 +1497,7 @@ impl Session {
         let Some(why) = self.fields.denies_files(&owners) else {
             return Ok(());
         };
-        let _ = self.give_answer(id, Answer::with(false), false).await;
+        let _ = self.give_answer(id, Answer::with(false), By::Page).await;
         let mut inner = self.asks().lock();
         if let Some(logged) = inner.log.iter_mut().find(|logged| logged.id == id) {
             logged.denied = Some(why.clone());
@@ -1502,12 +1505,12 @@ impl Session {
         Err(why)
     }
 
-    /// `theirs`: somebody answered, and not the worker for nobody.
+    /// `by`: `Page` when the worker answers for nobody.
     async fn give_answer(
         self: &Arc<Self>,
         id: &str,
         answer: Answer,
-        theirs: bool,
+        by: By,
     ) -> Result<bool, String> {
         /// What an answer needs once the lock is gone.
         enum To {
@@ -1541,6 +1544,13 @@ impl Session {
                     To::Files(doc.clone(), *n, *node, folder, came.clone())
                 }
             };
+            // Before the page has it: the question may be gone the moment after.
+            if by == By::Person {
+                inner.answered.push_back(id.to_string());
+                if inner.answered.len() > MAX_ANSWERED {
+                    inner.answered.pop_front();
+                }
+            }
             if answer.again == Some(false) && kind.can_be_muted() {
                 (inner.page, inner.muted) = (self.generation(), true);
             }
@@ -1579,6 +1589,9 @@ impl Session {
             }
         };
         let mut inner = self.asks().lock();
+        if done != Ok(true) {
+            inner.answered.retain(|answered| answered != id);
+        }
         let closed = match &done {
             // Asked on.
             Err(_) => {
@@ -1597,7 +1610,7 @@ impl Session {
         };
         drop(inner);
         self.closed(closed, ok);
-        if theirs && done == Ok(true) {
+        if by != By::Page && done == Ok(true) {
             // Never what was chosen or written, nor the page's words.
             tracing::info!(session_id = %self.id, ?kind, ok, options, files, "a page's question was answered");
         } else {
@@ -1824,13 +1837,29 @@ mod tests {
     #[tokio::test]
     async fn whoever_waits_for_an_answer_hears_how_it_went() {
         type Goes = fn(&mut Asking);
-        let ways: [(Goes, Went); 3] = [
+        let ways: [(Goes, Went); 5] = [
             (
                 |inner| {
-                    inner.answered = Some("a1".to_string());
+                    inner.answered.push_back("a1".to_string());
                     inner.close("a1", true);
                 },
                 Went::Answered,
+            ),
+            // And the next question of the page before anybody looked.
+            (
+                |inner| {
+                    inner.answered.extend(["a1", "a2"].map(str::to_string));
+                    inner.close("a1", true);
+                },
+                Went::Answered,
+            ),
+            // The answer did not fit, and they are gone.
+            (
+                |inner| {
+                    inner.answered.clear();
+                    inner.person = None;
+                },
+                Went::Alone,
             ),
             (|inner| drop(inner.close("a1", false)), Went::Gone),
             (|inner| inner.person = None, Went::Alone),
@@ -1842,7 +1871,7 @@ mod tests {
                 let mut inner = asks.lock();
                 inner.person = Some(Instant::now());
                 // Of another question, earlier.
-                inner.answered = Some("a0".to_string());
+                inner.answered.push_back("a0".to_string());
             }
             let (how, ()) = tokio::join!(asks.until_answered(), async {
                 tokio::time::sleep(TICK / 2).await;

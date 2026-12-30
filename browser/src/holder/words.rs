@@ -250,7 +250,7 @@ pub fn over(ended: &Ended, tab: &str, now: &Place) -> String {
         How::Replaced => "You asked for something else on this page meanwhile, so this request is \
              gone from their screen."
             .to_string(),
-        How::Closed => "The tab was closed.".to_string(),
+        How::Closed => CLOSED.to_string(),
     }
 }
 
@@ -290,6 +290,8 @@ pub const UNKNOWN: &str = "Nobody knows of this request any more. Look at the pa
 pub const NOT_DONE_YET: &str = "Nobody has done it yet, and the request is still on their screen. \
      Call again with this `handoff_id` to go on waiting, or say in the chat what you wait for and \
      end your turn.";
+pub const CLOSED: &str = "The tab was closed.";
+
 
 pub fn not_back_yet(held: Option<&Held>, now_ms: i64) -> String {
     let what = match held {

@@ -4587,11 +4587,10 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let words = words::theirs_to_answer(time.as_millis() as i64);
                     return turn::stop(words);
                 }
-                if turn::is_by_person() {
-                    session.asks().is_answered(&req.ask_id);
-                }
                 session.touch();
-                let ok = session.answer_ask(&req.ask_id, req.secret_answer).await;
+                let ok = session
+                    .answer_ask(&req.ask_id, req.secret_answer, turn::by())
+                    .await;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }

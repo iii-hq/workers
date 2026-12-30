@@ -81,6 +81,10 @@ pub struct HandoffOutput {
     /// Where it was when the person took it, or was asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<Place>,
+    /// The person who watches used this page too since your last call: see
+    /// `detail`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_acted: Option<bool>,
     /// What happened, and what to do next.
     pub detail: String,
 }
@@ -182,6 +186,8 @@ pub fn remove_script(handoff_id: &str) -> String {
 enum Over {
     /// A request, or a person's time with the page.
     Ended(Ended),
+    /// The tab closed under it, and the person is in a window that it opened.
+    Closed,
     /// What the page asked them is no longer theirs to answer, after so many ms.
     Asked(Went, i64),
     /// There was nothing to wait for.
@@ -203,10 +209,21 @@ async fn until_it_is_free(sessions: &Sessions, tab: &str, first: &mut Option<Str
                 None => Some(first.as_ref().and_then(|id| holds.ended(id)).cloned()),
             })
             .await;
+        if ended.is_none() && sessions.tab(tab).is_none() {
+            return Over::Closed;
+        }
         let session = sessions.get(tab);
         let asked = session.and_then(|session| Some((session.asks().theirs(None)?, session)));
         let Some((time, session)) = asked else {
             return match (ended, asked_them) {
+                // It was asked for by somebody else, who is told how it went.
+                (
+                    Some(Ended {
+                        how: How::Expired | How::Replaced,
+                        ..
+                    }),
+                    _,
+                ) => Over::Free,
                 (Some(ended), _) => Over::Ended(ended),
                 (None, Some((went, time))) => Over::Asked(went, time),
                 (None, None) => Over::Free,
@@ -226,6 +243,20 @@ async fn until_it_ends(sessions: &Sessions, id: &str) -> Over {
             (!lasts).then(ended)
         })
         .await
+}
+
+/// The page is not the agent's yet while the person has a question of its to
+/// answer. `over`: what it waited for, and how that ended.
+async fn until_nobody_is_asked(sessions: &Sessions, tab: &str, over: &Over) {
+    let is_over = |how| !matches!(how, How::Expired | How::Replaced | How::Closed);
+    if !matches!(over, Over::Ended(ended) if is_over(ended.how)) {
+        return;
+    }
+    while let Some(session) = sessions.get(tab)
+        && session.asks().theirs(None).is_some()
+    {
+        session.asks().until_answered().await;
+    }
 }
 
 /// The banner in a tab that has its own window, until the request is over.
@@ -317,7 +348,11 @@ pub(super) async fn wait_for_person(
     let over = {
         let ends = async {
             match id.clone() {
-                Some(id) => until_it_ends(sessions, &id).await,
+                Some(id) => {
+                    let over = until_it_ends(sessions, &id).await;
+                    until_nobody_is_asked(sessions, &tab.id, &over).await;
+                    over
+                }
                 None => until_it_is_free(sessions, &tab.id, &mut id).await,
             }
         };
@@ -334,10 +369,11 @@ pub(super) async fn wait_for_person(
     let is_free = matches!(over, Some(Over::Free));
     let mut told = told(sessions, &tab.id, id, over).await;
     if told.confirmed {
-        let (_, news) = sessions.news(&tab.id, &who);
+        let (person_acted, news) = sessions.news(&tab.id, &who);
         // What else it waited for says so itself.
         if let Some(news) = news.filter(|_| is_free) {
             told.detail = format!("{} {news}", told.detail);
+            told.person_acted = person_acted.then_some(true);
         }
     }
     Ok(told)
@@ -374,6 +410,12 @@ async fn told(
                 words::asked_them(*went, *time, &place),
             )
         }
+        Some(Over::Closed) => (
+            false,
+            resolved_via(How::Closed),
+            None,
+            words::CLOSED.to_string(),
+        ),
         Some(Over::Free) => (true, "given_back", None, words::FREE.to_string()),
         Some(Over::Unknown) => (false, "cancelled", None, words::UNKNOWN.to_string()),
         None => {
@@ -389,6 +431,12 @@ async fn told(
     if let Some(held) = held.filter(|held| confirmed && !is_request(held)) {
         detail = format!("{detail} {}", words::meanwhile(tab, &held, now_ms()));
     }
+    // It gave up on that alone.
+    let session = sessions.get(tab).filter(|_| confirmed);
+    if let Some(time) = session.and_then(|session| session.asks().theirs(None)) {
+        let words = words::theirs_to_answer(time.as_millis() as i64);
+        detail = format!("{detail} {words}");
+    }
     let ended = match over {
         Some(Over::Ended(ended)) => Some(ended.id),
         _ => None,
@@ -400,6 +448,7 @@ async fn told(
         title: (!place.title.is_empty()).then_some(place.title),
         url: place.url,
         was,
+        person_acted: None,
         detail,
     }
 }
