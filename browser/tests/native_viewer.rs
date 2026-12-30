@@ -37,6 +37,8 @@ mod required;
 mod typing;
 #[path = "native_viewer/windows.rs"]
 mod windows;
+#[path = "native_viewer/wrong.rs"]
+mod wrong;
 
 struct Harness {
     iii: Child,

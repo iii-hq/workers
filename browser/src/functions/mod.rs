@@ -39,6 +39,7 @@ pub mod stream;
 pub mod styles;
 mod turn;
 pub mod upload;
+pub mod wrong;
 pub mod zoom;
 
 use std::sync::Arc;
@@ -594,6 +595,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
             recording::RECORDING_KEEP_ID,
             recording::RECORDING_KEEP_DESC,
         ),
+        spec::<wrong::WrongReadInput, wrong::WrongReadOutput>(
+            wrong::WRONG_READ_ID,
+            wrong::WRONG_READ_DESC,
+        ),
+        spec::<wrong::WrongDetailInput, crate::wrong::Detail>(
+            wrong::WRONG_DETAIL_ID,
+            wrong::WRONG_DETAIL_DESC,
+        ),
         spec::<hint::PickHintInput, hint::PickHintOutput>(PICK_HINT_ID, PICK_HINT_DESC),
         spec::<pick::PickStartInput, pick::AckOutput>(PICK_START_ID, PICK_START_DESC),
         spec::<pick::PickResolveInput, pick::AckOutput>(PICK_RESOLVE_ID, PICK_RESOLVE_DESC),
@@ -685,6 +694,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_field(iii, sessions);
     register_ask(iii, sessions);
     recording::register(iii, sessions);
+    wrong::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
     register_pick_resolve(iii, sessions);
@@ -940,7 +950,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
-                        let (headless, console_entries) = match &live {
+                        let (headless, console_entries, wrong) = match &live {
                             Some(session) => {
                                 // Chromium holds Runtime.evaluate while a
                                 // navigation is pending: a tab still loading
@@ -960,9 +970,9 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner())
                                     .len() as u64;
-                                (session.headless, entries)
+                                (session.headless, entries, session.wrong.count())
                             }
-                            None => (headless_default, 0),
+                            None => (headless_default, 0, 0),
                         };
                         let title = tab.title();
                         let favicon = tab.favicon();
@@ -984,6 +994,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
+                            wrong,
                             handoffs: Vec::new(),
                             conversation_id: tab.conversation_id.clone(),
                             conversation: None,

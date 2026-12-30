@@ -1285,7 +1285,7 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its `holder` did ([Who has a page](#who-has-a-page)) | `{ session_id, active, url, title, holder, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, wrong, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
@@ -1971,6 +1971,55 @@ with the name of that conversation in `conversation`. All of this decides who
 goes first, what the screen says, and which conversation hears that a page is
 free. It is no permission: any caller can use any tab, and one in a shell could
 call itself a person.
+
+## What went wrong on a page
+
+A person who looks at a page wants to know why it is broken, without reading a
+console. `browser::wrong::read` has one row for each thing that went wrong on
+the page a tab shows, the latest first and 50 at most, and how many there are
+is `wrong` in the tab's row of `browser::sessions::list` and in
+`browser::on-session-updated`. The worker groups and counts, and makes no
+sentences: that is for the screen. Both functions are internal; an agent has
+`browser::network::read` and `browser::console::read`.
+
+```json
+{ "id": 1798642057693, "kind": "answered", "method": "GET", "host": "shop.example", "path": "/api/orders", "of": "data", "status": 500, "times": 2, "first": 1798642057684, "last": 1798642058292, "took_ms": 1200 }
+```
+
+| `kind` | What happened | It has |
+|---|---|---|
+| `answered` | A server answered with a 4xx or a 5xx | `method`, `host`, `path`, `of`, `status`, `took_ms` |
+| `unreachable` | A request got no answer that the page may use. One row for a host and an `error`, whatever was asked for | The same (`status` only when the answer broke off), and `error`, Chromium's word: `ERR_NAME_NOT_RESOLVED`, `ERR_CONNECTION_REFUSED`, or `ERR_BLOCKED_BY_RESPONSE…` and `ERR_BLOCKED_BY_ORB` where the other site keeps its answer from this page |
+| `threw` | A script threw, or a promise failed, and nothing caught it | `host`, `path`, `line` (from 1), `secret_text` |
+| `logged` | The page called `console.error`, or Chromium wrote an error of its own there: what CORS or the page's own rules stopped has such a line, and is no `unreachable` | The same |
+
+`of` is what the request was for: `page` (the page itself), `frame`, `picture`,
+`style`, `script`, `font`, `media`, `data` or `other`. What isn't known is
+absent.
+
+- **Of the page shown.** A new document begins the list again, with its own
+  failed request in it; a step inside a single-page app doesn't. So does a tab
+  that comes back from sleep, which opens its page anew: while it sleeps `wrong`
+  is 0 and the list empty. A page that Chromium kept and brings back (**Back**) has the rows
+  it had.
+- **Left out**: what the page cancelled, what a rule of the operator's blocked,
+  a missing `favicon.ico`, the icon this worker asks for, the console line in
+  which Chromium repeats a failed request, a promise that is caught late, and
+  extensions. A frame of another site has a process of its own and isn't heard,
+  as in `browser::network::read`; one of the page's own site is, from whatever
+  port or host of it.
+- **In full**: `browser::wrong::detail { session_id, id }` gives the last time
+  of a row: `secret_url`, the request with its query, and `secret_answer`, the
+  first 2,000 characters of what the server answered, when that is text; or
+  `secret_stack`, the error with its stack. `cut` says that there was more. The
+  answer is asked of Chromium at that moment and for a failed request alone.
+  `kept` is false once it is gone, or the tab shows another page.
+- **What a page writes may hold a person's data.** All of this is in memory
+  alone. The first line of an error (200 characters, with nothing in it that
+  turns the text around it), an address with its query, an answer and a stack go
+  out under names with `secret`, which the SDK leaves out of the engine's traces;
+  none is in the log, and neither function can be observed.
+- A tab asleep stays asleep, whoever asks, and reading keeps no tab awake.
 
 ## Element picking
 
