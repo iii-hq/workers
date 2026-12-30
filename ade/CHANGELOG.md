@@ -42,6 +42,8 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- A pin or an archived chat shows in every open chat list of the tab at once. Two lists side by side
+  each kept their own, and the last one to change saved over the other.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -59,6 +61,14 @@
   so. The Markdown export and the handoff summary name such a message as another chat's, not as
   yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
   older messages look as before.
+- **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
+  chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
+  started it. A click opens it, and it folds to "…" when there is no room. The project starts a new
+  chat in it. The title opens the chat's menu, the same as in the list, with **Conversation
+  details** in it; a double-click or F2 renames the chat in place. A chat that a schedule started
+  says so behind its title and opens the schedule. The project's chip under the header is gone.
+- **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
+  begins: the name is that chat's title of now, and opens it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

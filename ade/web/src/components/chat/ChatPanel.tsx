@@ -156,6 +156,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    openConversation,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -512,6 +513,18 @@ export function ChatPanel({
     [createNew, setWorkingDir, showInPane],
   )
 
+  // From the header's breadcrumb. A pinned pane keeps its chat, so there the
+  // new one opens where chats do.
+  const handleCreateInProject = useCallback(
+    (folder: string) => {
+      if (!pinned) return handleProjectAdded(folder)
+      const id = createNew()
+      setWorkingDir(id, folder)
+      openConversation(id)
+    },
+    [pinned, handleProjectAdded, createNew, setWorkingDir, openConversation],
+  )
+
   // The shortcuts reach the pane through the request bus (App dispatches
   // them); a pinned pane leaves the global chat's dialogs alone, and of two
   // unpinned ones only the lead (the one used last) answers.
@@ -799,6 +812,9 @@ export function ChatPanel({
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onStartNewChat={handleNewChat}
+            onCreateInProject={handleCreateInProject}
+            onRemove={requestRemoval}
+            pinned={pinned}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

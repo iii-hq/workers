@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 /**
  * How the reader arranged the chat list, beyond pins: what they archived and
@@ -113,6 +113,9 @@ export function moveBeside(
 const toggled = (list: readonly string[], id: string): string[] =>
   list.includes(id) ? list.filter((x) => x !== id) : [id, ...list]
 
+/** Every mounted reader: what the chat's header archives leaves the list. */
+const readers = new Set<(arrangement: ChatListArrangement) => void>()
+
 export function useChatListArrangement(): {
   arrangement: ChatListArrangement
   archivedChats: ReadonlySet<string>
@@ -136,20 +139,28 @@ export function useChatListArrangement(): {
   ) => void
 } {
   const [arrangement, setArrangement] = useState(load)
+  const latest = useRef(arrangement)
   useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) setArrangement(load())
+    const read = (next: ChatListArrangement) => {
+      latest.current = next
+      setArrangement(next)
     }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) read(load())
+    }
+    readers.add(read)
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
+    return () => {
+      readers.delete(read)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [])
   const update = useCallback(
     (change: (current: ChatListArrangement) => ChatListArrangement) => {
-      setArrangement((current) => {
-        const next = change(current)
-        if (next !== current) save(next)
-        return next
-      })
+      const next = change(latest.current)
+      if (next === latest.current) return
+      save(next)
+      for (const read of [...readers]) read(next)
     },
     [],
   )

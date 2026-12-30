@@ -18,6 +18,15 @@ stopped, is adapted from T3 Code (https://github.com/pingdotgg/t3code, commit
 web/src/components/chat/chat-name, FoldedMessageHeader.tsx,
 SentByChatMessage.tsx and TurnStoppedRow.tsx.
 
+web/src/components/chat/header and web/src/components/ui/MiddleTruncate.tsx
+follow T3 Code's chat header (https://github.com/pingdotgg/t3code, commit
+d43d9ad183e). Each file that comes from there says what was changed for iii:
+
+- apps/web/src/components: WorkspaceBreadcrumb.tsx, chat/ChatHeader.tsx,
+  ui/middle-truncate.tsx
+- apps/web/src/components/ChatView.tsx and
+  packages/client-runtime/src/threadOrigin.ts, for chat-origin.ts
+
 T3 Code is under this license:
 
 MIT License

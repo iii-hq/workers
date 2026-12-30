@@ -1,5 +1,10 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { createContext, type RefObject, useEffect } from 'react'
+import {
+  createContext,
+  type RefObject,
+  useEffect,
+  useSyncExternalStore,
+} from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
@@ -283,6 +288,7 @@ export function endSideChat(
 
 /** How many of this tab's chat panels show each conversation. */
 const displayedHere = new Map<string, number>()
+const displayedListeners = new Set<() => void>()
 /** Release of the shared lock that tells other tabs this one shows an id. */
 const shownLocks = new Map<string, () => void>()
 const SHOWN_LOCK = 'iii-ade-shown:'
@@ -295,6 +301,7 @@ const SHOWN_LOCK = 'iii-ade-shown:'
  */
 export function markDisplayed(id: string): () => void {
   displayedHere.set(id, (displayedHere.get(id) ?? 0) + 1)
+  for (const listener of [...displayedListeners]) listener()
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   if (locks && !shownLocks.has(id)) {
     let release: () => void = () => {}
@@ -319,6 +326,7 @@ export function markDisplayed(id: string): () => void {
     displayedHere.delete(id)
     shownLocks.get(id)?.()
     shownLocks.delete(id)
+    for (const listener of [...displayedListeners]) listener()
   }
 }
 
@@ -339,6 +347,17 @@ export async function shownInAnyTab(): Promise<Set<string>> {
 /** Whether a panel of this tab still shows `id`. */
 export function isDisplayedHere(id: string): boolean {
   return displayedHere.has(id)
+}
+
+/** `isDisplayedHere`, kept current while panels open and close. */
+export function useDisplayedHere(id: string | null): boolean {
+  const read = () => id !== null && isDisplayedHere(id)
+  return useSyncExternalStore(subscribeDisplayed, read, read)
+}
+
+function subscribeDisplayed(listener: () => void): () => void {
+  displayedListeners.add(listener)
+  return () => displayedListeners.delete(listener)
 }
 
 /**

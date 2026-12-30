@@ -309,7 +309,8 @@ export function useMentionView(
   )
   const isLive = live !== undefined
   useEffect(() => {
-    if (isLive && !readLive) return
+    // No id: a reader that has no item right now.
+    if (!id || (isLive && !readLive)) return
     void requestMentionView(name, id)
   }, [name, id, isLive, readLive])
   return useMemo(() => {
