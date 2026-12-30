@@ -1692,11 +1692,12 @@ secure?, by, rect? }` and, by its `kind`:
 
 `{ ok: false }` closes any of them with nothing chosen.
 
-An answer may be a password, and files are the person's own. The SDK keeps what a
-call is given in the engine's traces, except under a name with `secret` in it,
-hence these names. None of the three functions can be observed. A date or a
-colour that counts as a password ([Typing from a phone](#typing-from-a-phone))
-is asked about without its value.
+An answer may be a password, and files are the person's own. The SDK keeps what
+functions take and answer in the engine's traces, except under a name with
+`secret` in it, hence `secret_value`, `secret_answer` and `secret_file`. The
+page's own words are kept, and which options of a list are selected. None of the
+three functions can be observed. A date or a colour that counts as a password
+([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
 
 - **Who is asked.** A question waits ten minutes for those who watch: whoever
   observes `browser::on-ask-event` (also for ten seconds after they went, a
