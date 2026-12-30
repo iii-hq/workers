@@ -99,6 +99,44 @@ describe('CommandPalette row tags', () => {
     ).toContain('All')
   })
 
+  // Prevents: a Japanese, Chinese or Korean word finished with Enter that runs
+  // the first result.
+  it.each([
+    ['isComposing', { isComposing: true }],
+    ['keyCode 229', { keyCode: 229 }],
+  ])('leaves keys marked %s to the input method', async (_, mark) => {
+    const ran: string[] = []
+    let closed = 0
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          onClose={() => {
+            closed += 1
+          }}
+          localEntries={entries.map((entry) => ({
+            ...entry,
+            run: () => ran.push(entry.id),
+          }))}
+          onOpenWorker={() => {}}
+          onOpenFunction={() => {}}
+          readInventory={readInventory}
+          initialQuery=">"
+        />,
+      )
+    })
+    const input = document.querySelector('[aria-label="Search the ADE"]')
+    const press = (key: string, extra: KeyboardEventInit = {}) =>
+      act(() => {
+        const init = { key, bubbles: true, cancelable: true, ...extra }
+        input?.dispatchEvent(new KeyboardEvent('keydown', init))
+      })
+    press('Enter', mark)
+    expect([ran, closed]).toEqual([[], 0])
+    press('Enter')
+    expect(ran).toHaveLength(1)
+  })
+
   // QA 2026-11-16 F11: the right-hand tag read "C…", "B…", "F." The tag's
   // own `max-w-[40%]` was a percentage of its shrink-wrapped slot — circular,
   // so it resolved to less than the word. The slot carries the 40% cap (of
