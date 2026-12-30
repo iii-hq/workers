@@ -9,16 +9,17 @@ import { chatWindowFromHash, shellForHash } from '@/hooks/use-hash-route'
 
 const NAME_PREFIX = 'iii-chat-'
 
-/** The browser window name of a chat's own window. */
-function chatWindowName(sessionId: string): string {
+/** The browser window name of a chat's own window, which `window.open` finds it by. */
+export function chatWindowName(sessionId: string): string {
   return `${NAME_PREFIX}${sessionId}`
 }
 
 let own: string | null | undefined
 
 /**
- * The window's name follows its address and survives a reload: that is how a
- * window reloaded with settings open is still the chat's.
+ * The window's name follows its address, so that a window that moved on to
+ * another chat is found under that one. It also survives a reload, which is
+ * how a window reloaded with settings open is still the chat's.
  */
 function settle(): string | null {
   if (typeof window === 'undefined') return null

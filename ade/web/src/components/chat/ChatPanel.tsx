@@ -45,7 +45,7 @@ import {
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
 import { chatWindowSession } from '@/lib/chat-window-identity'
-import { sendDraftWhenReady } from '@/lib/composer-insert'
+import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
@@ -56,8 +56,10 @@ import {
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
 import { saveNewChatNoProject } from '@/lib/storage'
+import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -131,6 +133,7 @@ export function ChatPanel({
     active,
     watchConversation,
     createNew,
+    discardDraft,
     select,
     rename,
     saveDetails,
@@ -155,6 +158,7 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
+    olderConversations,
     missingConversationIds,
     restoreDraft,
     openConversationInPanel,
@@ -406,9 +410,38 @@ export function ChatPanel({
 
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
+  const stayOnListRef = useRef(false)
+  const displayedIdRef = useRef(displayedId)
+  displayedIdRef.current = displayedId
   useEffect(() => {
-    if (mobileViewport && displayedId) setNarrowView('chat')
+    const stay = stayOnListRef.current
+    stayOnListRef.current = false
+    if (mobileViewport && displayedId && !stay) setNarrowView('chat')
   }, [displayedId, mobileViewport])
+
+  const handleDiscardDraft = useCallback(
+    (id: string, keyboard: boolean) => {
+      const discarded = discardDraft(id)
+      if (!discarded) return
+      const { replacement } = discarded
+      // A blank chat takes the open one's place, and gives it back on undo: a
+      // phone stays on the list through both.
+      stayOnListRef.current = replacement !== null
+      offerUndo({
+        kind: 'discard-draft',
+        summary: (count) =>
+          count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
+        undo: () => {
+          stayOnListRef.current =
+            replacement !== null && displayedIdRef.current === replacement
+          discarded.undo()
+        },
+        commit: discarded.commit,
+        focus: keyboard,
+      })
+    },
+    [discardDraft],
+  )
 
   // An outside request to show a chat (a setup wizard example, a page that
   // started a turn, a @session pill) also moves a narrow desktop pane off its
@@ -422,11 +455,13 @@ export function ChatPanel({
 
   const handleSelect = useCallback(
     (id: string) => {
+      // The list calls it a draft, so opening it must not send it.
+      if (id !== displayedId) claimDraftSend(id)
       showInPane(id)
       select(id)
       setNarrowView('chat')
     },
-    [select, showInPane],
+    [select, showInPane, displayedId],
   )
 
   // New chat opens what the person chose in Settings: a blank chat (the
@@ -752,6 +787,7 @@ export function ChatPanel({
           >
             <ConversationSidebar
               conversations={listedConversations}
+              older={olderConversations}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
@@ -768,6 +804,7 @@ export function ChatPanel({
               onSelect={handleSelect}
               onRename={rename}
               onRemove={requestRemoval}
+              onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
@@ -786,29 +823,35 @@ export function ChatPanel({
         ) : null}
 
         {showChat && displayedConversation ? (
-          <ChatView
-            key={displayedConversation.id}
+          <ChatUnlessInItsWindow
             conversation={displayedConversation}
-            backend={backend}
-            modelOptions={modelOptions}
-            catalogLoading={catalogLoading}
-            density={density}
-            // The header is the chat's title: no tab row. Chats switch from
-            // the sidebar or the palette (⌘K), so the title gets the room.
-            panelTitle={displayedConversation.title || 'New chat'}
-            onRequestClose={onRequestClose}
-            commands={commands}
+            onClose={onRequestClose}
             onBack={narrow && !pinned ? handleBack : undefined}
-            onUpdateModel={setModel}
-            onUpdateThinkingLevel={setThinkingLevel}
-            onUpdateSpeed={setSpeed}
-            onUpdateWorkingDir={setWorkingDir}
-            onStartNewChat={handleNewChat}
-            onAppendMessage={appendMessage}
-            onPatchMessage={updateMessage}
-            onCompactConversation={compactConversation}
-            asideSide={panelSide === 'right' ? 'left' : 'right'}
-          />
+          >
+            <ChatView
+              key={displayedConversation.id}
+              conversation={displayedConversation}
+              backend={backend}
+              modelOptions={modelOptions}
+              catalogLoading={catalogLoading}
+              density={density}
+              // The header is the chat's title: no tab row. Chats switch from
+              // the sidebar or the palette (⌘K), so the title gets the room.
+              panelTitle={displayedConversation.title || 'New chat'}
+              onRequestClose={onRequestClose}
+              commands={commands}
+              onBack={narrow && !pinned ? handleBack : undefined}
+              onUpdateModel={setModel}
+              onUpdateThinkingLevel={setThinkingLevel}
+              onUpdateSpeed={setSpeed}
+              onUpdateWorkingDir={setWorkingDir}
+              onStartNewChat={handleNewChat}
+              onAppendMessage={appendMessage}
+              onPatchMessage={updateMessage}
+              onCompactConversation={compactConversation}
+              asideSide={panelSide === 'right' ? 'left' : 'right'}
+            />
+          </ChatUnlessInItsWindow>
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />

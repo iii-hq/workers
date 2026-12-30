@@ -16,7 +16,7 @@
  * - `draftAttachmentsFromMeta` — `SessionMeta.draft_attachments` → chips.
  * - `releaseRemovedDraftAttachments` — which stored chips a change orphaned.
  * - `mergeSyncedAttachments` — fold what the hook learned about a chip (its
- *   server id, its rebuilt bytes) back into the composer's own list.
+ *   server id and name, its rebuilt bytes) back into the composer's own list.
  */
 
 import { errText } from '@/lib/errors'
@@ -27,6 +27,7 @@ import {
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
+import { readMarks } from './marks'
 
 /**
  * Why the composer's chip list changed. Only a `remove` may release stored
@@ -46,12 +47,13 @@ export interface DraftAttachmentChange {
 
 /** One conversation's live chips, keyed by conversation id. */
 export interface DraftAttachmentStore {
+  has(id: string): boolean
   get(id: string): Attachment[] | undefined
   /**
    * Record the composer's list. Fields the store already learned for a chip
-   * (`attachmentId` from an upload, `file`/`dataUrl` from hydration) are
-   * carried onto the incoming version when it lacks them: the composer
-   * reports its own state, which can lag behind what the store knows.
+   * (`attachmentId` and `name` from an upload, `file`/`dataUrl` from
+   * hydration) are carried onto the incoming version when it lacks them: the
+   * composer reports its own state, which can lag behind what the store knows.
    * Returns the list actually kept.
    */
   set(id: string, attachments: Attachment[]): Attachment[]
@@ -62,7 +64,12 @@ export interface DraftAttachmentStore {
     patch: Partial<
       Pick<
         Attachment,
-        'attachmentId' | 'lostAttachmentId' | 'notInDraft' | 'file' | 'dataUrl'
+        | 'attachmentId'
+        | 'name'
+        | 'lostAttachmentId'
+        | 'notInDraft'
+        | 'file'
+        | 'dataUrl'
       >
     >,
   ): Attachment[] | undefined
@@ -72,6 +79,7 @@ export interface DraftAttachmentStore {
 export function createDraftAttachmentStore(): DraftAttachmentStore {
   const lists = new Map<string, Attachment[]>()
   return {
+    has: (id) => lists.has(id),
     get: (id) => lists.get(id),
     set: (id, attachments) => {
       const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])
@@ -114,6 +122,26 @@ export function draftAttachmentsFromMeta(
 }
 
 /**
+ * The draft a session holds: its words, and its files where they stand. The
+ * iii app shares it, and writes a file's place into the words.
+ */
+export function draftFromMeta(
+  meta: Pick<SessionMeta, 'draft' | 'draft_attachments'>,
+): { draftText?: string; draftAttachments?: Attachment[] } {
+  const files = draftAttachmentsFromMeta(meta)
+  if (!meta.draft || !files) {
+    return { draftText: meta.draft || undefined, draftAttachments: files }
+  }
+  const { text, attachments } = readMarks(meta.draft, files)
+  // Each file once: taking out one of two chips would delete it for both.
+  const ids = new Set(files.map(({ id }) => id))
+  return {
+    draftText: text || undefined,
+    draftAttachments: attachments.filter(({ id }) => ids.has(id)),
+  }
+}
+
+/**
  * A fresh `SessionMeta` names the parked attachments again; keep the chip
  * objects this tab already built for them (their local id, bytes and
  * thumbnail) so a directory refresh does not turn a hydrated chip back into
@@ -129,7 +157,29 @@ export function reconcileDraftAttachments(
       .filter((a) => a.attachmentId)
       .map((a) => [a.attachmentId as string, a]),
   )
-  return fromMeta.map((a) => known.get(a.attachmentId as string) ?? a)
+  return fromMeta.map((a) => {
+    const own = known.get(a.attachmentId as string)
+    if (!own) return a
+    // The words came with it: another device can have moved the file in them.
+    return a.offset === undefined || a.offset === own.offset
+      ? own
+      : { ...own, offset: a.offset }
+  })
+}
+
+/**
+ * A composer that was replaced while it read a picked file reports its own old
+ * list with that file. Only the file counts: the chat's list as it is now with
+ * it, or `undefined` when there is none.
+ */
+export function withLateFiles(
+  now: readonly Attachment[],
+  reported: readonly Attachment[],
+): Attachment[] | undefined {
+  const late = reported.filter(
+    (a) => a.file && !a.attachmentId && !now.some((b) => b.id === a.id),
+  )
+  return late.length > 0 ? [...now, ...late] : undefined
 }
 
 /** Server ids of the chips already stored, in chip order. */
@@ -203,10 +253,10 @@ export async function releaseRemovedDraftAttachments(
  * Fold what is known about each chip into the composer's own list.
  *
  * The composer is the source of truth for WHICH chips there are; the hook
- * learns things about them later — the server id once the upload lands, the
- * bytes and thumbnail once a restored chip is hydrated. The bytes are copied
- * onto the matching chip only where the composer's copy lacks them;
- * chips are never added or removed here. Returns `current` itself when
+ * learns the server id and name after upload, and the bytes and thumbnail
+ * after hydration. A refused server id is replaced or cleared; bytes are
+ * copied only where the composer lacks them.
+ * Chips are never added or removed here. Returns `current` itself when
  * nothing changed, so an effect can bail out without a re-render.
  */
 export function mergeSyncedAttachments(
@@ -224,6 +274,7 @@ export function mergeSyncedAttachments(
     if (lost && lost !== a.lostAttachmentId) patch.lostAttachmentId = lost
     if (a.attachmentId ? a.attachmentId === lost : known.attachmentId) {
       patch.attachmentId = known.attachmentId
+      patch.name = known.name
     }
     if (known.notInDraft !== a.notInDraft) patch.notInDraft = known.notInDraft
     if (known.file && !a.file) patch.file = known.file

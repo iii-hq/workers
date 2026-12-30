@@ -38,24 +38,43 @@ const MESSAGES_PAGE_LIMIT = 500
 export const TRANSCRIPT_TAIL_PAGE_LIMIT = 15
 /** Blocks per page when scrolling up into earlier history. */
 export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
-/** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
+/** Sidebar page size (`updated_desc` keeps recent chats first). */
 const LIST_PAGE_LIMIT = 200
 
 /**
- * The last `session::list` page had a `next_cursor`: older sessions aren't
- * listed here, so counts made from the list are lower bounds ("12+").
+ * The sidebar's list is read in two parts, a page of each at a time: what
+ * people start, and what automations and test runs do. Those come by the
+ * hundred, and in one list they pushed every chat off the page.
  */
-let listHasMore = false
+const LIST_PARTS: readonly (readonly SessionKind[])[] = [
+  ['user'],
+  ['automation', 'e2e'],
+]
+
+/**
+ * Where each part of the list ends, as its last page's `next_cursor`; null
+ * once all of it is listed. While one is set, counts made from the list are
+ * lower bounds ("12+").
+ */
+type ListEnds = readonly (string | null)[]
+const ALL_LISTED: ListEnds = LIST_PARTS.map(() => null)
+let listEnds = ALL_LISTED
+/** Reads of the list's top asked for so far, and the newest of them that was
+ *  answered: its page is the list that `listEnds` ends. */
+let topReads = 0
+let listRead = 0
 const listHasMoreListeners = new Set<() => void>()
 
-function setListHasMore(next: boolean): void {
-  if (next === listHasMore) return
-  listHasMore = next
-  for (const listener of listHasMoreListeners) listener()
+const isPartLeft = (ends: ListEnds) => ends.some((end) => end !== null)
+
+function setListEnds(next: ListEnds): void {
+  const flipped = isPartLeft(next) !== isPartLeft(listEnds)
+  listEnds = next
+  if (flipped) for (const listener of listHasMoreListeners) listener()
 }
 
 export function sessionListHasMore(): boolean {
-  return listHasMore
+  return isPartLeft(listEnds)
 }
 
 export function subscribeSessionListHasMore(listener: () => void): () => void {
@@ -67,11 +86,13 @@ export function subscribeSessionListHasMore(listener: () => void): () => void {
 
 /** Tests and stories: say whether the list stopped at its page. */
 export function setSessionListHasMoreForTests(next: boolean): void {
-  setListHasMore(next)
+  setListEnds(next ? LIST_PARTS.map(() => 'more') : ALL_LISTED)
 }
 
 /**
- * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
+ * The sidebar's first page; `listOlderSessions` reads on from its end.
+ *
+ * Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
  * which a session-manager that predates `session::archive` ignores (it has no
  * archived conversations to hide). A row the page leaves out may be archived,
@@ -80,17 +101,79 @@ export function setSessionListHasMoreForTests(next: boolean): void {
  * different 50 each time, rather than dropping or keeping it unread.
  */
 export async function listSessions(): Promise<SessionMeta[]> {
+  topReads += 1
+  const read = topReads
+  const page = await readListPages(LIST_PARTS.map(() => undefined))
+  // One that a later read overtook says where an older list ended.
+  if (read > listRead) {
+    listRead = read
+    setListEnds(page.ends)
+  }
+  return page.sessions
+}
+
+/** The list a page follows: a new one each time its top was read. */
+export function sessionListRead(): number {
+  return listRead
+}
+
+/**
+ * The sidebar's next page, older than every one before it. Empty when there
+ * is none, or when the list was read again from its top meanwhile: that page
+ * no longer follows its end.
+ */
+export async function listOlderSessions(): Promise<SessionMeta[]> {
+  if (!isPartLeft(listEnds)) return []
+  const list = listRead
+  const page = await readListPages(listEnds)
+  if (list !== listRead) return []
+  setListEnds(page.ends)
+  return page.sessions
+}
+
+/** A page of each part from its cursor on, `undefined` for its top; none of a
+ *  part that ended (`null`). */
+async function readListPages(
+  cursors: readonly (string | null | undefined)[],
+): Promise<{ sessions: SessionMeta[]; ends: ListEnds }> {
+  const pages = await Promise.all(
+    LIST_PARTS.map((kinds, part) => {
+      const cursor = cursors[part]
+      return cursor === null
+        ? { sessions: [], end: null }
+        : readListPage(kinds, cursor)
+    }),
+  )
+  // A session-manager from before kinds answers every part with all of them.
+  const byId = new Map<string, SessionMeta>()
+  for (const page of pages)
+    for (const meta of page.sessions) byId.set(meta.session_id, meta)
+  return {
+    sessions: [...byId.values()].sort((a, b) => b.updated_at - a.updated_at),
+    ends: pages.map((page) => page.end),
+  }
+}
+
+async function readListPage(
+  kinds: readonly SessionKind[],
+  cursor?: string,
+): Promise<{ sessions: SessionMeta[]; end: string | null }> {
   const client = await getIiiClient()
   const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
+    {
+      limit: LIST_PAGE_LIMIT,
+      order: 'updated_desc',
+      archived: 'exclude',
+      kinds,
+      ...(cursor ? { cursor } : {}),
+    },
     { timeoutMs: 10_000 },
   )
-  setListHasMore(Boolean(resp?.next_cursor))
-  return resp?.sessions ?? []
+  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
@@ -110,11 +193,18 @@ export interface SessionSearchHit {
     text: string
     ranges: TextRange[]
   }
+  /** The conversation this session was spawned in or is a side chat of. */
+  parent_session_id?: string | null
+  /** The conversation at the top of its tree; its own id for a root. */
+  root_session_id?: string
+  /** Absent without `spawned_by` and `side_chat_of` metadata. */
+  relation?: 'subagent' | 'side_chat'
 }
 
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
- * over titles and message text, best first. A session-manager that predates
+ * over titles and message text, best first, whatever their age. Archived
+ * conversations stay out, as they do in the sidebar. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
  */
@@ -126,7 +216,7 @@ export async function searchSessions(
   try {
     const resp = await client.call<{ results?: SessionSearchHit[] }>(
       'session::search',
-      { query, limit: options.limit ?? 20 },
+      { query, limit: options.limit ?? 20, archived: 'exclude' },
       { timeoutMs: options.timeoutMs ?? 5_000 },
     )
     return resp?.results ?? []
@@ -222,11 +312,17 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    // The client never answers a call the connection was lost under. A save
+    // that failed is made again, so it may as well say so soon.
+    { timeoutMs: 15_000 },
+  )
 }
 
 export async function deleteSession(

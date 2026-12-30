@@ -62,6 +62,7 @@ async function boot() {
 const uploaded = (files: Attachment[]) =>
   ({
     uploaded: files.map(({ id, name, size, type }) => ({
+      id,
       attachmentId: `stored-${id}`,
       name,
       size,
@@ -217,10 +218,10 @@ describe('a file the session has lost', () => {
     stored = new Set()
     copies = 0
     vi.mocked(uploadAttachments).mockImplementation(async (_id, files) => {
-      const done = files.map(({ id }) => {
+      const done = files.map(({ id, name }) => {
         copies += 1
         stored.add(`copy-${copies}`)
-        return { id, attachmentId: `copy-${copies}` }
+        return { id, name, attachmentId: `copy-${copies}` }
       })
       return { blocks: [], uploaded: done, failures: [] }
     })
@@ -387,7 +388,11 @@ describe('a file the session has lost', () => {
             stored.add('copy-2')
             resolve({
               blocks: [],
-              uploaded: files.map(({ id }) => ({ id, attachmentId: 'copy-2' })),
+              uploaded: files.map(({ id, name }) => ({
+                id,
+                name,
+                attachmentId: 'copy-2',
+              })),
               failures: [],
             })
           }
@@ -409,7 +414,7 @@ describe('a file the session has lost', () => {
     vi.mocked(uploadAttachments).mockClear()
     vi.mocked(uploadAttachments).mockImplementation(async (_id, files) => ({
       blocks: [],
-      uploaded: files.map(({ id }) => ({ id, attachmentId: 'never' })),
+      uploaded: files.map(({ id, name }) => ({ id, name, attachmentId: 'never' })),
       failures: [],
     }))
     await later()

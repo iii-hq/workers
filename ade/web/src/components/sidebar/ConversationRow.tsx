@@ -1,10 +1,12 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
+  AppWindow,
   ChevronRight,
   Ellipsis,
   FolderInput,
   Link,
   Pencil,
+  PenLine,
   Pin,
   PinOff,
   Trash2,
@@ -43,6 +45,7 @@ import {
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
@@ -114,6 +117,8 @@ interface ConversationRowProps {
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** What waits unsent in its composer: its first words, or its files. */
+  unsentText?: string
   /** Filed under Archived. */
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
@@ -150,6 +155,23 @@ function useHarnessMark(
   return harnessEntry(catalog, id)
 }
 
+/** "Open in its own window", where this browser can. */
+function ChatWindowItem({ conversation }: { conversation: Conversation }) {
+  const entry = useChatWindowEntry(conversation)
+  if (!entry) return null
+  return (
+    <ChatMenuItem disabled={entry.disabled} onClick={entry.run}>
+      <AppWindow aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        {entry.label}
+        {entry.hint ? (
+          <span className="text-xs text-ink-faint">{entry.hint}</span>
+        ) : null}
+      </span>
+    </ChatMenuItem>
+  )
+}
+
 /** Conversation tree row: title, quiet metadata, and a row menu on hover. */
 export function ConversationRow({
   conversation,
@@ -172,6 +194,7 @@ export function ConversationRow({
   agentSwitch = false,
   conversations,
   finishedUnseen = false,
+  unsentText,
   archived = false,
   onToggleArchive,
   folder,
@@ -219,7 +242,15 @@ export function ConversationRow({
       // The name stays `open <title>` (how people and tests find a chat);
       // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
-      aria-description={attention ? activityLabel.toLowerCase() : undefined}
+      aria-description={
+        [
+          attention ? activityLabel.toLowerCase() : null,
+          unsentText ? `not sent: ${unsentText}` : null,
+        ]
+          .filter(Boolean)
+          .join(', ') || undefined
+      }
+      data-unsent-text={unsentText ? '' : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
@@ -300,6 +331,11 @@ export function ConversationRow({
  and the ⋯ share one cell at the far right, the ⋯ taking the time's
  place on hover. Nothing slides under the pointer. */}
       <span className="conversation-row__trailing">
+        {unsentText ? (
+          <span title={`Not sent: ${unsentText}`}>
+            <PenLine aria-hidden className="unsent-chat-row__pen" />
+          </span>
+        ) : null}
         {kindTag ? (
           <span
             className={cn(
@@ -436,6 +472,7 @@ export function ConversationRow({
                   <PinIcon aria-hidden />
                   {pinned ? 'Unpin' : 'Pin'}
                 </ChatMenuItem>
+                <ChatWindowItem conversation={conversation} />
                 <ArrangeMenuItems
                   move={reorder}
                   archived={archived}

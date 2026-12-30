@@ -60,7 +60,7 @@ describe('ConversationSidebar kind filter', () => {
 })
 
 describe('ConversationSidebar drafts', () => {
-  it('leaves an unsent new chat off the list until its first send', () => {
+  it('leaves a blank new chat off the list', () => {
     const html = renderToStaticMarkup(
       <TooltipProvider>
         <ConversationSidebar
@@ -76,6 +76,39 @@ describe('ConversationSidebar drafts', () => {
     )
     expect(html).not.toContain('open new chat')
     expect(html).toContain('No chats yet.')
+  })
+
+  it('leads the list with what was written and never sent, whatever is filtered', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={[
+            { ...conversation('suite', 'Suite'), kind: 'e2e' },
+            {
+              ...conversation('older', 'New chat'),
+              draft: true,
+              draftText: 'Rename the worker',
+            },
+            {
+              ...conversation('newer', 'New chat'),
+              draft: true,
+              draftText: 'Fix the build',
+              createdAt: 2,
+            },
+          ]}
+          activeId={null}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+          onDiscardDraft={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(html.indexOf('open draft Fix the build')).toBeGreaterThan(-1)
+    expect(html.indexOf('open draft Fix the build')).toBeLessThan(
+      html.indexOf('open draft Rename the worker'),
+    )
+    expect(html).toContain('discard draft Fix the build')
   })
 })
 

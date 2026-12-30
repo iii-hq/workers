@@ -199,6 +199,11 @@ export function sendDraftWhenReady(conversationId: string, text: string): void {
   draftSends.set(conversationId, text)
 }
 
+/** Whether a send is still on its way for this chat. */
+export function hasDraftSend(conversationId: string): boolean {
+  return draftSends.has(conversationId)
+}
+
 /** Claim the send asked for this chat, once: the text it was asked for. */
 export function claimDraftSend(conversationId: string): string | undefined {
   const text = draftSends.get(conversationId)

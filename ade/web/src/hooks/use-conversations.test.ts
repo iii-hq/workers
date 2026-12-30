@@ -5,6 +5,7 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
+import { chatMentionViews } from '@/lib/mentions/live-views'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 import type {
   MetaUpdatedEvent,
@@ -22,6 +23,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -45,7 +47,6 @@ import {
   mergeSessionListSnapshot,
   metadataFor,
   metadataForWrite,
-  metasInTree,
   missingGenerationForDirectoryRefresh,
   nextRevalidationBatch,
   parentSessionIdOf,
@@ -61,7 +62,6 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
   withoutUnsentMessage,
   withServerUpdatedAt,
@@ -710,6 +710,43 @@ describe('unordered directory events', () => {
     })
   })
 
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
+  })
+
   it('orders status and metadata independently because their payloads are partial', () => {
     const renamed = applyConversationMetadataEvent(
       conversation({
@@ -1190,6 +1227,25 @@ describe('mergeSessionListSnapshot', () => {
       'draft',
       'created-live',
       'listed',
+    ])
+  })
+
+  it('keeps rows older than the page behind it, newer ones in front', () => {
+    const next = mergeSessionListSnapshot(
+      [
+        conversation({ id: 'created-live', updatedAt: 90 }),
+        conversation({ id: 'read-before', updatedAt: 5 }),
+      ],
+      [
+        sessionMeta({ session_id: 'newest', updated_at: 80 }),
+        sessionMeta({ session_id: 'last-listed', updated_at: 40 }),
+      ],
+    )
+    expect(next.map((item) => item.id)).toEqual([
+      'created-live',
+      'newest',
+      'last-listed',
+      'read-before',
     ])
   })
 })
@@ -2603,7 +2659,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2620,16 +2676,43 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      id: 'told',
+      draft: true,
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 
@@ -3141,54 +3224,6 @@ describe('what a client knows of archived conversations (chat-archive review E-H
     // Nothing read: the link seen stands.
     rememberParentLink(k, 'side', undefined)
     expect(inArchivedTree(k, 'side')).toBe(true)
-  })
-
-  // PR review (CodeRabbit 4924475664): a grandchild whose parent the page
-  // left out is still in its tree, by root_session_id or by a known link.
-  it('picks a tree out of a partial page with the links already known', () => {
-    const page = [
-      sessionMeta({
-        session_id: 'by-root-id',
-        metadata: { parent_session_id: 'gone-sub', root_session_id: 'root' },
-      }),
-      sessionMeta({
-        session_id: 'by-known-link',
-        metadata: { side_chat_of: 'held-sub' },
-      }),
-      sessionMeta({
-        session_id: 'elsewhere',
-        metadata: { parent_session_id: 'other' },
-      }),
-    ]
-    expect(metasInTree(page, 'root').map((m) => m.session_id)).toEqual([
-      'by-root-id',
-    ])
-    expect(
-      metasInTree(page, 'root', new Map([['held-sub', 'root']])).map(
-        (m) => m.session_id,
-      ),
-    ).toEqual(['by-root-id', 'by-known-link'])
-  })
-
-  it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
-    const metas = [
-      sessionMeta({ session_id: 'root' }),
-      sessionMeta({
-        session_id: 'sub',
-        metadata: { parent_session_id: 'root' },
-      }),
-      sessionMeta({ session_id: 'side', metadata: { side_chat_of: 'sub' } }),
-      sessionMeta({ session_id: 'other' }),
-      sessionMeta({
-        session_id: 'loop',
-        metadata: { parent_session_id: 'loop' },
-      }),
-    ]
-    expect(metasInTree(metas, 'root').map((m) => m.session_id)).toEqual([
-      'root',
-      'sub',
-      'side',
-    ])
   })
 
   it('reads up the chain to an archived root, and stops at a listed parent', async () => {
