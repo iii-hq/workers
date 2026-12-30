@@ -61,6 +61,14 @@ A member's machine then reaches two functions of this worker,
 the engine. Somebody removed with `identity::member::remove` is out at once, on
 all their machines.
 
+### On a computer of iii cloud
+
+iii cloud is the door there, and it knows people by their account: no proxy, no
+invites. Set `provider: iii-cloud` in the settings of `identity`, use
+`wss://<address>.iii.cloud/_iii/ws` in `identity::team::setup`, and send
+everybody the team link that Team chat copies. More in
+[`iii-cloud`](https://github.com/iii-hq/workers/tree/main/iii-cloud).
+
 ## Configuration
 
 ```yaml
