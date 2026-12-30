@@ -71,7 +71,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       }
     }
   },
