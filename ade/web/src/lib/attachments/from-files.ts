@@ -55,7 +55,7 @@ export async function attachmentsFromFiles(
 }
 
 /** A picture dragged out of an archive has no type; its name still says it. */
-function typeOf({ name, type }: File): string {
+function typeOf({ name, type }: Pick<File, 'name' | 'type'>): string {
   if (type) return type
   const nameless = { id: '', name, size: 0, type }
   return isImageAttachment(nameless)
@@ -110,16 +110,17 @@ export function splitOversized<
   const fit: T[] = []
   const over: T[] = []
   for (const item of items) {
-    ;(item.size > attachmentLimit(item.type) ? over : fit).push(item)
+    ;(item.size > attachmentLimit(typeOf(item)) ? over : fit).push(item)
   }
   if (over.length === 0) return { fit, notice: null }
   if (over.length === 1) {
     const [only] = over
+    const type = typeOf(only)
     return {
       fit,
       notice: `${only.name} is ${formatMegabytes(only.size)}. ${
-        only.type.startsWith('image/') ? 'Pictures' : 'Files'
-      } can be up to ${formatMegabytes(attachmentLimit(only.type))}, so it was not attached.`,
+        type.startsWith('image/') ? 'Pictures' : 'Files'
+      } can be up to ${formatMegabytes(attachmentLimit(type))}, so it was not attached.`,
     }
   }
   return {
