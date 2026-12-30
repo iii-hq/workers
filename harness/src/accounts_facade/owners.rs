@@ -26,7 +26,7 @@ use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use super::calls::{self, CallError};
-use super::wire::{CONTRACT, Can, DescribeResponse, Family, FamilyInfo, ListResponse, Shape};
+use super::wire::{CONTRACT, Can, DescribeResponse, Family, FamilyInfo, Shape};
 use super::{OWNER_MS, call_failed, owner_unavailable, parse, refused, tmux, unreadable};
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
@@ -582,7 +582,7 @@ pub(super) async fn read(
         // What its fields mean there is anybody's guess.
         return Err(another_version(owned));
     }
-    let list: ListResponse = parse(&function_id, value)?;
+    let list: iii_harness_accounts::wire::ListResponse = parse(&function_id, value)?;
     let mut families = list.harnesses.into_iter();
     let family = families
         .find(|family| family.id == *id)

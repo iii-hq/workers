@@ -27,6 +27,7 @@
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `servers`        | `shell::servers::list`      | no Servers in the chat's side panel          |
  * | `browser`        | `browser::sessions::start`  | a server opens in the person's own browser   |
+ * | `accountUsage`   | `harness::accounts::list`   | no Limits in the chat's side panel            |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
@@ -88,6 +89,8 @@ export interface ChatCapabilities {
   servers: boolean
   /** `browser::sessions::start`: iii's own browser, which runs beside the engine. */
   browser: boolean
+  /** `harness::accounts::list`: every harness's limits in one shape. */
+  accountUsage: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -139,6 +142,7 @@ export const CAPABILITY_FUNCTIONS = {
   agentSignIn: 'acp-client::sign_in::start',
   servers: 'shell::servers::list',
   browser: 'browser::sessions::start',
+  accountUsage: 'harness::accounts::list',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -162,6 +166,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   agentSignIn: false,
   servers: false,
   browser: false,
+  accountUsage: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -258,6 +263,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     servers: ids.has(CAPABILITY_FUNCTIONS.servers),
     browser: ids.has(CAPABILITY_FUNCTIONS.browser),
+    accountUsage: ids.has(CAPABILITY_FUNCTIONS.accountUsage),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),

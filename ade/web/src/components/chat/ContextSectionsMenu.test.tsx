@@ -85,6 +85,7 @@ describe('the Sections menu', () => {
       'changes',
       'tickets',
       'observers',
+      'context',
     ])
     const links = document.querySelector(
       'li[data-reorder-item="links"] input[type="checkbox"]',
@@ -102,6 +103,26 @@ describe('the Sections menu', () => {
     act(() => moveSection(['project', 'links'], 'links', { before: 'project' }))
     const kept = names()
     expect(kept.indexOf('servers')).toBe(kept.indexOf('project') + 1)
+  })
+
+  it('has Limits and Context window, off until somebody ticks them', () => {
+    act(() => setChatCapabilitiesForTests({ accountUsage: true }))
+    // An older choice says nothing about them, and stays as it was.
+    act(() => setSectionHidden('links', true))
+    open()
+    const box = (id: string) =>
+      document.querySelector(
+        `li[data-reorder-item="${id}"] input[type="checkbox"]`,
+      ) as HTMLInputElement
+    expect(names().slice(-3)).toEqual(['observers', 'limits', 'context'])
+    expect(box('limits').checked).toBe(false)
+    expect(box('context').checked).toBe(false)
+    act(() => box('limits').click())
+    expect(box('limits').checked).toBe(true)
+    expect(stored('iii-context-hidden')).toEqual(['links'])
+    act(() => (button('Reset to default') as HTMLButtonElement).click())
+    expect(box('limits').checked).toBe(false)
+    expect(box('links').checked).toBe(true)
   })
 
   it('has a tick for each row of Project, which goes with its section', () => {

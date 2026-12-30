@@ -104,6 +104,8 @@ export const CONTEXT_PANEL_GROUPS = [
   // Later ones: appended, so that the others keep the ranks a worker's
   // `order` is placed against. `context-groups` says where they go.
   'servers',
+  'limits',
+  'context',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {
@@ -212,6 +214,13 @@ const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
+const workerPagesOffStore = createValueStore(false)
+
+/** What every place that misses a worker page says while they are off. */
+export const WORKER_PAGES_OFF = {
+  title: 'Worker pages are off on this engine',
+  description: 'To load them, open Engines and turn on Trust this engine.',
+} as const
 
 /**
  * Register an extension page. Duplicate `id`: last registration wins in
@@ -466,6 +475,23 @@ export function getUiAssetsStatus(): UiAssetsStatus {
 
 export function setUiAssetsStatus(status: UiAssetsStatus): void {
   uiAssetsStatusStore.set(status)
+}
+
+/** Whether this tab leaves out its engine's worker pages (lib/ui-loader.tsx). */
+export function getWorkerPagesOff(): boolean {
+  return workerPagesOffStore.get()
+}
+
+export function setWorkerPagesOff(off: boolean): void {
+  workerPagesOffStore.set(off)
+}
+
+export function useWorkerPagesOff(): boolean {
+  return useSyncExternalStore(
+    workerPagesOffStore.subscribe,
+    workerPagesOffStore.get,
+    workerPagesOffStore.get,
+  )
 }
 
 export function isExtConfigFormPending(

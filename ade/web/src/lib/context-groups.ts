@@ -23,11 +23,21 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   tickets: 'Tickets',
   observers: 'Observers',
   servers: 'Servers',
+  limits: 'Limits',
+  context: 'Context window',
 }
+
+/** Shown only once somebody asks for them. */
+const OFF_AT_FIRST: readonly string[] = [
+  'limits',
+  'context',
+] satisfies ContextGroup[]
 
 /** The place of a group that isn't its index: between two of the others. */
 const RANKS: Partial<Record<ContextGroup, number>> = {
   servers: 850,
+  limits: 1110,
+  context: 1120,
 }
 
 /** The rows of the Project section: each shows or hides by itself. */
@@ -125,6 +135,8 @@ function idListStore(key: string) {
 const folded = idListStore('iii-context-collapsed')
 const order = idListStore('iii-context-order')
 const hidden = idListStore('iii-context-hidden')
+/** Those off at first that the person turned on. */
+const turnedOn = idListStore('iii-context-shown')
 
 function useIds(store: ReturnType<typeof idListStore>): ReadonlySet<string> {
   const list = useSyncExternalStore(store.subscribe, store.read, store.read)
@@ -136,7 +148,12 @@ export function useFoldedGroups(): ReadonlySet<string> {
 }
 
 export function useHiddenSections(): ReadonlySet<string> {
-  return useIds(hidden)
+  const off = useIds(hidden)
+  const on = useIds(turnedOn)
+  return useMemo(
+    () => new Set([...off, ...OFF_AT_FIRST.filter((id) => !on.has(id))]),
+    [off, on],
+  )
 }
 
 export function toggleGroup(id: string) {
@@ -164,8 +181,9 @@ export function allGroupsFolded(
 }
 
 export function setSectionHidden(id: string, hide: boolean) {
-  const next = hidden.read().filter((x) => x !== id)
-  hidden.write(hide ? [...next, id] : next)
+  const store = OFF_AT_FIRST.includes(id) ? turnedOn : hidden
+  const next = store.read().filter((x) => x !== id)
+  store.write(hide === (store === hidden) ? [...next, id] : next)
 }
 
 /**
@@ -211,13 +229,16 @@ export function moveSection(
 /** Whether every section shows, in the usual order. */
 export function useDefaultSections(): boolean {
   const moved = useSyncExternalStore(order.subscribe, order.read, order.read)
-  return useIds(hidden).size === 0 && moved.length === 0
+  const off = useIds(hidden)
+  const on = useIds(turnedOn)
+  return off.size + on.size + moved.length === 0
 }
 
 /** The usual order again, and everything that was hidden. */
 export function resetSections() {
   order.write([])
   hidden.write([])
+  turnedOn.write([])
 }
 
 /** Nothing is left to show: every section is hidden, or every row of it. */
@@ -240,12 +261,14 @@ export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
   // Sidechats is a section only where the engine has side chats.
-  const { sideChats, servers } = useKnownChatCapabilities()
+  const { sideChats, servers, accountUsage } = useKnownChatCapabilities()
   const hasServers = useServersSupported() && servers
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
       ...CONTEXT_GROUPS.flatMap((id, index) =>
-        (id === 'sidechats' && !sideChats) || (id === 'servers' && !hasServers)
+        (id === 'sidechats' && !sideChats) ||
+        (id === 'limits' && !accountUsage) ||
+        (id === 'servers' && !hasServers)
           ? []
           : [{ id, index }],
       ).map(({ id, index }) => ({
@@ -274,7 +297,7 @@ export function useContextSections(): ContextSectionInfo[] {
       const { rank: _rank, ...info } = section
       return [info]
     })
-  }, [workers, stored, sideChats, hasServers])
+  }, [workers, stored, sideChats, hasServers, accountUsage])
 }
 
 /** Tests start from a clean slate. */
@@ -282,4 +305,5 @@ export function resetFoldedGroups() {
   folded.reset()
   order.reset()
   hidden.reset()
+  turnedOn.reset()
 }

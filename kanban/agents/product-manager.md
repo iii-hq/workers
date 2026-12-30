@@ -20,6 +20,7 @@ functions:
   - kanban::activity::list
   - kanban::config::info
   - kanban::agent::list
+  - kanban::member::list
   - kanban::project::list
   - kanban::release::list
   - kanban::milestone::list

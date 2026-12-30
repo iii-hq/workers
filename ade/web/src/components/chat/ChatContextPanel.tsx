@@ -74,7 +74,9 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
@@ -218,6 +220,7 @@ import {
 } from './ObserverDetailDialog'
 import type { ReorderTarget } from './ReorderHandle'
 import { ServersSection, serversOfChat } from './ServersSection'
+import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -1008,6 +1011,16 @@ export function ChatContextPanel({
     [runningServers, conversation.id, agentNames],
   )
   const ownServers = servers.own.length + servers.ended.length
+  const limits = useChatLimits(
+    conversation,
+    inSight &&
+      !hiddenSections.has('limits') &&
+      order.some(({ id }) => id === 'limits'),
+  )
+  const contextSnapshot = useContextSnapshot(
+    conversation,
+    inSight && !hiddenSections.has('context'),
+  )
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(
     (s) => subagentRank(s.status) === 0,
@@ -2198,6 +2211,9 @@ export function ChatContextPanel({
         chatTitles={chatTitles}
       />
     )
+  if (hasLimits(limits)) groups.limits = <LimitsSection limits={limits} />
+  if (contextSnapshot)
+    groups.context = <ContextWindowSection snapshot={contextSnapshot} />
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
