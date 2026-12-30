@@ -29,7 +29,6 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
@@ -98,6 +97,7 @@ import type { PageCommandsApi } from '@/types/injectable-ui'
 import type { GroupActions } from '../chat/use-group-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
+import { ArchiveQuestion } from './ArchiveQuestion'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { archiveSeveral, fromTheLastPin } from './archive-several'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -127,6 +127,7 @@ import { type SelectedAction, SelectedChatsMenu } from './SelectedChatsMenu'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
+import { useArchiveSweep } from './use-archive-sweep'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useListCommands } from './use-list-commands'
 import { useUndoableList } from './use-undoable-list'
@@ -184,6 +185,8 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** Delete chats together; asks first. Without it several can't be. */
+  onRemoveSeveral?: (ids: readonly string[]) => void
   /** Discard what a chat holds unsent; one that was never sent goes with it. */
   onDiscardDraft?: (id: string, keyboard: boolean) => void
   /**
@@ -389,6 +392,7 @@ export function ConversationSidebar({
   onSelect,
   onRename,
   onRemove,
+  onRemoveSeveral,
   onDiscardDraft,
   chatProjects,
   defaultFolder,
@@ -1361,6 +1365,39 @@ export function ConversationSidebar({
     return true
   }
   const pickedIds = new Set(picked.map((c) => c.id))
+  const sweep = useArchiveSweep({
+    listRef,
+    takes: (from, to) => {
+      const roots = new Set(
+        sections
+          .find(({ group }) =>
+            group.roots.some((n) => n.conversation.id === from),
+          )
+          ?.group.roots.map((n) => n.conversation.id),
+      )
+      const rows = items.flatMap((item) =>
+        item.kind === 'row' && !isInactiveToggle(item.row)
+          ? [item.row.conversation]
+          : [],
+      )
+      const [start, end] = [from, to].map((id) =>
+        rows.findIndex((c) => c.id === id),
+      )
+      if (start === -1 || end === -1) return []
+      // Its own section only, and no chat that works or waits for the person.
+      return rows
+        .slice(Math.min(start, end), Math.max(start, end) + 1)
+        .filter(
+          (c) => roots.has(c.id) && pickable.includes(c) && !holds.has(c.id),
+        )
+        .map((c) => c.id)
+    },
+    archive: (ids) =>
+      archiveSeveral(
+        ids.flatMap((id) => byId.get(id) ?? []),
+        howToArchive,
+      ),
+  })
   // One alone is where the next click starts from, if the open chat isn't.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another chat was opened.
   useEffect(() => {
@@ -1388,6 +1425,7 @@ export function ConversationSidebar({
         picked.filter((c) => hasResult(c) && !finishedUnseen?.has(c.id)),
       ),
       archive: picked.filter((c) => holds.get(c.id) !== 'work'),
+      delete: when(onRemoveSeveral !== undefined, picked),
     }
   }
   const runOnSelected = (
@@ -1403,6 +1441,8 @@ export function ConversationSidebar({
       if (waiting.length > 0) return setAskArchive({ chats: picked, waiting })
       archiveSeveral(picked, howToArchive)
     } else if (ids.length === 0) return
+    // They stay picked until the person has said yes: gone, they count no more.
+    else if (action === 'delete') return onRemoveSeveral?.(ids)
     else if (action === 'group') return listGroups.askAdd(ids, clear)
     else if (action === 'ungroup') listGroups.leave(ids, keyboard)
     else if (action === 'wake') snooze?.wake(ids, { keyboard })
@@ -1470,6 +1510,7 @@ export function ConversationSidebar({
             group: chats.group.length,
             ungroup: chats.ungroup.length,
             archive: chats.archive.length,
+            delete: chats.delete.length,
           }}
           grouped={chats.ungroup.length > 0}
           run={(action, from) => rowActions.runOnSelected(action, from)}
@@ -1572,7 +1613,7 @@ export function ConversationSidebar({
         can={rowsCan}
         view={look}
         active={c.id === activeId}
-        selected={depth === 0 && pickedIds.has(c.id)}
+        selected={depth === 0 && (pickedIds.has(c.id) || sweep.swept.has(c.id))}
         several={depth === 0 && picked.length > 1 && pickedIds.has(c.id)}
         depth={depth}
         hasChildren={hasChildren}
@@ -2013,6 +2054,7 @@ export function ConversationSidebar({
         onDragEnter={onListDragOver}
         onDragOver={onListDragOver}
         onDrop={onListDrop}
+        onPointerDownCapture={sweep.start}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
       >
         {items.length > 0 ? (
@@ -2085,25 +2127,15 @@ export function ConversationSidebar({
       </div>
       <UndoNotice />
       {listGroups.dialog}
-      <ConfirmDialog
-        open={askArchive !== null}
-        onOpenChange={(open) => {
-          if (!open) setAskArchive(null)
-        }}
-        title={
-          (askArchive?.chats.length ?? 0) > 1
-            ? `Archive ${askArchive?.chats.filter(({ id }) => holds.get(id) !== 'work').length} chats?`
-            : 'Archive a chat that waits for you?'
+      <ArchiveQuestion
+        waiting={askArchive?.waiting ?? null}
+        count={
+          askArchive && askArchive.chats.length > 1
+            ? askArchive.chats.filter(({ id }) => holds.get(id) !== 'work')
+                .length
+            : 1
         }
-        description={
-          <>
-            {askArchive?.waiting.map(({ title }) => `“${title}”`).join(', ')}{' '}
-            {(askArchive?.waiting.length ?? 0) > 1
-              ? 'ask for an answer or an approval. Their questions stay open, and Archived shows that they wait.'
-              : 'asks for an answer or an approval. Its question stays open, and Archived shows that it waits.'}
-          </>
-        }
-        confirmLabel="Archive"
+        onClose={() => setAskArchive(null)}
         onConfirm={() => {
           if (!askArchive) return
           archiveSeveral(askArchive.chats, {

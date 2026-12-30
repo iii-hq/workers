@@ -4,8 +4,16 @@
 
 ### Changed
 
+- **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
+  an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
+  didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
+  screen, and in the ADE it lets the person choose.
+
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
+- A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A chat's row shows its pull requests and issues.** A badge for the pull requests and one for the
   issues, with the number of the one that is linked or how many there are, in the colour of their
   state. One opens its page; several open their list. Resting on the row names the pull requests,
@@ -58,16 +66,38 @@
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
   a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
-  list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
-  the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
+  list's view options goes back to one line per chat ("Compact"): the status stands beside
+  the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
+  moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
+  [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
+  the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
+  iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
+  between the words. Before, the pictures came last, without a name, in the order you added them, and
+  with two screenshots the agent often took the wrong one.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
+  computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
+  already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
+  bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
+  ADE's own settings work as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
+
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
@@ -88,7 +118,8 @@
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
   is not at work. Off at first; needs a harness with the Needs-you index.
 - **Archive and pin the open chat by key.** Alt+Shift+S and Alt+Shift+P, on a Mac ⌃⌘S and ⌃⌘P,
-  while the chat pane has the keyboard; also in the palette, and shown in the menu of the open chat.
+  while the chat pane has the keyboard, also when it is too narrow to show the list; also in the
+  palette, and shown in the menu of the open chat.
   A chat that waits for you still asks first.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
@@ -118,7 +149,10 @@
   range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
   menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.
   A chat that waits for you is archived only after a question, one at work stays and is named. A
-  plain click or Escape ends it.
+  plain click or Escape ends it. Delete is for all of them too, after one question.
+- **Archive several chats with one drag.** Press a chat's archive button and drag along the list: the
+  chats in between go with it, with one Undo. One that works or waits for you stays; let go outside
+  the list, or press Escape, and nothing happens.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -151,7 +185,7 @@
   itself, on every device. It comes back early when it needs you: an approval, a new question or a
   failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
   off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
-  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one at once;
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
@@ -168,6 +202,24 @@
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
 
 ### Fixed
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
+- **A call that waits for your approval shows the function and the request that will run.** The card
+  writes the function id under the title, also when it is collapsed, and marks the agent's description
+  with "Agent says:". The function and the request are the approval gate's: where they differ from what
+  the agent wrote, the card shows what the gate holds and says that long values may be cut and secrets
+  masked. The end of a cut value comes from the transcript only when it stands in the same place there.
+  What the agent wrote is a click away, under that name. "Show raw" has the whole request behind a
+  preview, also the folder scope the harness adds and the values a worker's own card hides, long lines
+  wrap, a JSON text stays as it is sent, and a preview that draws nothing gives way to the request. A
+  line above the buttons says which function "approve always" allows, and in which chat.
+- A call whose arguments the agent wrote beside `function` shows them. The card said the request was
+  empty.
+
+- "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
+  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
+  keeps waiting. A call of the open chat was approved once and announced as approved always.
 
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
@@ -178,6 +230,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -186,6 +240,7 @@
   had read, so a pinned chat left it once 200 newer ones were there.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
@@ -199,6 +254,9 @@
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
@@ -217,8 +275,12 @@
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -227,6 +289,9 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose

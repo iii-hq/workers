@@ -52,10 +52,12 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -91,8 +93,13 @@ import {
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
+import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
-import { getMentionViewState } from '@/lib/mentions/views'
+import {
+  getMentionViewState,
+  mentionDeleted,
+  mentionRenamed,
+} from '@/lib/mentions/views'
 import { onlyMoved } from '@/lib/only-moved'
 import { readAtIn } from '@/lib/read-marks'
 import { newSessionId } from '@/lib/session-id'
@@ -119,6 +126,7 @@ import {
 } from '@/lib/sessions/delete-tree'
 import {
   applyEntryUpsert,
+  applyMessagePatch,
   belongsToEntry,
   clearTransientFlags,
   entryIdOfMessage,
@@ -404,6 +412,14 @@ export function emptyConversation(
     createdAt: now,
     updatedAt: now,
   }
+}
+
+/** Nobody has said anything here yet: notices of the chat's own, like one that
+    a message was not sent, are no message. */
+export function hasOnlyNotices({
+  messages,
+}: Pick<Conversation, 'messages'>): boolean {
+  return messages.every((message) => message.role === 'system')
 }
 
 /** The chat "new chat" should land on: an unsent draft with nothing in it yet,
@@ -1332,6 +1348,7 @@ function conversationFromMeta(
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
+    serverTitled: Boolean(meta.title),
     titleManual: md.title_manual === true,
     ...conversationProjectFields(meta.description, md),
     kind: isConversationKind(meta.kind) ? meta.kind : 'user',
@@ -1379,11 +1396,7 @@ function conversationFromMeta(
       typeof md.function_call_id === 'string' ? md.function_call_id : undefined,
     depth: typeof md.depth === 'number' ? md.depth : undefined,
     spawnedBy: spawnedByOf(md.spawned_by),
-    draftText:
-      typeof meta.draft === 'string' && meta.draft.length > 0
-        ? meta.draft
-        : undefined,
-    draftAttachments: draftAttachmentsFromMeta(meta),
+    ...draftFromMeta(meta),
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
@@ -1443,11 +1456,16 @@ export function applyConversationMetadataEvent(
       conversation.started === true && !conversation.legacySkillMigration,
     )
   const movedTo = movedWorkingDir(conversation.workingDir, md)
+  // Without a title it goes by its id, as when it is read (`conversationFromMeta`).
+  const titleCleared = !event.title && conversation.serverTitled === true
   const next: Conversation = {
     ...conversation,
     ...(movedTo ? { workingDir: movedTo } : {}),
-    title: event.title || conversation.title,
-    titleManual: md.title_manual === true || conversation.titleManual,
+    title:
+      event.title || (titleCleared ? event.session_id : conversation.title),
+    serverTitled: Boolean(event.title),
+    titleManual:
+      md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(event.description, md),
     harness: moved ? event.harness : conversation.harness,
     earlierHarnesses:
@@ -1621,7 +1639,7 @@ export function applyCatalogModelFallback(
       draftModel &&
       validModels.has(draftModel) &&
       c.draft &&
-      c.messages.length === 0 &&
+      hasOnlyNotices(c) &&
       !c.agentProfile?.model
     ) {
       if (c.model === draftModel) return c
@@ -1634,7 +1652,7 @@ export function applyCatalogModelFallback(
         interimModel !== fallbackModel &&
         c.draft &&
         c.model === interimModel &&
-        c.messages.length === 0
+        hasOnlyNotices(c)
       ) {
         changed = true
         return { ...c, model: fallbackModel }
@@ -1758,6 +1776,7 @@ export function mergeConversationMeta(
   if (metadataIsStale) {
     Object.assign(merged, {
       title: existing.title,
+      serverTitled: existing.serverTitled,
       titleManual: existing.titleManual,
       description: existing.description,
       descriptionBy: existing.descriptionBy,
@@ -2065,7 +2084,11 @@ export interface ConversationsApi {
    */
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
-  updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  updateMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   /**
    * This message's send failed: the chat stops waiting for its turn, and its
    * row leaves the thread unless the message may have arrived (`keepRow`).
@@ -2562,6 +2585,14 @@ export function useConversationOpener(input: {
     requestRef.current = { id, previous: latest.current.activeId }
     latest.current.select(id)
   }, [])
+}
+
+/** A held chat's title is newer here than where its mentions read it: a rename
+ * reaches them with the next render only. */
+function tellMentionsOfDelete(held: readonly Conversation[], id: string) {
+  const chat = held.find((conversation) => conversation.id === id)
+  const label = chat && chatMentionViews([chat]).get(id)?.label
+  mentionDeleted('session', id, label)
 }
 
 export function useConversations(
@@ -3405,6 +3436,8 @@ export function useConversations(
                 return {
                   ...conversation,
                   draft: false,
+                  serverTitled:
+                    Boolean(event.title) || conversation.serverTitled,
                   serverMetaUpdatedAt: Math.max(
                     conversation.serverMetaUpdatedAt ?? -Infinity,
                     event.created_at,
@@ -3424,6 +3457,7 @@ export function useConversations(
             const stub: Conversation = {
               id: event.session_id,
               title: event.title || event.session_id,
+              serverTitled: Boolean(event.title),
               model: null,
               messages: [],
               status: event.status,
@@ -3450,6 +3484,12 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
+          mentionRenamed(
+            'session',
+            event.session_id,
+            chatLabel(event.title),
+            event.timestamp,
+          )
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           if (!places.heard(event))
@@ -3640,6 +3680,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          tellMentionsOfDelete(conversationsRef.current, event.session_id)
           letUnsentGoRef.current(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           places.forget(event.session_id)
@@ -4760,6 +4801,9 @@ export function useConversations(
       )
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
+      // First, while their titles are still known.
+      for (const deletedId of deletedIds)
+        tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
@@ -5047,12 +5091,14 @@ export function useConversations(
   )
 
   const updateMessage = useCallback(
-    (id: string, messageId: string, patch: MessagePatch) =>
+    (
+      id: string,
+      messageId: string,
+      patch: MessagePatch | ((message: Message) => MessagePatch),
+    ) =>
       patchConversation(id, (c) => ({
         ...c,
-        messages: c.messages.map((m) =>
-          m.id === messageId ? ({ ...m, ...patch } as Message) : m,
-        ),
+        messages: applyMessagePatch(c.messages, messageId, patch),
         updatedAt: Date.now(),
       })),
     [patchConversation],
@@ -5439,11 +5485,18 @@ export function useConversations(
           for (;;) {
             // Re-read under the chain: the user may have removed the chip, or
             // an earlier link may have stored it, while this one waited.
-            const chip = draftAttachmentsRef.current
-              .get(id)
-              ?.find((a) => a.file && !a.attachmentId && !failed.has(a.id))
+            const chips = draftAttachmentsRef.current.get(id) ?? []
+            const chip = inNameOrder(chips).find(
+              (a) => a.file && !a.attachmentId && !failed.has(a.id),
+            )
             if (!chip) break
-            const stored = await uploadAttachments(id, [chip])
+            const stored = await uploadAttachments(
+              id,
+              [chip],
+              undefined,
+              undefined,
+              chips,
+            )
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
@@ -5457,6 +5510,9 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              // Only a name the store gave: the chip may have got another one
+              // while this ran.
+              ...(uploaded.name === chip.name ? {} : { name: uploaded.name }),
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:

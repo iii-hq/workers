@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -73,6 +73,16 @@ const SECRETS_READS: &[&str] = &[
 /// no invite. The only `identity::` steps a pipe accepts: that worker tells an
 /// agent from a person by the mark of the call, and a step carries none.
 const IDENTITY_READS: &[&str] = &["identity::team::get", "identity::servers::list"];
+
+/// Whether the team chat is up and who is on it: what iii-permissions.yaml
+/// lets an agent read without asking, no message. The only steps of
+/// `chat-client::` and `chat-server::` a pipe accepts: the chat marks what an
+/// agent wrote by the mark of the call, and a step carries none.
+const CHAT_READS: &[&str] = &[
+    "chat-client::status",
+    "chat-client::person::list",
+    "chat-server::status",
+];
 
 /// The router's catalog reads: they spend nothing, return no credential
 /// value, and iii-permissions.yaml does not deny them. The only `router::`
@@ -432,6 +442,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::handoff"
             | "iii-cloud::agent::send"
             | "iii-cloud::agent::answer"
+            | "iii-cloud::agents::allow"
             | "iii-cloud::disconnect"
             | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"
@@ -487,10 +498,12 @@ fn forbidden_unprefixed_step(
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
-    // (it reaps any session's jobs) and workspace::* is console picker
+    // (it reaps any session's jobs), background::* reads and stops any
+    // session's jobs for the person's Chat and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
     if function_id == "shell::config-status"
         || function_id == "shell::kill-session-jobs"
+        || function_id.starts_with("shell::background::")
         || function_id.starts_with("shell::workspace::")
     {
         return Some(
@@ -545,6 +558,15 @@ fn forbidden_unprefixed_step(
              calls",
         );
     }
+    if (function_id.starts_with("chat-client::") || function_id.starts_with("chat-server::"))
+        && !CHAT_READS.contains(&function_id)
+    {
+        return Some(
+            "only chat-client::status, chat-client::person::list and chat-server::status are \
+             supported in a pipe — a step doesn't say who calls, so the team would read an \
+             agent's message as the person's: call it from the turn",
+        );
+    }
     if function_id.starts_with("canvas::") && !CANVAS_READS.contains(&function_id) {
         return Some(
             "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
@@ -562,6 +584,23 @@ fn forbidden_unprefixed_step(
         return Some(
             "ending a milestone and how many agents work on a project are the person's, on the \
              board — a step doesn't say who calls, so kanban would take it for them",
+        );
+    }
+    if function_id.starts_with("kanban::team::")
+        || matches!(
+            function_id,
+            "kanban::member::invite"
+                | "kanban::member::remove"
+                | "kanban::board::rekey"
+                | "kanban::backup::create"
+                | "kanban::backup::restore"
+                | "kanban::inbox::read"
+        )
+    {
+        return Some(
+            "who shares a board, what goes to the team's, its backups and what the person has \
+             read are theirs to say — a step doesn't say who calls, so kanban would take it for \
+             them",
         );
     }
     // What the chat's box lists while the person types, as every mention.
@@ -768,6 +807,8 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // What the person picked leads the next palette they open.
+                | "palette::picked"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.
@@ -1155,24 +1196,62 @@ fn step_error(i: usize, function: &str, msg: &str, receipts: &[StepReceipt]) -> 
     }
 }
 
-/// A bus step's call, in the namespace the step names (none: this worker's).
-fn step_request(step: &PipeStep, args: Value) -> CallRequestWithMetadata {
-    let request = CallRequest {
-        function_id: step.function.clone(),
+/// Where a call the harness makes for a session names it
+/// (`harness/src/clients/engine.rs`). An agent's call has no metadata of its own.
+const SESSION_STAMP: &str = "__harness_session";
+
+/// The session this call was made for, as the harness says. Read it in the
+/// handler's own task.
+pub(crate) fn calling_session() -> Option<String> {
+    let metadata = iii_sdk::current_invocation()?.metadata?;
+    Some(metadata.get(SESSION_STAMP)?.as_str()?.to_string())
+}
+
+/// A bus step's call, in the namespace it names (none: this worker's).
+///
+/// A job of `shell::exec_bg` shows in its session's Chat and is stopped with
+/// it (chat-activity D8), so whose it is comes from the harness (`session`) and
+/// never from the step: without the harness's word it is nobody's. Which call
+/// started it isn't said here.
+pub(crate) fn step_request(
+    function_id: &str,
+    namespace: Option<&str>,
+    mut args: Value,
+    timeout_ms: u64,
+    session: Option<&str>,
+) -> CallRequestWithMetadata {
+    let session = session.filter(|_| function_id == EXEC_BG);
+    if function_id == EXEC_BG
+        && let Some(args) = args.as_object_mut()
+    {
+        args.remove("session_id");
+        args.remove("function_call_id");
+        if let Some(session) = session {
+            args.insert("session_id".into(), session.into());
+        }
+    }
+    let mut request = CallRequestWithMetadata::from(CallRequest {
+        function_id: function_id.to_string(),
         payload: args,
         action: None,
-        timeout_ms: Some(STEP_TIMEOUT_MS),
-    };
-    match named_namespace(step.namespace.as_deref()) {
-        Some(namespace) => request.namespace(namespace),
-        None => request.into(),
+        timeout_ms: Some(timeout_ms),
+    });
+    if let Some(namespace) = named_namespace(namespace) {
+        request = request.namespace(namespace);
     }
+    if let Some(session) = session {
+        request = request.metadata(json!({ SESSION_STAMP: session }));
+    }
+    request
 }
+
+const EXEC_BG: &str = "shell::exec_bg";
 
 /// Execute a pipe: transforms inline, everything else over the bus. The first
 /// failing step stops the pipe with a teachable error carrying the trail.
 pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, String> {
     let own = iii.namespace().unwrap_or_else(|| "default".into());
+    let session = calling_session();
     // Gate discovery is a bus round trip that couples every pipe to
     // engine::functions::info availability — pay it only when the gate
     // actually decides the verdict. Both static verdicts are computed first
@@ -1278,7 +1357,14 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
                 // value at /fs_scope would reach the shell worker as trusted.
                 let args = bus_step_args(&step.function, args, req.fs_scope.as_ref())
                     .map_err(|msg| step_error(i, &step.function, &msg, &receipts))?;
-                iii.call(step_request(step, args))
+                let request = step_request(
+                    &step.function,
+                    step.namespace.as_deref(),
+                    args,
+                    STEP_TIMEOUT_MS,
+                    session.as_deref(),
+                );
+                iii.call(request)
                     .await
                     .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?
             }
@@ -1428,6 +1514,9 @@ mod tests {
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
+            ("shell::background::list", "control-plane"),
+            ("shell::background::stop", "control-plane"),
+            ("iii::background::list", "bus-internal"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),
@@ -1443,9 +1532,13 @@ mod tests {
             ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("identity::member::invite", "for a person to say"),
             ("identity-iii-cloud::token", "for a person to say"),
+            ("chat-client::message::send", "call it from the turn"),
+            ("chat-client::message::list", "call it from the turn"),
+            ("chat-server::team::call", "call it from the turn"),
             ("router::chat", "routing"),
             ("provider::anthropic::chat", "routing"),
             ("harness::send", "turn-control"),
+            ("harness::background::on-job-changed", "turn-control"),
             ("run::start", "turn-control"),
             ("workflow::start", "caller stamp"),
             ("stream::set", "bus-internal"),
@@ -1655,10 +1748,75 @@ mod tests {
         ] {
             let request = format!(
                 "{:?}",
-                step_request(&step_in(namespace).through[0], json!({}))
+                step_request("shell::exec", namespace, json!({}), 1, Some("s_1"))
             );
             assert!(request.contains(expected), "{request}");
+            // Only a job needs an owner.
+            assert!(request.contains("metadata: None"), "{request}");
         }
+    }
+
+    /// A job shows in its session's Chat: an agent's step must not put one in
+    /// another's (chat-activity D8).
+    #[test]
+    fn a_job_is_the_session_s_the_harness_named() {
+        let forged = json!({ "command": "sleep", "session_id": "s_other",
+            "function_call_id": "call_9" });
+        let sent = |session| {
+            let request = step_request("shell::exec_bg", None, forged.clone(), 1, session);
+            format!("{request:?}")
+        };
+        let owned = sent(Some("s_1"));
+        assert!(
+            !owned.contains("s_other") && !owned.contains("call_9"),
+            "{owned}"
+        );
+        assert_eq!(owned.matches("s_1").count(), 2, "{owned}");
+        assert!(owned.contains(SESSION_STAMP), "{owned}");
+        let nobodys = sent(None);
+        assert!(
+            !nobodys.contains("session_id") && !nobodys.contains("call_9"),
+            "{nobodys}"
+        );
+        assert!(nobodys.contains("metadata: None"), "{nobodys}");
+    }
+
+    #[tokio::test]
+    async fn the_session_is_the_one_in_the_call_s_metadata() {
+        let call = |metadata| iii_sdk::InvocationCtx {
+            function_id: PIPE_ID.into(),
+            invocation_id: "inv-1".into(),
+            caller: None,
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        };
+        for (metadata, session) in [
+            (
+                Some(json!({ SESSION_STAMP: "s_1" })),
+                Some("s_1".to_string()),
+            ),
+            (Some(json!({ "session_id": "s_1" })), None),
+            (None, None),
+        ] {
+            let read = iii_sdk::scope(call(metadata), async { calling_session() });
+            assert_eq!(read.await, session);
+        }
+        assert_eq!(calling_session(), None);
+    }
+
+    /// The harness may rename it: whoever it calls for has to be known.
+    #[test]
+    fn the_stamp_on_a_call_is_the_harness_own() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/clients/engine.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let stamp = format!("pub const SESSION_STAMP: &str = \"{SESSION_STAMP}\";");
+        assert!(harness.contains(&stamp), "no `{stamp}` in {source}");
     }
 
     fn scope() -> Value {
@@ -1719,6 +1877,7 @@ mod tests {
         for function in [
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::background::read",
             "shell::workspace::reset",
             "mesh-node::workers::apply",
             "mesh::auth",
@@ -1758,6 +1917,10 @@ mod tests {
             "identity::verify",
             "identity::team::call",
             "identity-iii-cloud::token",
+            "chat-client::message::send",
+            "chat-client::machine::approve",
+            "chat-client::typing",
+            "chat-server::team::call",
             "engine::queue::enqueue",
             "router::chat",
             "router::complete",
@@ -1854,6 +2017,17 @@ mod tests {
                 ("kanban::milestone::reopen", "the person's, on the board"),
                 ("kanban::milestone::delete", "the person's, on the board"),
                 ("kanban::project::agents", "the person's, on the board"),
+                ("kanban::team::setup", "theirs to say"),
+                ("kanban::team::join", "theirs to say"),
+                ("kanban::team::leave", "theirs to say"),
+                ("kanban::team::share", "theirs to say"),
+                ("kanban::team::call", "theirs to say"),
+                ("kanban::member::invite", "theirs to say"),
+                ("kanban::member::remove", "theirs to say"),
+                ("kanban::board::rekey", "theirs to say"),
+                ("kanban::backup::create", "theirs to say"),
+                ("kanban::backup::restore", "theirs to say"),
+                ("kanban::inbox::read", "theirs to say"),
                 ("kanban::mention::get", "for the chat's box"),
                 ("kanban::mention::milestone::search", "for the chat's box"),
                 ("kanban::project::options", "a widget's form"),
@@ -1874,6 +2048,9 @@ mod tests {
                 "kanban::milestone::create",
                 "kanban::ticket::plan",
                 "kanban::ticket::criterion",
+                "kanban::ticket::claim",
+                "kanban::member::list",
+                "kanban::inbox::list",
             ] {
                 assert_eq!(forbidden_step(&format!("{prefix}{id}"), true), None, "{id}");
             }
@@ -1915,6 +2092,16 @@ mod tests {
             }
         }
         assert_eq!(forbidden_step("my-identity::join", true), None);
+    }
+
+    #[test]
+    fn a_step_sees_that_the_chat_is_up_and_says_nothing_in_it() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for read in CHAT_READS {
+                assert_eq!(forbidden_step(&format!("{prefix}{read}"), true), None);
+            }
+        }
+        assert_eq!(forbidden_step("my-chat-client::typing", true), None);
     }
 
     #[test]

@@ -1,4 +1,12 @@
-import { Archive, Layers, Mail, Pin, PinOff, X } from '@iii-workers/icons'
+import {
+  Archive,
+  Layers,
+  Mail,
+  Pin,
+  PinOff,
+  Trash2,
+  X,
+} from '@iii-workers/icons'
 import {
   DropdownMenuGroup,
   DropdownMenuLabel,
@@ -17,6 +25,7 @@ export type SelectedAction =
   | 'group'
   | 'ungroup'
   | 'archive'
+  | 'delete'
   | 'clear'
 
 interface SelectedChatsMenuProps {
@@ -40,7 +49,14 @@ export function SelectedChatsMenu({
   run,
 }: SelectedChatsMenuProps) {
   const item = (
-    action: 'pin' | 'unpin' | 'unread' | 'group' | 'ungroup' | 'archive',
+    action:
+      | 'pin'
+      | 'unpin'
+      | 'unread'
+      | 'group'
+      | 'ungroup'
+      | 'archive'
+      | 'delete',
     name: string,
     Icon: typeof Pin,
   ) =>
@@ -74,6 +90,7 @@ export function SelectedChatsMenu({
       {item('group', grouped ? 'Move to group…' : 'Add to group…', Layers)}
       {item('ungroup', 'Remove from group', X)}
       {item('archive', 'Archive', Archive)}
+      {item('delete', 'Delete', Trash2)}
       <DropdownMenuSeparator className="my-1.5" />
       <ChatMenuItem onClick={() => run('clear', { keyboard: false })}>
         Clear selection

@@ -10,10 +10,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
-use crate::cli::bg::{self, Started};
+use crate::cli::bg::{self, Started, Trusting};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
+use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -26,6 +27,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -44,6 +46,9 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
+/// The code of the Chat's row for a turn that failed for a reason of the
+/// worker's own, which has no code of its own.
+const TURN_FAILED_CODE: &str = "harness_turn_failed";
 const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
@@ -85,7 +90,8 @@ pub(crate) enum Owner<'a> {
 
 #[derive(Debug)]
 pub enum EnsureError {
-    NotTrusted,
+    /// The folder is not trusted: what Claude Code said of it.
+    NotTrusted(String),
     Failed(String),
     /// Claude Code cannot run without permission questions here (`skip.rs`):
     /// the turn fails with `harness.skip_permissions_refused`.
@@ -1144,7 +1150,7 @@ impl Worker {
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
-            Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
+            Ok(Started::NotTrusted(said)) => return Err(EnsureError::NotTrusted(said)),
             Err(error) => {
                 self.keep_unnamed(id, delegated, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
@@ -1694,10 +1700,12 @@ impl Worker {
         {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
-            Err(EnsureError::NotTrusted) => match self.trust_then_start(id, turn_id, &want).await {
-                Some(turn) => turn,
-                None => return,
-            },
+            Err(EnsureError::NotTrusted(_)) => {
+                match self.trust_then_start(id, turn_id, &want).await {
+                    Some(turn) => turn,
+                    None => return,
+                }
+            }
             // Stopped while the launch failed (a daemon that did not answer,
             // say): the Stop is what the turn ends on.
             Err(EnsureError::Failed(reason)) if self.turn_stopping(id, turn_id) => {
@@ -1803,19 +1811,26 @@ impl Worker {
         }
         let typed = match self.pane(id) {
             Some(pane) => {
-                // Known before the Enter: a short command is over at once.
-                let shell = crate::cli::shell::typed(&prompt);
-                let before = self.with(id, |s| std::mem::replace(&mut s.shell, shell));
-                // `erase_stopped_command`, with no Stop's wait to do it.
-                if let Some(command) = before.flatten() {
-                    pane.leave(command);
-                }
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let entered = pane.paste_command_and_enter(&prompt, stopped).await;
-                if !matches!(entered, Ok(true)) {
-                    self.with(id, |s| s.shell = None);
+                self.clear_prompt(id, &pane, stopped).await;
+                if stopped() {
+                    Ok(false)
+                } else {
+                    // Known before the Enter: a short command is over at once.
+                    let message = Typed::new(&prompt);
+                    let paste = message.id.clone();
+                    self.with(id, |s| s.typed = Some(message));
+                    self.save_state();
+                    let entered = pane.paste_command_and_enter(&prompt, stopped).await;
+                    self.with(id, |s| {
+                        pane.note_paste(&prompt, &mut s.pasted);
+                        if !matches!(entered, Ok(true)) {
+                            s.typed.take_if(|typed| typed.id == paste);
+                        }
+                    });
+                    self.save_state();
+                    entered.map_err(|e| e.to_string())
                 }
-                entered.map_err(|e| e.to_string())
             }
             None => Err("no terminal attached".to_string()),
         };
@@ -1937,13 +1952,20 @@ impl Worker {
         }
         // Trusted in the folder the conversation's account runs in, which
         // keeps its own answers (`.claude.json`).
-        match bg::trust_folder(&self.claude_config(id), Path::new(&cwd)).await {
-            Ok(true) => {
+        let config = self.claude_config(id);
+        let trusting = bg::trust_folder(&config, Path::new(&cwd)).await;
+        match &trusting {
+            Ok(Trusting::Answered) => {
                 self.notice(id, &format!("Claude Code now trusts the folder {cwd}."))
                     .await
             }
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "trusting the folder failed"),
+            Ok(Trusting::NotAsked) => {}
+            Ok(Trusting::Unanswered(screen)) => {
+                tracing::warn!(session = %id, %cwd, %screen, "Claude Code, opened in the folder to trust it, did not ask about it or did not take the answer")
+            }
+            Err(error) => {
+                tracing::warn!(session = %id, %cwd, %error, "trusting the folder failed")
+            }
         }
         // A turn with a message of its own to type running by now (sent
         // once the card was answered, or while the folder was trusted) is
@@ -1991,8 +2013,13 @@ impl Worker {
                 }
                 turn
             }
-            Err(EnsureError::NotTrusted) => {
-                fail("Claude Code still does not trust the folder.".into()).await;
+            Err(EnsureError::NotTrusted(said)) => {
+                fail(still_not_trusted(
+                    &said,
+                    &trusting,
+                    config.config_dir_env.as_deref(),
+                ))
+                .await;
                 None
             }
             Err(EnsureError::Failed(reason)) => {
@@ -2194,6 +2221,10 @@ impl Worker {
                 }
                 ("failed", failed)
             }
+            _ if status == "failed" => {
+                let extra = self.write_failed(id, &turn, model.as_deref(), extra).await;
+                ("failed", extra)
+            }
             _ => (status, extra),
         };
         if !keep_cards {
@@ -2261,6 +2292,52 @@ impl Worker {
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
         self.pass_summary_later(id);
+    }
+
+    /// The Chat's row for a turn that fails for a reason of the worker's own
+    /// (Claude Code did not start, a folder it does not trust), and what its
+    /// end reports: `extra`, with the reason as the `result_error` the apps
+    /// read. The harness writes no row for a worker's turn (chat-harnesses
+    /// §8): with none here the turn would just stop, and the reason show
+    /// nowhere in the conversation. The row takes the entry id the harness
+    /// gives a failed turn's, which the Chat's own row for the end has too.
+    async fn write_failed(
+        &self,
+        id: &str,
+        turn: &Turn,
+        model: Option<&str>,
+        mut extra: Value,
+    ) -> Value {
+        if extra["reason"].as_str().is_none_or(|r| r.trim().is_empty()) {
+            extra["reason"] = json!("Claude Code ended the turn and did not say why.");
+        }
+        if extra["result_error"].is_null() {
+            extra["result_error"] = extra["reason"].clone();
+        }
+        // It may quote the terminal: no hidden text.
+        let reason = extra["reason"].as_str().unwrap_or_default();
+        let reason = crate::cli::labels::sanitize(reason, true);
+        let mut data = json!({
+            "code": extra["failure"]["code"].as_str().unwrap_or(TURN_FAILED_CODE),
+            "summary": reason,
+            "provider": PROVIDER,
+            "retryable": extra["failure"]["retryable"].as_bool().unwrap_or(true),
+            "timestamp": now_ms(),
+        });
+        if let Some(model) = model {
+            data["model"] = json!(model);
+        }
+        self.write(
+            "session::append",
+            json!({
+                "session_id": id,
+                "entry_id": format!("e_{}_error", turn.id),
+                "custom": { "custom_type": "error", "data": data },
+                "origin": { "turn_id": turn.id },
+            }),
+        )
+        .await;
+        extra
     }
 
     /// Sends a turn's end (`end_report`) to the harness, again until it
@@ -2849,6 +2926,9 @@ impl Worker {
         }
         self.with(&id, |s| {
             s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+            if pressed {
+                crate::cli::put_back::stopped(s);
+            }
         });
         self.save_state();
         let me = self.clone();
@@ -2858,11 +2938,17 @@ impl Worker {
             tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
         }
         tokio::spawn(async move {
-            sleep_ms(CANCEL_GRACE_MS).await;
-            if me.turn_is(&id, &turn_id) {
-                if pressed {
-                    me.erase_stopped_command(&id, &turn_id);
+            // Put back in the prompt: Claude Code stopped, and says no more.
+            let until = now_ms() + CANCEL_GRACE_MS;
+            while me.turn_is(&id, &turn_id) && now_ms() < until {
+                sleep_ms(100).await;
+                if let Some(pane) = me.pane(&id)
+                    && me.take_back(&id, &pane, true).await
+                {
+                    break;
                 }
+            }
+            if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }
         });
@@ -3751,6 +3837,39 @@ fn skip_refused(reason: &str) -> Value {
     })
 }
 
+/// Why the turn fails in a folder the person trusted on the card and Claude
+/// Code still does not: Claude Code's own words, which say what to do
+/// (`said`), what came of trusting it for the person (`trusting`), and how to
+/// open the account's folder the words leave out (`env_dir`).
+fn still_not_trusted(
+    said: &str,
+    trusting: &anyhow::Result<Trusting>,
+    env_dir: Option<&Path>,
+) -> String {
+    let mut why = format!(
+        "Claude Code still does not trust the folder, so it did not get the message. It says: \"{}\"",
+        one_line(said)
+    );
+    if let Some(dir) = env_dir {
+        why.push_str(&format!(
+            " For this account, `claude` there is `env CLAUDE_CONFIG_DIR={} claude`.",
+            crate::cli::folder::shell_word(&dir.to_string_lossy())
+        ));
+    }
+    match trusting {
+        Ok(Trusting::Unanswered(screen)) if screen.is_empty() => {
+            why.push_str(" Opened there to trust it, it showed nothing.");
+        }
+        Ok(Trusting::Unanswered(screen)) => why.push_str(&format!(
+            " Opened there to trust it, it showed: \"{}\"",
+            one_line(screen)
+        )),
+        Err(error) => why.push_str(&format!(" Opening it there to trust it failed: {error:#}.")),
+        Ok(Trusting::Answered | Trusting::NotAsked) => {}
+    }
+    why
+}
+
 /// A dialog's text on one line, for a turn's failure.
 fn one_line(text: &str) -> String {
     let joined = text
@@ -3969,6 +4088,15 @@ mod tests {
         assert!(files.starts_with("In every reply, "), "{files}");
         // The form the console opens (`parseMarkdownFileLink`).
         assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
+    }
+
+    // Prevents: a chat named by an id the person cannot read or open.
+    #[test]
+    fn the_iii_note_says_how_to_link_a_chat() {
+        assert!(
+            III_NOTE
+                .contains(r#"@session(id="<its iii session id>"), never by a bare or guessed id"#)
+        );
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.
@@ -4271,6 +4399,235 @@ mod tests {
             !functions.iter().any(|f| f == "harness::send"),
             "{functions:?}"
         );
+    }
+
+    /// A `claude` nobody has opened yet, as 2.1.358 is after `claude auth
+    /// login`: in a terminal it shows its first screens before it asks about
+    /// the folder, unless `IS_DEMO` passes them over (with `out/deaf`, not
+    /// even then), and `--bg` refuses the folder until it is trusted there.
+    const NEVER_OPENED: &str = r#"#!/bin/bash
+PATH=/usr/bin:/bin
+OUT='@OUT@'
+ask() { printf '\033[2J\033[HTrust this folder?\r\n%s\r\n%s No, exit\r\n%s Yes, I trust this folder\r\nenter to confirm\r\n' "$PWD" "$1" "$2"; }
+case "$1" in
+  --bg)
+    if [ ! -e "$OUT/trusted" ]; then
+      echo "Workspace not trusted. Run \`claude\` in $PWD once and accept the trust prompt, then retry."
+      exit 1
+    fi
+    echo "backgrounded · 00000001" ;;
+  agents) echo '[{"id":"00000001","pid":7,"kind":"background","sessionId":"00000001-0000-4000-8000-000000000000","status":"idle"}]' ;;
+  attach) stty raw -echo; printf '\033[?2004h\033[2J\033[H❯ \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
+  "")
+    stty raw -echo
+    if [ "$IS_DEMO" != 1 ] || [ -e "$OUT/deaf" ]; then
+      printf '\033[2J\033[HWelcome to Claude Code v2.1.358\r\n  ░░░ ▓▓██\r\nChoose the text style that looks best with your terminal\r\n❯ ✔ Auto (match terminal)\r\n    Dark mode\r\n'
+      exec cat > /dev/null
+    fi
+    yes=; ask '❯' ' '
+    while IFS= read -rsn1 key; do
+      case "$key" in
+        B) yes=1; ask ' ' '❯' ;;
+        ''|$'\r') [ -n "$yes" ] || exit 1
+          touch "$OUT/trusted"; printf '\033[2J\033[H❯ \r\n← for agents\r\n' ;;
+        $'\003') exit 0 ;;
+      esac
+    done ;;
+esac
+"#;
+
+    /// The first message of a conversation where Claude Code was never
+    /// opened: the card about the folder opens, the person says yes on it,
+    /// and the harness hands over the turn that answer opens (`t2`).
+    async fn first_message_answered(root: &Path, deaf: bool) -> Arc<Worker> {
+        use crate::cli::worker::tests_support as support;
+        use std::os::unix::fs::PermissionsExt;
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(root.join("acme")).unwrap();
+        if deaf {
+            std::fs::write(out.join("deaf"), "").unwrap();
+        }
+        let w = support::worker(root);
+        let script = NEVER_OPENED.replace("@OUT@", &out.display().to_string());
+        std::fs::write(&w.config.claude_bin, script).unwrap();
+        let exec = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&w.config.claude_bin, exec).unwrap();
+        support::record_calls(&w);
+        support::reply(&w, "harness::send", |_| json!({ "queued": true }));
+        let turn = |turn_id: &str, entry: &str, text: &str| {
+            json!({
+                "session_id": "c1", "turn_id": turn_id, "harness": NS, "model": "opus",
+                "cwd": root.join("acme").to_string_lossy(), "user_entry_id": entry,
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+            })
+        };
+        let taken = json!({ "accepted": true });
+        assert_eq!(
+            w.on_turn(turn("t1", "e_1", "a page for my plants")).await,
+            taken
+        );
+        let opened = called(&w, "harness::ask::open", |_| true).await;
+        assert_eq!(opened["turn_id"], "t1");
+        // The turn that asked ends on its card.
+        called(&w, "harness::turn::report", |p| p["turn_id"] == "t1").await;
+        let answer = json!({
+            "session_id": "c1", "question_id": opened["question_id"], "by": { "channel": "chat" },
+            "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+        });
+        assert_eq!(w.on_answer(answer).await, json!({ "delivered": true }));
+        let woke = called(&w, "harness::send", |_| true).await;
+        let entry = marker_entry_id(woke["idempotency_key"].as_str().unwrap());
+        assert_eq!(
+            w.on_turn(turn("t2", &entry, "Answer sent from the card."))
+                .await,
+            taken
+        );
+        w
+    }
+
+    /// The first recorded call to `function` that `is` what is looked for.
+    async fn called(w: &Worker, function: &str, is: impl Fn(&Value) -> bool) -> Value {
+        let until = now_ms() + 30_000;
+        loop {
+            let calls = crate::cli::worker::tests_support::calls(w);
+            if let Some((_, payload)) = calls.iter().find(|(f, p)| f == function && is(p)) {
+                return payload.clone();
+            }
+            assert!(now_ms() < until, "no such {function}: {calls:#?}");
+            sleep_ms(50).await;
+        }
+    }
+
+    // Prevents: the first message on a new computer (an account signed in
+    // from the app, Claude Code never opened by anybody) answered by nothing:
+    // the worker opened Claude Code to trust the folder, met its first
+    // screens in place of the question, waited 40 s and gave up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_message_where_claude_code_was_never_opened_is_typed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = first_message_answered(&root, false).await;
+        let until = now_ms() + 30_000;
+        loop {
+            let typed = std::fs::read_to_string(root.join("out/typed")).unwrap_or_default();
+            if typed.contains("a page for my plants") {
+                assert!(!typed.contains("Answer sent"), "{typed}");
+                break;
+            }
+            let calls = crate::cli::worker::tests_support::calls(&w);
+            let ended = calls
+                .iter()
+                .find(|(f, p)| f == "harness::turn::report" && p["turn_id"] == "t2");
+            assert!(ended.is_none(), "{ended:?}");
+            assert!(now_ms() < until, "the message was not typed");
+            sleep_ms(50).await;
+        }
+        assert!(w.turn_runs("c1", "t2"), "the reply comes in the same turn");
+        w.stop();
+    }
+
+    // Prevents: a question about the folder that never comes ending the
+    // conversation in silence: the turn fails with what the person can do,
+    // says so in a row of the Chat, and reports it where the apps read it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_that_could_not_be_trusted_says_why_in_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = first_message_answered(&root, true).await;
+        let report = called(&w, "harness::turn::report", |p| p["turn_id"] == "t2").await;
+        assert_eq!(report["status"], "failed");
+        let reason = report["reason"].as_str().unwrap();
+        // Claude Code's own words, and what its terminal showed.
+        let folder = root.join("acme");
+        let run = format!("Run `claude` in {} once", folder.display());
+        assert!(reason.contains(&run), "{reason}");
+        assert!(
+            reason.contains("Welcome to Claude Code v2.1.358 · Choose the text style"),
+            "{reason}"
+        );
+        assert_eq!(report["result_error"], reason);
+        let row = called(&w, "session::append", |p| {
+            p["custom"]["custom_type"] == "error"
+        })
+        .await;
+        assert_eq!(row["entry_id"], "e_t2_error");
+        assert_eq!(row["origin"]["turn_id"], "t2");
+        assert_eq!(row["custom"]["data"]["summary"], reason);
+        assert!(!root.join("out/typed").exists());
+        w.stop();
+    }
+
+    // Prevents: a turn that fails for a reason with no code (Claude Code
+    // exited) stopping with no word in the conversation, or one that ended
+    // well, or was stopped, given a failure.
+    #[tokio::test]
+    async fn only_a_failed_turn_has_a_failure_in_the_chat() {
+        use crate::cli::worker::tests_support as support;
+        let root = tempfile::tempdir().unwrap();
+        for (status, extra, says) in [
+            (
+                "failed",
+                json!({ "reason": "Claude Code exited.", "error_kind": "agent_exited" }),
+                Some((TURN_FAILED_CODE, "Claude Code exited.")),
+            ),
+            (
+                "failed",
+                skip_refused("not as root"),
+                Some((crate::cli::skip::REFUSED_CODE, "not as root")),
+            ),
+            (
+                "failed",
+                json!({}),
+                Some((
+                    TURN_FAILED_CODE,
+                    "Claude Code ended the turn and did not say why.",
+                )),
+            ),
+            ("completed", json!({}), None),
+            ("cancelled", json!({}), None),
+        ] {
+            let w = support::worker(root.path());
+            support::record_calls(&w);
+            let mut sess = crate::cli::sess::Sess::new("c1", "/w");
+            sess.turn = Some(Turn::new("t1", now_ms()));
+            w.world().sessions.insert("c1".into(), sess);
+            w.end_turn_of("c1", Some("t1"), status, extra, false).await;
+            let calls = support::calls(&w);
+            let rows: Vec<_> = calls
+                .iter()
+                .filter(|(f, _)| f == "session::append")
+                .map(|(_, p)| &p["custom"]["data"])
+                .map(|d| (d["code"].as_str().unwrap(), d["summary"].as_str().unwrap()))
+                .collect();
+            assert_eq!(rows, says.into_iter().collect::<Vec<_>>(), "{status}");
+            let report = calls
+                .iter()
+                .find(|(f, _)| f == "harness::turn::report")
+                .map(|(_, p)| p)
+                .unwrap();
+            assert_eq!(report["status"], status);
+            assert_eq!(report["result_error"].as_str(), says.map(|(_, why)| why));
+        }
+    }
+
+    // Prevents: the person sent to trust the folder in `~/.claude`, when the
+    // conversation's account has a folder, and answers, of its own.
+    #[test]
+    fn the_way_to_trust_a_folder_names_the_accounts_own() {
+        let said = "Workspace not trusted. Run `claude` in /w once";
+        let env = Path::new("/home/ana/claude accounts/work");
+        let why = still_not_trusted(said, &Ok(Trusting::NotAsked), Some(env));
+        assert!(
+            why.contains("`env CLAUDE_CONFIG_DIR='/home/ana/claude accounts/work' claude`"),
+            "{why}"
+        );
+        let why = still_not_trusted(said, &Ok(Trusting::Unanswered(String::new())), None);
+        assert!(
+            why.contains(said) && why.ends_with("it showed nothing."),
+            "{why}"
+        );
+        assert!(!why.contains("CLAUDE_CONFIG_DIR"), "{why}");
     }
 
     #[test]

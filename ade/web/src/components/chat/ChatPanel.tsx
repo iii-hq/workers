@@ -9,6 +9,7 @@ import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
+import { OpenChatFiling } from '@/components/sidebar/OpenChatFiling'
 import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -88,9 +89,11 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
+import { useGoOn } from './use-go-on'
 import { useGroupActions } from './use-group-actions'
 import { useLeaveArchived } from './use-leave-archived'
 import { useMarkUnread } from './use-mark-unread'
+import { useRemoveSeveral } from './use-remove-several'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -706,6 +709,8 @@ export function ChatPanel({
     }
   }, [pendingRemoval, remove])
 
+  const several = useRemoveSeveral({ chats: openable, remove })
+
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'
     : 'Delete'
@@ -773,13 +778,7 @@ export function ChatPanel({
     if (next) select(next)
     return to
   }
-  const snooze = useSnoozeActions({
-    snoozing,
-    conversations: listedConversations,
-    openId: pinned ? null : (displayedId ?? null),
-    onLeave: goOnTo,
-  })
-  const onArchiving = useLeaveArchived({
+  const goOn = useGoOn({
     listed: listedConversations,
     archived: useMemo(
       () => [...archivedConversations.chats, ...archivedConversations.below],
@@ -788,6 +787,12 @@ export function ChatPanel({
     openId: pinned ? null : (displayedId ?? null),
     onLeave: goOnTo,
   })
+  const snooze = useSnoozeActions({
+    snoozing,
+    conversations: listedConversations,
+    goOn,
+  })
+  const onArchiving = useLeaveArchived(goOn)
   const groupedChats = useMemo(
     () => [...listedConversations, ...archivedChats],
     [listedConversations, archivedChats],
@@ -954,6 +959,7 @@ export function ChatPanel({
               }}
               onRename={rename}
               onRemove={requestRemoval}
+              onRemoveSeveral={several.ask}
               onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
@@ -972,6 +978,16 @@ export function ChatPanel({
           </PageSidebar>
         ) : null}
 
+        {!showList && !pinned && displayedId ? (
+          <OpenChatFiling
+            commands={commands}
+            openId={displayedId}
+            conversations={listedConversations}
+            archive={archive}
+            pinning={pinning}
+            onArchiving={onArchiving}
+          />
+        ) : null}
         {showChat && displayedConversation ? (
           <ChatView
             key={displayedConversation.id}
@@ -1057,10 +1073,19 @@ export function ChatPanel({
           </section>
         ) : null}
       </div>
-      {checkingRemoval || (removalPending && !pendingRemoval) ? (
+      {several.dialog}
+      {checkingRemoval ||
+      several.checking ||
+      (removalPending && !pendingRemoval) ? (
         <StatusPanel
           role="status"
-          headline={checkingRemoval ? 'Checking chat…' : 'Deleting…'}
+          headline={
+            several.checking
+              ? 'Checking chats…'
+              : checkingRemoval
+                ? 'Checking chat…'
+                : 'Deleting…'
+          }
         />
       ) : null}
       {previewError ? (

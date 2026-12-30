@@ -4,6 +4,7 @@ import {
   type Platform,
   shortcutPlatform,
 } from '@/lib/keybindings/bindings'
+import { getPageCommands } from '@/lib/page-commands'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 
 /**
@@ -13,13 +14,20 @@ import type { PageCommandsApi } from '@/types/injectable-ui'
 export const ARCHIVE_KEY = { mac: ['Ctrl+Cmd+S'], other: ['Alt+Shift+S'] }
 export const PIN_KEY = { mac: ['Ctrl+Cmd+P'], other: ['Alt+Shift+P'] }
 
-/** As a menu prints it: ⌃⌘P, or alt+shift+P. */
+/** As a menu prints it: ⌃⌘P, or alt+shift+P. The key the command has, which
+ *  can be another one than its default, or none. */
 export function keyLabel(
-  key: typeof PIN_KEY,
+  command: 'archive' | 'pin',
   platform: Platform = shortcutPlatform(),
-): string {
-  return formatBinding(key[platform][0], platform).join(
-    platform === 'mac' ? '' : '+',
+): string | undefined {
+  const registered = getPageCommands().find(
+    (entry) => entry.key === `chat.${command}` && entry.paneId !== undefined,
+  )
+  const key = command === 'pin' ? PIN_KEY : ARCHIVE_KEY
+  const binding = (registered?.bindings ?? key[platform])[0]
+  return (
+    binding &&
+    formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
   )
 }
 

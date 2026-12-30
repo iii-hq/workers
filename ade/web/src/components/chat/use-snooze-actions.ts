@@ -5,14 +5,13 @@ import {
   approvalHolds,
   asksAfter,
   asleepChats,
-  mainChatOf,
   snoozeBefore,
 } from '@/lib/chat-snooze'
 import { errText } from '@/lib/errors'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
-import { nextAwakeChat } from '@/lib/next-chat'
 import { offerUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
+import type { GoOn } from './use-go-on'
 
 /** Putting chats to sleep and waking them, with a few seconds to take it back. */
 export interface SnoozeActions {
@@ -39,20 +38,17 @@ const chats = (count: number, done: string) =>
 export function useSnoozeActions({
   snoozing: { available, set, now },
   conversations,
-  openId,
-  onLeave,
+  goOn,
 }: {
   snoozing: ChatSnoozing
   /** The list's chats, with what waits on the person. */
   conversations: readonly Conversation[]
-  /** The chat that is open beside the list. */
-  openId: string | null
-  /** The open chat sleeps now: open this one, or a new one without. */
-  onLeave: (next: string | undefined) => void
+  /** Leaves the open chat when it is one of those that go to sleep. */
+  goOn: GoOn
 }): SnoozeActions {
-  const latest = useRef({ conversations, openId, onLeave })
+  const latest = useRef({ conversations })
   useEffect(() => {
-    latest.current = { conversations, openId, onLeave }
+    latest.current = { conversations }
   })
 
   const run = useCallback(
@@ -75,12 +71,10 @@ export function useSnoozeActions({
     [set],
   )
 
-  /** What was asked for each chat last: only that one goes on from its end. */
-  const wishes = useRef(new Map<string, symbol>())
   /**
    * Do it at once, offer the way back, and take the offer away if it fails.
    * An undo goes back only from what this did: whatever happened to the chat
-   * since is newer.
+   * since is newer. Answers with those the engine refused.
    */
   const change = useCallback(
     async (
@@ -92,8 +86,6 @@ export function useSnoozeActions({
       const began = Date.now()
       const asleep = asleepChats(latest.current.conversations, began)
       const done = kind === 'snooze' ? 'snoozed' : 'woken'
-      const mine = Symbol(kind)
-      for (const id of ids) wishes.current.set(id, mine)
       /** Once the engine answered: when each snooze began, by its clock. */
       let left: ReadonlyMap<string, number | undefined> | undefined
       const undo = (id: string) => {
@@ -112,7 +104,6 @@ export function useSnoozeActions({
           tellStayed(conversations.find((c) => c.id === id)?.title ?? '', why)
           return
         }
-        wishes.current.set(id, Symbol('undo'))
         void run([id], back ? 'snoozed again' : 'woken', back)
       }
       const offers = new Map(
@@ -129,15 +120,13 @@ export function useSnoozeActions({
       const failed = await run(ids, done, to)
       for (const id of failed) offers.get(id)?.()
       left = new Map(ids.map((id) => [id, now(id)?.at]))
-      return ids.filter(
-        (id) => !failed.has(id) && wishes.current.get(id) === mine,
-      )
+      return failed
     },
     [run, now],
   )
 
   const snooze = useCallback(
-    async (
+    (
       ids: readonly string[],
       to: { until?: number },
       { order, keyboard }: SnoozeOrigin = {},
@@ -156,34 +145,20 @@ export function useSnoozeActions({
           .filter((c) => !c.draft && !isChildSession(c))
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .map((c) => c.id)
-      const slept = new Set(
-        await change(
-          ids.filter((id) => !holds.has(id)),
-          'snooze',
-          to,
-          keyboard,
-        ),
-      )
-      const { conversations: chats, openId, onLeave } = latest.current
-      const byId = new Map(chats.map((c) => [c.id, c]))
-      const open = openId === null ? undefined : byId.get(openId)
-      if (!open) return
-      const { id } = mainChatOf(open, byId)
-      const snooze = now(id)
-      // Woken in the same moment, or it asks by now: it stays open.
-      if (!slept.has(id) || !snooze || asksAfter(chats, id, snooze.at)) return
-      const asleep = asleepChats(chats, Date.now())
-      onLeave(
-        nextAwakeChat(list, slept, (id) => byId.has(id) && !asleep.has(id)),
+      const going = ids.filter((id) => !holds.has(id))
+      const failed = change(going, 'snooze', to, keyboard)
+      goOn(
+        new Map(going.map((id) => [id, failed.then((f) => f.has(id))])),
+        list,
       )
     },
-    [change, now],
+    [change, goOn],
   )
 
   return useMemo(
     () => ({
       available,
-      snooze: (ids, to, from) => void snooze(ids, to, from),
+      snooze,
       wake: (ids, from) => {
         tellListFailure(null)
         void change(ids, 'wake', null, from?.keyboard)

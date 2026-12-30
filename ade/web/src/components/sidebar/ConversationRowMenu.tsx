@@ -25,7 +25,7 @@ import { NO_PROJECT } from '@/lib/backend/projects'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SnoozeMenuEntry } from './RowSnooze'
-import { ARCHIVE_KEY, keyLabel, PIN_KEY } from './use-list-commands'
+import { keyLabel } from './use-list-commands'
 
 /** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
 export function ConversationRowMenu({
@@ -71,6 +71,7 @@ export function ConversationRowMenu({
   onDetails: () => void
 }) {
   const PinIcon = pinned ? PinOff : Pin
+  const pinKey = keys && onTogglePin ? keyLabel('pin') : undefined
   const currentProject = conversation.projectId ?? NO_PROJECT
   return (
     <>
@@ -112,9 +113,7 @@ export function ConversationRowMenu({
       <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
         <PinIcon aria-hidden />
         {pinned ? 'Unpin' : 'Pin'}
-        {keys && onTogglePin ? (
-          <DropdownMenuShortcut>{keyLabel(PIN_KEY)}</DropdownMenuShortcut>
-        ) : null}
+        {pinKey ? <DropdownMenuShortcut>{pinKey}</DropdownMenuShortcut> : null}
       </ChatMenuItem>
       {onMarkUnread ? (
         <ChatMenuItem onClick={onMarkUnread}>
@@ -140,7 +139,7 @@ export function ConversationRowMenu({
         archived={archived}
         onToggleArchive={onToggleArchive}
         archivedWith={archivedWith}
-        shortcut={keys ? keyLabel(ARCHIVE_KEY) : undefined}
+        shortcut={keys ? keyLabel('archive') : undefined}
       />
       <DropdownMenuSeparator className="my-1.5" />
       {onDiscardDraft ? (

@@ -106,6 +106,7 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 | `iii/app-skills/claude-code/iii-database` | `iii-database` | Reading or changing tables and saving queries in the engine's database connections |
 | `iii/app-skills/claude-code/iii-native-ui` | `iii-native-ui` | Giving a worker a native screen in the iii app (iPhone, iPad, Mac, Android) |
 | `iii/app-skills/claude-code/iii-storage` | `iii-storage` | Uploading files to the engine's storage and handing the user links |
+| `iii/app-skills/native-ui` | none: for agents that call functions | The same screen, made and tested by an iii agent (you, or an `iii` child) with `ui-simulator::*` |
 
 How to load them:
 
