@@ -52,6 +52,7 @@ import {
   setUiAssetsStatus,
   setUiLoadFailed,
   setWorkerPagesOff,
+  trackUiLoad,
   UI_MANIFEST,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
@@ -868,7 +869,11 @@ export function startUiLoader(
 
   async function applySync(assets: UiAssetRef[]) {
     const advertised = new Set(assets.map((a) => a.path))
-    for (const path of [...loaded.keys(), ...modules.keys()]) {
+    for (const path of [
+      ...loaded.keys(),
+      ...modules.keys(),
+      ...failedScripts,
+    ]) {
       if (!advertised.has(path)) dispose(path)
     }
     // Modules first, so a script's setup can import them; styles before
@@ -895,6 +900,7 @@ export function startUiLoader(
     queue = queue.then(work).catch((err) => {
       console.error('[iii-ui] loader event failed', err)
     })
+    trackUiLoad(queue)
   }
 
   const offHandler = client.on<UiAssetsEvent>(UI_ASSETS_FN, (payload) => {

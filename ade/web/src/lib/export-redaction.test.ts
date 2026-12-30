@@ -6,6 +6,8 @@ import {
   registerExtRenderer,
   setUiAssetsStatus,
   setUiLoadFailed,
+  setWorkerPagesOff,
+  trackUiLoad,
 } from './ui-slots'
 
 const cleanups: Array<() => void> = []
@@ -122,6 +124,29 @@ describe('loadExportRedactor', () => {
     ])
     expect(JSON.stringify(own)).not.toContain('rt_secret')
     expect(other).toEqual(observe('other::on-exit'))
+  })
+
+  it('stops while worker pages are off', async () => {
+    setWorkerPagesOff(true)
+    await expect(loadExportRedactor()).rejects.toThrow('Trust this engine')
+    setWorkerPagesOff(false)
+    await expect(loadExportRedactor()).resolves.toBeTypeOf('function')
+  })
+
+  it('waits for a page that arrives after the first ones', async () => {
+    let arrive!: () => void
+    trackUiLoad(
+      new Promise((resolve) => {
+        arrive = resolve
+      }),
+    )
+    const loading = loadExportRedactor()
+    register(hide)
+    arrive()
+    const redact = await loading
+    expect(JSON.stringify(redact([call('runner::exec')]))).not.toContain(
+      'rt_secret',
+    )
   })
 
   it('stops when a worker’s page did not load: it may hide something', async () => {

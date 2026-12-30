@@ -8,7 +8,11 @@
 import { base64ToBytes } from '@/lib/attachments/store'
 import { errText } from '@/lib/errors'
 import { loadExportRedactor, type RedactMessages } from '@/lib/export-redaction'
-import { conversationToMarkdown, timestampSlug } from '@/lib/export-session'
+import {
+  conversationToMarkdown,
+  sentText,
+  timestampSlug,
+} from '@/lib/export-session'
 import {
   fetchTranscript,
   getAttachment,
@@ -26,6 +30,8 @@ const PIECE_BYTES = 4 * 1024 * 1024
 /** What a zip can count without its 64-bit form, which fflate does not write. */
 const MAX_ENTRIES = 65_535
 const MAX_BYTES = 0xffff_ffff
+const TOO_LARGE =
+  'Your chats do not fit in one zip file. Export them one by one.'
 /** Characters of a title in a file name; Windows stops a path at 260. */
 const TITLE_CHARS = 60
 
@@ -163,7 +169,7 @@ export function chatToJson(
               message.spawn ||
               message.validation ||
               undefined,
-            text: message.content,
+            text: sentText(message),
             ...files(message),
             created_at,
           }
@@ -235,9 +241,7 @@ export async function exportAllChats({
         : content.reduce((sum, piece) => sum + piece.length, 0)
     if (entries > MAX_ENTRIES || zippedBytes + size > MAX_BYTES) {
       full = true
-      throw new Error(
-        'Your chats do not fit in one zip file. Export them one by one.',
-      )
+      throw new Error(TOO_LARGE)
     }
     // What is attached is mostly compressed already: pictures, PDFs.
     const file =
@@ -329,6 +333,8 @@ export async function exportAllChats({
       read === 0 && lastError ? errText(lastError) : 'There are no chats yet.',
     )
   }
+  // The names and headers between the files count too.
+  if (zippedBytes > MAX_BYTES) throw new Error(TOO_LARGE)
   zip.end()
   return {
     blob: new Blob(zipped, { type: 'application/zip' }),

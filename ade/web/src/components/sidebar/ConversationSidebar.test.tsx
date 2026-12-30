@@ -84,6 +84,7 @@ describe('ConversationSidebar export', () => {
     expect(isDisabled(button(list))).toBe(false)
     expect(isDisabled(button(list, true))).toBe(true)
     // The list leaves archived chats out; the export has them.
+    expect(button([])).toBeDefined()
     expect(isDisabled(button([]))).toBe(false)
   })
 })

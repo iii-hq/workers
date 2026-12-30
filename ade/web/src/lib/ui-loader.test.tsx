@@ -357,6 +357,28 @@ describe('injectable UI loader readiness', () => {
     harness.stop()
   })
 
+  it('waits for a page that arrives later, and forgets a failed one that left', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const late = deferred<UiModule>()
+    const harness = createHarness({ importModule: () => late.promise })
+    harness.emit({ op: 'sync', assets: [] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    harness.emit({
+      op: 'set',
+      asset: { path: 'llm-router/page.js', kind: 'script', hash: 'one' },
+    })
+    const settled = vi.fn()
+    const loaded = whenWorkerUiLoaded().finally(settled)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).not.toHaveBeenCalled()
+    late.reject(new Error('broken module'))
+    await expect(loaded).rejects.toThrow('llm-router/page.js')
+
+    harness.emit({ op: 'sync', assets: [] })
+    await whenWorkerUiLoaded()
+    harness.stop()
+  })
+
   it('knows when nobody could say whether the engine serves pages', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const manifest = deferred<{ disabled: boolean }>()

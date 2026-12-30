@@ -486,13 +486,39 @@ export function setUiLoadFailed(what: string, failed: boolean): void {
   else uiLoadFailures.delete(what)
 }
 
+/** Loader work under way. A page can arrive long after the first ones. */
+const uiLoads = new Set<Promise<void>>()
+
+/** `load` never rejects: what fails is told with `setUiLoadFailed`. */
+export function trackUiLoad(load: Promise<void>): void {
+  uiLoads.add(load)
+  void load.then(() => uiLoads.delete(load))
+}
+
 /**
- * Resolves once every worker's UI is registered (or the engine serves none,
- * or its pages are off), for a reader outside React that needs all of it.
- * Rejects when a part failed to load, or it takes longer than `timeoutMs`.
+ * Resolves once every worker's UI is registered (or the engine serves none),
+ * for a reader outside React that needs all of it. Rejects when worker pages
+ * are off, a part failed to load, or it takes longer than `timeoutMs`.
  */
 export async function whenWorkerUiLoaded(timeoutMs = 15_000): Promise<void> {
-  await whenUiAssetsSettled(timeoutMs)
+  if (workerPagesOffStore.get()) {
+    throw new Error(
+      `${WORKER_PAGES_OFF.title}, and only they know which values to hide. ${WORKER_PAGES_OFF.description}`,
+    )
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('Worker pages are still loading. Try again.')),
+      timeoutMs,
+    )
+  })
+  try {
+    await Promise.race([whenUiAssetsSettled(), late])
+    while (uiLoads.size > 0) await Promise.race([Promise.all(uiLoads), late])
+  } finally {
+    clearTimeout(timer)
+  }
   if (uiLoadFailures.size > 0) {
     throw new Error(
       `Some worker pages did not load (${[...uiLoadFailures].join(', ')}). Reload the ADE and try again.`,
@@ -500,16 +526,11 @@ export async function whenWorkerUiLoaded(timeoutMs = 15_000): Promise<void> {
   }
 }
 
-function whenUiAssetsSettled(timeoutMs: number): Promise<void> {
+function whenUiAssetsSettled(): Promise<void> {
   if (uiAssetsStatusStore.get() !== 'loading') return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      off()
-      reject(new Error('Worker pages are still loading. Try again.'))
-    }, timeoutMs)
+  return new Promise((resolve) => {
     const off = uiAssetsStatusStore.subscribe(() => {
       if (uiAssetsStatusStore.get() === 'loading') return
-      clearTimeout(timer)
       off()
       resolve()
     })

@@ -16,6 +16,7 @@ import {
   safeFileName,
   uniqueName,
 } from './export-all'
+import { messagesToMarkdown } from './export-session'
 
 const DAY = Date.UTC(2026, 11, 30)
 
@@ -358,6 +359,23 @@ describe('iii-chat JSON', () => {
       new Set(['user', 'thinking', 'function_call', 'assistant', 'system']),
     )
     expect(check(JSON.parse(chatToJson(meta('a'), [], new Map())))).toEqual([])
+  })
+
+  it('keeps the event an old reaction task came with', () => {
+    const task: Message = {
+      id: 'r',
+      role: 'user',
+      content: 'Review the event',
+      reaction: true,
+      reactionEvent: { label: 'event', json: '{"ticket":42}' },
+      createdAt: DAY,
+    }
+    const text = 'Review the event\n\n<event>\n{"ticket":42}\n</event>'
+    const [message] = JSON.parse(
+      chatToJson(meta('a'), [task], new Map()),
+    ).messages
+    expect(message).toMatchObject({ automated: true, text })
+    expect(messagesToMarkdown([task])).toContain(text)
   })
 
   it('has an example that keeps to it too, and refuses what is not in it', () => {

@@ -13,6 +13,7 @@ import type {
   Conversation,
   FunctionCallMessage,
   Message,
+  UserMessage,
 } from '@/types/chat'
 
 function formatBytes(bytes: number): string {
@@ -50,10 +51,20 @@ function renderAttachments(attachments: readonly Attachment[]): string {
   return `**Attachments:** ${items.join(', ')}`
 }
 
+/**
+ * What the agent was sent. An old reaction task came with its event at the
+ * end, which the chat shows apart from the text.
+ */
+export function sentText(message: UserMessage): string {
+  const event = message.reactionEvent
+  if (!event) return message.content
+  return `${message.content}\n\n<${event.label}>\n${event.json}\n</${event.label}>`
+}
+
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
-      const parts: string[] = ['## User', message.content || '_(empty)_']
+      const parts: string[] = ['## User', sentText(message) || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
       }
