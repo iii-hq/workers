@@ -15,7 +15,7 @@
  * Everything here reads; nothing writes the old names.
  */
 
-import type { ObserverFiredData } from '@/types/chat'
+import type { FunctionCallMessage, ObserverFiredData } from '@/types/chat'
 
 /** The harness's model-facing dispatch tool. */
 export const AGENT_CALL = 'agent_call'
@@ -136,6 +136,24 @@ function payloadObject(payload: unknown): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+/**
+ * What the harness sends for a wrapper that names its target (`plan_call` in
+ * its `policy.rs`): the `payload`, or, without one, the arguments the model
+ * wrote beside `function`.
+ */
+export function wrappedArguments(args: Record<string, unknown>): unknown {
+  if ('payload' in args) {
+    return payloadObject(args.payload) ?? args.payload ?? {}
+  }
+  const {
+    function: _function,
+    description: _description,
+    namespace: _namespace,
+    ...beside
+  } = args
+  return beside
 }
 
 /**
@@ -412,5 +430,90 @@ export function observerFiredOf(data: unknown): ObserverFiredData {
     ...(rest as unknown as Omit<ObserverFiredData, 'observer_id'>),
     observer_id: typeof subscription_id === 'string' ? subscription_id : '',
     ...source,
+  }
+}
+
+/** A text the approval gate cut: 256 characters and `…` (its `redact.rs`). */
+const isCut = (text: string) => text.endsWith('…') && [...text].length === 257
+
+/**
+ * The gate's excerpt with the values it cut or masked put back from the same
+ * place in `written`. It is `written` itself when nothing else differs.
+ */
+function restored(excerpt: unknown, written: unknown): unknown {
+  if (excerpt === '<redacted>') return written === undefined ? excerpt : written
+  if (typeof excerpt === 'string') {
+    return isCut(excerpt) &&
+      typeof written === 'string' &&
+      written.startsWith(excerpt.slice(0, -1))
+      ? written
+      : excerpt
+  }
+  if (Array.isArray(excerpt) && Array.isArray(written)) {
+    const items = excerpt.map((value, i) => restored(value, written[i]))
+    return items.length === written.length &&
+      items.every((value, i) => value === written[i])
+      ? written
+      : items
+  }
+  const [cut, whole] = [recordOf(excerpt), recordOf(written)]
+  if (!cut || !whole) return excerpt
+  const has = (key: string) => Object.hasOwn(whole, key)
+  const entries = Object.entries(cut).map(
+    ([key, value]) =>
+      [key, has(key) ? restored(value, whole[key]) : value] as const,
+  )
+  return entries.length === Object.keys(whole).length &&
+    entries.every(([key, value]) => has(key) && value === whole[key])
+    ? written
+    : Object.fromEntries(entries)
+}
+
+/**
+ * What the approval gate's record says over the row of a waiting call: which
+ * function runs, and with what. The harness may send other arguments than the
+ * model wrote; the request is then the gate's, and `writtenInput` what the
+ * model wrote. Where they agree the written request stays, with the folder
+ * scope the harness adds.
+ *
+ * The gate cuts long values. The end of one comes from the transcript only
+ * when it stands in the same place there. Nothing is put back when the
+ * transcript doesn't say which part of the arguments was sent.
+ */
+export function heldCall(
+  held: { functionId: string; input: unknown },
+  row:
+    | Pick<FunctionCallMessage, 'input' | 'inputExcerpt' | 'writtenInput'>
+    | undefined,
+): Pick<
+  FunctionCallMessage,
+  'functionId' | 'unresolvedTarget' | 'input' | 'inputExcerpt' | 'writtenInput'
+> {
+  // A call still being written has only a start of what is sent. A finished one
+  // can have an argument of that name: what is there stays as `writtenInput`.
+  const known = recordOf(row?.input)?._streaming === undefined ? row : undefined
+  // The gate's record can come again: `input` is then its own copy already.
+  const again = !!known?.inputExcerpt
+  const twoWays = !again && known?.writtenInput !== undefined
+  const input = known?.input
+  const [sent, asked] = [recordOf(held.input), recordOf(input)]
+  // The harness stamps the folder scope on file calls (`filesystem_scope.rs`),
+  // in place of one the model wrote.
+  const stamped =
+    sent && 'fs_scope' in sent && asked && !asked.fs_scope
+      ? { ...asked, fs_scope: sent.fs_scope }
+      : input
+  const request = twoWays ? held.input : restored(held.input, stamped)
+  const call = {
+    functionId: held.functionId,
+    unresolvedTarget: false,
+    input: request,
+  }
+  if (!twoWays && input !== undefined && request === stamped) return call
+  return {
+    ...call,
+    inputExcerpt: true,
+    writtenInput:
+      row?.writtenInput ?? (row?.inputExcerpt ? undefined : row?.input),
   }
 }

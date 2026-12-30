@@ -24,7 +24,7 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
    3 the tolerated unclosed id. `findMentions` then checks the name and
    decodes the id, so a reserved name or an over-long id is rejected the
    same way the Rust parser rejects it. */
-const TOKEN_SOURCE = String.raw`(?<![\p{L}\p{N}_])@([a-z][a-z0-9-]*)\(id="(?:((?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)"|([^"\\)\u0000-\u001f]+))\)`
+const TOKEN_SOURCE = String.raw`(?<![\p{Alphabetic}\p{N}_])@([a-z][a-z0-9-]*)\(id="(?:((?:[^"\\\u0000-\u001f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)"|([^"\\)\u0000-\u001f]+))\)`
 
 /** Whether `name` can be a token name. */
 export function isValidMentionName(name: string): boolean {
@@ -74,18 +74,28 @@ export function parseMentions(text: string): MentionRef[] {
 }
 
 /**
- * Like `parseMentions`, but skips markdown code: anything between a run of
+ * Like `findMentions`, but skips markdown code: anything between a run of
  * backticks and the next run of the same length (inline code and fenced
  * blocks alike). An unmatched run is text.
  */
-export function parseProseMentions(text: string): MentionRef[] {
-  const out: MentionRef[] = []
-  for (const segment of proseSegments(text)) out.push(...parseMentions(segment))
-  return out
+export function findProseMentions(text: string): MentionMatch[] {
+  return proseSegments(text).flatMap(({ start, segment }) =>
+    findMentions(segment).map((m) => ({ ...m, index: start + m.index })),
+  )
 }
 
-function proseSegments(text: string): string[] {
-  const segments: string[] = []
+/** Like `parseMentions`, but skips markdown code. */
+export function parseProseMentions(text: string): MentionRef[] {
+  return findProseMentions(text).map(({ index, ...mention }) => {
+    void index
+    return mention
+  })
+}
+
+function proseSegments(
+  text: string,
+): Array<{ start: number; segment: string }> {
+  const segments: Array<{ start: number; segment: string }> = []
   let proseStart = 0
   let i = 0
   while (i < text.length) {
@@ -97,12 +107,15 @@ function proseSegments(text: string): string[] {
     while (i < text.length && text[i] === '`') i++
     const closeEnd = findBacktickRun(text, i, i - runStart)
     if (closeEnd !== null) {
-      segments.push(text.slice(proseStart, runStart))
+      segments.push({
+        start: proseStart,
+        segment: text.slice(proseStart, runStart),
+      })
       proseStart = closeEnd
       i = closeEnd
     }
   }
-  segments.push(text.slice(proseStart))
+  segments.push({ start: proseStart, segment: text.slice(proseStart) })
   return segments
 }
 

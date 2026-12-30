@@ -57,6 +57,8 @@ packages:
   - voice/ui
   - vscode/ui
   - kanban/ui
+  - chat-client/native-ui
+  - chat-client/ui
   - kanban/native-ui
   - system/native-ui
   - canvas/native-ui
