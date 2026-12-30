@@ -81,7 +81,9 @@ describe('catalogue', () => {
         .sort(),
     )
     for (const e of examples) {
-      const undrawn = WEB_MISSING.filter((name) => e.source.includes(`<${name}`))
+      // What it imports: chat.tsx has a Message of its own.
+      const imports = e.source.match(/import \{([^}]*)\} from '@iii-dev\/native-ui'/)?.[1].split(/[\s,]+/) ?? []
+      const undrawn = WEB_MISSING.filter((name) => imports.includes(name))
       if (e.live) expect(undrawn, e.id).toEqual([])
       if (e.component && !webDraws(e.component)) expect(e.live, e.id).toBe(false)
     }

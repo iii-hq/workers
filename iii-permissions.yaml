@@ -300,6 +300,9 @@ rules:
   - '!storage::saveBucket'
   - '!storage::deleteBucket'
   - '!storage::testBucket'
+  # The message of the Chat and the files it draws, for the iii app alone.
+  - '!storage::native-ui'
+  - '!storage::readForMessage'
   # harness: deny-by-default for in-run agents (harness.md § Agent exposure).
   # send/run let a model start arbitrary turns outside any max_turns guard;
   # compact rewrites a session's history (the console's control plane);

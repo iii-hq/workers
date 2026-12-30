@@ -1,5 +1,5 @@
 {
-  "catalogVersion": 9,
+  "catalogVersion": 10,
   "doc": "The canonical schema of the worker native UI (the iii app's catalogue and wire protocol). Tags, codes and enum indexes are append-only: never renumber, never reuse. The ide repo keeps a byte-identical copy at native/catalog/catalog.json, checked by a unit test. Design: ide/projects/worker-native-ui/design.md sections 5 and 6.",
   "encoding": {"current": "bin-v1", "reserved": [], "text": "json-v0", "doc": "The schema: every message is one array of entries, each entry an array whose first element is its integer code. VM to host: the SDK calls __host_send(entries) with the array itself; on a device the VM encodes it in C as bin-v1 (design §5.8: a generic tagged JSON-value encoding with a per-message string table, header byte 0xB1). json-v0 is the text form of the same schema (UTF-8 JSON, no BOM, no trailing newline): the test harness, the conformance files and debugging use it. Host to VM: json-v0 text through __vm_receive(string)."},
   "features": ["ops.json.v0", "list.splice.v1", "text.handshake.v1", "remote-screen.v1", "widget.v1"],
@@ -80,7 +80,15 @@
     "maxTimelineLines": 12,
     "maxChartMarks": 16,
     "maxTiles": 64,
-    "maxTileLayouts": 8
+    "maxTileLayouts": 8,
+    "maxMessagesPerApp": 24,
+    "maxMessageFunctions": 32,
+    "maxMessageCalls": 200,
+    "maxMessageHeight": 480,
+    "maxCrew": 48,
+    "maxMessageTextChars": 500,
+    "maxMessageValueChars": 8192,
+    "maxCoverBytes": 6291456
   },
   "valueTypes": {
     "bool": "JSON true or false.",
@@ -257,6 +265,38 @@
       ],
       "events": [],
       "slots": []
+    },
+    {
+      "tag": 7, "name": "Band", "group": "layout", "consoleUi": null,
+      "doc": "Catalogue 10: a Column filled with the worker's own colour, the one of its tile, on a dark and on a light look alike: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own.",
+      "props": [
+        { "tag": 16, "name": "gap", "type": "dp", "default": 0 },
+        { "tag": 17, "name": "align", "type": "enum", "enum": "crossAlign", "default": 3, "doc": "As Column.align." },
+        { "tag": 18, "name": "justify", "type": "enum", "enum": "mainArrange", "default": 0, "doc": "As Column.justify." }
+      ],
+      "events": [],
+      "slots": [{ "slot": 0, "name": "children", "many": true }]
+    },
+    {
+      "tag": 8, "name": "Head", "group": "layout", "consoleUi": null,
+      "doc": "Catalogue 10: the first line of a message: the worker's glyph, what the message is about, what that is called, and one small control. 46 dp tall, all of it on one line, with its own padding: 14 dp at the start, and at the end 8 with children or a code that is pressed, else 14. The glyph is on the worker's tile at rest, 22 dp, and the title 9 dp after it, 13 dp in semibold, cut with \u2026; the rest stands at the end. In a Band there is no tile: the glyph alone, 18 dp, in the ink.",
+      "props": [
+        { "tag": 16, "name": "title", "type": "string", "default": null, "doc": "null: the worker's own name." },
+        { "tag": 17, "name": "icon", "type": "icon", "default": null, "doc": "Another glyph in the place of the worker's." },
+        { "tag": 18, "name": "code", "type": "string", "default": null, "doc": "What it is called where it lives (ACME-23, #482), in codeSmall, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page." }
+      ],
+      "events": ["press"],
+      "slots": [{ "slot": 0, "name": "children", "many": true }]
+    },
+    {
+      "tag": 9, "name": "Places", "group": "layout", "consoleUi": null,
+      "doc": "Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 104 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 440 dp of its own width: 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 120 tall, 5 dp from the edges, 8 dp of padding. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at.",
+      "props": [
+        { "tag": 16, "name": "titles", "type": "strings", "default": [], "doc": "The places, in order: 2 to 5." },
+        { "tag": 17, "name": "at", "type": "int", "default": -1, "doc": "The one it is in; any other number: none of them, and the children aren't drawn." }
+      ],
+      "events": ["select"],
+      "slots": [{ "slot": 0, "name": "children", "many": true }]
     },
     {
       "tag": 10, "name": "Text", "group": "content", "consoleUi": "Eyebrow (role micro)",
@@ -945,6 +985,18 @@
       "slots": []
     },
     {
+      "tag": 91, "name": "Crew", "group": "data", "consoleUi": null,
+      "doc": "Catalogue 10: an i for each thing, side by side on one line: the checks of a pull request, the runs of a day. An i is a body and a head as wide as it, half a width over it, with two eyes in what it stands on: the figure of iii. Where each stands and how tall it is: messages.mjs \u203a crewOf, in dp, with vectors. It is as wide as its parent and takes no touch.",
+      "props": [
+        { "tag": 16, "name": "label", "type": "string", "default": "", "doc": "Required: what a screen reader says for all of it (4 of 5 checks passed)." },
+        { "tag": 17, "name": "items", "type": "json", "default": [], "doc": "[{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line under it, cut with \u2026; with one label or more each i stands at the start of its share of the width, else in the middle of it." },
+        { "tag": 18, "name": "size", "type": "dp", "default": 28, "doc": "How wide an i is, held within 4 and 40; less where they don't fit (crewOf)." },
+        { "tag": 19, "name": "axis", "type": "strings", "default": null, "doc": "The words of the line they stand on (00:00, 12:00, 24:00): 2 dp of the ink under their feet, as wide as the node, and 6 dp under it the words in codeSmall, the first from its start, the last to its end and the others evenly between. The labels aren't drawn then." }
+      ],
+      "events": [],
+      "slots": []
+    },
+    {
       "tag": 40, "name": "Page", "group": "chrome", "consoleUi": "PageShell / PageHeader",
       "props": [
         { "tag": 16, "name": "title", "type": "string", "default": "" },
@@ -986,6 +1038,16 @@
         { "tag": 19, "name": "tone", "type": "enum", "enum": "tone", "default": 0, "doc": "The badge's tone, and the frame's accent when it is attention or danger." },
         { "tag": 20, "name": "open", "type": "string", "default": null, "doc": "The page a tap on the widget opens (null: root), pushed on the worker app's deck." },
         { "tag": 21, "name": "openParams", "type": "json", "default": null, "doc": "The params of that page." }
+      ],
+      "events": [],
+      "slots": [{ "slot": 0, "name": "body", "many": true }]
+    },
+    {
+      "tag": 43, "name": "Message", "group": "chrome", "consoleUi": null,
+      "doc": "Catalogue 10: the root of a message of the Chat (the message section). The SDK makes it around what the view renders: a script doesn't. With nothing in its body the message can't be drawn (message.cant).",
+      "props": [
+        { "tag": 16, "name": "text", "type": "string", "default": null, "doc": "The message in words, from its declaration's text, at most limits.maxMessageTextChars: what is found, copied, read aloud, and drawn where the body can't be. null: there is none." },
+        { "tag": 17, "name": "left", "type": "json", "default": null, "doc": "[index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none." }
       ],
       "events": [],
       "slots": [{ "slot": 0, "name": "body", "many": true }]
@@ -1194,6 +1256,25 @@
       "from": { "value": "string, or string[] with multi", "fields": "fn (a function of the worker's own namespace answering {options: [{value, label, detail?}]}); multi? (bool)", "control": "a menu (a checklist with multi), loaded by an engine call when the form opens" }
     }
   },
+  "message": {
+    "doc": "Catalogue 10: a worker declares what the Chat draws where one of its functions ran (defineApp({messages})). It hangs on the call and not on the agent, so it is there with every harness and an agent has nothing to learn. The declarations go in ready.messages and, through the build, in the worker's descriptor (native_ui.messages), so a host knows which calls to look for without the VM. An app of an older catalogue doesn't read them, and shows the row of the call as it always did.",
+    "idPattern": "^[a-z][a-z0-9-]{0,31}$",
+    "declaration": "{id, of: [function id, …] (1 to limits.maxMessageFunctions, each once, each of the worker's own namespace), when: \"done\" | \"started\", catalog (the lowest catalogue its view needs: 10 or more), reads? ([function id, …] of the worker's own namespace, at most limits.maxMessageFunctions: message.itself; absent when it calls none)}. A function is in one message at most: the first that names it.",
+    "descriptor": "native_ui.messages is the list of declarations. A worker may have messages and no pages of its own to open: its descriptor then has no app (nor widgets), it is in no list of the app's, and nothing opens it. An app of an older catalogue refuses a descriptor without app.title, so it never shows a worker it can't open.",
+    "call": "{fn, input, output, state}: what a host gives of a call, in params.calls of mount. fn: the function's id. input: the JSON object it was asked, {} when the host has none. output: what it answered, null while it runs, and when the host has no whole answer (the Chat keeps at most 256 KiB of one). state: started or done. A string in input or output longer than limits.maxMessageValueChars is cut there: the bytes of a file never go to a script. A call that failed is never given.",
+    "fold": "One message for each declaration in one answer (what the agent did between two messages of the person), where the first of its calls was, with all of them in the order they were made. With when done a call counts once it is over; with started from its first moment. The view gets what params made of each call: a call for which it answers null isn't in the message (message.rows), and of two that come out the same (as JSON) there is one. Past limits.maxMessageCalls calls the next message begins. A call of the agent's shell counts when the whole command is one iii call of that function. The calls of a sub-agent are in its own conversation.",
+    "surface": "mount's surface is {kind: \"message\", w, h, session}: w, how wide it is, in dp (300 to 660 as a rule, and to be right at both); h, how tall it may get, limits.maxMessageHeight; session, the id of the conversation. The surface message gives a new w and h, and the params message the calls as they are now ({calls}). The tree stays mounted.",
+    "height": "As tall as its body at that width, no taller than h: what is more is cut, so a message that can be longer ends in a button that opens the rest. Nothing in it scrolls (as in a widget), and there is no height to share: a weight in a Column and a height of -1 are the child's own size. The host takes a new height at once when the message was given other calls, else at most once a second, and none while a finger or a button of the mouse is down on it. The conversation goes on following its end, or keeps the person's place, whichever it did.",
+    "pieces": "As in a widget: a Scroll is a plain column, a Canvas and an HtmlView are their label, an Image has no zoom. A Video is the exception (message.video).",
+    "frame": "The host's: 16 dp corners that cut the body, the card's colour under it and a hairline around it. The body begins at the edge: the script gives its own padding.",
+    "video": "A Video plays in a message, with square corners, since the frame cuts them. With no poster its key frame nearest to 1 s is the poster (a recording often opens on black), under the play button, with how long it is once that is known: the host reads the file up to that frame, and where its index is (an MP4 may have it at the end), limits.maxCoverBytes of it at most, once the message has been on screen for a moment; it plays no sound, opens no player that stays, and keeps the frame, so a file with a key is read once. When no frame comes (the file can't be played here, the limit, no answer in 20 s) there is the dark box with the file's type (MP4) where the length would be. No error event for that: only a press says that it can't be played.",
+    "band": "A Band is filled with the worker's own colour (the glyph's on its tile at rest, not the tile's pale ground), dark or light as the app is, and its ink is what the host writes on that colour. In it, tones default and secondary are that ink, muted 78 % of it, faint and dim 60 %; a Button primary (and destructive) is filled with the ink, its words white on black or black on white, never the worker's colour; secondary, soft and outline are 14 % of the ink with the ink for their words. Tones that mean something (success, warning, danger, attention, accent) are the ink too: say it in words.",
+    "life": "Live while it is on screen, and at most four at a time in one conversation, the nearest to its middle first. The others are their last picture, which takes no touch: a press on one makes it live. The VM stops 30 s after the last of the worker's surfaces went.",
+    "cant": "A message can't be drawn when params made nothing of its calls, when its view threw, when the VM failed, or when the worker has left the engine. The host then draws its text in the frame, and with no text the rows of the calls, as if there were no declaration. A message whose text is there and whose view isn't keeps the way to its calls.",
+    "rows": "A call is a row until a message takes its place: the host leaves the rows alone up to the message's first frame. Message.left says which of params.calls the message says nothing of, by their index there: those keep their rows, each where it was, also when the message is only its text. With left missing, every call of params.calls is in the message.",
+    "itself": "A message starts because somebody reads a conversation: by itself it changes nothing. So until a touch on it, within the last 5 s, iii.call reaches only the functions that a declaration of the worker's names in reads, which only read, and any other is forbidden. What a message draws of the worker's files (media.file) only reads too. A request doesn't say what asked, so the rule holds while no page and no widget of the worker's is open; with one, a call is taken for its own.",
+    "asks": "As a widget: confirm, actionMenu, prompt, share, saveFile and a file for the clipboard are forbidden. openUrl asks, as in a page, within 5 s of a touch on the message (and doesn't for an address of the worker's own), else it is forbidden. iii.nav.push opens the worker's page, within 5 s of a touch on the message. iii.clipboard.writeText is free."
+  },
   "timeAndData": {
     "doc": "Catalogue 5: the rules its pieces share (Slider, TimePicker, Sentence, DataGrid, Countdown, Timeline, Dial, HeatGrid, ValueView, Diff, Treemap, Flow, and what catalogue 5 added to older types). A type's or a prop's own doc wins over them. The host draws each piece whole from its props: no node per mark, cell, tile, ribbon or field; what moves with the finger or with the clock is the host's.",
     "instant": "Epoch milliseconds (UTC), a JSON number. null, missing or not finite = not set. A duration is in milliseconds; a negative one is 0.",
@@ -1284,7 +1365,7 @@
       { "code": 7, "name": "root", "fields": [["page", "int"], ["id", "int"]], "doc": "The root node of a mounted page instance; id 0 clears it." },
       { "code": 8, "name": "listSplice", "fields": [["list", "int"], ["start", "int"], ["deleteCount", "int"], ["items", "json"]], "doc": "list: a List, or a DataGrid (catalogue 5). items: an array of JSON objects, each with its key field; a DataGrid's are {key, cells}." },
       { "code": 20, "name": "request", "fields": [["reqId", "int"], ["method", "int"], ["args", "json"]] },
-      { "code": 23, "name": "ready", "fields": [["info", "json"]], "doc": "Once, when the bundle called defineApp: {sdk, catalog, features, pages: [{name, modal, fullScreen}], widgets: [widget declaration]} (widgets: catalogue 4, absent when the app has none; each one the widget section's declaration)." }
+      { "code": 23, "name": "ready", "fields": [["info", "json"]], "doc": "Once, when the bundle called defineApp: {sdk, catalog, features, pages: [{name, modal, fullScreen}], widgets: [widget declaration], messages: [message declaration]} (widgets: catalogue 4, absent when the app has none; each one the widget section's declaration; messages: catalogue 10, the same, with the message section's)." }
     ],
     "hostToVm": [
       { "code": 1, "name": "init", "fields": [["info", "json"]], "doc": "{catalog, features, host, engine, app: {key, ns}, env: Env}." },
@@ -1292,12 +1373,12 @@
       { "code": 3, "name": "itemEvent", "fields": [["list", "int"], ["key", "json"], ["node", "int"], ["event", "int"], ["args", "json"]], "doc": "An event of a template node, for the item with that key." },
       { "code": 4, "name": "text", "fields": [["node", "int"], ["count", "int"], ["text", "string"]], "doc": "TextField edit; count = the host's edits so far for that node. Only the last per node is kept within one message." },
       { "code": 5, "name": "env", "fields": [["changes", "json"]], "doc": "Only the Env keys that changed." },
-      { "code": 6, "name": "mount", "fields": [["page", "int"], ["name", "string"], ["params", "json"], ["surface", "json?"]], "doc": "page: a host-allocated page instance id, stable across VM restarts. surface (widget.v1): absent for a page; {kind: \"widget\", size, w, h} mounts the widget name (a declared widget id) with params as its parameters, in a cell of that size (S, M, L, XL) and box (w × h dp, the body under the header)." },
+      { "code": 6, "name": "mount", "fields": [["page", "int"], ["name", "string"], ["params", "json"], ["surface", "json?"]], "doc": "page: a host-allocated page instance id, stable across VM restarts. surface (widget.v1): absent for a page; {kind: \"widget\", size, w, h} mounts the widget name (a declared widget id) with params as its parameters, in a cell of that size (S, M, L, XL) and box (w × h dp, the body under the header). Catalogue 10: {kind: \"message\", w, h, session} mounts the message name (a declared message id) with params {calls} (message.surface)." },
       { "code": 7, "name": "unmount", "fields": [["page", "int"]] },
       { "code": 8, "name": "response", "fields": [["reqId", "int"], ["ok", "int"], ["value", "json"]], "doc": "ok 1: value is the result; ok 0: value is {code, message}." },
       { "code": 9, "name": "observed", "fields": [["sub", "int"], ["payload", "json"]], "doc": "A call of the function observed under sub: payload is its output (the event)." },
-      { "code": 10, "name": "surface", "fields": [["page", "int"], ["surface", "json"]], "doc": "widget.v1: a mounted widget's cell changed ({size, w, h}: edit mode, a rotation, a new column count). The tree stays mounted." },
-      { "code": 11, "name": "params", "fields": [["page", "int"], ["params", "json"]], "doc": "widget.v1: a mounted widget's parameters changed (the form saved). The tree stays mounted." }
+      { "code": 10, "name": "surface", "fields": [["page", "int"], ["surface", "json"]], "doc": "widget.v1: a mounted widget's cell changed ({size, w, h}: edit mode, a rotation, a new column count). Catalogue 10: a message's width ({w, h}). The tree stays mounted." },
+      { "code": 11, "name": "params", "fields": [["page", "int"], ["params", "json"]], "doc": "widget.v1: a mounted widget's parameters changed (the form saved). Catalogue 10: a message's calls ({calls}: one more, one that ended). The tree stays mounted." }
     ],
     "requests": [
       { "method": 1, "name": "call", "args": { "fn": "string", "payload": "json?", "timeoutMs": "int?" }, "result": "json (the function's result)" },
@@ -1313,7 +1394,7 @@
       { "method": 23, "name": "prompt", "args": { "title": "string", "message": "string?", "initial": "string?", "placeholder": "string?", "confirm": "string", "keyboard": "enum keyboardType?", "mono": "bool?" }, "result": "{text: string|null}", "doc": "It takes no press and no key before the person's hand has rested, as confirm. From a widget: forbidden, as confirm." },
       { "method": 24, "name": "focus", "args": { "node": "int", "focused": "bool" }, "result": "null" },
       { "method": 30, "name": "clipboardWrite", "args": { "text": "string?", "file": "{fn, payload?, key?}? (catalogue 7)", "as": "\"image\" | \"text\"?" }, "result": "null", "doc": "text: it goes on the clipboard, at any time. Catalogue 7: file (media.file) with as, in place of text; both, or neither, is invalid. as image: a PNG, JPEG or WebP of at most limits.maxPictureBytes, put there as a picture that other apps paste (as PNG where the system has one kind). as text: UTF-8, at most limits.maxHtmlChars, put there as plain text: a page's HTML to paste in an editor. Another type is unsupported, a larger one too_big. The host fetches it, and the answer comes when it is on the clipboard; until then the clipboard keeps what it had. Only within 60 s of a touch of the person on a page of the app (micStart and surface.touch say what counts), counted to when the request arrives, else forbidden; the script may first ask its worker to draw the picture. It uses no touch up, and none is taken from it: neither another page nor a recording that began with the touch does, unlike micStart's. From a widget: forbidden. One asked for while another is on its way takes its place, and the older one answers cancelled; so does one whose app is closed before it is there." },
-      { "method": 31, "name": "openUrl", "args": { "url": "string" }, "result": "{opened: bool}", "doc": "From a widget: forbidden, as confirm." },
+      { "method": 31, "name": "openUrl", "args": { "url": "string" }, "result": "{opened: bool}", "doc": "From a widget: forbidden, as confirm; from a message, within 5 s of a touch on it, it asks (message.asks). Catalogue 10: iii://<ns>/…, an address of the app's own worker (a file of a bucket, for the storage's), opens where the iii app shows such a thing, as the same link in the Chat does, and nobody is asked; opened is false where it has no place for it. From a widget and a message too, within 5 s of a touch on it, as navPush. An address of another worker's: forbidden." },
       { "method": 32, "name": "share", "args": { "text": "string?", "title": "string?", "data": "string? (base64)", "mime": "string?", "filename": "string?", "file": "{fn, payload?, key?}? (catalogue 7)" }, "result": "null", "doc": "From a widget: forbidden, as confirm, text and file alike. With no text, no data and no file: invalid (an empty text or data is one). Catalogue 7: file (media.file, at most limits.maxFileBytes) in place of data, with filename; both is invalid. With a file, only within 60 s of a touch of the person on a page of the app, by clipboardWrite's rule, else forbidden; text and data need none. mime missing = the file's own. The host has all of it before it opens the system's sheet; past 1 s it shows a line that says so, with Cancel (cancelled). When the person leaves the page meanwhile nothing opens: cancelled. It answers when the system's sheet is shown, and doesn't wait for a choice there: null says neither that something was sent nor to whom." },
       { "method": 33, "name": "saveFile", "args": { "data": "string? (base64)", "mime": "string?", "filename": "string", "file": "{fn, payload?, key?}? (catalogue 7)" }, "result": "{path: string}", "doc": "A phone or a tablet saves it at once and asks nothing; a computer asks where to put it, and that is a question, as confirm. From a widget: forbidden, as confirm, on all of them. data and mime are both needed without a file; with no data and no file: invalid (an empty data is one, and makes an empty file). Catalogue 7: file (media.file, at most limits.maxFileBytes) in place of data; both is invalid. With a file, only within 60 s of a touch of the person on a page of the app, by clipboardWrite's rule, counted to when the request arrives and not to when a computer's question is answered, else forbidden; data needs none. mime missing = the file's own. A computer asks where first and fetches then. The file is under its name only once all of it is there: one that fails, or whose app is closed, leaves nothing behind. Past 1 s the host shows a line that says so, with Cancel (cancelled); it goes on when the person leaves the page." },
       { "method": 34, "name": "chatStart", "args": { "text": "string" }, "result": "{opened: bool}", "doc": "Catalogue 6: opens the app's Chat, in this environment, at a new conversation with text in its composer, the cursor at its end. Nothing is sent: the person reads it, changes it and sends it. text: 1 to limits.maxChatTextChars characters, else invalid. A message the person was writing elsewhere stays where it is. text is literal, and keeping it so is each host's duty, as it may carry a stranger's words: every form named here, which a composer, the engine or a harness reads as more than words, stays plain text and attaches and runs nothing, neither then nor when it is sent. In this order. 1. Control characters (Unicode's Cc) go, but for line feed, carriage return and tab, and so does U+FFFC, which the composers keep for the place of a pill (taken out later, it would close # and file( up again); a text with nothing left is invalid, as an empty one. 2. A backslash goes before what a harness reads by itself: a /, ! or & that is the first character that isn't white space (a command, a line for the shell, a task; not #, which starts nothing in a Claude Code that can run here), and an @ at the start or after white space, (, [ or {, whose path starts with /, ~, . or \" (outside the folder, or hidden) or with agent- and no white space right after it (@agent-okapi asks Claude Code for that agent), or has, before the next white space, /. or a : with no white space right after it (@demo:doc://notes, a resource of an MCP server, is attached without asking; @mira: hello stays). For 2 a character counts as not there when it is no white space, letter, number (Unicode's L and N; not the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0) nor sign of ASCII (U+0021 to U+007E): Claude Code drops the ones nobody sees before it reads, so they neither hold a sign nor may hide one. 3. A word joiner (U+2060) goes right after the sign of what is read anywhere, in the text itself, so that the engine and the other clients read words too: #file( and @fn(, anywhere; @name(id=\", for any name (a to z, then a to z, 0 to 9 and -), not after a letter, a number or _, by code point (after an e and a combining accent it is held; a filler is no letter here either); and /skill: before an id (a to z, A to Z, 0 to 9, _ or - first), at the start or after white space, U+200B, U+FEFF or (. 2 and 3 look at the same text: one that starts with /skill: gets both. The rest stays byte for byte (src/a.ts, #482, @types/node, @mira, an e-mail address), or an agent would copy a broken name; a path inside the folder (@src/a.ts) may still be attached, as the agent works there already. Words that Claude Code obeys without a sign stay too, and it still does: ultracode, anywhere, sets more agents to work, at more cost, and exit, quit, :q, :q!, :wq or :wq!, as the whole text, closes it. conformance: vectors/chat.json. An unsent new conversation keeps what was in it, and text goes after that, a blank line between: the field shows where it begins, and a toast says that it was added to the message the person hasn't sent. Letters typed there go in at once; Enter and Send wait for the quiet of a question (confirm). With no known folder the Chat opens at its folder picker, and opened is true. {opened: false} when the environment has no Chat (its worker isn't there), or when the person leaves the page before the engine answers; then nothing moves later. Asked for while the app's page isn't on screen, it waits until it is, and then for nothing the app itself has open: a Sheet, a popover, a menu or a video in full screen leaves the screen with its page, and the answer comes as soon as the Chat is there. Only a question of the host's own (confirm, prompt, openUrl, saveFile where it asks, the microphone's) is answered first. From a widget it goes at once, only within 5 s of a touch of the person on a widget of the app, as navPush; else forbidden." },

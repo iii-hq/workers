@@ -128,6 +128,7 @@ const FILE_MS = 60_000
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
 /** The requests that ask the person something, which no widget may: some host asks before each. */
+const BY_ITSELF = 'a message calls by itself only what its reads names; any other waits for a touch'
 const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
 
 /** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
@@ -227,6 +228,9 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
       : 'is not a segment',
+  // The one it is in is no button.
+  Places: ([i], prop) =>
+    Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
   Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
   Timeline: ([track, mark, ...item], prop) => {
@@ -830,12 +834,18 @@ class TestHost {
       return this._error(reqId, 'unsupported', `${name} takes a file from catalogue 7 on`)
     }
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
-    if (QUESTIONS.has(name) && !this.deck.length) {
+    const own = name === 'openUrl' && this._ownAddress(args.url)
+    // The Chat has where to ask, for a message somebody has just touched.
+    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._isMessage(this.widgetTouch.inst)
+    if (QUESTIONS.has(name) && !own && !link && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
+        if (this._onlyMessages() && !this._lately(this.widgetTouch) && !this._reads().includes(args.fn)) {
+          return this._error(reqId, 'forbidden', `${args.fn}: ${BY_ITSELF}`)
+        }
         // Like the device host: the call fails after its timeoutMs (default
         // limits.callTimeoutMsDefault, at most callTimeoutMsMax) on the fake clock.
         const limits = catalog.limits
@@ -927,6 +937,12 @@ class TestHost {
       case 'clipboardWrite':
         return this._copy(reqId, args)
       case 'openUrl':
+        if (own) {
+          // An address of the worker's own (catalogue 10): the app opens it, and asks nobody.
+          if (this._fromWidget() && !this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
+          this.opened.push(args.url)
+          return this._respond(reqId, true, { opened: true })
+        }
         if (!URL_SCHEMES.test(String(args.url))) return this._error(reqId, 'forbidden', 'only http, https and mailto')
         this.opened.push(args.url)
         return this._answer(reqId, ui.openUrl ? () => ui.openUrl(args.url, this) : true, (opened) => ({
@@ -1004,12 +1020,32 @@ class TestHost {
 
   /** The catalogue the app declares, for a page or for one of its widgets. */
   _declared() {
-    return Math.max(this.ready?.catalog ?? 1, ...(this.ready?.widgets ?? []).map((w) => w.catalog ?? 0))
+    const own = [...(this.ready?.widgets ?? []), ...(this.ready?.messages ?? [])]
+    return Math.max(this.ready?.catalog ?? 1, ...own.map((w) => w.catalog ?? 0))
+  }
+
+  /** An address of the app's own worker, `iii://<ns>/…`, in an app that opens them (catalogue 10). */
+  _ownAddress(url) {
+    return this.catalog >= 10 && String(url).startsWith(`iii://${this.ns}/`)
   }
 
   /** A request comes from a widget: one is on screen, and none of the app's pages. It doesn't say which. */
   _fromWidget() {
     return !this.deck.length && this.widgetMounts.size > 0
+  }
+
+  _isMessage(inst) {
+    return this.widgetMounts.get(inst)?.message === true
+  }
+
+  /** Nothing but messages of the Chat is on screen: whatever is asked, one of them does. */
+  _onlyMessages() {
+    return this._fromWidget() && [...this.widgetMounts.keys()].every((inst) => this._isMessage(inst))
+  }
+
+  /** What the app's messages may call by themselves. */
+  _reads() {
+    return (this.ready?.messages ?? []).flatMap((m) => m.reads ?? [])
   }
 
   /** `clipboardWrite`: words at any time, or a file (catalogue 7) for a page somebody touched. */
@@ -1233,6 +1269,93 @@ class TestHost {
     if (!this.widgetMounts.delete(inst)) throw new Error(`unmountWidget: ${inst} is not a mounted widget`)
     this._unmountCard(inst)
     await this.settle()
+  }
+
+  /**
+   * Mounts message `id` (a declared one, catalogue 10) as the Chat does, for
+   * `calls` of its functions: `{fn, input?, output?, state?}`, `done` when
+   * nothing is said. As a host does, a string longer than
+   * `limits.maxMessageValueChars` in one is cut, a call that isn't of the
+   * message is refused, and a started one of a message that waits for the end
+   * isn't given. Resolves with its instance id.
+   */
+  async mountMessage(id, calls, surface = {}) {
+    const decl = this._messageOf(id)
+    const inst = this.nextInst++
+    const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, message: true, params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The answer went on: the calls of a mounted message as they are now, no remount. */
+  async setMessageCalls(inst, calls) {
+    const m = this._mountedMessage(inst)
+    m.params = { calls: this._callsOf(this._messageOf(m.id), calls) }
+    this._enqueue([11, inst, m.params])
+    await this.settle()
+  }
+
+  /** The conversation has another width: `surface`, no remount. */
+  async resizeMessage(inst, w) {
+    const m = this._mountedMessage(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The message left the screen: `unmount`. */
+  async unmountMessage(inst) {
+    this._mountedMessage(inst)
+    this.widgetMounts.delete(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /**
+   * What the Chat shows for a mounted message: `view` when its body has
+   * something, else `text`, else `rows` (the calls as they are without a
+   * declaration), with the words in `text` (null: none) and in `left` the
+   * calls that keep their rows beside it, by their index.
+   */
+  messageShows(inst) {
+    this._mountedMessage(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    const text = root?.props?.text ?? null
+    const drawn = (root?.slots?.body ?? []).length > 0
+    return { shows: drawn ? 'view' : text ? 'text' : 'rows', text, left: root?.props?.left ?? [] }
+  }
+
+  _messageOf(id) {
+    const decl = this.ready?.messages?.find((m) => m.id === id)
+    if (!decl) throw new Error(`the bundle declares no message "${id}"`)
+    return decl
+  }
+
+  _mountedMessage(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (!m?.message) throw new Error(`${inst} is not a mounted message`)
+    return m
+  }
+
+  _callsOf(decl, calls) {
+    const max = catalog.limits.maxMessageValueChars
+    const cut = (value) => {
+      if (typeof value === 'string') return value.slice(0, max)
+      if (Array.isArray(value)) return value.map(cut)
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cut(v)]))
+      }
+      return value
+    }
+    return calls
+      .map(({ fn, input = {}, output = null, state = 'done' }) => {
+        if (!decl.of.includes(fn)) throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
+        return { fn, input: cut(input), output: cut(output), state }
+      })
+      .filter((c) => c.state !== 'started' || decl.when === 'started')
+      .slice(0, catalog.limits.maxMessageCalls)
   }
 
   /** Back on the top card: unmounts it and answers its navPush with `{result: null}`. */
@@ -2045,7 +2168,8 @@ class TestHost {
   /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
   _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    if (row || !this._isFile(props?.src) || this._inWidget(id)) throw new Error(`time: Video ${id} plays nothing`)
+    const still = this._inWidget(id) && !this.widgetMounts.get(this._instanceOf(id)).message
+    if (row || !this._isFile(props?.src) || still) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
   }
 

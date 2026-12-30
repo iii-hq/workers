@@ -1,0 +1,66 @@
+/**
+ * What a host does with the messages of the Chat (`message` in catalog.json, catalogue 10), in plain JS: which calls of
+ * an answer are drawn as one message, and when a message may take another height. The iii apps have their own; this is
+ * the reference their test vectors are worked out with (vectors/message.json).
+ */
+
+/**
+ * `message.fold`: the messages of one answer, for the declarations of the workers on the engine and the answer's calls
+ * in the order they were made (`{fn, state: 'started' | 'done' | 'failed'}`). Each is `{id, at, calls}`: `at` the
+ * place of its first call, `calls` the places of all of them. The other calls are the rows they always were.
+ */
+export function foldMessages(declarations, calls, most = 200) {
+  const of = new Map()
+  for (const decl of declarations) for (const fn of decl.of) if (!of.has(fn)) of.set(fn, decl)
+  const messages = []
+  const open = new Map()
+  calls.forEach(({ fn, state }, at) => {
+    const decl = of.get(fn)
+    if (!decl || state === 'failed' || (state === 'started' && decl.when !== 'started')) return
+    let message = open.get(decl)
+    if (!message || message.calls.length === most) {
+      message = { id: decl.id, at, calls: [] }
+      open.set(decl, message)
+      messages.push(message)
+    }
+    message.calls.push(at)
+  })
+  return messages
+}
+
+/** How tall the body of each i of a Crew is, in widths of it, over and over. */
+const CREW_TALL = [1.1, 1.65, 2.1, 1.35, 1.8]
+const CREW_MAX = 48
+
+/**
+ * Crew: where each i of `count` stands in `width` dp, `size` wide at the most. `words`: its items have labels, so each
+ * begins where its share does. `u`: how wide an i is; `x`: its start; `h`: how tall its body is, on which there are half
+ * a `u` of nothing and a head of one. `height`: from their feet to the top of the tallest there may be.
+ */
+export function crewOf({ count, width, size = 28, words = false }) {
+  const n = Math.min(Math.max(0, count), CREW_MAX)
+  const share = n ? width / n : 0
+  const u = Math.max(4, Math.min(size, 40, share * 0.8))
+  const all = Array.from({ length: n }, (_, i) => ({
+    x: i * share + (words ? 0 : (share - u) / 2),
+    h: CREW_TALL[i % CREW_TALL.length] * u,
+  }))
+  return { u, all, height: (Math.max(...CREW_TALL) + 1.5) * u }
+}
+
+/** `message.height`: ms between two heights of a message. */
+export const HEIGHT_EVERY_MS = 1000
+
+/**
+ * `message.height`: how tall a message is at `now`, when its body wants `wants` (dp) and may have `most`. `height` is
+ * what it has (null before the first), `since` when it took it, `held` whether a finger or a button of the mouse is
+ * down on it, `told` whether it was given other calls since. `again`: when to ask once more, null when it has what it
+ * wants, or waits to be let go.
+ */
+export function messageHeight({ height, since, wants, most, held, told, now }) {
+  const next = Math.min(Math.max(0, wants), most)
+  if (height === null) return { height: next, again: null }
+  if (next === height || held) return { height, again: null }
+  const due = told ? now : since + HEIGHT_EVERY_MS
+  return now >= due ? { height: next, again: null } : { height, again: due }
+}
