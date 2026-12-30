@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { setSessionListHasMoreForTests } from '@/lib/sessions/api'
+import { setSessionListLeavesOutForTests } from '@/lib/sessions/api'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -19,7 +19,7 @@ vi.mock('./ConversationRow', async (original) => ({
 
 afterEach(() => {
   offered.clear()
-  setSessionListHasMoreForTests(false)
+  setSessionListLeavesOutForTests(false)
 })
 
 const chat = (id: string, parentId?: string): Conversation => ({
@@ -54,8 +54,8 @@ describe('ConversationSidebar export of sub-agents', () => {
     expect(offered.get('alone')).toBe(false)
   })
 
-  it('offers them on every chat while older ones are not in the list', () => {
-    setSessionListHasMoreForTests(true)
+  it('offers them on every chat while the list leaves some out', () => {
+    setSessionListLeavesOutForTests(true)
     render()
     expect(offered.get('alone')).toBe(true)
   })

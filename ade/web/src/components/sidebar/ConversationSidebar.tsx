@@ -2,6 +2,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ChevronRight,
   Download,
+  Loader2,
   MessageSquareText,
   Plus,
   Search,
@@ -42,7 +43,6 @@ import {
   ARCHIVED_GROUP_KEY,
   type ConversationGrouping,
   capProjectRoots,
-  countConversations,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
@@ -75,7 +75,7 @@ import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import {
-  sessionListHasMore,
+  sessionListLeavesOut,
   subscribeSessionListHasMore,
 } from '@/lib/sessions/api'
 import { cn } from '@/lib/utils'
@@ -116,6 +116,8 @@ interface ConversationSidebarProps {
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
+  /** Add the next page of older chats; absent once every chat is listed. */
+  onLoadMore?: () => Promise<void>
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
   /** "Export" in a row's menu. */
@@ -280,6 +282,7 @@ export function ConversationSidebar({
   onImport,
   onCreateInProject,
   onSelect,
+  onLoadMore,
   onRename,
   onRemove,
   onExport,
@@ -612,12 +615,12 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
-  /* Every parent in the list, whatever the filters hide. With older chats
+  /* Every parent in the list, whatever the filters hide. With sessions
      left out of it, any chat may have sub-agents nobody here knows of. */
-  const olderChats = useSyncExternalStore(
+  const unlisted = useSyncExternalStore(
     subscribeSessionListHasMore,
-    sessionListHasMore,
-    sessionListHasMore,
+    sessionListLeavesOut,
+    sessionListLeavesOut,
   )
   const parentIds = useMemo(
     () => new Set(conversations.map((c) => c.parentId)),
@@ -688,9 +691,7 @@ export function ConversationSidebar({
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.chatProject
-                  ? group.roots.length
-                  : countConversations(group.roots),
+                : group.roots.length,
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? []
@@ -936,7 +937,7 @@ export function ConversationSidebar({
         onRename={(title) => onRename(c.id, title)}
         onRemove={() => onRemove(c.id)}
         onExport={onExport ? (kind) => onExport(c.id, kind) : undefined}
-        hasSubagents={olderChats || parentIds.has(c.id)}
+        hasSubagents={unlisted || parentIds.has(c.id)}
         onSaveDetails={
           onSaveDetails ? (draft) => onSaveDetails(c.id, draft) : undefined
         }
@@ -1320,10 +1321,54 @@ export function ConversationSidebar({
               : items.map(renderItem)}
           </div>
         )}
+        {/* Below the empty state too: the chats a filter keeps may all be
+            older than the listed ones. */}
+        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
+    </div>
+  )
+}
+
+/** The end of the list while older chats are left: adds the next page. */
+function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const load = async () => {
+    setState('loading')
+    try {
+      await onLoadMore()
+      setState('idle')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <div className="pt-1 pb-2">
+      {state === 'failed' ? (
+        <p
+          role="alert"
+          className="px-2.5 py-1 text-center font-inter text-sm text-ink-faint"
+        >
+          Unable to load more chats. Try again.
+        </p>
+      ) : null}
+      <Button
+        variant="quiet"
+        className="w-full"
+        disabled={state === 'loading'}
+        focusableWhenDisabled
+        onClick={() => void load()}
+      >
+        {state === 'loading' ? (
+          <Loader2
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden
+          />
+        ) : null}
+        Load more
+      </Button>
     </div>
   )
 }

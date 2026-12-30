@@ -152,6 +152,25 @@
 - **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
+- **Agents' calls wait for the project's approval gate while it is away.** In a project that has
+  approval-gate they wait for it, all together for about 10 seconds, and are then refused until it
+  is back; the agent reads why. The same for what an observer and its conditions call, and for a
+  sub-agent in another harness. A project has the gate when its compose file declares it or when
+  the harness saw it run; one that never had it sees no change. What to know:
+  - To go on without approvals, remove approval-gate from the project (`compose::remove`), and the
+    next call runs. Stopping it is not enough. A gate that is still being installed, or fails to
+    start, counts too.
+  - A gate run by hand is expected until the harness restarts.
+  - A one-shot observer whose target is refused while the gate is away is used up, and its event is
+    lost.
+  - A call that another hook or a side chat's card held is refused when the person allows it while
+    the gate is away. One allowed on the gate's own card runs, but `harness::observe` with a target
+    or conditions, and `coder::scaffold-worker` for the start of its worker, ask the gate once more.
+  - A released call is judged by the gate when the hook that held it does not observe `pre_call`
+    (any more).
+  - Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
+    also while the gate is away: a call that waited for it is held to the chat's folder.
+  - An observer's target is refused under an approval-gate too old to have `approval::evaluate`.
 
 ### Changed
 
@@ -174,6 +193,39 @@
   observer delivers for a conversation that has no turn in this harness. And `configuration::*`,
   `state::*`, `coder::*`, `shell::*` and the calls that make others take their fields by name,
   never as a list.
+- **A post-turn validator an agent makes is called like what its observers call.** Where
+  approval-gate runs, the gate must allow the validator's function without asking, when
+  `harness::observe` makes it and again before each call with the payload that goes out. So
+  `fp::pipe` as a validator now needs an allow rule, an "approve always" or a mode that allows it,
+  also after the person approved the `harness::observe` card. A validator that works in a folder
+  (`shell::*`, `coder::*`, `fp::pipe`, `fp::batch`) gets the folder of the session that made it as
+  its `fs_scope`, and a call the conversation's limits would ask about does not run. One that would
+  be refused, or that writes files, is refused when it is made, and the agent reads why. A validator
+  refused later, or whose checks do not finish within its `timeout_ms`, counts as failed
+  (`on_error`). The same holds for one a person or a worker makes by calling `harness::observe`; a
+  validator a worker registers itself with the SDK is called as before. The validators sessions made
+  run when a turn ends, not on a direct call of `harness::hook::on-post-turn`, and one that is being
+  removed does not run.
+- **An observer's call sends no list as its whole payload.** Such a call is refused and the fired
+  record says why; an event that is a list goes into a field, which `event_into` names. An empty
+  payload goes out as `{}`.
+- **An agent changes a failed queue message by queueing a new one.** Its call to `queue::replace` is
+  refused in every chat and every mode, with no card, also when an observer delivers it or another
+  call names it. This replaces the earlier choice, where the shipped rules asked the person and a yes
+  let the agent do it. The refusal says what to do: queue a corrected message with
+  `engine::queue::enqueue`, which is a new job with a new id, and discard the old one, or ask the
+  person. The queue's own screens, scripts and other workers call `queue::replace` as before.
+- **A worker's own records are written by that worker.** `<worker>::state::get`, `list` and
+  `compare-and-set`, a worker's private state, are refused to agents by the form of the name, where
+  until now they were for the workers in a list: called, observed, named in another call, or as a
+  binding's target. A call that an observer set up before the update would deliver is refused as
+  well, and an observer that watched a worker's private state is retired, with a notice to its
+  conversation. An agent uses the worker's own functions (`cron::schedules::*`, `home::get`).
+  State writes in the scopes where workflow keeps its runs (`workflow_run`, `workflow_def`,
+  `workflow_node_result`, `workflow_session_index`, `workflow_idem`) are refused as those in
+  `harness_*` and `approval_*` are; an agent writes every other scope as before. In a mesh older
+  than machines as namespaces, `<machine>::state::get`, `list` and `compare-and-set` have the same
+  form and are refused too.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the
