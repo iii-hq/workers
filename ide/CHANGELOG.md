@@ -463,9 +463,9 @@
   where the list lives (Settings › IDE) and that the terminal can still read
   it, and the tab is no longer struck through as if the file were gone.
 - **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
-  name with brackets, like a Next.js route's, as a pattern, so Rollback,
-  Stash, the patch actions and Generate in Source Control also acted on every
-  changed file it matched. They now name exactly the picked files.
+  name with brackets, like a Next.js route's, as a pattern, so Rollback
+  and Stash in Source Control also acted on every changed file it matched.
+  They now name exactly the picked files.
 
 - **Commit, stash and rollback no longer fail with "could not write index".**
   The page re-reads git on every file change, and its `git status` took

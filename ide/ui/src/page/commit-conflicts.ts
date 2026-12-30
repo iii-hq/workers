@@ -75,8 +75,8 @@ async function addedLines(host: Host, root: string, paths: readonly string[]) {
   return run(host, root, args, 'git diff')
 }
 
-/** Whether the file on disk holds a marker line. For a file with a filter
-    (Git LFS), whose diff shows what the filter makes of it instead. */
+/** Whether the file on disk holds a marker line. For a file with a filter (Git
+    LFS): HEAD has what the filter made of it, so no diff tells its new lines. */
 async function holdsMarker(host: Host, root: string, path: string, size: number): Promise<boolean> {
   const pattern = `^(<{${size},}|>{${size},})([[:space:]]|$)`
   const args = [
