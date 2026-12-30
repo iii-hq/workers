@@ -3,10 +3,10 @@
 //! event functions (`kanban::on-change`, `kanban::on-comment`).
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -16,7 +16,7 @@ use mention_contract::{
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::after::{self, Tied};
 use crate::agents::{self, AgentList};
@@ -30,10 +30,10 @@ use crate::config::{Column, KanbanConfig};
 use crate::criteria::CriterionInput;
 use crate::days::Offset;
 use crate::events::{
-    ChangeEvent, CommentEvent, ON_CHANGE_FN, ON_COMMENT_FN, ObserverCounts, PROGRESS_EVENT,
-    TicketPayload, emit_change, emit_comment, emit_plan, observer_counts, plan_events,
+    self, BOARD_KEY, ChangeEvent, ObserverCounts, PROGRESS_EVENT, TicketPayload, Which,
+    observer_counts, plan_events,
 };
-use crate::for_you::need;
+use crate::for_you::{Person, need};
 use crate::limits;
 use crate::mentions;
 use crate::milestones::{self, MilestoneRef};
@@ -43,24 +43,29 @@ use crate::plan::{
     ReleaseFields, ReleaseView,
 };
 use crate::progress;
+use crate::remote::Link;
+use crate::route::{self, Place};
 use crate::schedule;
 use crate::session_links::{self, Said};
 use crate::stages::Stage;
 use crate::store::{
-    Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
+    Activity, Board, BoardStore, Comment, ConfigCell, Pill, Refused, Ticket, config_snapshot,
 };
 use crate::working::{AtWork, Moment};
+use crate::{backup, inbox, members, questions, remote, share, team};
 
-pub const FUNCTION_IDS: [&str; 50] = [
+pub const FUNCTION_IDS: [&str; 66] = [
     "kanban::config::info",
     "kanban::board::get",
+    "kanban::board::rekey",
     "kanban::overview::get",
     "kanban::ticket::create",
     "kanban::ticket::get",
-    "kanban::ticket::lookup",
+    route::LOOKUP_FN,
     "kanban::ticket::list",
     "kanban::ticket::links",
     "kanban::ticket::update",
+    "kanban::ticket::claim",
     "kanban::ticket::move",
     "kanban::ticket::delete",
     "kanban::ticket::restore",
@@ -102,16 +107,102 @@ pub const FUNCTION_IDS: [&str; 50] = [
     mentions::PROJECT_GET_FN,
     mentions::MILESTONE_SEARCH_FN,
     mentions::MILESTONE_GET_FN,
+    "kanban::inbox::list",
+    "kanban::inbox::read",
+    "kanban::member::list",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::team::setup",
+    "kanban::team::join",
+    "kanban::team::leave",
+    "kanban::team::share",
+    team::HELLO_FN,
+    team::CALL_FN,
+    "kanban::backup::list",
+    "kanban::backup::create",
+    "kanban::backup::restore",
 ];
+
+/// What carries a token or an invite, and all that the team reads and writes.
+/// Who may call a function through rbac-proxy may observe it too, so every
+/// member would read what the others send here.
+const UNOBSERVABLE: [&str; 4] = [
+    team::HELLO_FN,
+    team::CALL_FN,
+    "kanban::team::join",
+    "kanban::member::invite",
+];
+
+/// What only the person of this machine does. The permission files are advice
+/// to a gate, and a chat with full access has none, so an agent's turn is
+/// refused here ([`crate::session_links::by_agent`]). The workers that call for
+/// an agent (`fp`, `code-runner`, `home`) refuse the same ones; a test compares
+/// them.
+pub const PERSONS: [&str; 10] = [
+    "kanban::board::rekey",
+    "kanban::inbox::read",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::team::setup",
+    "kanban::team::join",
+    "kanban::team::leave",
+    "kanban::team::share",
+    "kanban::backup::create",
+    "kanban::backup::restore",
+];
+/// The code of one of [`PERSONS`] in an agent's turn, as `identity` has it.
+pub const PERSON_ONLY: &str = "PERSON_ONLY";
+
+type Handler = Box<
+    dyn Fn(Arc<Ctx>, Value) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>
+        + Send
+        + Sync,
+>;
+/// A handler that a machine of the team can reach ([`crate::team::serve`]).
+pub type Door = Arc<Handler>;
 
 pub struct Ctx {
     pub iii: Arc<IIIClient>,
     pub store: BoardStore,
     pub config: ConfigCell,
+    /// The entry of `config` in the configuration worker.
+    pub config_id: &'static str,
     /// Board dispatch ([`crate::dispatch`]): poked after every write.
     pub dispatch: crate::dispatch::Dispatcher,
+    /// The team board, when the configuration names one ([`crate::remote`]).
+    pub remote: crate::remote::Remote,
+    /// Who works on this machine's board from theirs ([`crate::members`]),
+    pub members: members::Members,
+    /// and which of their machines are connected ([`crate::team`]).
+    pub team: team::Team,
+    /// Held while what a person has seen is written ([`crate::inbox`]).
+    pub inbox: tokio::sync::Mutex<()>,
     /// Who works on which ticket ([`crate::working`]): poked after every write.
     pub working: crate::working::Watch,
+    doors: RwLock<HashMap<&'static str, Door>>,
+}
+
+impl Ctx {
+    pub fn new(iii: Arc<IIIClient>, config: ConfigCell) -> Self {
+        Self {
+            iii,
+            store: BoardStore::new(config.clone()),
+            members: Default::default(),
+            config,
+            config_id: crate::configuration::config_id(),
+            dispatch: Default::default(),
+            working: Default::default(),
+            remote: Default::default(),
+            team: Default::default(),
+            inbox: Default::default(),
+            doors: Default::default(),
+        }
+    }
+
+    pub(crate) fn handler(&self, function_id: &str) -> Option<Door> {
+        let doors = self.doors.read().unwrap_or_else(|p| p.into_inner());
+        doors.get(function_id).cloned()
+    }
 }
 
 /* ── requests ─────────────────────────────────────────────────────────── */
@@ -336,6 +427,10 @@ pub struct TicketUpdateInput {
     /// Release id or name, or null to clear.
     #[serde(default, deserialize_with = "double_option")]
     pub release: Option<Option<String>>,
+    /// The `updated_at` of the ticket as you read it. When one of the fields you write was changed after it, the call
+    /// is refused with EDIT_CONFLICT and changes nothing. Pass it when you rewrite a title or a description.
+    #[serde(default)]
+    pub if_unchanged_since: Option<String>,
     /// Replaces the milestones the ticket is in (id or name); `[]` takes it out of all. Prefer add_milestones / remove_milestones: they edit the ones it has when the write runs.
     #[serde(default)]
     pub milestones: Option<Vec<String>>,
@@ -365,6 +460,24 @@ pub struct TicketUpdateInput {
     pub remove_after: Option<Vec<String>>,
     #[serde(default)]
     pub actor: Option<String>,
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
+    #[serde(default)]
+    pub compact: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TicketClaimInput {
+    /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+    pub id: String,
+    /// Who takes it: your agent profile id. Defaults to `user`. Becomes the assignee.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// Column id to move it to. Default: `in_progress`, unless the ticket is there or further.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Take it from whoever claimed it. Only when you know that their work has stopped, or a person said so.
+    #[serde(default)]
+    pub take_over: bool,
     /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
     #[serde(default)]
     pub compact: bool,
@@ -418,7 +531,8 @@ pub struct CommentListInput {
     /// Only comments by exactly this author.
     #[serde(default)]
     pub author: Option<String>,
-    /// Skip comments by this author — e.g. your own.
+    /// Skip comments by this author — e.g. your own. On a team board a teammate's agent with the same profile is
+    /// another author.
     #[serde(default)]
     pub exclude_author: Option<String>,
     #[serde(default)]
@@ -548,6 +662,9 @@ pub struct ReleaseShipInput {
     /// Where the live tickets that are not done go: another release's id or name, or null to take them out of any release. Required when there are such tickets; the target must exist and not be released.
     #[serde(default, deserialize_with = "double_option")]
     pub move_open_to: Option<Option<String>>,
+    /// Who ships it, recorded on the tickets that move. Defaults to `user`.
+    #[serde(default)]
+    pub actor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -580,6 +697,9 @@ pub struct LabelConvertInput {
     /// Releases: mark the release released when every live ticket in it is done, dated at the last of them.
     #[serde(default)]
     pub mark_released_if_done: bool,
+    /// Who converts it, recorded on the tickets that change. Defaults to `user`.
+    #[serde(default)]
+    pub actor: Option<String>,
     /// Compute the buckets and change nothing.
     #[serde(default)]
     pub dry_run: bool,
@@ -612,6 +732,9 @@ pub struct ConfigInfo {
     pub agents_path_resolved: String,
     /// How many observers `kanban::on-change` and `kanban::on-comment` have.
     pub observers: ObserverCounts,
+    /// The team board of this machine; null without one. With `board: "team"` the columns, priorities, statuses
+    /// and key prefix above are that board's.
+    pub remote: Option<crate::remote::RemoteInfo>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -880,6 +1003,7 @@ pub fn change_events(
             activity: view.ticket.activity.last().cloned(),
             at: at.to_string(),
             releases: board::event_releases(board, &view.ticket, at),
+            board: None,
             projects: board::event_projects(board, &view.ticket, at),
             parent_key: view.parent.as_ref().map(|parent| parent.key.clone()),
         })
@@ -909,24 +1033,23 @@ pub(crate) fn refused(message: String) -> Error {
     }
 }
 
-/// Run one mutation under the store lock, then call `kanban::on-change` (and,
-/// for a comment, `kanban::on-comment`) with the result when they are observed.
-/// The events are built only for a function that is observed: the change
-/// events (and what they select observers by) and a `plan.updated` for each
-/// project, release or milestone written, under the lock, after one
-/// `is_observed` load; the comment event after the write.
+/// Run one mutation under the store lock, then tell whoever listens
+/// ([`events::announce`]). The events, what they select observers by, and a
+/// `plan.updated` for each project, release or milestone written are built
+/// under the lock, and only when somebody does.
 pub(crate) async fn apply<T>(
     ctx: &Ctx,
     event: &str,
-    run: impl FnOnce(&mut Board, &BoardContext, &str) -> Result<Outcome<T>, String>,
+    run: impl FnOnce(&mut Board, &BoardContext, &str) -> Result<Outcome<T>, Refused>,
 ) -> Result<Outcome<T>, Error> {
-    let (outcome, at, events, plans) = ctx
+    let listened = events::anyone_listens(ctx);
+    let (outcome, events, plans) = ctx
         .store
         .update(|board, config| {
             let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
             let before = board.clone();
             let outcome = run(board, &BoardContext::from(config), &at)?;
-            let (events, plans) = if ctx.iii.is_observed(ON_CHANGE_FN) {
+            let (events, plans) = if listened {
                 let comment = outcome.comment.as_ref();
                 (
                     change_events(board, event, &outcome.tickets, comment, &at),
@@ -935,18 +1058,14 @@ pub(crate) async fn apply<T>(
             } else {
                 (Vec::new(), Vec::new())
             };
-            Ok((outcome, at, events, plans))
+            Ok((outcome, events, plans))
         })
-        .await
-        .map_err(refused)?;
+        .await?;
     for event in &events {
-        emit_change(&ctx.iii, event).await;
+        events::announce(ctx, event).await;
     }
     for event in &plans {
-        emit_plan(&ctx.iii, event).await;
-    }
-    if let Some(event) = comment_event(&ctx.iii, &outcome, at) {
-        emit_comment(&ctx.iii, &event).await;
+        events::announce_plan(ctx, event).await;
     }
     if crate::dispatch::relevant(
         &config_snapshot(&ctx.config).dispatch,
@@ -956,24 +1075,6 @@ pub(crate) async fn apply<T>(
     }
     ctx.working.poke();
     Ok(outcome)
-}
-
-/// The `kanban::on-comment` event of a write that created a comment, when
-/// that function is observed.
-fn comment_event<T>(iii: &IIIClient, outcome: &Outcome<T>, at: String) -> Option<CommentEvent> {
-    let (view, comment) = (outcome.tickets.first()?, outcome.comment.as_ref()?);
-    if !iii.is_observed(ON_COMMENT_FN) {
-        return None;
-    }
-    Some(CommentEvent {
-        event: "comment.created".to_string(),
-        ticket_id: view.ticket.id.clone(),
-        ticket_key: view.ticket.key.clone(),
-        ticket: view.clone().into(),
-        comment: comment.clone(),
-        author: comment.author.clone(),
-        at,
-    })
 }
 
 /// The views of these tickets on the board as it is now (unknown ids skipped).
@@ -1023,8 +1124,12 @@ pub(crate) fn moment(
     config: &KanbanConfig,
     zone: Option<&str>,
 ) -> Result<Moment, Error> {
+    let person = Person {
+        name: members::me(),
+        people: ctx.members.roster().people(),
+    };
     ctx.working
-        .moment(board, &BoardContext::from(config), zone)
+        .moment(board, &BoardContext::from(config), zone, person)
         .map_err(Error::Handler)
 }
 
@@ -1038,7 +1143,7 @@ async fn config_info(ctx: Arc<Ctx>, _: Empty) -> Result<ConfigInfo, Error> {
     let config = config_snapshot(&ctx.config);
     Ok(ConfigInfo {
         worker: "kanban".to_string(),
-        configuration_id: crate::configuration::config_id().to_string(),
+        configuration_id: ctx.config_id.to_string(),
         data_path: config.data_path.clone(),
         data_path_resolved: config.data_path_resolved().display().to_string(),
         board_file: config.board_file().display().to_string(),
@@ -1052,7 +1157,41 @@ async fn config_info(ctx: Arc<Ctx>, _: Empty) -> Result<ConfigInfo, Error> {
         agents_path: config.agents_path.clone(),
         agents_path_resolved: config.agents_path_resolved().display().to_string(),
         observers: observer_counts(&ctx.iii),
+        remote: None,
     })
+}
+
+/// `kanban::config::info`: this machine's settings and how its team board is
+/// doing. With `board: "team"`, the server's board, and what stays here (the
+/// settings entry, the agents folder, the observers).
+async fn config_info_here(
+    ctx: Arc<Ctx>,
+    request: Request<Empty>,
+) -> Result<Reply<ConfigInfo>, Error> {
+    let place = route::place(&ctx, "kanban::config::info", &request.raw).await?;
+    let mut here = config_info(ctx.clone(), request.typed).await?;
+    here.remote = ctx.remote.link().map(|link| link.info());
+    let Place::Team(link, payload) = place else {
+        return Ok(Reply::Here(here));
+    };
+    let mut there = link.call("kanban::config::info", payload).await?;
+    let here = serde_json::to_value(here).map_err(|error| Error::Serde(error.to_string()))?;
+    for field in [
+        "configuration_id",
+        // Where the files of the server are is its own business.
+        "data_path",
+        "data_path_resolved",
+        "board_file",
+        "project_root",
+        "agents_path",
+        "agents_path_resolved",
+        "observers",
+        "remote",
+    ] {
+        there[field] = here[field].clone();
+    }
+    route::mark("kanban::config::info", &mut there);
+    Ok(Reply::There(there))
 }
 
 /// The board projection `kanban::board::get` returns — pure, so the filters
@@ -1351,7 +1490,7 @@ async fn ticket_lookup(ctx: Arc<Ctx>, input: TicketLookupInput) -> Result<Ticket
 }
 
 /// A request the function refuses as malformed: code `invalid_request` on the wire.
-fn invalid_request(message: String) -> Error {
+pub(crate) fn invalid_request(message: String) -> Error {
     Error::Remote {
         code: "invalid_request".to_string(),
         message,
@@ -1397,7 +1536,10 @@ pub fn ticket_list_view(
         .iter()
         .map(|worker| worker.ticket_id.as_str())
         .collect();
-    let need = |ticket: &Ticket| need(ticket, &stages, busy.contains(ticket.id.as_str()), today);
+    let need = |ticket: &Ticket| {
+        let busy = busy.contains(ticket.id.as_str());
+        need(ticket, &moment.person, &stages, busy, today)
+    };
     let mut matching = board::list_tickets(board, &filter);
     matching.retain(|ticket| {
         one_of(&input.statuses, &ticket.status)
@@ -1512,6 +1654,9 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
         .to_string();
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
         let before = board::find_ticket(board, &input.id).cloned();
+        if let (Some(ticket), Some(since)) = (&before, &input.if_unchanged_since) {
+            board::check_unchanged(ticket, &patch, since)?;
+        }
         let updated = board::update_ticket(board, &input.id, &patch, &actor, context, at)?;
         let (related, left) = updated
             .as_ref()
@@ -1537,6 +1682,30 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
             ticket: written(ticket, input.compact),
             left_milestones,
         })
+        .ok_or_else(|| not_found(&input.id))
+}
+
+async fn ticket_claim(ctx: Arc<Ctx>, input: TicketClaimInput) -> Result<TicketWritten, Error> {
+    let claim = board::ClaimInput {
+        actor: board::actor_or_user(input.actor.as_deref()),
+        status: input.status,
+        take_over: input.take_over,
+    };
+    let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
+        let before = board::find_ticket(board, &input.id).cloned();
+        let claimed = board::claim_ticket(board, &input.id, &claim, context, at)?;
+        Ok(ticket_outcome(
+            board,
+            context,
+            before,
+            claimed.map(|result| result.ticket),
+            &[],
+        ))
+    })
+    .await?;
+    outcome
+        .result
+        .map(|ticket| written(ticket, input.compact))
         .ok_or_else(|| not_found(&input.id))
 }
 
@@ -1823,8 +1992,14 @@ async fn release_update(ctx: Arc<Ctx>, input: ReleaseUpdateInput) -> Result<Rele
 
 async fn release_ship(ctx: Arc<Ctx>, input: ReleaseShipInput) -> Result<ShipResult, Error> {
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
-        let (release, moved) =
-            plan::ship_release(board, &input.id, input.move_open_to.clone(), context, at)?;
+        let (release, moved) = plan::ship_release(
+            board,
+            &input.id,
+            input.move_open_to.clone(),
+            input.actor.as_deref(),
+            context,
+            at,
+        )?;
         let stages = context.stages();
         Ok(Outcome {
             result: ShipResult {
@@ -1873,6 +2048,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
         replace: input.replace,
         remove_label: input.remove_label,
         mark_released_if_done: input.mark_released_if_done,
+        actor: input.actor,
     };
     if input.dry_run {
         // Read-only: the board file is not rewritten.
@@ -1973,6 +2149,67 @@ async fn mention_milestone_get(
 
 /* ── registration ─────────────────────────────────────────────────────── */
 
+/// A request as this worker reads it, and as it came: the server of a team
+/// board gets the caller's own payload, with whatever a newer one knows in it.
+pub(crate) struct Request<I> {
+    pub typed: I,
+    pub raw: Value,
+}
+
+impl<'de, I: DeserializeOwned> Deserialize<'de> for Request<I> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(de)?;
+        let typed = serde_json::from_value(raw.clone()).map_err(serde::de::Error::custom)?;
+        Ok(Self { typed, raw })
+    }
+}
+
+/// Published as the request itself, with the `board` every such function
+/// takes ([`route::place`]).
+impl<I: JsonSchema> JsonSchema for Request<I> {
+    fn schema_name() -> String {
+        I::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        let schema = I::json_schema(generator);
+        let schemars::schema::Schema::Object(mut request) = schema else {
+            return schema;
+        };
+        let mut board = Option::<Which>::json_schema(generator).into_object();
+        board.metadata().description = Some(
+            "Which board: `local` is this machine's, `team` its team's. Omit it and the ticket, project or release named here decides; a call that names none is about the local board, or both for a list that says so."
+                .into(),
+        );
+        request
+            .object()
+            .properties
+            .insert(BOARD_KEY.into(), board.into());
+        request.into()
+    }
+}
+
+/// An answer computed here, or one with the server's part in it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply<O> {
+    Here(O),
+    There(Value),
+}
+
+/// Published as the answer itself: the server's has the same shape.
+impl<O: JsonSchema> JsonSchema for Reply<O> {
+    fn schema_name() -> String {
+        O::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        O::json_schema(generator)
+    }
+}
+
+/// A function of a board: it runs where the board it is about is, and the
+/// machines of the team reach the one here through the door.
 fn register<I, O, F, Fut>(ctx: &Arc<Ctx>, id: &'static str, description: &'static str, handler: F)
 where
     I: DeserializeOwned + JsonSchema + Send + 'static,
@@ -2012,10 +2249,92 @@ fn register_with<I, O, F, Fut>(
     F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, Error>> + Send + 'static,
 {
+    let handler = Arc::new(handler);
+    let shared = handler.clone();
+    register_door(ctx, id, move |ctx, input| shared(ctx, input));
+    register_here(
+        ctx,
+        id,
+        description,
+        metadata,
+        move |ctx, request: Request<I>| {
+            let handler = handler.clone();
+            async move {
+                match route::place(&ctx, id, &request.raw).await? {
+                    Place::Here => handler(ctx, request.typed).await.map(Reply::Here),
+                    Place::Team(link, payload) => there(&link, id, payload).await,
+                    Place::Both(link, payload) => {
+                        let here = to_value(handler(ctx.clone(), request.typed).await?)?;
+                        route::with_team(&ctx, &link, id, payload, here)
+                            .await
+                            .map(Reply::There)
+                    }
+                }
+            }
+        },
+    );
+}
+
+async fn there<O>(link: &Link, id: &str, payload: Value) -> Result<Reply<O>, Error> {
+    let mut answer = link.call(id, payload).await?;
+    route::mark(id, &mut answer);
+    Ok(Reply::There(answer))
+}
+
+fn to_value(value: impl Serialize) -> Result<Value, Error> {
+    serde_json::to_value(value).map_err(|error| Error::Serde(error.to_string()))
+}
+
+/// What a machine of the team can run on the board here, and nothing else.
+fn register_door<I, O, F, Fut>(ctx: &Arc<Ctx>, id: &'static str, handler: F)
+where
+    I: DeserializeOwned + Send + 'static,
+    O: Serialize + Send + 'static,
+    F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    let handler = Arc::new(handler);
+    let door: Handler = Box::new(move |ctx, payload| {
+        let handler = handler.clone();
+        Box::pin(async move {
+            let input = serde_json::from_value(payload)
+                .map_err(|error| invalid_request(error.to_string()))?;
+            to_value(handler(ctx, input).await?)
+        })
+    });
+    let mut doors = ctx.doors.write().unwrap_or_else(|p| p.into_inner());
+    doors.insert(id, Arc::new(door));
+}
+
+/// A function of this machine, team board or not.
+fn register_here<I, O, F, Fut>(
+    ctx: &Arc<Ctx>,
+    id: &'static str,
+    description: &'static str,
+    metadata: Option<Value>,
+    handler: F,
+) where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+    O: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
     let captured = ctx.clone();
-    let mut function =
-        RegisterFunction::new_async(move |input: I| handler(captured.clone(), input))
-            .description(description);
+    let mut function = RegisterFunction::new_async(move |input: I| {
+        let refused = PERSONS.contains(&id) && crate::session_links::by_agent();
+        let answer = (!refused).then(|| handler(captured.clone(), input));
+        async move {
+            match answer {
+                Some(answer) => answer.await,
+                None => Err(team::coded(
+                    PERSON_ONLY,
+                    format!("{id} is for a person to do, in the kanban pages: ask them"),
+                )),
+            }
+        }
+    })
+    .description(description)
+    .observable(!UNOBSERVABLE.contains(&id));
     if let Some(metadata) = metadata {
         function = function.metadata(metadata);
     }
@@ -2041,15 +2360,24 @@ where
 /// Registration metadata of the mention search function: console plumbing,
 /// hidden from agents and traces like the get function that declares it.
 pub fn mention_search_metadata() -> Value {
-    serde_json::json!({ "internal": true, "trace_hidden": true })
+    json!({ "internal": true, "trace_hidden": true })
 }
 
 pub fn register_functions(ctx: &Arc<Ctx>) {
-    register(
+    register_here(
         ctx,
         "kanban::config::info",
-        "Resolved kanban settings: the folder the board file lives in, the columns, and the numbering prefix.",
-        config_info,
+        "Resolved kanban settings: the folder the board file lives in, the columns, the numbering prefix, and the team board of this machine, if any (`remote`: its host, your name there, and whether it is connected). With board: \"team\", the columns, statuses, priorities and prefix of that board.",
+        None,
+        config_info_here,
+    );
+    register_door(ctx, "kanban::config::info", config_info);
+    register_here(
+        ctx,
+        "kanban::board::rekey",
+        "Number the tickets of this machine's board under another prefix (KAN-7 becomes WEB-7), also where other tickets cite them, and new ones from now on. The old keys still find them; the board is backed up first. Refused once machines joined the board as a team's. People only.",
+        None,
+        team::rekey,
     );
     register(
         ctx,
@@ -2097,8 +2425,14 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::update",
-        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
+        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing. Pass if_unchanged_since (the updated_at you read) when you rewrite a title or a description: EDIT_CONFLICT says that somebody changed it meanwhile, and nothing is written.",
         said(ticket_update),
+    );
+    register(
+        ctx,
+        "kanban::ticket::claim",
+        "Take a ticket before you work on it: in one write you become its assignee and it moves to in_progress (or status). When somebody else is working on it the call is refused with ALREADY_CLAIMED, which says who, since when and in which session: leave the ticket to them, or pass take_over when that work has stopped. TICKET_CLOSED: it is done, canceled or deleted. The claim ends when the ticket is closed, goes back a column or gets another assignee. Claiming what you hold already changes nothing.",
+        said(ticket_claim),
     );
     register(
         ctx,
@@ -2150,10 +2484,11 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Read activity narrowed by types, since and limit: one ticket oldest first, or omit ticket_id for the whole board newest first.",
         activity_list,
     );
-    register(
+    register_here(
         ctx,
         "kanban::question::answer",
-        "Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. People only.",
+        "Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. On a team board, a question is answered on the machine of the agent that asked (ASKED_ELSEWHERE says whose). People only.",
+        None,
         crate::questions::answer,
     );
     register(
@@ -2174,16 +2509,17 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
     );
-    register(
+    register_here(
         ctx,
         "kanban::agent::list",
         "List assignable agent profiles, resolved through iii-directory with a fallback to the configured agents folder.",
+        None,
         agent_list,
     );
     register(
         ctx,
         "kanban::project::list",
-        "List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived.",
+        "List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived. Lists both boards on a machine of a team, the team's projects with board: \"team\"; a ticket created in one of those goes to the team board.",
         project_list,
     );
     register(
@@ -2210,11 +2546,11 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Put an archived project back. Restoring a project that is not archived changes nothing.",
         project_restore,
     );
-    register_titled(
+    register_here(
         ctx,
         "kanban::project::agents",
-        "Change how many agents a project has",
         "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything. When the project would land with as many: kanban::overview::get with agents.",
+        Some(json!({ "title": "Change how many agents a project has" })),
         said(limits::project_agents),
     );
     register_titled(
@@ -2283,7 +2619,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::release::list",
-        "List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.",
+        "List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown. Lists both boards on a machine of a team, the team's releases with board: \"team\".",
         release_list,
     );
     register(
@@ -2364,4 +2700,110 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         Some(mentions::milestone_provider().metadata()),
         mention_milestone_get,
     );
+    register(
+        ctx,
+        "kanban::inbox::list",
+        "What asks for the attention of the person of this machine, on both boards, newest first: tickets assigned to them, questions that wait for an answer, mentions (@name), replies in their threads and comments on their tickets, each with read, and how many are not read.",
+        inbox::list,
+    );
+    register(
+        ctx,
+        "kanban::inbox::read",
+        "Mark notices as read, by ids or all of them up to a time. Returns how many are left. People only.",
+        inbox::read,
+    );
+    register(
+        ctx,
+        "kanban::member::list",
+        "The people of the team board: id is what a ticket's assignee and a comment's author say for them (user is the person of this machine), with whether they are connected now. Without a team board, only you.",
+        team::people,
+    );
+    register(
+        ctx,
+        "kanban::member::invite",
+        "Make an invite to the team: with name for that person, or for another machine of a member, and it works once; without it for anybody who has it, each under a name of their own. It is good for a week and is for everything the team shares on that engine, this board among it. Send its link: it opens the person's own console and asks them to join. People only; for others than yourself, admins only.",
+        team::invite,
+    );
+    register(
+        ctx,
+        "kanban::member::remove",
+        "Take a member off the team, with all their machines and from everything it shares on that engine, or an open invite back. It works at once; what they wrote stays. People only, admins only.",
+        team::remove,
+    );
+    register_here(
+        ctx,
+        "kanban::team::setup",
+        "Open the board of this machine to its team. When the engine has no team yet, name is what the others call you and url the address they reach this engine at. The tickets get a prefix of their own (TEAM unless the board has one). Then kanban::member::invite. Needs the identity worker. People only.",
+        None,
+        team::setup,
+    );
+    register_here(
+        ctx,
+        "kanban::team::join",
+        "Join a team with an invite (its link works too), or open the board of a server this machine joined already. The board of this machine stays, next to it. The answer says whether the team board is connected; code KEY_PREFIX_TAKEN: both boards number their tickets alike, and kanban::board::rekey here connects it. Needs the identity worker. People only.",
+        None,
+        remote::join,
+    );
+    register_here(
+        ctx,
+        "kanban::team::leave",
+        "Close the team board on this machine. What you wrote stays there, and this machine stays on the team: kanban::team::join with its server opens the board again. People only.",
+        None,
+        remote::leave,
+    );
+    register_here(
+        ctx,
+        "kanban::team::share",
+        "Move a project, or some tickets with their subtasks, from this machine's board to the team's, with comments and history. They get keys of the team board; the old ones still find them. dry_run answers what would move. People only.",
+        None,
+        share::share,
+    );
+    register_here(
+        ctx,
+        "kanban::backup::list",
+        "The copies of the board file: one of each day that had a write, and the ones that were asked for.",
+        None,
+        backup::list,
+    );
+    register_here(
+        ctx,
+        "kanban::backup::create",
+        "Copy the board file now. This copy is never removed on its own. People only.",
+        None,
+        backup::create,
+    );
+    register_here(
+        ctx,
+        "kanban::backup::restore",
+        "Put a copy of the board file back, after copying the board as it is. Everything written since is gone from the board. People only.",
+        None,
+        backup::restore,
+    );
+
+    // The machines of the team.
+    let internal = || Some(json!({ "internal": true, "trace_hidden": true }));
+    register_here(
+        ctx,
+        team::HELLO_FN,
+        "Internal: a machine of the team says who it is.",
+        internal(),
+        team::hello,
+    );
+    register_here(
+        ctx,
+        team::CALL_FN,
+        "Internal: a machine of the team runs a function of this board.",
+        internal(),
+        team::call,
+    );
+    register_here(
+        ctx,
+        team::NAMES_FN,
+        "Internal: the names on this board and of its agents, which somebody new on the team cannot take.",
+        internal(),
+        team::names,
+    );
+    register_door(ctx, questions::MIRROR_FN, questions::mirror_entries);
+    register_door(ctx, share::PLAN_FN, share::import_plan);
+    register_door(ctx, share::IMPORT_FN, share::import);
 }
