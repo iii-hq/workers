@@ -317,6 +317,26 @@ it.each([
   },
 )
 
+// Prevents: Enter that picks a row instead of sending the pasted prompt.
+it.each([
+  ['with files in it', 4],
+  ['with files that come in front of it', undefined],
+])(
+  'opens no menu for a sign at the end of a pasted prompt %s',
+  async (_, offset) => {
+    stored.mockResolvedValue([plan])
+    await render({ functionEntries: [{ id: 'engine::echo', description: '' }] })
+    await act(async () => editor().view.focus())
+    await paste('see it and @engine', offset)
+    expect(rows()).toEqual([])
+    await type(' @engine')
+    await vi.waitFor(() => expect(rows()).toHaveLength(1))
+    await press('Escape')
+    await press('Enter')
+    expect(onSubmit.mock.lastCall?.[0].text).toBe('see it and @engine @engine')
+  },
+)
+
 it('takes the place of a pasted file out when the file is gone', async () => {
   stored.mockResolvedValue([null])
   await render()

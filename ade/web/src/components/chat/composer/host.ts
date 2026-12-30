@@ -42,6 +42,8 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { PullRequestSearch } from '@/lib/pull-request-search'
+import type { SlashCommand } from '@/lib/slash-commands'
 import type {
   Attachment,
   ModelId,
@@ -138,11 +140,13 @@ export interface ComposerModelsHost {
 }
 
 /**
- * What the `@` menu offers besides files. The `/` menu reads its own list, for
- * `chat.harness` and with `/compact` when `chat.capabilities` has it.
+ * What the `@` menu offers besides files, and the `/` commands the chat
+ * carries out itself. The rest of the `/` menu comes from `useSlashEntries`,
+ * for `chat.harness` and with `/compact` when `chat.capabilities` has it.
  */
 export interface ComposerCommandsHost {
   functions?: FunctionEntry[]
+  slash?: readonly SlashCommand[]
   /** Where worker mention searches (`@kanban:…`) are asked from. */
   mentionContext?: MentionSearchContext
 }
@@ -150,6 +154,8 @@ export interface ComposerCommandsHost {
 /** Files the message can name, and the folder it runs in. */
 export interface ComposerFilesHost {
   search?: FileSearchFn
+  /** The pull requests of the folder's repository, for the `#` menu. */
+  searchPullRequests?: PullRequestSearch
   /** Opens a mentioned file; absent = a click only selects its pill. */
   onOpenMention?: (ref: FileMentionRef) => void
   folder: {

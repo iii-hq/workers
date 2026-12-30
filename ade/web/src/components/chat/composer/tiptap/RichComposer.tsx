@@ -2,6 +2,7 @@ import { Plus, TriangleAlert, X } from '@iii-workers/icons'
 import {
   type PointerEvent,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,7 +17,7 @@ import {
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
 import { markComposerUsed } from '@/lib/composer-insert'
-import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -74,6 +75,19 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
+  // A phone's one row, and the narrowest panes, keep the model picker in the
+  // settings sheet only: a request to open it opens that.
+  const oneRow = phone && chat.compact === true
+  const { openRequest } = models
+  const answered = useRef(openRequest)
+  useEffect(() => {
+    if (answered.current === openRequest) return
+    answered.current = openRequest
+    const picker = shellRef.current?.querySelector('.composer-mobile-model')
+    const hidden = picker && getComputedStyle(picker).display === 'none'
+    if (oneRow || (phone && hidden)) setSettingsOpen(true)
+  }, [openRequest, phone, oneRow])
+
   const state = useDraftState(host, editorRef)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
@@ -110,8 +124,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     () => ({ attachments: state.files, openFile }),
     [state.files, openFile],
   )
-  const ownHarness =
-    chat.harness && chat.harness !== DEFAULT_HARNESS_ID ? chat.harness : null
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
     : send.streaming
@@ -122,7 +134,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const { folder } = files
   const tray = folder.shown || folder.pending
-  const oneRow = phone && chat.compact === true
 
   const draftEditor = (
     <DraftEditor
@@ -215,10 +226,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ref={menuRef}
           editor={editor}
           frameRef={cardRef}
-          harness={ownHarness}
+          harness={chat.harness}
           compact={capabilities.compact}
           commands={host.commands}
-          search={files.search}
+          files={files}
+          onNotice={state.say}
         />
         <div
           ref={cardRef}

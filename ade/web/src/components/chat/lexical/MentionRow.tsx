@@ -3,6 +3,8 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  GitPullRequest,
+  GitPullRequestDraft,
   type IconComponent,
   Package,
   UserRound,
@@ -15,6 +17,7 @@ import {
 } from '@/components/chat/mentions/appearance'
 import { Kbd } from '@/components/ui/Kbd'
 import type { MentionItem, MentionProvider } from '@/lib/mentions/types'
+import type { PullRequestHit } from '@/lib/pull-request-search'
 import type { SkillOrigin } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { PathGlyph } from './FileMentionNode'
@@ -73,13 +76,19 @@ const ORIGIN_ICON: Record<SkillOrigin['kind'], IconComponent> = {
  * ink and giving way to the ellipsis first, and where a skill comes from.
  */
 export function SlashRow({
+  sign = '/',
   name,
   detail,
   origin,
+  hint = true,
 }: {
+  /** What was typed to open the menu. */
+  sign?: string
   name: string
   detail?: string
   origin?: SkillOrigin
+  /** The browser's own tooltip; off where a card shows the row in full. */
+  hint?: boolean
 }) {
   const OriginIcon = origin && ORIGIN_ICON[origin.kind]
   return (
@@ -88,14 +97,14 @@ export function SlashRow({
         aria-hidden="true"
         className="flex w-3 shrink-0 justify-center font-mono text-sm text-muted-foreground"
       >
-        /
+        {sign}
       </span>
       <span className="min-w-0 max-w-[45%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
         {name}
       </span>
       {detail ? (
         <span
-          title={detail}
+          title={hint ? detail : undefined}
           className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground"
         >
           {detail}
@@ -122,6 +131,34 @@ export function FunctionGlyph() {
 /** File or folder outline, the same one the inserted pill shows. */
 export function FileGlyph({ path }: { path: string }) {
   return <PathGlyph path={path} />
+}
+
+export function pullRequestState({ state, author }: PullRequestHit): string {
+  return author ? `${state} · ${author}` : state
+}
+
+/** A pull request: number and title, then its state and who opened it. */
+export function PullRequestMenuRow({ pull }: { pull: PullRequestHit }) {
+  const Icon = pull.state === 'draft' ? GitPullRequestDraft : GitPullRequest
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="flex w-4 shrink-0 items-center justify-center text-ink-faint"
+      >
+        <Icon className="size-4" />
+      </span>
+      <span className="shrink-0 font-mono text-meta text-ink-faint">
+        #{pull.number}
+      </span>
+      <span className="min-w-0 max-w-[60%] shrink truncate font-sans text-xs font-medium text-ink">
+        {pull.title}
+      </span>
+      <span className="min-w-0 flex-1 truncate font-sans text-meta text-ink-faint">
+        {pullRequestState(pull)}
+      </span>
+    </>
+  )
 }
 
 /** A worker's mention source: picking it scopes the menu to `@<name>:`. */

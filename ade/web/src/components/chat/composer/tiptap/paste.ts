@@ -8,7 +8,11 @@ import {
   type Schema,
   Slice,
 } from '@tiptap/pm/model'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import {
+  NodeSelection,
+  TextSelection,
+  type Transaction,
+} from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
 import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
@@ -32,6 +36,13 @@ export function pastedText(data: Pick<DataTransfer, 'getData'>): string {
     .getData('text/plain')
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
+}
+
+const PASTED = 'composerPasted'
+
+/** Whether it put in text from the clipboard or a drop, which nobody typed. */
+export function isPasted(tr: Transaction): boolean {
+  return tr.getMeta(PASTED) === true
 }
 
 function listJsonAtCaret(
@@ -62,7 +73,7 @@ function closedCodeBlock(schema: Schema, text: string): ProseMirrorNode | null {
  * that place between two blocks. Files' `chips` go to their offsets in `text`
  * once all of it is read: in pieces, a quote or list would take in the lines
  * after it. With `sameLine` a sign at its start is no list: it goes on behind
- * words.
+ * words. `pasted`: nobody typed it (`isPasted`).
  */
 export function insertDraftText(
   editor: Editor,
@@ -71,7 +82,13 @@ export function insertDraftText(
     newLineAt,
     chips = [],
     sameLine = false,
-  }: { newLineAt?: number; chips?: DraftChip[]; sameLine?: boolean } = {},
+    pasted = false,
+  }: {
+    newLineAt?: number
+    chips?: DraftChip[]
+    sameLine?: boolean
+    pasted?: boolean
+  } = {},
 ): void {
   if (!text) {
     insertChips(
@@ -108,7 +125,9 @@ export function insertDraftText(
           selection.to,
         ),
         'paste',
-      ).scrollIntoView(),
+      )
+        .setMeta(PASTED, pasted)
+        .scrollIntoView(),
     )
     // A file has no place in code: it goes behind it.
     insertChips(
@@ -137,7 +156,7 @@ export function insertDraftText(
   editor
     .chain()
     .command(({ tr }) => {
-      markAsClipboardEdit(tr, 'paste')
+      markAsClipboardEdit(tr, 'paste').setMeta(PASTED, pasted)
       if (ownLine) {
         tr.insert(newLineAt, schema.nodes.paragraph.create())
         tr.setSelection(TextSelection.create(tr.doc, newLineAt + 1))
@@ -221,7 +240,7 @@ export function insertPastedText(editor: Editor, text: string): void {
   const lead = tokens[0]?.start === 0 && touches ? ' ' : ''
   const spaced = nodeAfter && /^\s/.test(nodeAfter.text ?? '')
   const trail = tokens.at(-1)?.end === text.length && !spaced ? ' ' : ''
-  insertDraftText(editor, lead + text + trail)
+  insertDraftText(editor, lead + text + trail, { pasted: true })
 }
 
 /** Text dropped from outside the editor; false leaves it to ProseMirror. */
@@ -250,7 +269,7 @@ export function dropText(
       const { paragraph } = schema.nodes
       if (!$at.parent.canReplaceWith(index, index, paragraph)) return false
       view.focus()
-      insertDraftText(editor, text, { newLineAt: pos })
+      insertDraftText(editor, text, { newLineAt: pos, pasted: true })
       return true
     }
   }

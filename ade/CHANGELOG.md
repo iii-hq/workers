@@ -67,6 +67,10 @@
   boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
   loaded, the usual one takes over and says so. A build starts everybody on it with
   `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
+- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
+  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
+  into the message, for you to change before it goes out. Enter waits while it is read, and if you
+  write on meanwhile your words stay as they are.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
@@ -81,6 +85,12 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files
+  as before.
+- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
+  stays open as long as a found name contains it, and in ordinary prose Enter sends.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -91,6 +101,8 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **The message box's menus open as fast with hundreds of skills.** Past 50 rows only those near the
+  view are drawn, and the highlighted one. In both message boxes.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -109,11 +121,15 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for
+  the row you are on. Not on a touch screen, where it would cover the others.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the
   chat. When iii, the chat's agent or another worker has the same name, it is written
   `/worker:name`. How to add one: the skill `ade/commands`.
+- **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
+  list, the same order, workers' commands, `/side` and `/model` included.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

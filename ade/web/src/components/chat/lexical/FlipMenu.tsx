@@ -1,7 +1,8 @@
 import type { MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin'
-import { Fragment, type ReactNode, useId, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, useId, useLayoutEffect, useRef } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { cn } from '@/lib/utils'
+import { MenuRows } from './MenuRows'
 
 /**
  * Shared typeahead dropdown chrome for the composer's `/`, `@`, and `#`
@@ -95,6 +96,7 @@ export function FlipMenu<T extends MenuOption>({
   getOptionSection,
 }: FlipMenuProps<T>) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
   /* Re-run on options.length so the menu repositions when the option count
@@ -180,61 +182,74 @@ export function FlipMenu<T extends MenuOption>({
  dragging in semantic <ul>/<li> structure that Biome's a11y rules
           (correctly) treat as non-interactive. */}
       <div
+        ref={listRef}
         role="listbox"
         aria-labelledby={title ? titleId : undefined}
         className={cn('min-h-0 overflow-y-auto', options.length > 0 && 'py-1')}
       >
-        {options.map((opt, i) => {
-          const active = i === selectedIndex
-          const section = getOptionSection?.(opt) ?? null
-          const previous =
-            i > 0 ? (getOptionSection?.(options[i - 1]) ?? null) : null
-          const header =
-            section && section.key !== previous?.key ? (
-              <div
-                role="presentation"
-                className={cn(
-                  'mx-1 flex items-center gap-1.5 px-2 py-1 font-inter text-xs font-medium text-ink-faint',
-                  i > 0 && 'mt-1 border-t border-border',
-                )}
-              >
-                {section.icon}
-                <span className="truncate">{section.label}</span>
-              </div>
-            ) : null
-          return (
-            <Fragment key={getOptionKey(opt)}>
-              {header}
-              <div
-                role="option"
-                // The id Lexical names in the editor's aria-activedescendant.
-                id={`typeahead-item-${i}`}
-                tabIndex={-1}
-                aria-selected={active}
-                aria-disabled={isDisabled?.(opt) || undefined}
-                ref={(el) => opt.setRefElement(el)}
-                // Not on enter: a menu that opens under a resting pointer
-                // would hand it the row that Enter picks.
-                onMouseMove={(e) => {
-                  if (active || (e.movementX === 0 && e.movementY === 0)) return
-                  setHighlightedIndex(i)
-                }}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  selectOptionAndCleanUp(opt)
-                }}
-                className={cn(
-                  'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
-                  rowSize === 'md' ? 'h-control-md' : 'h-7',
-                  active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
-                  isDisabled?.(opt) && 'cursor-default opacity-60',
-                )}
-              >
-                {renderOption(opt)}
-              </div>
-            </Fragment>
-          )
-        })}
+        <MenuRows
+          scroller={listRef}
+          count={options.length}
+          rowHeight={rowSize === 'md' ? 32 : 28}
+          active={selectedIndex ?? -1}
+          keyOf={(i) => getOptionKey(options[i])}
+        >
+          {(i, of) => {
+            const opt = options[i]
+            const active = i === selectedIndex
+            const section = getOptionSection?.(opt) ?? null
+            const previous =
+              i > 0 ? (getOptionSection?.(options[i - 1]) ?? null) : null
+            const header =
+              section && section.key !== previous?.key ? (
+                <div
+                  role="presentation"
+                  className={cn(
+                    'mx-1 flex items-center gap-1.5 px-2 py-1 font-inter text-xs font-medium text-ink-faint',
+                    i > 0 && 'mt-1 border-t border-border',
+                  )}
+                >
+                  {section.icon}
+                  <span className="truncate">{section.label}</span>
+                </div>
+              ) : null
+            return (
+              <>
+                {header}
+                <div
+                  role="option"
+                  // The id Lexical names in the editor's aria-activedescendant.
+                  id={`typeahead-item-${i}`}
+                  tabIndex={-1}
+                  aria-selected={active}
+                  aria-disabled={isDisabled?.(opt) || undefined}
+                  aria-posinset={of && i + 1}
+                  aria-setsize={of}
+                  ref={(el) => opt.setRefElement(el)}
+                  // Not on enter: a menu that opens under a resting pointer
+                  // would hand it the row that Enter picks.
+                  onMouseMove={(e) => {
+                    if (active || (e.movementX === 0 && e.movementY === 0))
+                      return
+                    setHighlightedIndex(i)
+                  }}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    selectOptionAndCleanUp(opt)
+                  }}
+                  className={cn(
+                    'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
+                    rowSize === 'md' ? 'h-control-md' : 'h-7',
+                    active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                    isDisabled?.(opt) && 'cursor-default opacity-60',
+                  )}
+                >
+                  {renderOption(opt)}
+                </div>
+              </>
+            )
+          }}
+        </MenuRows>
       </div>
       {footer ? (
         <div

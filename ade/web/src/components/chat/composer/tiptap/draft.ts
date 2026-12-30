@@ -256,9 +256,16 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
   )
   editor.emit('transaction', {
     editor,
-    transaction: editor.state.tr,
+    transaction: editor.state.tr.setMeta(DRAFT_LOADED, true),
     appendedTransactions: [],
   })
+}
+
+const DRAFT_LOADED = 'composerDraftLoaded'
+
+/** Whether it put a whole draft in, which nobody is typing in yet. */
+export function isDraftLoad(tr: Transaction): boolean {
+  return tr.getMeta(DRAFT_LOADED) === true
 }
 
 /** Take chips out whose files are gone. It is no undo step of its own. */
