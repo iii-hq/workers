@@ -12,7 +12,7 @@ use crate::events::{HandoffRequestedEvent, HandoffResolvedEvent};
 use crate::field::By;
 use crate::functions::handoff::{WaitingHandoff, resolved_via};
 use crate::holder::words::{self, Owner};
-use crate::holder::{Deed, Held, Holder, Holds, How, Now, Place, Untold, Who};
+use crate::holder::{Deed, Held, Holder, HolderKind, Holds, How, Now, Place, Untold, Who};
 
 use super::*;
 
@@ -267,6 +267,10 @@ impl Sessions {
 
     pub fn holder(&self, tab: &str) -> Option<Holder> {
         let mut holder = self.holds().holder(tab)?;
+        if holder.kind == HolderKind::Agent {
+            let who = holder.conversation.as_ref().map(|agent| agent.id.clone());
+            holder.step = self.tab(tab).and_then(|tab| tab.newest_step_of(&who));
+        }
         if let Some(conversation) = &mut holder.conversation {
             *conversation = self.holding.names.of(&conversation.id);
         }
@@ -479,7 +483,11 @@ impl Sessions {
         let tabs = self.list_tabs();
         let mut ids = Vec::new();
         for tab in &tabs {
-            let holder = self.holder(&tab.id);
+            let mut holder = self.holder(&tab.id);
+            // Those are told on their own.
+            if let Some(holder) = &mut holder {
+                holder.step = None;
+            }
             let of_holder = holder
                 .as_ref()
                 .and_then(|holder| holder.conversation.as_ref());

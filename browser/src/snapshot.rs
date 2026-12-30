@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chromiumoxide::cdp::browser_protocol::accessibility::AxNode;
+use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, AxPropertyName};
+
+use crate::steps::{self, Element};
 
 /// Roles that carry no signal on their own and are skipped unless named —
 /// pure structure the model doesn't need spelled out.
@@ -22,6 +24,8 @@ const SKIP_UNNAMED_ROLES: &[&str] = &[
 pub struct SnapshotResult {
     pub tree: String,
     pub refs: HashMap<String, i64>,
+    /// What each ref is, for the person who watches an agent act on it.
+    pub elements: HashMap<String, Element>,
     pub truncated: bool,
     /// One entry per emitted line, without the `[ref=eN]` suffix: the
     /// ref-stable identity used as the diff-mode baseline (ref names are
@@ -45,6 +49,40 @@ fn ax_value_string(
         .unwrap_or_default()
 }
 
+/// How far up the button is looked for that has the words somebody acts on.
+const UP: usize = 8;
+
+/// What an act on this node is on, for a person: the button around its words, or
+/// the field around what is written there.
+fn acted_on(node: &AxNode, by_id: &HashMap<&str, &AxNode>) -> Element {
+    // Whatever is in an editor has for a name what somebody wrote.
+    let is_written = |node: &AxNode| {
+        let mut properties = node.properties.iter().flatten();
+        properties.any(|property| property.name == AxPropertyName::Editable)
+    };
+    let mut at = Some(node);
+    for _ in 0..UP {
+        let Some(here) = at else { break };
+        let role = ax_value_string(&here.role);
+        if steps::is_a_field(&role) || steps::is_for_use(&role) && !is_written(here) {
+            return Element::of(&role, &ax_value_string(&here.name));
+        }
+        let parent = here.parent_id.as_ref();
+        at = parent.and_then(|id| by_id.get(id.inner().as_str()).copied());
+    }
+    match is_written(node) {
+        true => Element::a_field(),
+        false => Element::of(&ax_value_string(&node.role), &ax_value_string(&node.name)),
+    }
+}
+
+/// The same for the first node of `Accessibility.getPartialAXTree`, which brings
+/// those above it.
+pub fn acted_on_first(nodes: &[AxNode]) -> Option<Element> {
+    let by_id = nodes.iter().map(|n| (n.node_id.inner().as_str(), n));
+    Some(acted_on(nodes.first()?, &by_id.collect()))
+}
+
 /// Serialize the flat `Accessibility.getFullAXTree` node list into an
 /// indented outline, assigning refs to nodes that are backed by a DOM node.
 /// `ref_counter` is the tab's monotonic counter: names continue from where
@@ -58,7 +96,7 @@ pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) ->
 
     let root = nodes.first();
     let mut out = String::new();
-    let mut refs = HashMap::new();
+    let (mut refs, mut elements) = (HashMap::new(), HashMap::new());
     let mut keys = Vec::new();
     let mut lines = Vec::new();
     let mut emitted = 0usize;
@@ -105,6 +143,7 @@ pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) ->
         if let Some(backend_id) = &node.backend_dom_node_id {
             let r = format!("e{}", ref_counter.fetch_add(1, Ordering::Relaxed) + 1);
             refs.insert(r.clone(), *backend_id.inner());
+            elements.insert(r.clone(), acted_on(node, &by_id));
             line.push_str(&format!(" [ref={r}]"));
         }
         lines.push(line.clone());
@@ -120,6 +159,7 @@ pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) ->
     SnapshotResult {
         tree: out,
         refs,
+        elements,
         truncated,
         keys,
         lines,
@@ -173,6 +213,7 @@ mod tests {
     use super::*;
     use chromiumoxide::cdp::browser_protocol::accessibility::{AxNodeId, AxValue, AxValueType};
     use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
+    use serde_json::json;
 
     fn value(s: &str) -> AxValue {
         AxValue {
@@ -198,6 +239,52 @@ mod tests {
             child_ids: Some(children.iter().map(|c| AxNodeId::new(*c)).collect()),
             backend_dom_node_id: backend.map(BackendNodeId::new),
             frame_id: None,
+        }
+    }
+
+    #[test]
+    fn an_act_on_words_is_on_the_button_or_the_field_that_has_them() {
+        let mut nodes = vec![
+            node("1", "RootWebArea", "Mail", &[], None),
+            node("2", "button", "Send it", &[], None),
+            node("3", "StaticText", "Send", &[], None),
+            node("4", "textbox", "Message", &[], None),
+            node("5", "StaticText", "Dear Ana", &[], None),
+            node("6", "generic", "", &[], None),
+            node("7", "link", "Dear Bia", &[], None),
+            node("8", "option", "Tuesday", &[], None),
+            node("9", "StaticText", "Tuesday", &[], None),
+            node("10", "heading", "Inbox", &[], None),
+        ];
+        let above = [0, 1, 2, 1, 4, 1, 6, 1, 8, 1];
+        for (node, above) in nodes.iter_mut().zip(above) {
+            node.parent_id = (above > 0).then(|| AxNodeId::new(above.to_string()));
+        }
+        for written in [3, 4, 5, 6] {
+            let richtext =
+                json!([{ "name": "editable", "value": { "type": "token", "value": "richtext" } }]);
+            nodes[written].properties = Some(serde_json::from_value(richtext).unwrap());
+        }
+        let by_id: HashMap<_, _> = nodes
+            .iter()
+            .map(|n| (n.node_id.inner().as_str(), n))
+            .collect();
+        let field = |name| Element::of("textbox", name);
+        let on = [
+            Element::unknown(),
+            Element::of("button", "Send it"),
+            Element::of("button", "Send it"),
+            field("Message"),
+            field("Message"),
+            // An editor that says nothing of itself, and what is in it.
+            field(""),
+            field(""),
+            Element::of("option", ""),
+            Element::of("option", ""),
+            Element::of("heading", "Inbox"),
+        ];
+        for (node, on) in nodes.iter().zip(on) {
+            assert_eq!(acted_on(node, &by_id), on, "{:?}", node.name);
         }
     }
 

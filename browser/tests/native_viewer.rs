@@ -31,6 +31,8 @@ mod page_ratio;
 mod private_home;
 #[path = "support/required.rs"]
 mod required;
+#[path = "native_viewer/steps.rs"]
+mod steps;
 #[path = "native_viewer/typing.rs"]
 mod typing;
 #[path = "native_viewer/windows.rs"]

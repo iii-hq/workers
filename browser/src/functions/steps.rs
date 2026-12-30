@@ -1,0 +1,126 @@
+//! `browser::steps::read`, and which step of the agent an act is.
+
+use std::time::Duration;
+
+use chromiumoxide::cdp::browser_protocol::accessibility::GetPartialAxTreeParams;
+use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
+use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
+
+use super::act::{self, ActInput};
+use super::{node_of_object, object_group, ref_backend_id, release_group};
+use crate::session::{Session, node_at, steps::Act};
+use crate::steps::{Doing, Element, Step};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StepsReadInput {
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StepsReadOutput {
+    /// The last 50, the newest first.
+    pub steps: Vec<Step>,
+}
+
+/// How long an act waits to know where it is, when the page is busy.
+const WHERE: Duration = Duration::from_millis(250);
+/// How long it waits for the name after it is done: no longer than for the page.
+const NAME: Duration = Duration::from_millis(400);
+
+/// The element that has the focus, in whatever document or shadow root.
+const FOCUSED: &str = "(() => { let e = document.activeElement; \
+    for (let i = 0; i < 20; i++) { let inner; \
+        try { inner = e?.shadowRoot?.activeElement ?? e?.contentDocument?.activeElement } catch {} \
+        if (!inner) break; e = inner } \
+    return e })()";
+
+/// An act, by what is known before it is done.
+pub(super) fn doing(session: &Session, act: &ActInput) -> Option<Doing> {
+    let on = || {
+        let known = act.r#ref.as_deref().and_then(|r| session.element(r));
+        known.unwrap_or_else(Element::unknown)
+    };
+    Some(match act.action.as_str() {
+        "click" => Doing::Click(on()),
+        "hover" => Doing::Hover(on()),
+        "type" => Doing::Write(on()),
+        "select" => Doing::Choose(on()),
+        "press" => match act.key.as_deref().and_then(act::key_spec) {
+            Some(spec) => Doing::Key(spec.key),
+            // A letter would be writing.
+            None => Doing::Write(Element::unknown()),
+        },
+        "scroll" => Doing::Scroll,
+        "drag" => Doing::Drag,
+        _ => return None,
+    })
+}
+
+/// What an act is on that nobody has named yet.
+pub(super) enum Pointed {
+    Node(BackendNodeId),
+    Ref(String),
+}
+
+/// Read before the act, which may change what is there. None: it has its name,
+/// or nobody can say it.
+pub(super) async fn pointed_at(session: &Session, act: &ActInput) -> Option<Pointed> {
+    if session.engine().is_spawned_server() {
+        return None;
+    }
+    let node = match (act.action.as_str(), &act.r#ref, act.x, act.y) {
+        ("click" | "hover" | "type" | "select", Some(r), ..) => {
+            let is_known = session.element(r).is_some();
+            return (!is_known).then(|| Pointed::Ref(r.clone()));
+        }
+        ("click" | "hover", None, Some(x), Some(y)) => {
+            let node = async { node_at(&session.page, x, y).await.ok() };
+            timeout(WHERE, node).await
+        }
+        ("type", None, ..) => timeout(WHERE, focused(session)).await,
+        _ => return None,
+    };
+    node.ok().flatten().map(Pointed::Node)
+}
+
+async fn focused(session: &Session) -> Option<BackendNodeId> {
+    let group = object_group();
+    let node = async {
+        let focused = EvaluateParams::builder()
+            .expression(FOCUSED)
+            .object_group(group.as_str())
+            .build()
+            .ok()?;
+        let focused = session.page.execute(focused).await.ok()?;
+        let object = focused.result.result.object_id.clone()?;
+        node_of_object(session, object).await.ok()
+    }
+    .await;
+    release_group(session, &group).await;
+    node
+}
+
+/// Ask Chromium, once the act is done: the first time in a page takes it a while.
+pub(super) async fn name(session: &Session, pointed: Pointed, act: &Act) {
+    let named = async {
+        let node = match pointed {
+            Pointed::Node(node) => node,
+            Pointed::Ref(r) => BackendNodeId::new(ref_backend_id(session, &r).await.ok()?),
+        };
+        name_node(session, node).await
+    };
+    if let Ok(Some(element)) = timeout(NAME, named).await {
+        act.is_on(element);
+    }
+}
+
+pub(super) async fn name_node(session: &Session, node: BackendNodeId) -> Option<Element> {
+    let tree = GetPartialAxTreeParams::builder()
+        .backend_node_id(node)
+        .fetch_relatives(true);
+    let tree = session.page.execute(tree.build()).await.ok()?;
+    crate::snapshot::acted_on_first(&tree.nodes)
+}

@@ -1286,6 +1286,7 @@ with `iii.observe`:
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its `holder` did ([Who has a page](#who-has-a-page)) | `{ session_id, active, url, title, holder, timestamp }` |
+| `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
@@ -1867,7 +1868,7 @@ in `browser::on-session-updated`, says who has a page now:
 | `holder` | Since | Until | An agent's act |
 |---|---|---|---|
 | `null` | | | Done |
-| `{ kind: "agent", conversation?, since }` | Its first act | 2 minutes after its last | Done |
+| `{ kind: "agent", conversation?, since, step? }` | Its first act | 2 minutes after its last | Done |
 | `{ kind: "asked", conversation?, since, request }` | `browser::handoff` asked for something | The person says that it is done, or 10 minutes after the last call that waited for it, or their last touch | Not done |
 | `{ kind: "person", conversation?, since, viewer_id, request? }` | They took it | They give it back, 3 minutes after the last screen that showed the page is gone, or 10 minutes after their last touch or key | Not done |
 
@@ -1920,6 +1921,50 @@ with the name of that conversation in `conversation`. All of this decides who
 goes first, what the screen says, and which conversation hears that a page is
 free. It is no permission: any caller can use any tab, and one in a shell could
 call itself a person.
+
+## What agents do
+
+For the person who watches, the worker says in a few words what an agent does
+in a tab. Nobody passes them: they are made from the act itself.
+`browser::steps::read { session_id }` has the last 50, the newest first,
+`browser::on-step` tells each as it begins and as it ends, and `holder` has the
+newest one of the agent that has the page, in `step`:
+
+```json
+{ "id": 1798642675605, "rev": 1798642675606, "kind": "write",
+  "text": "Writing in “Postcode”", "began": 1798642675605, "ended": null, "ok": null }
+```
+
+| The agent | While | After |
+|---|---|---|
+| Clicks, writes, chooses, uploads | Pressing “Place order”, Writing in “Postcode”, Choosing in “Delivery day”, Adding a file to “Photo” | Pressed, Wrote in, Chose in, Added a file to |
+| Points, drags | Pointing at “About us”, Dragging on the page | Pointed at, Dragged on |
+| Goes to an address, or in the history | Opening shop.example/checkout, Going back, Going forward, Loading the page again | Opened, Went back, Went forward, Loaded |
+| Scrolls, presses a key | Scrolling, Pressing Enter | Scrolled, Pressed Enter |
+| Takes a snapshot or a screenshot, or reads the page, its console or its network | Looking at the page | Looked at the page |
+| Runs a script | Running a script on the page | Ran a script on the page |
+| Calls `browser::run` | Each of its acts, and Waiting for the page | Waited for the page |
+| Fails at one | | Couldn't press “Place order” |
+
+- **Never there:** what was typed, chosen or uploaded, the query of an address,
+  a script, and the goal of a `run`. A key is there by its name, and a letter is
+  writing.
+- **A name** is what a screen reader says, on one line and of 40 characters at
+  most. It is the page's own text. An element without one is "a button" or "a
+  field". An option, a radio button and an editor that has only its own text for
+  a name are told without it: that is what somebody chose or wrote.
+- **In a row**, writes are one step ("Wrote in “Email” and “Full name”", then
+  "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
+  whoever shows it changes the line that is there.
+- **To follow them**, observe first, then read, and go by `rev`: it rises with
+  each change of a step, and events may overtake one another on their way. Of two
+  with one `id` the higher `rev` is so, whether an event brought it or
+  `browser::steps::read`. That holds for a step that has ended too: a lower one is
+  late, and a higher one goes on with it (`ended` is null again) or has a better
+  name for it. An `id` that isn't there yet is a step of its own, and it goes
+  where its `id` puts it: they rise from step to step.
+- A person's own acts are no steps, nor is an act that was not done because a
+  person has the page. A worker that starts again begins with none.
 
 ## Element picking
 

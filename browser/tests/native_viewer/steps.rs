@@ -1,0 +1,402 @@
+//! What agents do is told step by step to the person who watches, in words that
+//! never have what was typed, chosen or sent.
+
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::holder::{Agent, Shop};
+use super::*;
+
+const FORM: &str = "<!doctype html><title>Checkout</title><meta name=viewport content='width=device-width'>\
+    <style>body{margin:0;height:3000px}body>*{position:absolute;left:10px;width:200px;height:30px;margin:0}</style>\
+    <button id=order style='top:10px'><span>Place <b>order</b></span></button>\
+    <label style='top:50px'>Email <input id=email></label>\
+    <label style='top:90px'>Full name <input id=who></label>\
+    <select id=day aria-label='Delivery day' style='top:130px'><option>Monday<option>Tuesday</select>\
+    <button id=off disabled style='top:170px'>Pay later</button>\
+    <button id=icon style='top:210px'><svg width=20 height=20></svg></button>\
+    <div id=note contenteditable style='top:250px'><p>Dear Ana, about the divorce</p></div>\
+    <div role=listbox style='top:290px'><div role=option id=mail>ana@shop.example</div></div>\
+    <label style='top:330px'>Photo <input type=file id=photo></label>\
+    <input type=file id=bare style='top:370px'>\
+    <a href='#more' style='top:410px' aria-label='About\u{202e} us\u{202c}'>?</a>\
+    <div id=message contenteditable role=textbox aria-label=Message style='top:450px'>Not yet sent</div>";
+
+/// All that nobody who watches is to read here.
+const SECRETS: [&str; 9] = [
+    "ana@", "Bia", "Tuesday", "4242", "divorce", "Not yet", "holiday", "token", "document",
+];
+
+async fn form() -> Option<Shop> {
+    Shop::of(FORM, "  max_sessions: 40\n", &[]).await
+}
+
+async fn steps(shop: &Shop) -> Vec<Value> {
+    let read = json!({ "session_id": shop.id });
+    let read = call(&shop.client, "browser::steps::read", read).await;
+    let text = read.to_string();
+    for secret in SECRETS {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    read["steps"].as_array().expect("steps").clone()
+}
+
+fn texts(steps: &[Value]) -> Vec<&str> {
+    let texts = steps.iter().map(|step| step["text"].as_str());
+    texts.map(|text| text.expect("text")).collect()
+}
+
+/// The words of what an agent did just now.
+async fn told(shop: &Shop) -> String {
+    let steps = steps(shop).await;
+    assert!(steps[0]["ended"].is_i64(), "{steps:?}");
+    texts(&steps)[0].to_string()
+}
+
+/// The ref that a snapshot gives this line.
+fn in_tree(snapshot: &Value, line: &str) -> Value {
+    let tree = snapshot["tree"].as_str().expect("tree");
+    let found = tree.lines().find(|l| l.contains(line));
+    let found = found.unwrap_or_else(|| panic!("no {line} in {tree}"));
+    let (_, r) = found.split_once("[ref=").expect("a ref");
+    json!(r.trim_end_matches(']'))
+}
+
+async fn act(agent: &Agent<'_>, act: Value) -> Value {
+    agent.calls("browser::act", act).await
+}
+
+fn all_of(events: &mut UnboundedReceiver<Value>) -> Vec<Value> {
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn each_act_of_an_agent_is_told_as_it_begins_and_as_it_ends() {
+    let Some(shop) = form().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let site = shop.row(&shop.id).await["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = site.trim_start_matches("http://").trim_end_matches('/');
+    let opened = format!("Opened {host}");
+    assert_eq!(texts(&steps(&shop).await), [opened.as_str()]);
+    let mut events = shop.hears("browser::on-step").await;
+    let agent = Agent(&shop, "s_1");
+
+    let page = agent.calls("browser::snapshot", json!({})).await;
+    let on = |line: &str| in_tree(&page, line);
+    let (email, who) = (on("textbox \"Email"), on("textbox \"Full name"));
+    for (r, text) in [
+        (&email, "ana@shop.example"),
+        (&who, "Bia"),
+        (&email, "bia@shop.example"),
+    ] {
+        act(&agent, json!({ "action": "type", "ref": r, "text": text })).await;
+    }
+    act(
+        &agent,
+        json!({ "action": "select", "ref": on("combobox"), "option": "Tuesday" }),
+    )
+    .await;
+    act(&agent, json!({ "action": "press", "key": "Enter" })).await;
+    for _ in 0..3 {
+        act(&agent, json!({ "action": "scroll", "delta_y": 5 })).await;
+    }
+    act(
+        &agent,
+        json!({ "action": "click", "ref": on("button \"Place order") }),
+    )
+    .await;
+    let off = json!({ "session_id": shop.id, "action": "click", "ref": on("button \"Pay later") });
+    try_call(&shop.client, "browser::act", off)
+        .await
+        .unwrap_err();
+    let card = json!({ "url": format!("{site}pay/?card=4242#token") });
+    agent.calls("browser::navigate", card).await;
+    agent
+        .calls("browser::history", json!({ "action": "back" }))
+        .await;
+    agent
+        .calls(
+            "browser::evaluate",
+            json!({ "expression": "document.title" }),
+        )
+        .await;
+    agent
+        .calls("browser::evaluate", json!({ "expression": "throw 1" }))
+        .await;
+    agent
+        .calls(
+            "browser::execute",
+            json!({ "code": "return document.title" }),
+        )
+        .await;
+    agent.calls("browser::console::read", json!({})).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let dead = json!({ "url": format!("http://{closed}/a") });
+    agent.calls("browser::navigate", dead).await;
+
+    let steps = steps(&shop).await;
+    let mut said = texts(&steps);
+    said.reverse();
+    let want = [
+        opened.clone(),
+        "Looked at the page".into(),
+        "Wrote in “Email” and “Full name”".into(),
+        "Chose in “Delivery day”".into(),
+        "Pressed Enter".into(),
+        "Scrolled".into(),
+        "Pressed “Place order”".into(),
+        "Couldn't press “Pay later”".into(),
+        format!("Opened {host}/pay"),
+        "Went back".into(),
+        "Ran a script on the page".into(),
+        "Couldn't run a script on the page".into(),
+        "Ran a script on the page".into(),
+        "Looked at the page".into(),
+        format!("Couldn't open {closed}/a"),
+    ];
+    assert_eq!(said, want);
+
+    sleep(Duration::from_millis(300)).await;
+    let mut events = all_of(&mut events);
+    let rev = |event: &Value| event["step"]["rev"].as_u64().expect("rev");
+    eprintln!(
+        "DEBUG {}",
+        events
+            .windows(2)
+            .filter(|pair| rev(&pair[0]) > rev(&pair[1]))
+            .count()
+    );
+    // One may overtake another on its way.
+    events.sort_by_key(rev);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["session_id"] == shop.id.as_str())
+    );
+    let text = json!(events).to_string();
+    for secret in SECRETS {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    // The first was before anybody observed.
+    for step in &steps[..steps.len() - 1] {
+        let of = events.iter().map(|event| &event["step"]);
+        let of: Vec<&Value> = of.filter(|told| told["id"] == step["id"]).collect();
+        assert_eq!(
+            (&of[0]["ended"], &of[0]["ok"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(of.last().unwrap(), &step);
+        assert_eq!(of[0]["began"], step["began"]);
+    }
+    let writes = events
+        .iter()
+        .map(|event| event["step"]["text"].as_str().unwrap());
+    let writes: Vec<&str> = writes
+        .filter(|text| text.contains("rit") || text.contains("rote"))
+        .collect();
+    let want = [
+        "Writing in “Email”",
+        "Wrote in “Email”",
+        "Writing in “Full name”",
+        "Wrote in “Email” and “Full name”",
+        "Writing in “Email”",
+        "Wrote in “Email” and “Full name”",
+    ];
+    assert_eq!(writes, want);
+}
+
+#[tokio::test]
+async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
+    let Some(shop) = form().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let agent = Agent(&shop, "s_1");
+    let at = |action: &str, y: u32| json!({ "action": action, "x": 30, "y": y });
+    for (y, says) in [
+        (25, "Pressed “Place order”"),
+        (225, "Pressed a button"),
+        (265, "Pressed a field"),
+        (305, "Pressed an option"),
+        (465, "Pressed “Message”"),
+        (600, "Pressed on the page"),
+    ] {
+        act(&agent, at("click", y)).await;
+        assert_eq!(told(&shop).await, says);
+    }
+    act(&agent, at("hover", 425)).await;
+    assert_eq!(told(&shop).await, "Pointed at “About us”");
+
+    // Where the focus is.
+    shop.person(
+        "browser::evaluate",
+        json!({ "expression": "email.focus()" }),
+    )
+    .await;
+    act(
+        &agent,
+        json!({ "action": "type", "text": "ana@shop.example" }),
+    )
+    .await;
+    assert_eq!(told(&shop).await, "Wrote in “Email”");
+    shop.person("browser::evaluate", json!({ "expression": "note.focus()" }))
+        .await;
+    act(&agent, json!({ "action": "press", "key": "End" })).await;
+    act(&agent, json!({ "action": "type", "text": "Bia" })).await;
+    assert_eq!(told(&shop).await, "Wrote in a field");
+
+    // The page's own script names an editor by what is written in it.
+    let listed = agent.calls("browser::elements", json!({})).await;
+    let listed = listed["elements"].as_array().unwrap().iter();
+    let fields: Vec<&Value> = listed.filter(|e| e["role"] == "textbox").collect();
+    let note = fields
+        .iter()
+        .find(|e| e["label"].as_str().unwrap().contains("divorce"));
+    let note = note.unwrap_or_else(|| panic!("no note in {fields:?}"));
+    act(&agent, json!({ "action": "click", "ref": note["ref"] })).await;
+    assert_eq!(told(&shop).await, "Pressed a field");
+    act(
+        &agent,
+        json!({ "action": "type", "ref": note["ref"], "text": "Bia" }),
+    )
+    .await;
+    assert_eq!(told(&shop).await, "Wrote in a field");
+    act(&agent, json!({ "action": "press", "key": "Tab" })).await;
+    let email = fields.iter().find(|e| e["label"] == "Email").unwrap();
+    act(
+        &agent,
+        json!({ "action": "type", "ref": email["ref"], "text": "Bia" }),
+    )
+    .await;
+    assert_eq!(told(&shop).await, "Wrote in “Email”");
+    // So does a snapshot, by the text in it, which no click works on.
+    let page = agent.calls("browser::snapshot", json!({})).await;
+    for (line, says) in [
+        ("StaticText \"Not yet sent", "Couldn't press “Message”"),
+        ("StaticText \"BiaDear Ana", "Couldn't press a field"),
+    ] {
+        let click = json!({ "action": "click", "ref": in_tree(&page, line) });
+        let failed = agent.try_on(&shop.id, "browser::act", click).await;
+        failed.unwrap_err();
+        assert_eq!(told(&shop).await, says);
+    }
+
+    for (selector, says) in [
+        ("#photo", "Added a file to “Photo”"),
+        ("#bare", "Added a file to the page"),
+    ] {
+        let file = json!([{ "name": "holiday.png", "data": "YQ==" }]);
+        let upload = json!({ "selector": selector, "files": file });
+        agent.calls("browser::upload", upload).await;
+        assert_eq!(told(&shop).await, says);
+    }
+}
+
+#[tokio::test]
+async fn only_what_an_agent_does_is_a_step() {
+    let Some(mut shop) = form().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut updated = shop.hears("browser::on-session-updated").await;
+    let agent = Agent(&shop, "s_1");
+    shop.person(
+        "browser::act",
+        json!({ "action": "click", "x": 30, "y": 25 }),
+    )
+    .await;
+    shop.person("browser::snapshot", json!({})).await;
+    assert_eq!(steps(&shop).await.len(), 1);
+
+    act(&agent, json!({ "action": "click", "x": 30, "y": 25 })).await;
+    sleep(Duration::from_millis(500)).await;
+    let first = all_of(&mut updated);
+    let row = shop.row(&shop.id).await;
+    let step = &row["holder"]["step"];
+    assert_eq!(step, &steps(&shop).await[0], "{row}");
+    assert_eq!(step["text"], "Pressed “Place order”");
+    act(&agent, json!({ "action": "press", "key": "Tab" })).await;
+    // Another agent that looks doesn't have the page.
+    Agent(&shop, "s_2")
+        .calls("browser::snapshot", json!({}))
+        .await;
+    let row = shop.row(&shop.id).await;
+    assert_eq!(row["holder"]["step"]["text"], "Pressed Tab", "{row}");
+    sleep(Duration::from_millis(500)).await;
+    assert!(!first.is_empty());
+    assert_eq!(all_of(&mut updated), [Value::Null; 0], "one for each step");
+
+    shop.take().await;
+    let before = steps(&shop).await;
+    let refused = act(&agent, json!({ "action": "click", "x": 30, "y": 25 })).await;
+    assert_eq!(refused["held"], true, "{refused}");
+    assert_eq!(steps(&shop).await, before);
+    let row = shop.row(&shop.id).await;
+    assert!(row["holder"].get("step").is_none(), "{row}");
+    agent.calls("browser::cookies::list", json!({})).await;
+    assert_eq!(steps(&shop).await, before);
+    agent.calls("browser::screenshot", json!({})).await;
+    assert_eq!(told(&shop).await, "Looked at the page");
+
+    // Nothing of them is on the disk.
+    shop.start_again().await;
+    assert_eq!(steps(&shop).await, [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn a_run_is_told_by_its_acts_and_never_by_its_goal() {
+    let page = "<!doctype html><title>Sign in</title><style>body{height:3000px}</style>\
+        <label>Email <input id=email></label><button onclick=\"n = 1\">Next</button>";
+    let Some(shop) = Shop::of(page, "  max_sessions: 40\n", &[]).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    // The button is the last thing there that can be pressed.
+    let judge = move |input: Value| {
+        let turn = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let all = ["TYPE_TEXT", "CLICK", "SCROLL_DOWN", "WAIT", "BLOCKED"];
+        let operation = all[turn.min(all.len() - 1)];
+        let evaluation = &input["evaluations"][0];
+        let mut answers = serde_json::Map::new();
+        for (question, asked) in evaluation["questions"].as_object().expect("questions") {
+            let Some(options) = asked["criteria"].as_object() else {
+                continue;
+            };
+            let choice = match question.as_str() {
+                "operation" => operation,
+                _ => options.keys().max().expect("an option"),
+            };
+            let sure = |option: &String| (option.clone(), json!(u8::from(option == choice)));
+            let sure: serde_json::Map<_, _> = options.keys().map(sure).collect();
+            let answer = json!({ "choice": choice, "probabilities": sure, "confidence": 0.9 });
+            answers.insert(question.clone(), answer);
+        }
+        let id = evaluation["id"].as_str().expect("id");
+        let results = json!({ id: { "answers": answers } });
+        Ok::<_, iii_sdk::errors::Error>(json!({ "status": "ok", "results": results }))
+    };
+    let judge = iii_sdk::RegisterFunction::new(judge);
+    shop.client.register_function("judge::evaluate", judge);
+    sleep(Duration::from_millis(300)).await;
+    let goal =
+        json!({ "goal": "Sign in with the token", "inputs": { "email": "ana@shop.example" } });
+    let run = Agent(&shop, "s_1").calls("browser::run", goal).await;
+    assert_eq!(run["status"], "blocked", "{run}");
+    let steps = steps(&shop).await;
+    let want = [
+        "Waited for the page",
+        "Scrolled",
+        "Pressed “Next”",
+        "Wrote in “Email”",
+    ];
+    assert_eq!(texts(&steps)[..4], want);
+    assert_eq!(steps.len(), 5);
+}
