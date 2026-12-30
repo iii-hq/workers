@@ -534,6 +534,11 @@ async fn given_chat(
             "a chat that is already open goes as far as `prepare`: production is given to a hand-off with its own chat",
         ));
     }
+    if request.mode == Some(AutoMode::Test) {
+        return Err(CloudError::invalid(
+            "a chat that is already open never fills in values: its mode is `production`, whatever the environment",
+        ));
+    }
     if sel.env.production {
         return Err(crate::power::production_is_theirs());
     }
@@ -637,11 +642,9 @@ async fn make(
         intent = Intent::Investigate;
     }
     let moment = crate::live::moment_of(&request, &secrets)?;
-    // Held to the end: a second click waits here, and finds the first one's hand-off.
-    let _starting = match live_fix || chat.is_some() {
-        true => Some(crate::live::STARTING.lock().await),
-        false => None,
-    };
+    // Held to the end, whatever it is of: a second start waits here, and finds the first one's hand-off. Otherwise it
+    // would take the place of one that is not kept yet, with what the person let that one do.
+    let _starting = ctx.starting.lock().await;
     let other = match moment.as_ref().filter(|_| live_fix) {
         Some(m) => match crate::live::before(ctx, &sel.env.id, m) {
             crate::live::Before::Same(h) => {
@@ -692,6 +695,7 @@ async fn make(
             .map(|r| crate::power::Given::now(r, &caller))
             .into_iter()
             .collect(),
+        until_done: chat.is_some(),
         ..Default::default()
     };
     live.title = Some(
@@ -771,7 +775,7 @@ async fn make(
         });
     }
     // What the person gave one agent, for one problem, is not another's: other work never joins it.
-    if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach) {
+    if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach, chat.as_deref()) {
         return Err(crate::live::busy(&sel.env.name));
     }
     // Given to one chat, it never goes into another's: that agent has its own work, and its person didn't say this to it.
@@ -788,8 +792,8 @@ async fn make(
         if h.live.chat.as_ref() != Some(chat) {
             return Err(crate::live::busy(&sel.env.name));
         }
-        // Pressed twice. Another kind, in this same chat, gives way to what the person says now.
-        if h.kind == HandoffKind::Auto && h.live.reach.is_some() {
+        // Pressed twice. Another kind in this same chat, or one that is over, gives way to what the person says now.
+        if h.kind == HandoffKind::Auto && h.live.reach.is_some() && !h.live.over() {
             return Ok(standing(h));
         }
     }
@@ -1035,6 +1039,7 @@ async fn make(
             path: None,
             cloud_project_id: None,
             intent,
+            power_over: false,
             context: request.context.clone().map(kept_context),
         },
         checked: false,
@@ -1046,7 +1051,8 @@ async fn make(
         candidate: request.candidate == Some(true),
         worktree_note,
         continues: 0,
-        continue_at_ms: None,
+        // The chat was idle until now: that turn's end is not this work's.
+        continue_at_ms: chat.is_some().then_some(asked),
         continue_refused: false,
         check_failures: 0,
         waited_run: None,
@@ -1119,6 +1125,9 @@ async fn make(
         handoff.live.chat = own.then(|| session.clone());
         delivered_to = Some(session);
     }
+    // One open hand-off per environment: a new one replaces it. Read before the open chat hears of the new one: its agent
+    // asks for the brief at once, and from here to the store only the send is waited for.
+    crate::history::keep_changed(ctx, |h| h.environment_id == handoff.environment_id).await;
     if let (Some(session), Some(text)) = (&chat, text.as_deref()) {
         let message = format!("{marker}\n{text}");
         // Nothing is kept of one its chat never heard of.
@@ -1144,8 +1153,6 @@ async fn make(
     handoff.live.base = ctx
         .store
         .read(|s| Some(s.worktree_base.get(&handoff.workspace_path)?.1.clone()));
-    // One open hand-off per environment: a new one replaces it.
-    crate::history::keep_changed(ctx, |h| h.environment_id == handoff.environment_id).await;
     ctx.store.update(|s| {
         crate::history::put_away(s, &handoff.environment_id);
         s.handoffs.push(handoff.clone());
@@ -2022,12 +2029,14 @@ fn emit(ctx: &Ctx, agent: &AgentState) {
     if matches!(tagged.state, AgentPhase::Done | AgentPhase::Stopped) {
         tagged.chat_unsupported = false;
     }
-    tagged.environment_id = ctx.store.read(|s| {
+    let kept = ctx.store.read(|s| {
         s.handoffs
             .iter()
             .find(|h| h.id == agent.handoff_id)
-            .map(|h| h.environment_id.clone())
+            .map(|h| (h.environment_id.clone(), h.live.over()))
     });
+    tagged.power_over = kept.as_ref().is_some_and(|(_, over)| *over);
+    tagged.environment_id = kept.map(|(id, _)| id);
     let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
     let summary = match (&agent.state, &agent.current) {
@@ -4326,7 +4335,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         moment: h.live.moment.as_ref().map(crate::moment::Moment::facts),
         evidence: h.live.evidence.clone(),
         auto: (h.kind == HandoffKind::Auto).then(|| {
-            let may_deploy = crate::auto::may_deploy(h);
+            let may_deploy = crate::auto::may_deploy(h) && !h.live.over();
             AutoBrief {
                 mode: h.mode,
                 may_deploy,

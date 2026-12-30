@@ -571,6 +571,64 @@ async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
     .await;
 }
 
+/// "Let this chat deploy", on the card of a check that is ready and ran here: the chat was idle until the press, so the
+/// end of its last turn is not the end of this work. The end of the next one is.
+#[tokio::test]
+async fn what_an_open_chat_was_given_ends_with_its_own_turn_and_not_the_one_before() {
+    let (h, _s, _r, ws) = setup().await;
+    clean_manifest(&ws);
+    seed_passed_run(&h, &ws);
+    h.ctx.store.update(|s| {
+        let p = s.project.as_mut().unwrap();
+        p.environment.as_mut().unwrap().production = false;
+        p.cloud_project = Some(CloudProject {
+            id: "cp-1".into(),
+            name: "hello-iii".into(),
+            slug: "hello-iii".into(),
+            created_at: None,
+            last_deployment_at: None,
+        });
+        p.environments.iter_mut().for_each(|e| e.production = false);
+    });
+    let w = world();
+    *w.status.lock().unwrap() = "idle".into();
+    *w.last_ms.lock().unwrap() = NOW_FN() + 60_000;
+    install(&h.fake, "no marker", &w, 1);
+    h.fake.on("harness::send", |r| {
+        Ok(json!({"session_id": r["session_id"], "turn_id": "t"}))
+    });
+    support::live::each_is_a_screen(&h.fake);
+    let press = HandoffRequest {
+        check_id: Some("agent-check".into()),
+        kind: HandoffKind::Auto,
+        mode: Some(AutoMode::Production),
+        session_id: Some("s-ours".into()),
+        ..ready_req()
+    };
+    support::live::as_person(Box::pin(create(&h.ctx, press)))
+        .await
+        .unwrap();
+    let given = || h.ctx.store.read(|s| s.handoffs[0].clone());
+    // The turn is on its way (a test second is 10 ms: it is waited for 1.8 s).
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let now = given();
+        assert!(!now.live.finished, "{:?}", now.agent);
+    }
+    *w.status.lock().unwrap() = "working".into();
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    while given().continue_at_ms.is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    *w.status.lock().unwrap() = "idle".into();
+    let a = until(&h, "done", |a| a.state == AgentPhase::Done).await;
+    assert!(a.power_over && given().live.finished);
+    // The chat goes on with something else: what it had does not come back.
+    *w.status.lock().unwrap() = "working".into();
+    let a = until(&h, "working again", |a| a.state == AgentPhase::Working).await;
+    assert!(a.power_over);
+}
+
 #[tokio::test]
 async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
     let (h, _s, _r, ws) = setup().await;

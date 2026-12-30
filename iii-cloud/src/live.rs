@@ -57,6 +57,10 @@ pub struct Live {
     /// coming back gives it again, and so does the person.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub finished: bool,
+    /// The person gave it to a chat that was already open, for one piece of work: once that is done, nothing it could do
+    /// is left, in no environment, and what the chat is told later gives none back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub until_done: bool,
     /// The commit of its pull request, and when this worker first saw it on GitHub (epoch ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pushed: Option<(String, i64)>,
@@ -98,6 +102,11 @@ pub struct Live {
 }
 
 impl Live {
+    /// The piece of work it was given for is done.
+    pub fn over(&self) -> bool {
+        self.until_done && self.finished
+    }
+
     /// A question about a moment, asked in this hand-off's chat: its evidence is the one the brief gives now. A live
     /// fix keeps the moment it is about.
     pub fn asked(&mut self, question: &Live, kind: HandoffKind) {
@@ -126,9 +135,6 @@ pub fn next_step(reach: Reach, production: bool) -> String {
         ),
     }
 }
-
-/// One start at a time: a second click waits for the first, and finds its hand-off.
-pub static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The moment a request is about, checked: its own, else the window the person has on the screen.
 pub fn moment_of(request: &HandoffRequest, secrets: &[String]) -> Res<Option<Moment>> {
@@ -185,16 +191,18 @@ pub fn apart(ctx: &Ctx, h: &Handoff, reach: Option<Reach>) -> bool {
         true => Reach::Production,
         false => given(h.live.reach),
     };
-    h.kind == HandoffKind::LiveFix || has != given(reach)
+    h.kind == HandoffKind::LiveFix || h.live.over() || has != given(reach)
 }
 
-/// An agent is at work in this environment that this request may not join.
-pub fn going(ctx: &Ctx, env: &str, reach: Option<Reach>) -> bool {
+/// An agent is at work in this environment that this request may not join. `chat`: the one the person gives it to, which
+/// may have it again once what it had is over.
+pub fn going(ctx: &Ctx, env: &str, reach: Option<Reach>, chat: Option<&str>) -> bool {
     ctx.store.read(|s| {
         s.handoffs.iter().any(|h| {
             h.environment_id == env
                 && h.kind != HandoffKind::Ask
                 && apart(ctx, h, reach)
+                && !(h.live.over() && chat.is_some() && h.live.chat.as_deref() == chat)
                 && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
         })
     })

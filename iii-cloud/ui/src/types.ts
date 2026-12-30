@@ -569,6 +569,8 @@ export type AgentRun = {
   cloud_project_id?: string | null
   /** What the person authorized now: a question (`ask`, `investigate`) pauses a fix until they say to go on. */
   intent?: Intent
+  /** The person let this chat deploy until its work was done, and it was: whatever it does now, it may not deploy. */
+  power_over?: boolean
   /** Where the person was when they last talked to it (never the log lines). */
   context?: ChatContext | null
 }

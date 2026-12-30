@@ -16,11 +16,18 @@ export function ChatMayDeploy({ host, check, sessionId }: { host: Host; check: C
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
   const env = status?.project?.environment
-  // Only the card of the newest check: an older one is of a commit nobody means any more.
-  if (!sessionId || !status || !env || env.production || status.check?.id !== check.id) return null
+  if (!sessionId || !status || !env || env.production) return null
 
-  const agent = agentOn(status) && status.agent ? status.agent : null
-  const mine = agent?.session_id === sessionId && agent.kind === 'auto' ? agent : null
+  // A question changes nothing there: it holds nobody back.
+  const agent = agentOn(status) && status.agent && status.agent.kind !== 'ask' ? status.agent : null
+  const here = agent?.session_id === sessionId
+  // What it had ends with the work it was given for, whatever the chat does next.
+  const mine = here && agent.kind === 'auto' && !agent.power_over ? agent : null
+  const paused = !!mine?.intent && mine.intent !== 'fix'
+  // Only the card of the newest check: an older one is of a commit nobody means any more. A check from the page has no
+  // card in this chat, so what the person gave here, and its Stop, stay on the cards there are.
+  const newest = status.check?.id === check.id
+  if (!newest && (!mine || status.check?.handoff_id === mine.handoff_id)) return null
   if (!mine && !check.ready) return null
 
   const allow = async () => {
@@ -49,12 +56,16 @@ export function ChatMayDeploy({ host, check, sessionId }: { host: Host; check: C
       {mine ? (
         <>
           <span className="iii-cloud-fc-line iii-cloud-grow">
-            <Dot tone="ok" />
-            <span>{`This chat may deploy to ${env.name} until this work is done`}</span>
+            <Dot tone={paused ? 'edge' : 'ok'} />
+            <span>
+              {paused
+                ? `This chat can't deploy to ${env.name} while its work is paused. Continue it on the iii cloud page.`
+                : `This chat may deploy to ${env.name} until this work is done`}
+            </span>
           </span>
           <StopButton host={host} agent={mine} label="Stop" variant="ghost" />
         </>
-      ) : agent && agent.session_id !== sessionId ? (
+      ) : agent && !here ? (
         <span className="iii-cloud-desc">
           {`An agent in another chat is at work on ${env.name}. When it is done, this chat can deploy too.`}
         </span>
