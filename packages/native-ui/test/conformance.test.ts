@@ -232,6 +232,7 @@ describe('conformance files', () => {
         'catalog7-out',
         'catalog8-parts',
         'catalog8-time',
+        'catalog9-screen',
         'catalog8-tiles',
         'chart-style',
         'counter',
