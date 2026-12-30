@@ -634,11 +634,17 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
         title: 'Commit messages',
         fields: [
           object('commit_messages', 'Generate in the Commit panel', [
-            model('model', 'Model', "Empty uses the chat's default model.", {
-              thinkingKey: 'thinking',
-              thinkingDefault: 'low',
-              optional: true,
-            }),
+            model(
+              'model',
+              'Model',
+              "Empty lets the Writing worker write, with its small model and your style. Without that worker, the chat's model writes.",
+              {
+                placeholder: 'Default',
+                thinkingKey: 'thinking',
+                thinkingDefault: 'low',
+                optional: true,
+              },
+            ),
             text('instructions', 'Instructions', 'Added to every Generate, like “Use Conventional Commits”.', {
               optional: true,
               multiline: true,
