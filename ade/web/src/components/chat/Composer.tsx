@@ -49,7 +49,8 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { promptPieces } from '@/lib/attachments/placement'
+import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
   hasPromptOffsets,
@@ -600,10 +601,11 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 /**
- * The chips with their place in `text`, the trimmed draft a send carries
- * (`lib/attachments/placement`), measured where each chip sits in the
- * editor. One it cannot place (inside a code block, or the draft changed
- * under the measure) goes without, and its reference after the words.
+ * The chips in the order they stand in the draft, each with its place in
+ * `text`, the trimmed draft a send carries (`lib/attachments/placement`),
+ * measured where each chip sits in the editor. One it cannot place (inside a
+ * code block, or the draft changed under the measure) goes last and without a
+ * place, and its reference after the words.
  */
 function chipsPlacedIn(
   editor: LexicalEditor | null,
@@ -611,21 +613,27 @@ function chipsPlacedIn(
   text: string,
 ): Attachment[] {
   const bare = attachments.map(withoutOffset)
-  if (!editor || bare.length === 0 || text === '') return bare
+  if (!editor || bare.length === 0) return bare
   const measured = editor
     .getEditorState()
     .read(() => $exportComposerMarkdownWithChips())
   if (measured.text.trim() !== text) return bare
   const lead = measured.text.length - measured.text.trimStart().length
+  // The first place of a chip that stands twice.
   const at = new Map(
-    measured.chips.map(({ id, offset }) => [
-      id,
-      Math.min(Math.max(offset - lead, 0), text.length),
-    ]),
+    [...measured.chips]
+      .reverse()
+      .map(({ id, offset }) => [
+        id,
+        Math.min(Math.max(offset - lead, 0), text.length),
+      ]),
   )
-  return bare.map((a) => {
+  return chipsInOrder(
+    bare,
+    measured.chips.map(({ id }) => id),
+  ).map((a) => {
     const offset = at.get(a.id)
-    return offset === undefined ? a : { ...a, offset }
+    return offset === undefined || text === '' ? a : { ...a, offset }
   })
 }
 
@@ -1074,8 +1082,9 @@ export function Composer({
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
   const addChips = useCallback(
-    (next: Attachment[], placement: AttachmentPlacement = 'caret') => {
-      if (next.length === 0) return
+    (fit: Attachment[], placement: AttachmentPlacement = 'caret') => {
+      if (fit.length === 0) return
+      const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
@@ -1162,9 +1171,10 @@ export function Composer({
           }
         }
         if (restored.length > 0) {
-          updateAttachmentsRef.current([...next, ...restored], {
-            reason: 'attach',
-          })
+          updateAttachmentsRef.current(
+            [...next, ...withOwnNames(restored, next)],
+            { reason: 'attach' },
+          )
         }
         if (strays.length > 0) {
           editor.update(() => {
@@ -1314,7 +1324,8 @@ export function Composer({
         return chip && present.has(id) ? [{ ...chip, id }] : []
       })
       if (back.length === 0) return
-      updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
+      const kept = attachmentsRef.current
+      updateAttachmentsRef.current([...kept, ...withOwnNames(back, kept)], {
         reason: 'attach',
       })
     }
