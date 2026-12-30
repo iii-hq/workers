@@ -276,7 +276,14 @@ pub async fn team_get(ctx: Arc<Ctx>, input: TeamInput) -> Result<Roster, Error> 
         return there(&ctx, server, TEAM_FN, json!({})).await;
     }
     let team = ctx.team.read().await.map_err(not_kept)?;
-    Ok(team.roster(&team::now()))
+    Ok(with_accounts(&ctx, team.roster(&team::now())))
+}
+
+fn with_accounts(ctx: &Ctx, roster: Roster) -> Roster {
+    Roster {
+        accounts: Some(ctx.config().provider).filter(|provider| !provider.is_empty()),
+        ..roster
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -300,7 +307,7 @@ pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<Roster, Error> {
         .map_err(not_kept)?
         .map_err(failed)?;
     announce(&ctx, Event::TeamSetUp, None, None).await;
-    Ok(roster)
+    Ok(with_accounts(&ctx, roster))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -637,7 +644,7 @@ pub struct JoinInput {
     #[serde(default)]
     pub invite: Option<String>,
     /// Instead of an invite, the server's address: this machine comes with the account of the `provider` in this
-    /// worker's configuration.
+    /// worker's configuration, or of the only one that is here.
     #[serde(default)]
     pub url: Option<String>,
 }
@@ -750,13 +757,10 @@ async fn by_invite(ctx: &Ctx, url: &str, code: &str) -> Result<Server, Error> {
 }
 
 async fn by_account(ctx: &Ctx, url: &str) -> Result<Server, Error> {
-    let provider = ctx.config().provider;
-    if provider.is_empty() {
-        return Err(failed(
-            "this machine has no account to come with: set `provider` in the identity settings, or ask for an invite"
-                .into(),
-        ));
-    }
+    let provider = match ctx.config().provider {
+        set if !set.is_empty() => set,
+        _ => provider::only_one(&ctx.iii).await?,
+    };
     let server = client::joined(url, &provider, "", None, team::now());
     let Whoami { person, host } = ask(ctx, &server, WHOAMI, json!({})).await?;
     Ok(Server {
@@ -840,16 +844,12 @@ async fn caller(iii: &IIIClient) -> Result<Option<String>, Error> {
 }
 
 fn name_of(workers: &Value, id: &str, here: &str) -> Option<String> {
-    let or_default = |namespace: &str| match namespace.trim() {
-        "" => "default".to_string(),
-        namespace => namespace.to_string(),
-    };
     let worker = workers["workers"]
         .as_array()?
         .iter()
         .find(|worker| worker["id"] == id)?;
     let theirs = worker["namespace"].as_str().unwrap_or(here);
-    (or_default(theirs) == or_default(here)).then(|| worker["name"].as_str().map(str::to_string))?
+    provider::same_namespace(theirs, here).then(|| worker["name"].as_str().map(str::to_string))?
 }
 
 pub async fn token(ctx: Arc<Ctx>, input: ServerInput) -> Result<Token, Error> {

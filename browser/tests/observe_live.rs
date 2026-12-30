@@ -298,13 +298,11 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
         .expect("functions list in time")
         .expect("functions list");
         let functions = listed["functions"].as_array().cloned().unwrap_or_default();
-        let missing = CLOSED
-            .iter()
-            .find(|id| !functions.iter().any(|f| f["function_id"] == **id));
-        let Some(id) = missing else {
+        let there = |id: &&str| functions.iter().any(|f| f["function_id"] == **id);
+        if CLOSED.iter().all(there) {
             break functions;
-        };
-        assert!(Instant::now() < deadline, "{id} is not registered");
+        }
+        assert!(Instant::now() < deadline, "the worker registered nothing");
         sleep(Duration::from_millis(250)).await;
     };
     let entry = |id: &str| {
