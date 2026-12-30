@@ -55,6 +55,7 @@ import {
   type ScreenOption,
   useScreenOptions,
 } from '@/components/workspace/use-screen-options'
+import { WindowTitle } from '@/components/workspace/WindowTitle'
 import { WorkspaceHeader } from '@/components/workspace/WorkspaceHeader'
 import {
   hashForChatWindow,
@@ -700,6 +701,10 @@ export function App({
       chatWindows={windows}
       onShowTarget={showTarget}
     >
+      <WindowTitle
+        screens={view === 'configuration' ? [] : workspace.activeTab.screens}
+        shown={mobilePanelIndex}
+      />
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}
