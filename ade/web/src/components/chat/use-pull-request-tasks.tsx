@@ -1,6 +1,6 @@
 /**
- * "Fix" and "Resolve": the task goes into this chat's composer, for the person
- * to read and to send.
+ * "Fix", "Resolve" and "Watch for changes": the task goes into this chat's
+ * composer, for the person to read and to send.
  */
 import { type ReactNode, useState } from 'react'
 import type { GhRunner, PullRequestRow } from '@/lib/chat-aside'
@@ -9,10 +9,11 @@ import {
   fixChecksTask,
   readFailedChecks,
   resolveConflictsTask,
+  watchTask,
 } from '@/lib/pull-request-task'
 import { SideChatToast } from './side-chats'
 
-export type PullRequestTask = 'fix' | 'resolve'
+export type PullRequestTask = 'fix' | 'resolve' | 'watch'
 
 export function usePullRequestTasks({
   withGh,
@@ -29,7 +30,8 @@ export function usePullRequestTasks({
 
   const write = async (pr: PullRequestRow, kind: PullRequestTask) => {
     let task: string
-    if (kind === 'resolve') task = resolveConflictsTask(pr)
+    if (kind === 'watch') task = watchTask(pr)
+    else if (kind === 'resolve') task = resolveConflictsTask(pr)
     else {
       const gh = await withGh()
       const checks = gh && (await readFailedChecks(gh, pr, failedLog))

@@ -73,6 +73,10 @@
   four functions; `on-changed` is observed filtered on the session (`input.transcript_session_id` in
   a sub-agent's transcript), as before. Any other harness, an older engine, a draft or a side chat
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
+- **An eye on a pull request the chat watches.** It stands on the pull request's row in the side
+  panel, and a click ends the watch. On one that isn't watched, "Watch for changes" in the row's
+  menu writes the request into the composer and sends nothing. Needs a GitHub worker with
+  `github::pr::watch`.
 
 ### Fixed
 

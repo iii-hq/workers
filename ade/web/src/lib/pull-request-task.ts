@@ -72,6 +72,11 @@ export function resolveConflictsTask(pr: TaskSubject): string {
   ].join('\n')
 }
 
+/** To watch and to tell, nothing else: no fix, no merge. */
+export function watchTask(pr: Pick<TaskSubject, 'url'>): string {
+  return `Watch ${field(pr.url)} with \`github::pr::watch\` and tell me here what changes, until it is merged or closed.`
+}
+
 export function fixChecksTask(
   pr: TaskSubject,
   /** Null when they could not be read. */

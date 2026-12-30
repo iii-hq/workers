@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { ChatWatch } from '@/hooks/use-watches'
 import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
 import {
   type ChatCapabilities,
@@ -34,6 +35,12 @@ const github = vi.hoisted(() => ({
   down: false,
   /** What a merge makes of it. */
   after: {} as Record<string, unknown>,
+  /** The number this chat's watch is on; null when it can't be read. */
+  watched: null as number | null,
+  unwatch: null as string | null,
+  dispose: null as string | null,
+  /** Nor does it say how the watch stands. */
+  status: null as string | null,
   calls: [] as string[],
 }))
 
@@ -55,6 +62,23 @@ vi.mock('@/lib/iii-client', () => ({
       if (fn === 'github::item') {
         if (github.itemFails) throw new Error('Invocation timeout')
         return github.item
+      }
+      if (fn === 'github::pr::watch-status' || fn === 'github::pr::unwatch') {
+        const ends = fn === 'github::pr::unwatch'
+        const refused = ends ? github.unwatch : github.status
+        if (refused) throw new Error(refused)
+        return {
+          watch_id: 'w1',
+          repo: 'O/r',
+          number: github.watched,
+          status: ends ? 'stopped' : 'active',
+          ...(ends ? { stopped_because: 'unwatched' } : {}),
+          snapshot: {},
+        }
+      }
+      if (fn === 'harness::observers::dispose') {
+        if (github.dispose) throw new Error(github.dispose)
+        return { removed: true }
       }
       if (fn === 'github::run::failed-log') return { steps: github.steps }
       if (fn !== 'github::exec' || github.down) throw new Error(fn)
@@ -92,6 +116,7 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: vi.fn() }))
 
 import { ChatContextPanel } from './ChatContextPanel'
+import { watchOf } from './PullRequestEye'
 
 const ask = vi.fn()
 const restore = vi.fn()
@@ -142,7 +167,19 @@ async function render({
           conversation={conversation}
           conversations={[conversation]}
           connectionState="connected"
-          observers={[]}
+          observers={
+            github.watched === null
+              ? []
+              : [
+                  {
+                    id: 'o1',
+                    functionId: 'github::pr::on-event',
+                    args: { watch_id: 'w1' },
+                    delivery: { kind: 'notify' },
+                    action: 'Something happened',
+                  },
+                ]
+          }
           observersListed
           onDisposeObserver={() => {}}
           onOpenConversation={() => {}}
@@ -237,6 +274,10 @@ beforeEach(() => {
     cutOff: false,
     down: false,
     after: { state: 'MERGED' },
+    watched: null,
+    unwatch: null,
+    dispose: null,
+    status: null,
     calls: [],
   })
 })
@@ -799,6 +840,106 @@ describe('"Merge when ready" beside the button', () => {
       }),
     )
     expect(mergeItem()?.textContent).not.toContain('squashed')
+  })
+})
+
+describe('watching', () => {
+  const EYE = 'Stop watching #9'
+
+  it('has an eye on the one it watches; a click stops it, unasked', async () => {
+    github.watched = 9
+    await render()
+    expect(next()).toEqual(['Merge #9'])
+    // Seen at rest: a row's own actions show only under the pointer.
+    expect(button(EYE)?.closest('.iii-ui-tree-item__action')).toBeNull()
+    await press(EYE)
+    expect(question()).toBeNull()
+    // The watch first, then what listened to it.
+    expect(github.calls.filter((call) => /unwatch|dispose/.test(call))).toEqual(
+      ['github::pr::unwatch', 'harness::observers::dispose'],
+    )
+    expect(button(EYE)).toBeUndefined()
+  })
+
+  it('has none once nothing listens for this chat any more', () => {
+    const pr = {
+      repo: 'o/r',
+      number: 9,
+      url: 'https://github.com/o/r/pull/9',
+    }
+    const watch = {
+      prefix: 'github::pr',
+      state: { live: true, thing: 'O/r#9' },
+      observers: [{ id: 'gone' }, { id: 'o1' }],
+    } as unknown as ChatWatch
+    expect(watchOf(pr, [watch], new Set(['o1']))).toBe(watch)
+    expect(watchOf(pr, [watch], new Set())).toBeUndefined()
+  })
+
+  it('has none on another one', async () => {
+    github.watched = 8
+    await render()
+    expect(button(EYE)).toBeUndefined()
+  })
+
+  it('keeps it, with the reason, when it could not stop', async () => {
+    github.watched = 9
+    github.unwatch = 'no network'
+    await render()
+    await press(EYE)
+    expect(section()?.textContent).toContain('no network')
+    expect(section()?.textContent).toContain('Still watching')
+    expect(section()?.textContent).not.toContain('Pull request not changed')
+    expect(button(EYE)).toBeDefined()
+  })
+
+  it('says that nobody knows when the worker never answers', async () => {
+    github.watched = 9
+    await render()
+    github.unwatch = 'no network'
+    github.status = 'no network'
+    await press(EYE)
+    expect(section()?.textContent).toContain('Not sure it stopped')
+    expect(section()?.textContent).not.toContain('Still watching')
+    expect(button(EYE)).toBeDefined()
+  })
+
+  it("doesn't say it still watches when only its observer stayed", async () => {
+    github.watched = 9
+    github.dispose = 'no network'
+    await render()
+    await press(EYE)
+    expect(section()?.textContent).toContain('No longer watching')
+    expect(button(EYE)).toBeUndefined()
+  })
+
+  it('is asked of the agent from the menu, and not sent', async () => {
+    const watch = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (el) => el.textContent === 'Watch for changes',
+      )
+    await render({ capabilities: { pullRequestWatch: true } })
+    await press('Actions for o/r#9')
+    await act(async () => watch()?.click())
+    await settle()
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      'Watch https://github.com/o/r/pull/9 with `github::pr::watch` and tell me here what changes, until it is merged or closed.',
+      false,
+    )
+  })
+
+  it('is not offered twice, or where no worker can', async () => {
+    const offered = async () => {
+      await press('Actions for o/r#9')
+      return document.body.textContent?.includes('Watch for changes')
+    }
+    await render()
+    expect(await offered()).toBe(false)
+    act(() => root?.unmount())
+    root = null
+    github.watched = 9
+    await render({ capabilities: { pullRequestWatch: true } })
+    expect(await offered()).toBe(false)
   })
 })
 

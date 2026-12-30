@@ -11,6 +11,7 @@ import {
   Copy,
   EllipsisVertical,
   ExternalLink,
+  Eye,
   EyeOff,
   FileCode,
   FileDiff,
@@ -88,6 +89,12 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
+  type ChatWatch,
+  useWatches,
+  WATCH_IS_OFF,
+  WATCH_UNSURE,
+} from '@/hooks/use-watches'
+import {
   type AutoFixSeen,
   autoFixBaseline,
   autoFixState,
@@ -137,6 +144,7 @@ import {
   type TicketRow,
   ticketRows,
 } from '@/lib/chat-aside'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
   moveSection,
@@ -146,6 +154,7 @@ import {
   useFoldedGroups,
   useHiddenSections,
 } from '@/lib/context-groups'
+import { errText } from '@/lib/errors'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { mergeWhenReady } from '@/lib/merge-when-ready'
@@ -164,6 +173,7 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { isWatchEvent } from '@/lib/watches'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
@@ -203,12 +213,14 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { PullRequestButton } from './PullRequestButton'
+import { PullRequestEye, watchOf } from './PullRequestEye'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
 import { useMergeQuestion } from './use-merge-question'
 import {
   type PullRequestTask,
   usePullRequestTasks,
 } from './use-pull-request-tasks'
+import { WatchRow } from './WatchRow'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -771,9 +783,15 @@ export function ChatContextPanel({
   const [prNotice, setPrNotice] = useState<{
     key: string
     text: string
+    /** Where it isn't about a change of the pull request. */
+    headline?: string
   } | null>(null)
-  const notice = (pr: PullRequestRef, text: string) =>
-    setPrNotice({ key: pullRequestKey(pr), text: `#${pr.number}: ${text}` })
+  const notice = (pr: PullRequestRef, text: string, headline?: string) =>
+    setPrNotice({
+      key: pullRequestKey(pr),
+      text: `#${pr.number}: ${text}`,
+      headline,
+    })
   // "Not merged yet" goes once it is.
   const prError =
     prNotice?.text.endsWith(NOT_YET) &&
@@ -1071,6 +1089,25 @@ export function ChatContextPanel({
       })
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
+  const watches = useWatches(observerListing.rows, {
+    sessionId: conversation.id,
+    live: observerListing.live,
+    active: active && connectionState === 'connected',
+    reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
+  })
+  const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
+  const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
+    setPrNotice(null)
+    await watches.turnOff(watch).catch((error: unknown) => {
+      const text = errText(error)
+      const headline = text.startsWith(WATCH_IS_OFF)
+        ? 'No longer watching'
+        : text.startsWith(WATCH_UNSURE)
+          ? 'Not sure it stopped'
+          : 'Still watching'
+      notice(pr, text, headline)
+    })
+  }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -1099,11 +1136,7 @@ export function ChatContextPanel({
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
-  )
+  const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -1506,6 +1539,11 @@ export function ChatContextPanel({
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
             const next = buttonOf(pr)
+            const watch = watchOf(
+              pr,
+              watches.byRow.values(),
+              observerListing.live,
+            )
             const needsAgent = next?.kind === 'fix' || next?.kind === 'resolve'
             return (
               <Row
@@ -1544,18 +1582,26 @@ export function ChatContextPanel({
                   )
                 }
                 button={
-                  next && (!needsAgent || onAskAgent) ? (
-                    <PullRequestButton
-                      state={next}
-                      number={pr.number}
-                      busy={!!prBusy[pullRequestKey(pr)]}
-                      onAct={(kind) =>
-                        void (kind === 'fix' || kind === 'resolve'
-                          ? writePrTask(pr, kind)
-                          : actOnPr(pr, kind))
-                      }
-                    />
-                  ) : null
+                  <>
+                    {watch ? (
+                      <PullRequestEye
+                        number={pr.number}
+                        onStop={() => stopWatching(pr, watch)}
+                      />
+                    ) : null}
+                    {next && (!needsAgent || onAskAgent) ? (
+                      <PullRequestButton
+                        state={next}
+                        number={pr.number}
+                        busy={!!prBusy[pullRequestKey(pr)]}
+                        onAct={(kind) =>
+                          void (kind === 'fix' || kind === 'resolve'
+                            ? writePrTask(pr, kind)
+                            : actOnPr(pr, kind))
+                        }
+                      />
+                    ) : null}
+                  </>
                 }
                 // The line below says it too: there is no room beside a
                 // button, or for what the line says once it merges by itself.
@@ -1578,6 +1624,11 @@ export function ChatContextPanel({
                             const origin = prOrigin(pr)
                             if (origin) show(origin)
                           }
+                        : undefined
+                    }
+                    onWatch={
+                      canWatch && onAskAgent && !watch
+                        ? () => void writePrTask(pr, 'watch')
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
@@ -1630,11 +1681,12 @@ export function ChatContextPanel({
               role="alert"
               className="mx-2 mt-1"
               headline={
-                prError.endsWith(NO_ANSWER)
+                prNotice?.headline ??
+                (prError.endsWith(NO_ANSWER)
                   ? 'No answer from GitHub'
                   : prError.endsWith(NOT_YET)
                     ? 'Not merged yet'
-                    : 'Pull request not changed'
+                    : 'Pull request not changed')
               }
               detail={prError}
               action={
@@ -1962,7 +2014,7 @@ export function ChatContextPanel({
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={watches.rows.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
@@ -1972,6 +2024,17 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
+            const watch = watches.byRow.get(observer.id)
+            if (watch)
+              return (
+                <WatchRow
+                  key={watch.key}
+                  watch={watch}
+                  open={openObserverId === observer.id}
+                  onOpen={() => setOpenObserverId(observer.id)}
+                  onTurnOff={watches.turnOff}
+                />
+              )
             const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
@@ -2039,7 +2102,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={watches.rows.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
@@ -2514,7 +2577,10 @@ function PullRequestMenu({
   onAutoFix,
   onDismiss,
   onShow,
+  onWatch,
 }: {
+  /** Absent while it is watched, or where nobody can. */
+  onWatch?: () => void
   /** "Show in conversation", when the PR was named in a loaded row or entry. */
   onShow?: () => void
   pr: PullRequestRow
@@ -2593,6 +2659,12 @@ function PullRequestMenu({
         {live ? (
           <>
             <DropdownMenuSeparator />
+            {onWatch ? (
+              <DropdownMenuItem disabled={busy} onSelect={onWatch}>
+                <Eye aria-hidden className="size-4 text-ink-faint" />
+                Watch for changes
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuCheckboxItem
               box
               checked={autoFix}
