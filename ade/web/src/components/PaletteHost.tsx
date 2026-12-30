@@ -306,9 +306,10 @@ export function PaletteHost({
       }
     })
 
-    // A side chat opens from its conversation's side panel, not from here.
+    // A side chat opens from its conversation's side panel and a sub-agent
+    // from its chat, not from here.
     const chats: PaletteEntry[] = hideSideChats(conversations)
-      .filter((conversation) => !conversation.draft)
+      .filter((chat) => !chat.draft && !chat.spawnedBy)
       .slice(0, 40)
       .map((conversation) => ({
         id: `chat:${conversation.id}`,

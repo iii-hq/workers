@@ -132,9 +132,20 @@ it('finds and opens a chat the sidebar has not loaded', async () => {
   // Side chats go afterwards, so it asks for all the server gives.
   expect(mocks.call).toHaveBeenCalledWith(
     'session::search',
-    { query: 'older', limit: 100, archived: 'exclude' },
+    { query: 'older', limit: 100, roots: true, archived: 'exclude' },
     expect.anything(),
   )
+})
+
+// Prevents: the forty chats listed without a search being one chat's sub-agents.
+it('lists chats and not their sub-agents', () => {
+  const agents = Array.from({ length: 40 }, (_, at) =>
+    chat(`agent-${at}`, { parentId: 'busy', spawnedBy: 'agent' }),
+  )
+  render([...agents, chat('busy'), chat('other')])
+  const rows = mocks.local as PaletteEntry[]
+  const ids = rows.filter((row) => row.kind === 'chat').map((row) => row.id)
+  expect(ids).toEqual(['chat:busy', 'chat:other'])
 })
 
 it('does not start the search over while a chat streams', () => {
