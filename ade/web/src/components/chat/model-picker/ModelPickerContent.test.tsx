@@ -165,7 +165,11 @@ describe.each(EVERY)('in the look %s', (drawn) => {
   describe('the tabs', () => {
     it('opens on the chat’s harness, and on the favorites once one can be picked', async () => {
       await open()
-      expect(rows()).toEqual(['openai::luna', 'openai::astra', words().older(false)])
+      expect(rows()).toEqual([
+        'openai::luna',
+        'openai::astra',
+        words().older(false),
+      ])
       await act(async () => root.unmount())
       root = createRoot(host)
       await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
@@ -391,7 +395,10 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
       act(() => search().focus())
       await press('Enter')
-      expect(onPick).not.toHaveBeenCalled()
+      // Where the list opens on the chat's own model, that is the one marked.
+      if (hasTab()) expect(onPick).not.toHaveBeenCalled()
+      else
+        expect(onPick).toHaveBeenCalledExactlyOnceWith('iii', 'openai::luna')
     })
 
     it('picks by number, over the rows that can be picked', async () => {

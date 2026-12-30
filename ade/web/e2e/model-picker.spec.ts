@@ -123,9 +123,9 @@ async function take(page: Page, option: string, name: string) {
     .getByRole('radiogroup', { name: option })
     .getByRole('radio', { name, exact: true })
   if (look === 'classic' && name === 'On') {
-    const more = page.getByRole('button', { name: 'More options' })
-    if ((await more.getAttribute('aria-expanded')) === 'false')
-      await more.click()
+    const more = page.locator('details', { hasText: 'More options' })
+    if ((await more.getAttribute('open')) === null)
+      await more.locator('summary').click()
     return page.getByRole('switch', { name: option }).click()
   }
   if (look !== 't3') return side.click()
@@ -590,7 +590,9 @@ test.describe('the line', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await openPicker(page)
     await boxOf(page)
-    await expect(page.locator(`${BOX} [data-slot="kbd"]:visible`)).toHaveCount(0)
+    await expect(page.locator(`${BOX} [data-slot="kbd"]:visible`)).toHaveCount(
+      0,
+    )
     const [, level] = await lineOf(page)
     const chosen = await middleOf(page, '[data-line-model="set"]')
     const medium = await middleOf(page, '[data-effort-level="Medium"]')
@@ -617,7 +619,9 @@ test.describe('Classic', () => {
   async function starThree(page: Page) {
     await openPicker(page, '?at=right')
     for (const slug of three) {
-      await page.getByPlaceholder(SEARCH).fill(slug.replace('::model-', ' model '))
+      await page
+        .getByPlaceholder(SEARCH)
+        .fill(slug.replace('::model-', ' model '))
       await option(page, slug).hover()
       await option(page, slug).locator('[data-model-star]').click()
     }
@@ -643,15 +647,65 @@ test.describe('Classic', () => {
     await page.mouse.down()
     await page.mouse.move(x, y + 90, { steps: 6 })
     await page.mouse.up()
-    await expect.poll(() => starred(page)).toEqual([three[1], three[2], three[0]])
+    await expect
+      .poll(() => starred(page))
+      .toEqual([three[1], three[2], three[0]])
     // The model stays the one it was: a drag picks nothing.
     await expect(page.locator(TRIGGER)).toHaveAttribute(
       'aria-label',
       /Acme model 1,/i,
     )
-    await grip.focus()
-    await page.keyboard.press('Home')
-    await expect.poll(() => starred(page)).toEqual(three)
+    // By keyboard alone: Tab leads from the search to the first grip.
+    await page.getByPlaceholder(SEARCH).focus()
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name: /^Move/ }).first()).toBeFocused()
+    await page.keyboard.press('End')
+    await expect
+      .poll(() => starred(page))
+      .toEqual([three[2], three[0], three[1]])
+    await expect(page.getByRole('button', { name: /^Move/ }).last()).toBeFocused()
+  })
+
+  test('keeps the effort and its last line in a short window', async ({
+    page,
+  }) => {
+    for (const height of [420, 300]) {
+      await page.setViewportSize({ width: 1180, height })
+      await openPicker(page, '?at=right')
+      await expect(page.getByPlaceholder(SEARCH)).toBeInViewport({ ratio: 1 })
+      await expect(
+        page.getByRole('button', { name: 'Manage models' }),
+      ).toBeInViewport({ ratio: 1 })
+      // Seen at once where there is room, else after scrolling to it.
+      const fast = page.getByRole('switch', { name: 'Fast' })
+      if (height < 400) await fast.scrollIntoViewIfNeeded()
+      await expect(fast).toBeInViewport({ ratio: 1 })
+      const last = await boxOf(page, '[data-model-details-trigger]')
+      const { y, height: tall } = await boxOf(page, '[role="switch"]')
+      expect(y + tall, `${height} px`).toBeLessThanOrEqual(last.y)
+    }
+  })
+
+  test('shows the way to all models also with the own one far down', async ({
+    page,
+  }) => {
+    // Five starred ones, and the chat on a sixth.
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        'iii-chat-favorite-models',
+        JSON.stringify(
+          [1, 2, 3, 4, 5].map((n) => ({
+            id: `acme::model-${n}`,
+            effort: 'default',
+            harness: 'iii',
+          })),
+        ),
+      ),
+    )
+    await openPage(page, '?at=right&model=cobalt::model-2')
+    await page.locator(TRIGGER).click()
+    await expect(option(page, 'cobalt::model-2')).toBeInViewport({ ratio: 1 })
+    await expect(allRow(page, 26)).toBeInViewport({ ratio: 1 })
   })
 
   test('manages models in a dialog over it, and is there again after it', async ({
@@ -662,13 +716,24 @@ test.describe('Classic', () => {
     const dialog = page.getByRole('dialog', { name: 'Models' })
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('[data-model-slot] button')).toHaveCount(3)
+    // Its list goes by the wheel, though the page behind the picker is held.
+    const list = dialog.locator('ol').locator('..')
+    await dialog.getByRole('button', { name: 'Star: Acme model 9' }).hover()
+    await page.mouse.wheel(0, 300)
+    await expect
+      .poll(() => list.evaluate((one) => one.scrollTop))
+      .toBeGreaterThan(0)
+    // The first Escape clears the search, the picker and the dialog stay.
+    await dialog.getByLabel('Search models').fill('cobalt')
+    await page.keyboard.press('Escape')
+    await expect(dialog.getByLabel('Search models')).toHaveValue('')
     await dialog.getByRole('button', { name: 'Star: Cobalt model 1' }).click()
     await expect(dialog.locator('[data-model-slot] button')).toHaveCount(4)
     await dialog
       .getByRole('button', { name: 'Star: Cobalt model 2' })
       .dragTo(dialog.locator('[data-model-slot="0"]'))
     await expect(dialog.locator('[data-model-slot="0"]')).toContainText(
-      'Cobalt model 2',
+      /Cobalt model 2/i,
     )
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
@@ -683,7 +748,9 @@ test('the look changes at once, with what one looked at and typed', async ({
 }) => {
   await openPicker(page)
   // Nobody chose one yet.
-  await expect(page.locator('[data-picker-look="classic"]').first()).toBeVisible()
+  await expect(
+    page.locator('[data-picker-look="classic"]').first(),
+  ).toBeVisible()
   await tab(page, 'Claude Code').click()
   await option(page, 'claude::opus').click()
   await page.getByPlaceholder(SEARCH).fill('sonnet')

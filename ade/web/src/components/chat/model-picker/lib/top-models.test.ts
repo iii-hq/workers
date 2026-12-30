@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { modelsUsedLast, newestOfEach } from './top-models'
+import type { ModelPickerItem } from './picker-rows'
+import { modelsUsedLast, newestOfEach, topModels } from './top-models'
 
 const chat = (model: string | null, updatedAt: number, over = {}) => ({
   model,
@@ -48,4 +49,20 @@ it('knows the newest of each line of models by its name, in any order', () => {
     'Claude Opus 5.6',
     'Automatic',
   ])
+})
+
+it('starts with the automatic choice, then every star or as many as a look wants', () => {
+  const item = (slug: string, isFixed = false) =>
+    ({ instanceId: 'iii', slug, name: slug, isFixed }) as ModelPickerItem
+  const slugs = Array.from({ length: 12 }, (_, n) => `m${n}`)
+  const models = [...slugs.map((slug) => item(slug)), item(':automatic', true)]
+  const stars = new Set(slugs.slice(0, 9).map((slug) => `iii:${slug}`))
+  const top = (limit?: number) =>
+    topModels(models, stars, [], () => true, {
+      short: 5,
+      first: 5,
+      stars: limit,
+    })?.map(({ slug }) => slug)
+  expect(top()).toEqual([':automatic', ...slugs.slice(0, 9)])
+  expect(top(5)).toEqual([':automatic', ...slugs.slice(0, 5)])
 })

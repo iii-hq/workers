@@ -76,6 +76,19 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: 'phone chrome: the popup takes the width of the phone',
   },
+  'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
+  'components/chat/model-picker/looks/classic/Columns.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/classic/Rows.tsx': {
+    max: 2,
+    reason: 'phone chrome: what a narrow row leaves out',
+  },
+  'components/chat/model-picker/looks/classic/index.tsx': {
+    max: 6,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
   'components/chat/model-picker/looks/iii/Columns.tsx': {
     max: 2,
     reason: 'phone chrome: the list takes the width of the phone',
@@ -183,6 +196,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
 
 /** CSS files that may keep width media queries, with today's count. */
 const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
+  'components/chat/ReasoningEffortSlider.css': {
+    max: 1,
+    reason: 'phone chrome: a wide settings page has it on one row',
+  },
   'index.css': {
     max: 4,
     reason:

@@ -128,12 +128,13 @@ export function ReasoningEffortSlider({
 }: ReasoningEffortSliderProps) {
   const id = useId()
   const foundIndex = options.findIndex((option) => option.effort === value)
-  const index = foundIndex >= 0 ? foundIndex : 0
+  // An empty value: nobody chose, and the model doesn't say what it takes.
+  const index = foundIndex >= 0 ? foundIndex : value === '' ? -1 : 0
   const current = options[index]
-  const ratio = effortRatio(index, options.length)
+  const ratio = effortRatio(Math.max(0, index), options.length)
   const swap = useTextSwap(current?.label ?? current?.effort ?? '')
 
-  if (!current) return null
+  if (options.length === 0) return null
 
   return (
     <div
@@ -178,12 +179,12 @@ export function ReasoningEffortSlider({
         <input
           id={id}
           type="range"
-          min={0}
+          min={Math.min(0, index)}
           max={Math.max(0, options.length - 1)}
           step={1}
           value={index}
-          aria-valuetext={current.label ?? current.effort}
-          title={current.description}
+          aria-valuetext={current ? (current.label ?? current.effort) : 'Not set'}
+          title={current?.description}
           disabled={disabled}
           onChange={(event) => {
             let at = Number(event.target.value)
@@ -201,7 +202,7 @@ export function ReasoningEffortSlider({
  cell keeps the widest label's width and the track never resizes. */}
       <span
         className="reasoning-effort__value grid font-sans text-sm font-semibold capitalize sm:text-body"
-        title={current.description}
+        title={current?.description}
       >
         {options.map((option) => (
           <span

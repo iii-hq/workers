@@ -27,6 +27,7 @@ import {
   shouldOfferModelPickerSetup,
   tallestTabUnits,
 } from './lib/picker-rows'
+import { placeOfStar, starsOffered } from './lib/star-place'
 import { topModels } from './lib/top-models'
 import type { ProviderInstanceId } from './lib/types'
 import type { PickerLook } from './looks/look'
@@ -111,6 +112,7 @@ export function usePicker(
   const { initialQuery = '' } = props
   const [searchQuery, setSearchQuery] = useState(initialQuery)
   const [searchHeight, setSearchHeight] = useState(0)
+  const [rowsBefore, setRowsBefore] = useState(0)
   const modelListRef = useRef<ModelPickerListHandle | null>(null)
   const pickerContentRef = useRef<HTMLDivElement>(null)
   const highlightedRef = useRef<string | null>(null)
@@ -394,9 +396,10 @@ export function usePicker(
   const moverOf = (model: ModelPickerItem): ModelRowProps['onMove'] => {
     const { onMoveFavorite } = props
     if (!onMoveFavorite || isSearching || tab === FAVORITES_TAB) return null
-    const stars = props.favorites.filter(
-      ({ instanceId }) => instanceId === model.instanceId,
-    )
+    if (!favorites.has(providerModelKey(model.instanceId, model.slug)))
+      return null
+    const offered = new Set(optionsOf(model.instanceId).map(({ slug }) => slug))
+    const stars = starsOffered(props.favorites, model.instanceId, offered)
     const at = stars.findIndex((star) => star.model === model.slug)
     if (at < 0 || stars.length < 2) return null
     return (step) => {
@@ -404,7 +407,11 @@ export function usePicker(
         step
       ]
       if (to !== at && to >= 0 && to < stars.length)
-        onMoveFavorite(model.instanceId, model.slug, to)
+        onMoveFavorite(
+          model.instanceId,
+          model.slug,
+          placeOfStar(props.favorites, model.instanceId, offered, to),
+        )
     }
   }
 
@@ -448,8 +455,10 @@ export function usePicker(
     tab,
     isSearching,
     found: filteredModels.length,
-    /** The person asked for all of a long list. */
-    isWholeList: rows.all?.isExpanded === true,
+    /** The person asked for all of a long list; a search leaves it so. */
+    isWholeList: isAllExpanded,
+    /** How many models a long list starts with, also behind a search. */
+    firstRows: isSearching ? rowsBefore : (top?.length ?? 0),
     /** The height of the longest tab's rows, in `--spacing` units. */
     rowUnits: tallestTabUnits(flatModels, favorites, subProvidersByInstance),
     searchHeight,
@@ -489,9 +498,10 @@ export function usePicker(
       placeholder: 'Search models...',
       value: searchQuery,
       onChange: (event: ChangeEvent<HTMLInputElement>) => {
-        if (!isSearching)
+        if (!isSearching) {
           setSearchHeight(pickerContentRef.current?.offsetHeight ?? 0)
-        else if (!event.target.value.trim()) setUsedLast(usedLastKeys(props))
+          setRowsBefore(top?.length ?? 0)
+        } else if (!event.target.value.trim()) setUsedLast(usedLastKeys(props))
         setSearchQuery(event.target.value)
       },
       onKeyDown: onSearchKeyDown,

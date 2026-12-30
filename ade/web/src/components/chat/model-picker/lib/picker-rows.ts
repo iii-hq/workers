@@ -109,9 +109,7 @@ export function adjacentModelPickerProvider(input: {
   ]
   const index = providers.indexOf(input.selected)
   if (index < 0)
-    return input.direction === 1
-      ? FAVORITES_TAB
-      : (providers.at(-1) ?? FAVORITES_TAB)
+    return providers.at(input.direction === 1 ? 0 : -1) ?? FAVORITES_TAB
   return (
     providers[
       (index + input.direction + providers.length) % providers.length

@@ -93,11 +93,7 @@ export function Rail({
           return (
             <div key={item.id} data-model-picker-provider={item.id}>
               <Named name={item.name}>
-                {item.isOff ? (
-                  <span className="block">{button}</span>
-                ) : (
-                  button
-                )}
+                {item.isOff ? <span className="block">{button}</span> : button}
               </Named>
             </div>
           )

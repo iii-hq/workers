@@ -74,19 +74,23 @@ export function topModels(
   favorites: ReadonlySet<string>,
   usedLast: ReadonlyArray<string>,
   canPick: (model: ModelPickerItem) => boolean,
-  { short, first }: { short: number; first: number },
+  { short, first, stars }: { short: number; first: number; stars?: number },
 ): ModelPickerItem[] | null {
   if (models.length <= short) return null
   const keyOf = (model: ModelPickerItem) =>
     modelPickerModelKey(model.instanceId, model.slug)
   const byKey = new Map(models.map((model) => [keyOf(model), model]))
-  const always = models
-    .filter(
-      (model) =>
-        model.isFixed ||
-        favorites.has(providerModelKey(model.instanceId, model.slug)),
-    )
-    .slice(0, first)
+  const always = [
+    // "Automatic" is no model among others.
+    ...models.filter((model) => model.isFixed),
+    ...models
+      .filter(
+        (model) =>
+          !model.isFixed &&
+          favorites.has(providerModelKey(model.instanceId, model.slug)),
+      )
+      .slice(0, stars),
+  ]
   const offered = models.filter(
     (model) => !model.isLegacy && !model.isUnavailable && canPick(model),
   )

@@ -1,6 +1,7 @@
 import { GripVertical } from '@iii-workers/icons'
-import { useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { keepTyped } from './keep-typed'
 
 const STEPS = {
   ArrowUp: 'up',
@@ -20,13 +21,37 @@ export function Grip({
   label: string
   onMove: (step: 'up' | 'down' | 'first' | 'last') => void
 }) {
-  const from = useRef<number | null>(null)
+  // The row moves in the page while it is dragged, and with it goes the
+  // pointer's capture: so it is followed on the window.
+  const latest = useRef(onMove)
+  useLayoutEffect(() => {
+    latest.current = onMove
+  })
+  const stop = useRef(() => {})
+  useEffect(() => () => stop.current(), [])
+  const drag = (start: number) => {
+    stop.current()
+    let from = start
+    const follow = (event: PointerEvent) => {
+      // Let go where nobody heard it.
+      if (event.buttons === 0) return stop.current()
+      const way = event.clientY - from
+      if (Math.abs(way) < ROW / 2) return
+      from += Math.sign(way) * ROW
+      latest.current(way > 0 ? 'down' : 'up')
+    }
+    const gone = new AbortController()
+    const { signal } = gone
+    stop.current = () => gone.abort()
+    window.addEventListener('pointermove', follow, { signal })
+    window.addEventListener('pointerup', stop.current, { signal })
+    window.addEventListener('pointercancel', stop.current, { signal })
+  }
   return (
     <Button
       type="button"
       variant="quiet"
       size="icon"
-      tabIndex={-1}
       aria-label={`Move ${label}`}
       title="Drag, or use the arrow keys"
       className="-mr-2 cursor-grab touch-none active:cursor-grabbing"
@@ -35,27 +60,13 @@ export function Grip({
         event.preventDefault()
         event.stopPropagation()
         event.currentTarget.focus()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        from.current = event.clientY
-      }}
-      onPointerMove={(event) => {
-        if (from.current === null) return
-        const way = event.clientY - from.current
-        if (Math.abs(way) < ROW / 2) return
-        from.current += Math.sign(way) * ROW
-        onMove(way > 0 ? 'down' : 'up')
-      }}
-      onPointerUp={() => {
-        from.current = null
-      }}
-      onPointerCancel={() => {
-        from.current = null
+        drag(event.clientY)
       }}
       onKeyDown={(event) => {
+        keepTyped(event)
         const step = STEPS[event.key as keyof typeof STEPS]
         if (!step) return
         event.preventDefault()
-        event.stopPropagation()
         onMove(step)
       }}
     >

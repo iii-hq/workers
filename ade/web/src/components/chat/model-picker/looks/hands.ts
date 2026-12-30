@@ -6,72 +6,38 @@ export const EVERY: PickerLookId[] = LOOKS.map(({ id }) => id)
 
 type Find = (selector: string) => HTMLElement | null
 
-const byText = (find: Find, group: string, text: string) =>
+export const byText = (find: Find, group: string, text: string) =>
   [
     ...(find(`[role="radiogroup"][aria-label="${group}"]`)?.children ?? []),
   ].find((one) => one.textContent === text)
 
-const HANDS: Record<
-  PickerLookId,
-  {
-    /** What to press to turn an option on or off. */
-    toggle: (
-      find: Find,
-      name: string,
-      on: boolean,
-    ) => Element | null | undefined
-    fast: (find: Find, name: string) => Element | null | undefined
-    /** What to press before the options are there. */
-    reveal?: (find: Find) => Element | null | undefined
-    /** Whether a model's speeds stand among its other options. */
-    columnHasSpeed: boolean
-    /** Where the levels are, in their order; the chosen one is on. */
-    levels?: string
-    /** What it says of a model without any. */
-    none?: string
-    /** What the rows that open something say. */
-    rows?: {
-      older: (open: boolean) => string
-      all: (count: number) => string
-      section: (name: string, count: number) => string
-      away: (name: string, reason: string) => string
-    }
+/** For a new look: a `hand.ts` in its folder, which carries the look's id. */
+export interface Hand {
+  /** What to press to turn an option on or off. */
+  toggle: (
+    find: Find,
+    name: string,
+    on: boolean,
+  ) => Element | null | undefined
+  fast: (find: Find, name: string) => Element | null | undefined
+  /** What to press before the options are there. */
+  reveal?: (find: Find) => Element | null | undefined
+  /** Whether a model's speeds stand among its other options. */
+  columnHasSpeed: boolean
+  /** Where the levels are, in their order; the chosen one is on. */
+  levels?: string
+  /** What it says of a model without any. */
+  none?: string
+  /** What the rows that open something say. */
+  rows?: {
+    older: (open: boolean) => string
+    all: (count: number) => string
+    section: (name: string, count: number) => string
+    away: (name: string, reason: string) => string
   }
-> = {
-  classic: {
-    toggle: (find, name) => find(`[role="switch"][aria-label="${name}"]`),
-    fast: (find, name) =>
-      find(`[role="switch"][aria-label="${name}"]`) ??
-      byText(find, name, 'Fast'),
-    reveal: (find) =>
-      find('[data-model-picker-effort] button[aria-expanded="false"]'),
-    columnHasSpeed: true,
-    levels: '[data-effort-stops] button',
-    none: 'Fixed for this model',
-    rows: {
-      older: () => 'Older models',
-      all: (count) => `All models${count}`,
-      section: (name, count) => `${name}${count}`,
-      away: (name, reason) => `${name}: ${reason}`,
-    },
-  },
-  iii: {
-    toggle: (find, name, on) => byText(find, name, on ? 'On' : 'Off'),
-    fast: (find, name) => byText(find, name, 'Fast'),
-    columnHasSpeed: true,
-  },
-  t3: {
-    toggle: (find, name) =>
-      find(`[role="switch"][aria-label="${name}"]`) ??
-      [
-        ...(
-          find('[data-model-picker-docked]') ?? document.body
-        ).querySelectorAll('button[aria-pressed]'),
-      ].find((one) => one.textContent === name),
-    fast: (find, name) => byText(find, name, 'Fast'),
-    columnHasSpeed: false,
-  },
 }
+
+const HANDS = import.meta.glob<{ hand: Hand }>('./*/hand.ts', { eager: true })
 
 /** T3 Code's words, which its look and the line's have. */
 const ROWS = {
@@ -83,7 +49,7 @@ const ROWS = {
 }
 
 export function handOf(look: PickerLookId, find: Find) {
-  const hand = HANDS[look]
+  const hand = HANDS[`./${look}/hand.ts`]?.hand
   if (!hand) throw new Error(`${look} has no hand`)
   const there = (element: Element | null | undefined, what: string) => {
     if (!(element instanceof HTMLElement))

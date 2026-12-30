@@ -191,7 +191,8 @@ that inside; a style in `looks/` draws it and keeps nothing itself. **Classic** 
 search over one list (the first five starred models with a grip, the effort each starts at and the
 current one checked, then "All models"), the effort slider (`ReasoningEffortSlider`) under it, context
 size and Fast as rows, any other option behind "More options", and a 44px column of harness logos on
-the left. It is as high as its rows need and 444px wide. **Line** makes its columns by space and
+the left. It is 444px wide; its list has room for five rows and "All models", whichever harness is
+open, and in a short window gives way before the effort does. **Line** makes its columns by space and
 says what is chosen by weight, with one line through harness, model and level. **T3 Code's** has a
 rail of logos and ticks. A new style is a folder there that exports an `OfferedLook` (`looks/look.ts`)
 and a place in `LOOKS` (`looks/index.ts`); the first of that list is the default. The picker knows no option by name, so a new one of a

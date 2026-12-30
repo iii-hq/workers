@@ -1,5 +1,5 @@
 import { ChevronRight } from '@iii-workers/icons'
-import { use, useId, useState } from 'react'
+import { use, useState } from 'react'
 import {
   Select,
   SelectContent,
@@ -18,7 +18,7 @@ import { selectableProviderOptionChoices } from '../../lib/model-options'
 import type { TraitsSelection } from '../../traits'
 import type { PickerLook } from '../look'
 
-/** What stands beside the effort; everything else is one step further in. */
+/** What stands under the levels; everything else is one step further in. */
 const AT_ONCE = ['contextWindow', 'serviceTier', 'fastMode']
 const NAMES: Record<string, string> = {
   contextWindow: 'Context',
@@ -35,11 +35,11 @@ export const Options: PickerLook['Options'] = ({
   controls,
   traits,
   tabStop,
+  underLevels,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
-  const id = useId()
   const isAtOnce = ({ descriptor }: ColumnControl) =>
-    AT_ONCE.includes(descriptor.id)
+    !underLevels || AT_ONCE.includes(descriptor.id)
   // A model with one context size has nothing to choose there.
   const shown = controls.filter(
     ({ kind, descriptor }) =>
@@ -66,18 +66,19 @@ export const Options: PickerLook['Options'] = ({
           tabStop={tabStop && index === 0}
         />
       ))}
+      {/* No button: in a chat that can't be changed now it opens as well. */}
       {more.length > 0 ? (
-        <>
-          <Pressable
-            type="button"
+        <details open={isOpen}>
+          <summary
             data-effort-row
             tabIndex={tabStop && first.length === 0 ? 0 : -1}
-            aria-expanded={isOpen}
-            aria-controls={id}
-            onClick={() => setIsOpen(!isOpen)}
+            onClick={(event) => {
+              event.preventDefault()
+              setIsOpen(!isOpen)
+            }}
             className={cn(
               LINE,
-              'w-full cursor-pointer rounded-md text-left text-ink-faint outline-none hover:text-ink focus-visible:text-ink focus-visible:ring-2 focus-visible:ring-ring/50',
+              'cursor-pointer list-none rounded-md text-ink-faint outline-none hover:text-ink focus-visible:text-ink focus-visible:ring-2 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden',
             )}
           >
             <span className="flex items-center gap-1.5">
@@ -88,20 +89,18 @@ export const Options: PickerLook['Options'] = ({
               />
             </span>
             {isOpen ? null : <span>{on.join(', ')}</span>}
-          </Pressable>
-          <div id={id} hidden={!isOpen}>
-            {isOpen
-              ? more.map((control) => (
-                  <Option
-                    key={control.descriptor.id}
-                    control={control}
-                    traits={traits}
-                    tabStop={false}
-                  />
-                ))
-              : null}
-          </div>
-        </>
+          </summary>
+          {isOpen
+            ? more.map((control) => (
+                <Option
+                  key={control.descriptor.id}
+                  control={control}
+                  traits={traits}
+                  tabStop={false}
+                />
+              ))
+            : null}
+        </details>
       ) : null}
     </div>
   )
@@ -212,7 +211,7 @@ function Option({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="end">
+          <SelectContent align="end" data-model-picker-option-menu>
             {choices.map((choice) => (
               <SelectItem key={choice.id} value={choice.id}>
                 {choice.label}

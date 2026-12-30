@@ -17,7 +17,7 @@ const look: PickerLook = {
   chromeUnits: 20.5,
   classes: {
     docked:
-      'flex-col max-sm:h-auto max-sm:min-h-72 max-sm:w-full max-sm:shrink-0 max-sm:grow max-sm:basis-72',
+      'flex-col max-sm:h-auto max-sm:min-h-69 max-sm:w-full max-sm:shrink-0 max-sm:grow max-sm:basis-69',
     alone: 'flex-col max-sm:w-full',
     body: 'h-108',
     // Its heading stands beside the others, under the search.
@@ -29,10 +29,7 @@ const look: PickerLook = {
   Columns,
   Line: PickerLine,
   EffortHeading,
-  Levels: radioLevels(
-    LevelRow,
-    'flex shrink-0 flex-col gap-0.5 max-sm:ml-36',
-  ),
+  Levels: radioLevels(LevelRow, 'flex shrink-0 flex-col gap-0.5 max-sm:ml-36'),
   controlsOf: allControls,
   Options,
   LastLine: ({ children }) => (

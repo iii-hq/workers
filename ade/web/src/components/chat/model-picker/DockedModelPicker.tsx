@@ -5,12 +5,19 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { LookChoice } from './LookChoice'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
+import { placeOfStar } from './lib/star-place'
 import { ModelPickerContent } from './ModelPickerContent'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -48,7 +55,9 @@ function focusEffort(
   // Or one control for all of them, such as a slider.
   const levels =
     level ??
-    column?.querySelector<HTMLElement>('[data-effort-levels] input:not(:disabled)')
+    column?.querySelector<HTMLElement>(
+      '[data-effort-levels] input:not(:disabled)',
+    )
   // No aria-checked here: an On switch is checked but is not where focus belongs.
   const row =
     levels ??
@@ -197,7 +206,16 @@ export function DockedModelPicker({
           })}
           onToggle={(slug) => picker.onToggleFavorite(managed.instanceId, slug)}
           onPlace={(slug, to) =>
-            picker.onMoveFavorite?.(managed.instanceId, slug, to)
+            picker.onMoveFavorite?.(
+              managed.instanceId,
+              slug,
+              placeOfStar(
+                picker.favorites,
+                managed.instanceId,
+                new Set(offered.map((one) => one.slug)),
+                to,
+              ),
+            )
           }
           onAddProvider={picker.onAddProvider}
         />

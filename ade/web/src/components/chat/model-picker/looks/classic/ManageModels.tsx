@@ -3,13 +3,13 @@ import { type CSSProperties, type DragEvent, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
 import { eyebrowClassName } from '@/components/ui/Eyebrow'
+import { PanelDialogContent } from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
@@ -79,9 +79,10 @@ export function ManageModels({
   })
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent
+      <PanelDialogContent
+        data-model-picker-manage
         style={{ '--dialog-max-width': '64rem' } as CSSProperties}
-        className="@container flex h-[min(88dvh,900px)] flex-col gap-0 overflow-hidden p-0"
+        className="@container flex h-[min(88dvh,900px)] flex-col overflow-hidden"
       >
         <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-4 @max-md:px-4 @max-md:pr-14">
           <DialogHeader className="min-w-48 flex-1">
@@ -95,6 +96,13 @@ export function ManageModels({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // The first Escape clears the words, the next one closes.
+                if (event.key !== 'Escape' || !query) return
+                event.preventDefault()
+                event.stopPropagation()
+                setQuery('')
+              }}
               placeholder="Search models"
               aria-label="Search models"
               className="w-56 @max-md:w-auto @max-md:flex-1"
@@ -126,8 +134,7 @@ export function ManageModels({
                   onDragLeave={() => setOver(null)}
                   onDrop={(event) => {
                     event.preventDefault()
-                    if (dragged)
-                      onPlace(dragged, Math.min(at, starred.length))
+                    if (dragged) onPlace(dragged, Math.min(at, starred.length))
                     endDrag()
                   }}
                   className={cn(
@@ -145,9 +152,7 @@ export function ManageModels({
                       <span className="max-w-full truncate text-ink">
                         {star.model.name}
                       </span>
-                      <span
-                        className={cn(eyebrowClassName, '@max-md:ml-auto')}
-                      >
+                      <span className={cn(eyebrowClassName, '@max-md:ml-auto')}>
                         {star.startsAt}
                       </span>
                       <span className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100 @max-md:static">
@@ -218,7 +223,7 @@ export function ManageModels({
             </p>
           ) : null}
         </div>
-      </DialogContent>
+      </PanelDialogContent>
     </Dialog>
   )
 }

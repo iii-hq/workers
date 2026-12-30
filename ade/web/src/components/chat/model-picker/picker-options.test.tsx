@@ -158,19 +158,19 @@ describe.each(EVERY)('in the look %s', (drawn) => {
   describe('options that can only be looked at', () => {
     it('take no click', async () => {
       await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
+      const hand = handOf(look, (one) => document.querySelector(one))
+      await act(async () => hand.reveal()?.click())
       const controls = [
         ...all('[data-model-picker-effort] button'),
         ...all('[role="radio"]:not(input)'),
-        handOf(look, (one) => document.querySelector(one)).toggle(
-          'Ultracode',
-          true,
-        ),
+        hand.toggle('Ultracode', true),
       ]
       expect(controls.length).toBeGreaterThan(6)
       for (const control of controls) {
-        expect(control.matches(':disabled'), control.textContent ?? '').toBe(
-          true,
-        )
+        expect(
+          control.matches(':disabled, [aria-disabled="true"]'),
+          control.textContent ?? '',
+        ).toBe(true)
         await act(async () => control.click())
       }
       expect(onChange).not.toHaveBeenCalled()
@@ -179,6 +179,8 @@ describe.each(EVERY)('in the look %s', (drawn) => {
     it('close a menu that was open', async () => {
       await show([EFFORT, MODE])
       const row = all('[aria-label="Style: Usual"]')[0]
+      // A look that has the values side by side has no menu.
+      if (!row) return
       await act(async () => row?.click())
       expect(all('[role="menuitemradio"]').length).toBe(3)
       await show([EFFORT, MODE], true)

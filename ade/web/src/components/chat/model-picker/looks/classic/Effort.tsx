@@ -1,9 +1,14 @@
+import { use } from 'react'
+import { DockedPickerContext } from '../../docked-context'
 import type { PickerLook } from '../look'
 import { ReasoningEffortSlider } from '../../../ReasoningEffortSlider'
 
 /** The levels as one slider. */
-export const Effort: PickerLook['Levels'] = ({ levels, note }) => {
+export const Effort: PickerLook['Levels'] = ({ levels, note, alone }) => {
+  const { disabled } = use(DockedPickerContext)
   const chosen = levels.find((level) => level.selected)
+  // Its options stand there alone: there is no scale to speak of.
+  if (levels.length === 0 && !alone) return null
   if (levels.length < 2)
     return (
       <div className="flex min-h-6 items-baseline justify-between gap-3 text-sm">
@@ -23,13 +28,14 @@ export const Effort: PickerLook['Levels'] = ({ levels, note }) => {
       <ReasoningEffortSlider
         options={levels.map(({ id, label, description, disabled }) => ({
           effort: id,
-          label,
+          // The button says which one that is; here it has to fit under a dot.
+          label: label.startsWith('Default (') ? 'Default' : label,
           ...(description ? { description } : {}),
           ...(disabled ? { disabled } : {}),
         }))}
         value={chosen?.id ?? ''}
         onChange={(next) => levels.find(({ id }) => id === next)?.onPick()}
-        disabled={levels.every((level) => level.disabled)}
+        disabled={disabled || levels.every((level) => level.disabled)}
         layout="stacked"
       />
       {(note ?? chosen?.note) ? (

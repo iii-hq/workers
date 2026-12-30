@@ -34,10 +34,7 @@ const look: PickerLook = {
   Columns,
   Line: null,
   EffortHeading,
-  Levels: radioLevels(
-    LevelRow,
-    'flex flex-col gap-0.5',
-  ),
+  Levels: radioLevels(LevelRow, 'flex flex-col gap-0.5'),
   controlsOf: columnControls,
   Options,
   LastLine: ({ children }) => (

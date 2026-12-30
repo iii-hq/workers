@@ -24,9 +24,9 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
-- **A model's name in the picker has the row to itself.** Where two providers serve the same model,
-  the provider stands under the name instead of beside it, where it cut the name off. A long name
-  takes a second line.
+- **A model's name in the picker comes first.** In Line and T3 Code's style it has the row to
+  itself: where two providers serve the same model, the provider stands under the name, and a long
+  name takes a second line. In Classic the provider stays beside it and gives way first.
 - **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
   one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
   are starred, and the five that stand first. It does so for every harness. A model you never use can be

@@ -52,6 +52,8 @@ export interface PickerLook {
     short: number
     /** How many rows a longer one starts with. */
     first: number
+    /** So many starred ones at most stand before the others; all without it. */
+    stars?: number
   }
   /** What stands above and under the list's rows, in `--spacing` units. */
   chromeUnits: number

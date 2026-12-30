@@ -31,10 +31,9 @@ export function ModelPickerProviderNotices({
       </ComboboxEmpty>
     )
   return (
-    <div className={cn(
-        'max-h-44 shrink-0 overflow-y-auto',
-        look.classes.notices,
-      )}>
+    <div
+      className={cn('max-h-44 shrink-0 overflow-y-auto', look.classes.notices)}
+    >
       {setupEntries.map((entry) => (
         <div
           key={entry.instanceId}

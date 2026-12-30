@@ -12,6 +12,7 @@ import { RowTooltip } from '../../RowTooltip'
 import { ComboboxItem } from '../../ui/combobox'
 import type { ModelRowProps, PickerRow } from '../../use-picker'
 import { Grip } from './Grip'
+import { keepTyped } from './keep-typed'
 
 // viewport: phone chrome — the max-sm utilities here are the console's
 // phone-vs-desktop presentation (what a narrow row leaves out), not pane
@@ -65,10 +66,7 @@ function ModelRow(
         <span className="sr-only">, {model.entry.displayName}</span>
       </span>
       {maker ? (
-        <span
-          data-model-provider
-          className="min-w-0 truncate text-ink-faint"
-        >
+        <span data-model-provider className="min-w-0 truncate text-ink-faint">
           {maker}
         </span>
       ) : null}
@@ -86,16 +84,13 @@ function ModelRow(
               <Button
                 size="icon-xs"
                 variant="quiet"
-                disabled={Boolean(props.disabledReason)}
                 data-model-star={props.isFavorite ? 'on' : 'off'}
                 aria-label={`${star}: ${name}`}
                 onClick={(event) => {
                   event.stopPropagation()
                   props.onToggleFavorite(model.instanceId, model.slug)
                 }}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Escape') event.stopPropagation()
-                }}
+                onKeyDown={keepTyped}
               />
             }
             label={star}
@@ -161,7 +156,7 @@ function FoldRow(props: {
         {props.title}
         {props.reason ? `: ${props.reason}` : null}
       </span>
-      {props.count === undefined ? null : (
+      {props.count === undefined || props.reason ? null : (
         <span className="tabular-nums">{props.count}</span>
       )}
     </ComboboxItem>

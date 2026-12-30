@@ -36,13 +36,16 @@ export function Columns({ picker }: { picker: Picker }) {
             className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint max-sm:text-base"
           />
         </label>
-        {/* Five rows and the way to all of them; asked for all, it takes more. */}
+        {/* Five rows and the way to all of them. A sixth, such as the chat's own
+            model, must not push that out of sight; asked for all, it takes more. */}
         <div
           className={cn(
             'flex min-h-24 flex-col',
             picker.isWholeList
               ? 'h-82'
-              : 'h-65 pointer-coarse:h-73',
+              : picker.firstRows > 5
+                ? 'h-75.5 pointer-coarse:h-85'
+                : 'h-65 pointer-coarse:h-73',
           )}
         >
           <ModelPickerList
@@ -58,7 +61,7 @@ export function Columns({ picker }: { picker: Picker }) {
           />
           <ModelPickerProviderNotices
             {...picker.notices}
-            emptyLabel="No model matches."
+            emptyLabel="No models found"
           />
         </div>
         {picker.foot}
