@@ -586,7 +586,7 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
     let chmod = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
 
-    // Rev 3.6f: even a complete warm cache is not trusted with a witness
+    // Even a complete warm cache is not trusted with a witness
     // that others can write.
     chmod(&sidecar, 0o666);
     assert!(matches!(
@@ -622,7 +622,7 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         fs::read(workload.workspace.unwrap().join("vendor/content")).unwrap(),
         b"vendored source"
     );
-    // Round 4: the start's own home, not `$HOME` now, which has no cache.
+    // The start's own home, not `$HOME` now, which has no cache.
     {
         let _env = crate::cli::test_support::TempHome::new();
         let own = home.join("own-run");
@@ -1055,9 +1055,9 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
     assert_eq!(env["III_WORKER_NAME"], "orders");
 }
 
-/// Rev 3.6d, round 4: the sealed cache holds `~/.iii` and every folder above
-/// it to the host rule (`home_folders`): a sticky folder passes (review
-/// F1), and group write with a private group (decision 3); write by others
+/// The sealed cache holds `~/.iii` and every folder above
+/// it to the host rule (`home_folders`): a sticky folder passes, and group
+/// write with a private group; write by others
 /// without the sticky bit, or another owner, refuse.
 #[test]
 fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
@@ -1088,7 +1088,7 @@ fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
     }
 }
 
-/// Rev 3.6f: a cache entry of another user is refused, never set private.
+/// A cache entry of another user is refused, never set private.
 #[test]
 fn a_cache_entry_of_another_user_is_refused() {
     if super::linux::effective_uid() == 0 {

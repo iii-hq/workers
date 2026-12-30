@@ -1,5 +1,5 @@
 //! `iii-door --abi`: one line on stdout, exit 0, no file read and no entry
-//! check (design section 12, replaces section 3):
+//! check:
 //!
 //! ```text
 //! iii-door <abi> rev <rev> epoch-min <epoch-min> keys <ids>\n
@@ -10,7 +10,7 @@
 //! - Numbers: decimal u32 without sign or leading zero.
 //! - `keys`: the COMPILED release key ids only (never the trust file), sorted,
 //!   joined by `,` with no space; `-` when there is none. The release sign
-//!   job checks that this is exactly the production key id (review L4).
+//!   job checks that this is exactly the production key id.
 //! - One space between fields; the line ends in one LF.
 //!
 //! The adapter (`door_ready`) needs `abi == 1`, `rev >= MIN_DOOR_REV` and

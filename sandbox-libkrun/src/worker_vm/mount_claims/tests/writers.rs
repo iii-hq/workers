@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! R7 soak S1: the record of a build writer
+//! The record of a build writer
 //! (`~/.iii/sandbox/workers/.active-build-writer-<generation>`) whose adapter
 //! was killed (`kill -9`) during the build. Only the writer's `Marker` drop
 //! removed it, so every later sealed start of its key was S501.
@@ -210,7 +210,7 @@ fn private_record(path: &Path, data: &[u8]) {
         .unwrap();
 }
 
-/// The soak case: an adapter killed during the first build of a sealed
+/// An adapter killed during the first build of a sealed
 /// worker leaves its writer record. The next sealed start of that key
 /// releases it, and the record of a killed build of another key too.
 #[test]
@@ -273,7 +273,7 @@ fn a_build_writer_is_kept_while_its_adapter_runs() {
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
 }
 
-/// Review: the build process (its build VM or jail) can outlive a killed
+/// The build process (its build VM or jail) can outlive a killed
 /// adapter a moment. The writer record is kept while it runs, and released
 /// with its process record once it is gone.
 #[test]

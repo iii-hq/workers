@@ -32,7 +32,7 @@ where
     supervise_limited(control, expected, selected, std::future::pending(), install).await
 }
 
-/// [`supervise`], and `over` (P42, macOS: the memory watchdog), polled
+/// [`supervise`], and `over` (macOS: the memory watchdog), polled
 /// from the start, ends the run. Before the release: the installation
 /// drops (it kills the VMM) and no end record goes out. After it: the
 /// backend drops (it kills the VMM), then the last page and the typed end

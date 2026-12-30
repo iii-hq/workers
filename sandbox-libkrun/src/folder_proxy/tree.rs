@@ -473,7 +473,7 @@ impl Tree {
                 h.detached = true;
             }
         }
-        // macOS (R8): APFS keeps a removed directory's nlink (2), but a
+        // macOS: APFS keeps a removed directory's nlink (2), but a
         // directory has one name only: removed by name, it is gone.
         #[cfg(target_os = "macos")]
         let gone = |_: BorrowedFd<'_>| true;
@@ -566,11 +566,11 @@ impl Tree {
 
     /// The policy's attributes of an object: the host mode, set-ID and
     /// write bits too. A chmod of a directory can then send its set-ID bits
-    /// back to keep them (rev 3.5; the view mounts are nosuid); a file keeps
-    /// only a set-group-ID without group execute (rev 3.5e). A mode-checking
+    /// back to keep them (the view mounts are nosuid); a file keeps
+    /// only a set-group-ID without group execute. A mode-checking
     /// kernel
     /// answers a write in a read-only folder with the mount's EROFS, not
-    /// EACCES (rev 3.6b); the ro mount and the proxy refuse every write.
+    /// EACCES; the ro mount and the proxy refuse every write.
     pub(super) fn attr(&self, node: u64, fd: &OwnedFd) -> Result<Attr, Errno> {
         Ok(self.policy(node, &sys::stat(fd.as_fd())?))
     }
@@ -720,7 +720,7 @@ fn os(e: std::io::Error) -> Errno {
     e.raw_os_error().unwrap_or(libc::EIO)
 }
 
-/// P10 on read (R8). macOS: the entry `name` of `dir` with identity `id`
+/// The `.iii` rule on read. macOS: the entry `name` of `dir` with identity `id`
 /// is the object that `.iii` names there, under any spelling (APFS folds
 /// case; `platform::hidden_iii`). Linux: the name rule is the whole rule.
 #[cfg(target_os = "macos")]
@@ -733,8 +733,8 @@ fn hidden_iii(_: &OwnedFd, _: &[u8], _: Id) -> Result<bool, Errno> {
     Ok(false)
 }
 
-/// P10 for a new name (CREATE, MKDIR, RENAME target), after `check_name`
-/// and the walk of its directory `dir` (R8). macOS: a name the volume
+/// The `.iii` rule for a new name (CREATE, MKDIR, RENAME target), after `check_name`
+/// and the walk of its directory `dir`. macOS: a name the volume
 /// folds to `.iii` (`platform::iii_alias`) is `errno::RESERVED`. Linux: the
 /// name rule is the whole rule.
 #[cfg(target_os = "macos")]
@@ -750,7 +750,7 @@ pub(super) fn check_new_name(_: &OwnedFd, _: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// P10 after a create, mkdir or rename into `dir` (R8). macOS: whether
+/// The `.iii` rule after a create, mkdir or rename into `dir`. macOS: whether
 /// `.iii` there is now `made` (a fold the name rule did not foresee); the
 /// caller undoes its change and answers `errno::RESERVED`. Linux: never.
 #[cfg(target_os = "macos")]

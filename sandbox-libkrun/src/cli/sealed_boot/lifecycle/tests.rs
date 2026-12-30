@@ -124,7 +124,7 @@ async fn status(reaped: JoinHandle<ExitStatus>) -> ExitStatus {
         .unwrap()
 }
 
-/// P42: the memory watchdog ends a released run with a typed end record:
+/// The memory watchdog ends a released run with a typed end record:
 /// the backend is stopped (killed) first, then the last page, then the
 /// record, then EOF. The boot owner's own result is the typed end.
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_memory_watchdog_end_is_a_typed_end_record() {
     drop(f.input);
 }
 
-/// P42: the watchdog also runs before the release. Over the limit there,
+/// The watchdog also runs before the release. Over the limit there,
 /// the installation is dropped (the worker is killed), it is never
 /// released, and no end record goes out.
 #[tokio::test]

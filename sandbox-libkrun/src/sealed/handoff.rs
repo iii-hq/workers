@@ -99,7 +99,7 @@ pub(crate) struct BootEndpoints(Endpoints);
 /// (`SOCK_CLOEXEC`, and `MSG_CMSG_CLOEXEC` on receive). macOS has neither:
 /// each descriptor is made, then marked close-on-exec, under the one
 /// process-wide descriptor lock that every spawn of the daemon takes too
-/// (`platform::fd_lock`, P40 WEAKER).
+/// (`platform::fd_lock`).
 pub(crate) fn private_pair() -> io::Result<(Endpoints, BootEndpoints)> {
     #[cfg(target_os = "linux")]
     let ((control, child_control), (mounts, child_mounts)) =
@@ -213,7 +213,7 @@ pub(crate) struct MediatedGrants {
     pub(crate) files: Option<exact::View>,
 }
 
-/// The gate's slots of a run's mediated grants and what serves them (R3),
+/// The gate's slots of a run's mediated grants and what serves them,
 /// the same on the VM and the jail.
 #[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) struct Planned {
@@ -275,7 +275,7 @@ impl MediatedGrants {
     }
 }
 
-/// Every grant of one run, in the frozen order (R5): `FRV3` if the plan has
+/// Every grant of one run, in the frozen order: `FRV3` if the plan has
 /// folders, then `EFM1` if it has exact files; `MFD1` only if it has neither.
 /// The plan chooses the packets: a mediated grant is never read as ordinary
 /// file grants, and a VM run takes no external file descriptor. Blocking.

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Design 3.5 checks 5 and 6, for [`super::super::unavailable`] (the
+//! The profile and folder start checks, for [`super::super::unavailable`] (the
 //! `adapter::info` contract and each start's backend selection), after
 //! [`super::prerequisites`]:
 //!
@@ -296,7 +296,7 @@ mod tests {
         }
     }
 
-    /// Review G6 L1 (design 3.5 check 5): both shipped profiles apply in a
+    /// Both shipped profiles apply in a
     /// fresh child of this build.
     #[test]
     fn the_two_profiles_compile() {
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(refused.get(), Some(&Err("no".into())));
     }
 
-    /// Review G6 L1 (design 3.5 check 6): an adapter folder with an ACL
+    /// An adapter folder with an ACL
     /// that lets others write it withholds the seal, with the start's
     /// own refusal.
     #[test]
@@ -379,9 +379,9 @@ mod tests {
         );
     }
 
-    /// Design 3.5 check 6 also applies the group rule of `$HOME` and
+    /// The folder check also applies the group rule of `$HOME` and
     /// `~/.iii` that sealed staging applies: a group-writable `~/.iii`
-    /// (group `staff`, not private) withholds the seal. Smoke case a69: the
+    /// (group `staff`, not private) withholds the seal. The
     /// remedy is followed by the docs link, as on a start.
     #[test]
     fn a_group_writable_iii_folder_is_a_reason() {

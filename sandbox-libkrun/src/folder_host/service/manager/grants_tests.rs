@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! F12 v2 frames: the start frame, the exact project packet, the reply and
+//! Grants manager v2 frames: the start frame, the exact project packet, the reply and
 //! the start request's derived bound.
 
 use super::*;

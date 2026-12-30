@@ -1,6 +1,6 @@
 //! The namespace step of a door payload, with the shortest dumpable window.
 //!
-//! Every payload sets `PR_SET_DUMPABLE 0` first (design section 12, "Payload
+//! Every payload sets `PR_SET_DUMPABLE 0` first ("Payload
 //! memory"), and role `jail` is non-dumpable from its exec anyway (the door
 //! runs a mode-0100 copy). But a non-dumpable task cannot write its own
 //! `/proc/self/{uid_map,setgroups,gid_map}` after `unshare(CLONE_NEWUSER)`:

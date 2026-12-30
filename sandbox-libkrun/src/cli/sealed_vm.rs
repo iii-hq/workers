@@ -2,7 +2,7 @@
 //! journal and gate. The VMM subprocess receives only connected guest-facing
 //! ports and the objects for this run. Never delegate to ordinary `__vm-boot`.
 //!
-//! R8: on macOS (`sealed_hvf`) the boot owner's side and the VMM are
+//! On macOS (`sealed_hvf`) the boot owner's side and the VMM are
 //! `macos.rs`.
 use crate::sealed::{boot_plan::BootPlan, handoff::ReceivedGrants, runtime::InstalledBackend};
 use iii_network::seal::SealJournal;
@@ -42,7 +42,7 @@ pub(super) async fn observe_install<T>(
 mod common;
 #[cfg(sealed_vmm_abi)]
 mod linux;
-// The HVF boot owner and VMM (R8).
+// The HVF boot owner and VMM.
 #[cfg(sealed_hvf)]
 mod macos;
 
@@ -70,7 +70,7 @@ fn prerequisites() -> io::Result<()> {
 /// The first prerequisite that fails, or `None` when the VM can run here.
 /// On Linux the last prerequisite is `cgroup::delegated()`, with its own
 /// text; then, on a host that restricts user namespaces, the signed door
-/// must run this adapter as the VMM (the reason a start would give, G4).
+/// must run this adapter as the VMM (the reason a start would give).
 pub(crate) fn unavailable() -> Option<String> {
     if let Err(e) = prerequisites() {
         return Some(e.to_string());
@@ -79,7 +79,7 @@ pub(crate) fn unavailable() -> Option<String> {
     {
         linux::door_unavailable()
     }
-    // macOS: design 3.5 checks 5 (both Seatbelt profiles compile) and 6
+    // macOS: two start checks: both Seatbelt profiles compile, and
     // (the adapter state folder rules).
     #[cfg(sealed_hvf)]
     {
@@ -128,7 +128,7 @@ fn is_vmm(arg1: Option<&std::ffi::OsStr>) -> bool {
 
 /// `main`'s first statement. The VMM exec is not dumpable before any other
 /// work: after the door's exec no process of the same user can attach to it
-/// or read its memory (design section 12, review H2). Only its namespace
+/// or read its memory. Only its namespace
 /// step opens a short window again (`confined::enter_user_ns_scoped_dumpable`).
 /// Then its stderr is /dev/null: the boot owner's stderr pipe carries only
 /// the door's own refusal line, and the VMM never blocks on it. It exits if
@@ -176,7 +176,7 @@ unsafe fn quiet_stderr() -> bool {
 }
 
 /// macOS: `main`'s first statement. For the VMM exec, `PT_DENY_ATTACH`,
-/// stderr on /dev/null, no root and no set-ID (P34, P35); it exits if a
+/// stderr on /dev/null, no root and no set-ID; it exits if a
 /// step fails. Every other mode runs on, unchanged.
 #[cfg(sealed_hvf)]
 pub(crate) fn undumpable_first() {
@@ -188,7 +188,7 @@ pub(crate) fn undumpable_first() {
 #[cfg(sealed_hvf)]
 pub(crate) fn try_vmm_early() -> Option<i32> {
     let mode = std::env::args_os().nth(1);
-    // The short child of design 3.5 check 5 (`macos::start_checks`).
+    // The short child of the profile start check (`macos::start_checks`).
     if mode.as_deref() == Some(std::ffi::OsStr::new(macos::PROFILE_CHECK_MODE)) {
         // One argument only: any more is no profile (refused).
         let kind = std::env::args_os()

@@ -35,7 +35,7 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Rev 3.6f: a cache entry (the cache folder, a rootfs folder, its
+/// A cache entry (the cache folder, a rootfs folder, its
 /// `.digest`, its `.erofs`) is owned by this user, with no group or other
 /// write. A group member who replaces a cached rootfs changes the worker's
 /// code.
@@ -47,7 +47,7 @@ pub(crate) fn strict(uid: u32, mode: u32) -> bool {
 /// again without every image, so an existing one of this user with group
 /// write is set to 0700 with a warning (the shared-group known limit). One
 /// of another user, or one others can write, is refused: what they put in
-/// it would stay. Round 4: `~/.iii` and the folders above it take the 3.6d
+/// it would stay. `~/.iii` and the folders above it take the folder
 /// rule (`home_folders`), or one who can write there could swap the folder.
 pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
     private_folder(root, "the image cache folder `~/.iii/cache`")
@@ -138,7 +138,7 @@ fn pulled_from(rootfs: &Path, digest: &str) -> bool {
 
 /// The manifest digest the cached rootfs of `oci_ref` was pulled from: the one
 /// the reference resolved to, the first its sidecar lists. `None` when the
-/// cache has no sidecar for it, or one that is not `strict` (Rev 3.6f).
+/// cache has no sidecar for it, or one that is not `strict`.
 pub fn cached_digest(oci_ref: &str) -> Option<String> {
     let path = digest_path(&canonical_path(oci_ref));
     let m = std::fs::symlink_metadata(&path).ok()?;
@@ -161,9 +161,9 @@ pub fn is_populated(path: &Path) -> bool {
     path.exists() && path.join("bin").exists()
 }
 
-/// The populated cache path for `oci_ref`, or `None` on a miss. Rev 3.6f:
-/// a rootfs or `.digest` that is not `strict` is a miss, so `ensure_rootfs`
-/// pulls it again with strict modes. Round 4: a cache folder that is
+/// The populated cache path for `oci_ref`, or `None` on a miss. A rootfs or
+/// `.digest` that is not `strict` is a miss, so `ensure_rootfs`
+/// pulls it again with strict modes. A cache folder that is
 /// refused (`private_cache_root`) is an error, not a miss: its text names
 /// the reason and no path.
 pub fn resolve_cached(oci_ref: &str) -> io::Result<Option<PathBuf>> {
@@ -182,7 +182,7 @@ pub fn resolve_cached(oci_ref: &str) -> io::Result<Option<PathBuf>> {
     Ok(hit.then_some(canonical))
 }
 
-/// Round 4: `e`, a cache error whose text names no path, with `what` the
+/// `e`, a cache error whose text names no path, with `what` the
 /// adapter tried; `path` goes to the log only.
 fn cache_error(what: &str, path: &Path, e: impl std::fmt::Display) -> anyhow::Error {
     tracing::warn!(path = %path.display(), error = %e, "{what}");
@@ -195,7 +195,7 @@ fn kept(rootfs: &Path) -> bool {
         && entry(&digest_path(rootfs)).unwrap_or_else(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-/// Rev 3.6f: a pulled rootfs folder is 0755 under any umask (it is the
+/// A pulled rootfs folder is 0755 under any umask (it is the
 /// guest's `/`, so it stays readable), and its `.digest` is 0600.
 fn finish_pull(dest: &Path, digests: &[String]) -> io::Result<()> {
     std::fs::set_permissions(dest, Permissions::from_mode(0o755))?;
@@ -213,7 +213,7 @@ fn finish_pull(dest: &Path, digests: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// Rev 3.6f: a rootfs of another user is never pulled over or removed.
+/// A rootfs of another user is never pulled over or removed.
 fn refuse_foreign(dest: &Path) -> Result<()> {
     if std::fs::symlink_metadata(dest).is_ok_and(|m| m.uid() != euid()) {
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
@@ -323,7 +323,7 @@ fn clear_stale(dest: &Path) {
     let _ = std::fs::remove_file(digest_path(dest));
 }
 
-/// A populated rootfs as a pull leaves it (Rev 3.6f), under any umask.
+/// A populated rootfs as a pull leaves it, under any umask.
 #[cfg(test)]
 pub(crate) fn warm(rootfs: &Path) {
     private_cache_root(rootfs.parent().unwrap()).unwrap();
@@ -472,7 +472,7 @@ mod tests {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
     }
 
-    /// Round 4: an I/O error on the cache folder (a link: ELOOP) names the
+    /// An I/O error on the cache folder (a link: ELOOP) names the
     /// folder kind and no path.
     #[test]
     fn a_linked_cache_folder_names_its_kind_and_no_path() {
@@ -489,7 +489,7 @@ mod tests {
         );
     }
 
-    /// Round 4: a refused cache folder is an error, not a miss.
+    /// A refused cache folder is an error, not a miss.
     #[test]
     fn a_refused_cache_folder_is_no_miss() {
         let _home = crate::cli::test_support::TempHome::new();
@@ -506,9 +506,9 @@ mod tests {
         );
     }
 
-    /// Round 4: the cache holds `~/.iii` and every folder above it to the
-    /// 3.6d rule: a sticky folder passes (review F1), and group write with
-    /// a private group (decision 3); write by others without the sticky
+    /// The cache holds `~/.iii` and every folder above it to the
+    /// folder rule: a sticky folder passes, and group write with
+    /// a private group; write by others without the sticky
     /// bit, or another owner, refuse with no path.
     #[test]
     fn the_cache_holds_home_iii_to_the_host_rule() {
@@ -562,7 +562,7 @@ mod tests {
         std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
     }
 
-    /// Rev 3.6f: on the layout a umask 002 extract leaves (a 0775 rootfs),
+    /// On the layout a umask 002 extract leaves (a 0775 rootfs),
     /// a pull and the base image build end with strict entries, which
     /// `resolve_cached` then serves. An image already there and
     /// group-writable is built again.
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(resolve_cached(tag).unwrap(), Some(dest));
     }
 
-    /// Rev 3.6f: a rootfs or `.digest` with group or other write is a miss
+    /// A rootfs or `.digest` with group or other write is a miss
     /// (`ensure_rootfs` pulls it again); the cache folder, which cannot be
     /// pulled again, is set 0700 when only its group can write, and refused
     /// when others can or another user owns it.
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(resolve_cached(tag).unwrap(), Some(dest.clone()));
         assert_eq!(mode(&root), 0o700);
         chmod(&root, 0o777);
-        // Round 4: a refusal, not a miss.
+        // A refusal, not a miss.
         assert!(resolve_cached(tag).is_err());
         let refused = private_cache_root(&root).unwrap_err().to_string();
         assert_eq!(
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn resolve_cached_returns_none_on_total_miss() {
-        // Rev 3.6f: `resolve_cached` may set the cache folder private, so
+        // `resolve_cached` may set the cache folder private, so
         // never on the runner's own `$HOME`.
         let _home = crate::cli::test_support::TempHome::new();
         let uniq = format!(

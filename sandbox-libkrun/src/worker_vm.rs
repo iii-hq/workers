@@ -98,7 +98,7 @@ const BUILD_MODE_SEAL: &str = "build-mode";
 const PRE_BUILD_DISK: &str = "upper.ext4.pre-build";
 const PRE_BUILD_ROOT: &str = "root.pre-build";
 /// Where a start moves a `root/` that group or others could write
-/// (`state_dir::root_proven`, review H1), as `root.replaced[.<n>]`.
+/// (`state_dir::root_proven`), as `root.replaced[.<n>]`.
 const ROOT_REPLACED: &str = "root.replaced";
 /// `<vm_id>/build-dir`, beside `root/` and out of the guest's reach: the build
 /// directory the VM's scoped token claimed (see `claim_build_dir`).
@@ -443,7 +443,7 @@ impl WorkerVms {
         if let Some(state_key) = &req.state_key {
             let id = vm_id(state_key);
             let vm_dir = self.base.join(&id);
-            // Review M2: the state folder is proven before anything is made in it.
+            // The state folder is proven before anything is made in it.
             blocking(|| {
                 let base = state_dir::ensure(&self.state_root, &self.base)?;
                 let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
@@ -489,7 +489,7 @@ impl WorkerVms {
             slots.insert(id.clone(), Slot::Preparing(next, start, false));
         }
         let _unreserve = Unreserve(self, &id, start);
-        // Rev 3.6h: `<vm_id>` proven and locked down before anything in it is
+        // `<vm_id>` proven and locked down before anything in it is
         // read or written: the build-dir record, the data disk, the command.
         let overlay = crate::cli::overlay::overlay_active();
         let (vm, replaced) = blocking(|| {
@@ -511,7 +511,7 @@ impl WorkerVms {
         };
         // A build's image is made: its base image no longer matters.
         source.validate(&dir, req.build.is_none())?;
-        // Review H1: the client reads where a replaced `root` went.
+        // The client reads where a replaced `root` went.
         let mut notes: Vec<String> = replaced
             .map(|note| format!("{}: {note}", req.worker_name))
             .into_iter()
@@ -525,7 +525,7 @@ impl WorkerVms {
                     let text = format!(
                         "cannot set up the data disk in `~/.iii/sandbox/workers/<vm_id>` ({e})"
                     );
-                    // Review L2: a filesystem with no safe move (SMB, exFAT).
+                    // A filesystem with no safe move (SMB, exFAT).
                     if e.kind() == io::ErrorKind::Unsupported {
                         SandboxError::FsIo(text)
                     } else {
@@ -672,7 +672,7 @@ impl WorkerVms {
         // Under the hold, so no `destroy` removes the claim while this build
         // writes; the claim creates the directory, so a refused token creates
         // nothing and two claims never both create one directory.
-        // Rev 3.6h, review M2: `<vm_id>` proven and locked down before the
+        // `<vm_id>` proven and locked down before the
         // claim records anything in it; the scratch is made in it.
         let vm = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
@@ -965,7 +965,7 @@ impl WorkerVms {
         // A scoped token that got here derives from a non-empty project token.
         let token = self.token.as_deref().unwrap_or("");
         let id = vm_id(state_key);
-        // Review M2: the record goes in a proven, locked-down `<vm_id>`, by
+        // The record goes in a proven, locked-down `<vm_id>`, by
         // descriptor; proven before the claim creates anything.
         let base = state_dir::ensure(&self.state_root, &self.base)?;
         let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
@@ -1003,7 +1003,7 @@ impl WorkerVms {
                 continue;
             }
             if vm != id {
-                // Review L7: host paths go to the log only.
+                // Host paths go to the log only.
                 let text = format!(
                     "{field} is the build directory of VM {vm}, recorded in \
                      `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, not of VM {id}; \
@@ -1102,7 +1102,7 @@ impl WorkerVms {
                 "worker::stop cancelled this start before its VM booted".to_string(),
             )
         };
-        // Review M3: the key is ours, as `Preparing`, before `slots` is let
+        // The key is ours, as `Preparing`, before `slots` is let
         // go for the flock wait, so two launches of one key cannot both
         // spawn. A launch without a reservation marks it here; on an error
         // its slot goes back as it was.
@@ -1131,7 +1131,7 @@ impl WorkerVms {
         };
         // Serialize the key check with sealed admission across manager processes. A failed
         // close leaves the key reserved, even after this adapter restarts. The flock wait
-        // leaves the runtime worker (review L6) and holds no `slots` (review M3): the
+        // leaves the runtime worker and holds no `slots`: the
         // lock order is the flock, then `slots`, and no path takes the flock under `slots`.
         let (generation_lock, reread, vm) = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
@@ -1144,13 +1144,13 @@ impl WorkerVms {
                 ));
             }
             mount_claims::launch_key(&self.base, &id, writable)?;
-            // Rev 3.6h: `<vm_id>` proven and locked down.
+            // `<vm_id>` proven and locked down.
             let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
-            // Review L4: and the data disk the VM boots, again under the flock.
+            // And the data disk the VM boots, again under the flock.
             if root_disk {
                 state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
             }
-            // Review M3: another adapter process on this state folder may have
+            // Another adapter process on this state folder may have
             // booted the key since `stored` was read; under the flock it shows.
             let reread = read_instance(&vm).map_err(|e| {
                 SandboxError::BootFailed(format!(
@@ -1167,7 +1167,7 @@ impl WorkerVms {
             _ => return Err(cancelled()),
         };
         let instance = match (writable, start) {
-            // Review M1: a start of another adapter process booted the key
+            // A start of another adapter process booted the key
             // after the reservation; the sealed run never shares its instance.
             (Some(_), _) if reread >= reserved => {
                 return Err(SandboxError::StateBusy {
@@ -1433,21 +1433,21 @@ impl WorkerVms {
         };
         // A seal owned by another manager also protects its private run state.
         // The marker keeps this process's starts out, so the flock wait does
-        // not hold `slots` (review L6). Like a release, the lock does not
-        // apply the host folder rules (review L7).
+        // not hold `slots`. Like a release, the lock does not
+        // apply the host folder rules.
         let (base, generation_lock, last) = match blocking(|| {
             let base = state_dir::reach(&self.state_root, &self.base)?;
             let lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
                 SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
             })?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
-            // Rev 3.6h: a VM folder is locked down before the removal; a
+            // A VM folder is locked down before the removal; a
             // `<vm_id>` link goes itself in `remove_runtime_state`.
             if let Ok(at::Kind::Folder) = at::kind(&base, id.as_ref()) {
                 state_dir::vm_dir_locked(&base, &self.base, &id)?;
             }
             // A daemon restarted since the last boot knows it only from disk:
-            // read by descriptor, not under `slots` (review H1).
+            // read by descriptor, not under `slots`.
             let stored = stored_instance_at(&base, &id).unwrap_or_else(|e| {
                 tracing::warn!(vm_id = %id, "the VM state file cannot be read ({e}); the instance floor is the one in memory");
                 0
@@ -1528,7 +1528,7 @@ impl WorkerVms {
 
     /// What `<vm_id>/state.json` records, 0 before the first boot. Read
     /// before `slots` is taken, by descriptor from the proven state folder:
-    /// a `<vm_id>` link is refused, and a FIFO never blocks (review H1).
+    /// a `<vm_id>` link is refused, and a FIFO never blocks.
     fn stored_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
         let base = state_dir::ensure(&self.state_root, &self.base)?;
         if matches!(at::kind(&base, vm_id.as_ref()), Ok(at::Kind::Missing)) {
@@ -1567,7 +1567,7 @@ impl WorkerVms {
     fn slot(&self, vm_id: &str) -> Result<Slot, SandboxError> {
         match self.slots().get(vm_id) {
             None => Err(SandboxError::VmNotFound(vm_id.to_string())),
-            // Review L6/L(6): a destroy marks the key before its flock wait and
+            // A destroy marks the key before its flock wait and
             // puts it back when it fails, so the VM is busy, not gone, until
             // the destroy ends.
             Some(Slot::Destroying(instance)) => Err(SandboxError::StateBusy {
@@ -1610,7 +1610,7 @@ impl WorkerVms {
         if self.is_project_token(auth) {
             return Ok(());
         }
-        // Review L2: by descriptor from the state folder (`reach`: no mode
+        // By descriptor from the state folder (`reach`: no mode
         // change); one that cannot be proven records no key.
         let key = state_dir::reach(&self.state_root, &self.base)
             .ok()
@@ -2318,7 +2318,7 @@ impl BuildJob<'_> {
     }
 
     async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
-        // Rev 3.6h: a new folder (its name has this process's id), never
+        // A new folder (its name has this process's id), never
         // one that was there; `<vm_id>` is proven.
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(self.scratch)
@@ -2520,7 +2520,7 @@ async fn run_build_vm(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // Recorded beside the writer's record (R7 soak S1).
+    // Recorded beside the writer's record.
     let spawned = crate::daemon_exit::attach_lifeline(&mut cmd).and_then(|lifeline| {
         Ok((
             lifeline,
@@ -2837,8 +2837,8 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// Removes the entry it names in its folder, by descriptor, when dropped
-/// (review M3): a build's scratch in its proven `<vm_id>`.
+/// Removes the entry it names in its folder, by descriptor, when dropped: a
+/// build's scratch in its proven `<vm_id>`.
 struct RemoveIn(File, std::ffi::OsString);
 
 impl Drop for RemoveIn {
@@ -2852,7 +2852,7 @@ impl Drop for RemoveIn {
 /// Remove the scratch dirs (`build-<pid>-<seq>`) that a build of an earlier
 /// adapter process, no longer running, left in `vm`, the proven `<vm_id>`;
 /// this process's own builds remove theirs. Nothing else matches: not the `build-mode` seal,
-/// nor a folder of another owner. By descriptor, following no link (review M3).
+/// nor a folder of another owner. By descriptor, following no link.
 fn sweep_build_scratch(vm: &File) {
     let mine = std::process::id().to_string();
     let Ok(names) = at::names(vm) else {
@@ -2896,7 +2896,7 @@ fn sweep_build_scratch(vm: &File) {
 /// `<vm_id>/upper.ext4`, outside `root/` (the guest's share), and outlives
 /// every build; only `worker::destroy` removes it.
 ///
-/// Rev 3.6g: `dir` is `vm_dir` open (`state_dir::vm_dir_proven`); every step is
+/// `dir` is `vm_dir` open (`state_dir::vm_dir_proven`); every step is
 /// relative to it and follows no link. A `build-mode` or `upper.ext4` that
 /// is not a regular file fails the start, and what it names is not touched.
 fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
@@ -2907,7 +2907,7 @@ fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Path
         at::Kind::Missing => {
             let (kept, root_moved) = keep_pre_build(dir, vm_dir, worker)?;
             if root_moved {
-                // The guest's share: 0755 under any umask (Rev 3.6h, review H1).
+                // The guest's share: 0755 under any umask.
                 at::new_folder(dir, "root", 0o755)?;
             }
             notes = kept;
@@ -2930,8 +2930,8 @@ fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Path
     Ok((ensure_upper_at(dir, vm_dir)?, notes))
 }
 
-/// `crate::cli::upper::ensure_upper_ext4` relative to the open `vm_dir`
-/// (Rev 3.6g): an `upper.ext4` that is not a regular file fails, never
+/// `crate::cli::upper::ensure_upper_ext4` relative to the open `vm_dir`: an
+/// `upper.ext4` that is not a regular file fails, never
 /// followed or replaced; a new one is made 0600 and moved in without replace.
 fn ensure_upper_at(dir: &File, vm_dir: &Path) -> io::Result<PathBuf> {
     use crate::cli::upper::UPPER_NAME;
@@ -3004,7 +3004,7 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
 /// build scratch) and its `build-dir` record, which frees its build directory.
 /// What stays is the VM's data, the data disk `upper.ext4`, the pre-build
 /// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) and a
-/// replaced root (`root.replaced[.<n>]`, review H1), with the seal
+/// replaced root (`root.replaced[.<n>]`), with the seal
 /// `build-mode`: a later start with `build` boots over the same data disk.
 /// Every destroy first moves the disk of a start without `build`
 /// (`root/upper.ext4`, a 0.26 disk among them) or a legacy rootfs clone
@@ -3020,7 +3020,7 @@ fn remove_runtime_state(
     worker: &str,
     prune: bool,
 ) -> io::Result<(bool, Vec<PathBuf>)> {
-    // Review H1: by descriptor from the proven state folder. A `<vm_id>`
+    // By descriptor from the proven state folder. A `<vm_id>`
     // link goes itself, never its target.
     let name = std::ffi::OsStr::new(id);
     match at::kind(base, name)? {
@@ -3105,7 +3105,7 @@ fn with_notes(error: String, notes: &[String]) -> String {
     format!("{error} ({})", notes.join("; "))
 }
 
-/// macOS, design 3.5 check 6: why the adapter state folders of this user
+/// macOS start check: why the adapter state folders of this user
 /// (`~/.iii/sandbox/workers`, as [`WorkerVms::from_env`] places them) fail
 /// the owner, mode and ACL rules that each start applies
 /// (`state_dir::ensure`, the same walk, so the same refusal), then the
@@ -3430,7 +3430,7 @@ impl Vm {
     }
 }
 
-/// As `stored_instance`, from the proven state folder `base` (review H1): no
+/// As `stored_instance`, from the proven state folder `base`: no
 /// link at any level, no FIFO, a regular file of at most 4 KiB.
 fn stored_instance_at(base: &File, id: &str) -> io::Result<u64> {
     match at::folder(base, id.as_ref()) {
@@ -3464,7 +3464,7 @@ fn store_instance(dir: &File, instance: u64) -> io::Result<()> {
 }
 
 /// Record `state_key` in the VM folder `dir`, where `stored_state_key` reads
-/// it: a new file (review M1), never one a link or a hard link names.
+/// it: a new file, never one a link or a hard link names.
 fn store_state_key(dir: &File, state_key: &str) -> io::Result<()> {
     at::fresh_file(dir, STATE_KEY_FILE, 0o600)?.write_all(state_key.as_bytes())
 }
@@ -3472,7 +3472,7 @@ fn store_state_key(dir: &File, state_key: &str) -> io::Result<()> {
 /// The state key `<vm_id>/` records in the proven state folder `base`, if any.
 /// `vm_id` is whatever the caller sent, not yet authorized, and
 /// `<vm_id>/root/` is the guest's: only an id `vm_id()` could have made is
-/// opened. Review L2: by descriptor, no link at any level, a regular file of
+/// opened. By descriptor, no link at any level, a regular file of
 /// at most 64 KiB, and only a key whose `vm_id` is `id`.
 fn stored_state_key(base: &File, id: &str) -> Option<String> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -3576,12 +3576,12 @@ fn recorded_build_dirs(state: &File, token: &str) -> Result<Vec<(String, PathBuf
         .collect())
 }
 
-/// Review C14: every build directory recorded under `base`, to reserve, with
+/// Every build directory recorded under `base`, to reserve, with
 /// its VM and whether `token` proves its record. A record of an earlier
 /// session (Compose mints a token per session) or a forged one still
 /// reserves its directory: a reservation only refuses more. A record that
 /// cannot be read is S216: no directory is known. An unproven one that
-/// names no absolute path is a hint of nothing (round 2): it is left out.
+/// names no absolute path is a hint of nothing: it is left out.
 fn reserved_build_dirs(
     state: &File,
     token: &str,
@@ -3604,7 +3604,7 @@ fn build_dir_records(
     strict: bool,
 ) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
     let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
-    // Review L3: every `<id>` and record by descriptor from the state folder.
+    // Every `<id>` and record by descriptor from the state folder.
     let flags =
         nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_CLOEXEC;
     let mut listing = nix::dir::Dir::openat(state, ".", flags, nix::sys::stat::Mode::empty())
@@ -3642,7 +3642,7 @@ fn build_dir_records(
     Ok(dirs)
 }
 
-/// Round 3: S216 for the `build-dir` record of VM `id`, named by its id so
+/// S216 for the `build-dir` record of VM `id`, named by its id so
 /// that the user knows which one to remove; no host path.
 fn unreadable_record(id: &str) -> SandboxError {
     SandboxError::FsIo(format!(
@@ -3681,7 +3681,7 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 
 impl WorkerVmState {
     /// The flock on the adapter state folder that `state_dir::ensure` proved
-    /// private (Rev 3.6d), on the descriptor of that proof.
+    /// private, on the descriptor of that proof.
     fn lock_build_dirs(&self) -> Result<Option<File>, SandboxError> {
         lock_dir(state_dir::ensure(&self.state_root, &self.base)?)
     }
@@ -3729,7 +3729,7 @@ fn spawn(
     instance: u64,
     launch: Launch,
 ) -> io::Result<(File, Lifeline, VmChild)> {
-    // New files (review M1): no descriptor from before writes them.
+    // New files: no descriptor from before writes them.
     let console = at::fresh_file(vm, CONSOLE_LOG, 0o600)?;
     store_state_key(vm, state_key)?;
     store_instance(vm, instance)?;
@@ -3748,7 +3748,7 @@ fn spawn(
         .stderr(Stdio::piped());
     let lifeline = crate::daemon_exit::attach_lifeline(&mut cmd)?;
     let spawned = {
-        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // No daemon spawn between a sealed descriptor's
         // creation and its FD_CLOEXEC.
         #[cfg(target_os = "macos")]
         let _fds = crate::sealed::platform::fd_lock();
@@ -3762,8 +3762,7 @@ fn spawn(
 /// A log offset counts every byte this instance logged, across rotations: the
 /// current file holds the offsets from `base` on, the rotated one those below.
 struct Console {
-    /// The proven VM folder: every open and the rotation go through it
-    /// (review L5), never by path.
+    /// The proven VM folder: every open and the rotation go through it, never by path.
     dir: File,
     file: Option<File>,
     len: u64,
@@ -3929,7 +3928,7 @@ mod tests {
         WorkerVms::new(t.join("workers"), token.map(str::to_string), roots)
     }
 
-    /// Smoke case a69: a folder refusal that `adapter::info` gives keeps the
+    /// A folder refusal that `adapter::info` gives keeps the
     /// docs link of its S-code after the remedy, the link of the start's own
     /// refusal.
     #[test]
@@ -4167,7 +4166,7 @@ mod tests {
         assert!(!dir.exists());
     }
 
-    /// Review L4: an overlay start with no build checks its data disk
+    /// An overlay start with no build checks its data disk
     /// `root/upper.ext4` again under the flock: a link put there after the
     /// start's checks boots nothing; a disk with a lax mode is set to 0600.
     #[tokio::test]
@@ -4199,7 +4198,7 @@ mod tests {
         wait_ended(&vms, &id, 1).await;
     }
 
-    /// Review L7: a folder at the temp name of a replaced file is named in
+    /// A folder at the temp name of a replaced file is named in
     /// the error.
     #[test]
     fn a_replace_names_a_folder_at_its_temp_name() {
@@ -4368,7 +4367,7 @@ mod tests {
         assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S502");
     }
 
-    /// Review H1: a destroy never follows a `<vm_id>` link: the link goes,
+    /// A destroy never follows a `<vm_id>` link: the link goes,
     /// and the folder it names keeps every file and byte, with `prune` or
     /// without. Only the pass without `prune` fails on the old code: its
     /// `remove_dir_all` already removed a link itself.
@@ -4404,11 +4403,11 @@ mod tests {
         }
     }
 
-    /// Review H1: no link inside `<vm_id>` is followed either: a `root`
+    /// No link inside `<vm_id>` is followed either: a `root`
     /// link (whose target has `upper.ext4` and `bin`, the old pre-build
     /// cases) and an `upper.ext4` link in a real `root` go themselves, and
     /// their targets keep every file and byte. It passes on the code before
-    /// this change too (H1 already opened `root` with O_NOFOLLOW): it pins
+    /// this change too (`root` was already opened with O_NOFOLLOW): it pins
     /// that behaviour.
     #[test]
     fn a_destroy_follows_no_link_inside_the_vm_folder() {
@@ -4445,7 +4444,7 @@ mod tests {
         }
     }
 
-    /// Review: a FIFO named `state.json` does not block a start, which
+    /// A FIFO named `state.json` does not block a start, which
     /// reads it before `slots` by descriptor with O_NONBLOCK, and refuses
     /// it; `slots` stays free.
     #[test]
@@ -4468,7 +4467,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the start blocked on a FIFO");
         let refused = refused.unwrap_err();
-        // Rev 3.6h: the proof of the VM folder refuses it, before any read.
+        // The proof of the VM folder refuses it, before any read.
         assert!(
             refused.ends_with("`state.json` is not a regular file; check and remove it"),
             "{refused}"
@@ -4476,7 +4475,7 @@ mod tests {
         assert!(vms.slots().is_empty());
     }
 
-    /// Review H1: a FIFO named `state.json` does not block a destroy, which
+    /// A FIFO named `state.json` does not block a destroy, which
     /// reads the instance with O_NONBLOCK and only from a regular file.
     #[test]
     fn a_fifo_state_file_does_not_block_a_destroy() {
@@ -4497,7 +4496,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(&dir).is_err());
     }
 
-    /// Review H1: a destroy skips only the host folder rule. A state folder
+    /// A destroy skips only the host folder rule. A state folder
     /// that others can write is refused (S300), and nothing in it goes.
     #[test]
     fn a_destroy_in_an_open_state_folder_is_refused() {
@@ -4535,7 +4534,7 @@ mod tests {
         assert_eq!(status.exit_code, Some(7), "{status:?}");
     }
 
-    /// Review L6: a destroy waits for the state folder lock without `slots`,
+    /// A destroy waits for the state folder lock without `slots`,
     /// so the runtime's other users of `slots` do not wait with it.
     #[test]
     fn a_destroy_waits_for_the_lock_without_holding_slots() {
@@ -4569,7 +4568,7 @@ mod tests {
         assert!(!vms.slots().contains_key(&id));
     }
 
-    /// Review M3: a start waits for the state folder lock without `slots`:
+    /// A start waits for the state folder lock without `slots`:
     /// its key shows as preparing and `slots` stays free. A stop in that
     /// wait cancels the start, and the key goes back as it was.
     #[test]
@@ -4624,7 +4623,7 @@ mod tests {
         }
     }
 
-    /// Review M3: two adapter processes (two `WorkerVms` on one state folder)
+    /// Two adapter processes (two `WorkerVms` on one state folder)
     /// that start one key together both read no instance before the flock;
     /// the second reads the first's again under the flock and boots the next.
     #[test]
@@ -4757,7 +4756,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(t.join("target")).unwrap(), "keep");
     }
 
-    /// Rev 3.6h: a VM folder an older adapter left under umask 002 (0775,
+    /// A VM folder an older adapter left under umask 002 (0775,
     /// files 0664) with clean entries is locked down, and the start works.
     #[tokio::test]
     async fn a_legacy_group_writable_vm_folder_is_locked_down_and_starts() {
@@ -4802,7 +4801,7 @@ mod tests {
         wait_ended(&vms, &id, 1).await;
         let dir = t.path().join("workers").join(&id);
         // The old inode: an in-place rewrite would show through it. (A hard
-        // link is refused since Rev 3.6h.)
+        // link is refused since the VM folder lockdown.)
         let old = File::open(dir.join(STATE_FILE)).unwrap();
         // A temp file left by a crash mid-write must not block the next boot.
         std::fs::write(dir.join("state.json.tmp"), r#"{"inst"#).unwrap();
@@ -5208,7 +5207,7 @@ mod tests {
         };
         append("first");
         let (_, cursor) = read_records(&console, 0).unwrap();
-        // Review L5: the folder moves and a link takes its name; the rotation
+        // The folder moves and a link takes its name; the rotation
         // and the reads stay in the folder the console was opened on.
         let moved = t.path().join("moved");
         let other = t.path().join("other");
@@ -5840,7 +5839,7 @@ mod tests {
         adopt_build_mode(&File::open(vm_dir)?, vm_dir, "w")
     }
 
-    /// Rev 3.6g: a start follows no link at `<vm_id>`, nor at `build-mode`
+    /// A start follows no link at `<vm_id>`, nor at `build-mode`
     /// or `upper.ext4` inside it. Each fails, and its target keeps every
     /// file and byte.
     #[tokio::test]
@@ -5902,7 +5901,7 @@ mod tests {
 
         let kept = vm_dir.join(PRE_BUILD_DISK);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
-        // Review L3: the note names a template, never the host path.
+        // The note names a template, never the host path.
         assert_eq!(
             notes,
             [format!(
@@ -5915,7 +5914,7 @@ mod tests {
         assert!(vm_dir.join("root/runtime").is_dir());
         assert!(!vm_dir.join(PRE_BUILD_ROOT).exists());
         assert!(vm_dir.join(BUILD_MODE_SEAL).is_file());
-        // 0600: no proof makes it again (M4).
+        // 0600: no proof makes it again.
         let seal_mode = std::os::unix::fs::PermissionsExt::mode(
             &std::fs::metadata(vm_dir.join(BUILD_MODE_SEAL))
                 .unwrap()
@@ -6961,7 +6960,7 @@ mod tests {
         ] {
             assert!(message.contains(&part), "{part}: {message}");
         }
-        // Review L7: no host path.
+        // No host path.
         assert!(!message.contains(&t.display().to_string()), "{message}");
         // C, which has recorded nothing, cannot take B's either.
         assert_eq!(code(claim(&first, &c, "c", &dir_b)), "S505");
@@ -7051,7 +7050,7 @@ mod tests {
         assert!(!new.exists());
         let b = scoped_auth_token("t", "b");
         let refused = vms.claim_build_dir(&b, "b", &new, "output_dir", Some("new"));
-        // Review L7: no host path in the text.
+        // No host path in the text.
         let text = refused.as_ref().unwrap_err().to_string();
         assert!(!text.contains(&t.display().to_string()), "{text}");
         assert!(text.contains("~/.iii/sandbox/workers/"), "{text}");
@@ -7068,8 +7067,8 @@ mod tests {
 
     /// A record counts only in its own VM's dir, and only as a regular file: a
     /// valid record copied into another VM's dir, or a `build-dir` that is a
-    /// symlink to one, holds nothing. A claim of that VM refuses the link
-    /// (Rev 3.6h, review M2) and leaves its target as it was.
+    /// symlink to one, holds nothing. A claim of that VM refuses the link and
+    /// leaves its target as it was.
     #[test]
     fn a_transplanted_or_linked_record_counts_for_nothing() {
         let t = state_dir::private_tempdir();
@@ -7106,7 +7105,7 @@ mod tests {
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), Some(dir_x));
     }
 
-    /// Review L3: the records are read by descriptor. A `<vm_id>` that is a
+    /// The records are read by descriptor. A `<vm_id>` that is a
     /// link to a folder with a valid record holds nothing, and fails a read
     /// that needs evidence; a real folder's record counts.
     #[test]
@@ -7129,7 +7128,7 @@ mod tests {
         assert_eq!(read_build_dir(&base, &vm_id("e"), "t"), None);
     }
 
-    /// Review M2: a `<vm_id>` that is a link refuses a scoped claim before the
+    /// A `<vm_id>` that is a link refuses a scoped claim before the
     /// claim makes the output folder, and its target stays as it was.
     #[test]
     fn a_linked_vm_folder_refuses_a_scoped_claim_before_any_write() {
@@ -7155,7 +7154,7 @@ mod tests {
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
     }
 
-    /// Review L2: a VM's recorded state key counts only when it is the key of
+    /// A VM's recorded state key counts only when it is the key of
     /// that VM, read by descriptor: a key copied from another VM, a link and
     /// an oversized file authorize nothing.
     #[test]
@@ -7446,7 +7445,7 @@ mod tests {
         assert!(vm.join("upper.ext4").is_file());
     }
 
-    /// Review H1: a start makes a `root` that the next start keeps, under
+    /// A start makes a `root` that the next start keeps, under
     /// umask 002 and 000: the trampoline `root_proven` makes, and a legacy
     /// clone (`clone_root`, as the start makes it) of a base rootfs whose
     /// top folder the umask left 0775 or 0777.
@@ -7495,7 +7494,7 @@ mod tests {
         }
     }
 
-    /// Review H1: a replaced root is the VM's data: a destroy without `prune`
+    /// A replaced root is the VM's data: a destroy without `prune`
     /// keeps every `root.replaced[.<n>]`, one with `prune` removes them.
     #[test]
     fn a_destroy_keeps_a_replaced_root_unless_pruned() {
@@ -8218,7 +8217,7 @@ mod tests {
         assert!(t.path().join("build-2-0").is_file());
     }
 
-    /// Review M3: a stale scratch with links, a closed folder and a read-only
+    /// A stale scratch with links, a closed folder and a read-only
     /// folder in it goes whole; a stale name that is a link stays. What the
     /// links name keeps its modes and contents.
     #[test]

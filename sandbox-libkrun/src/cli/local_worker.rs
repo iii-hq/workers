@@ -238,7 +238,7 @@ static INSTALL_CLEANUP: LazyLock<String> = LazyLock::new(|| workspace_cleanup(BU
 // Shared helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// libkrunfw for a VM start: provisioned, or why not. Round 4: when no copy
+/// libkrunfw for a VM start: provisioned, or why not. When no copy
 /// is found, the user sees the reason (a failed provision first, else why
 /// the lookup found none; neither names a path), not only the hint.
 async fn require_libkrunfw() -> Result<(), String> {
@@ -2906,7 +2906,7 @@ printf '%s\n' IMAGE_WRITE >&2
             .map_err(|e| format!("No runtime available: {e}"))
     }
 
-    /// Round 4: with no copy found, a start names why the provision failed
+    /// With no copy found, a start names why the provision failed
     /// (a refused `~/.iii`), with no path. The remedy is the folder's, so no
     /// rebuild hint follows it.
     #[tokio::test]
@@ -2928,7 +2928,7 @@ printf '%s\n' IMAGE_WRITE >&2
         );
     }
 
-    /// Smoke case 69: a `~/.iii` that a group other users share can write is
+    /// A `~/.iii` that a group other users share can write is
     /// refused with `chmod g-w ~/.iii` alone. The rebuild hint sent the user
     /// to a fix that cannot help (a release build embeds libkrunfw).
     #[tokio::test]

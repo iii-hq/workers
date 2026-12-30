@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent A. The beneath-walk that admission (C1) and the folder proxy
-//! (C2) share, the mount view and the path of a held descriptor.
+//! The beneath-walk that admission and the folder proxy share, the mount view
+//! and the path of a held descriptor.
 
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;

@@ -514,7 +514,7 @@ pub struct WorkerEndReason {
 }
 
 /// The adapter ended a sealed VM that used more host memory than its limit
-/// allows: on macOS, the memory watchdog (P42).
+/// allows: on macOS, the memory watchdog.
 pub const FX_SEAL_MEMORY_LIMIT: &str = "FX_SEAL_MEMORY_LIMIT";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

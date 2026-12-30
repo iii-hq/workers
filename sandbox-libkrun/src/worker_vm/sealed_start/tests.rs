@@ -225,7 +225,7 @@ async fn inert_boot(
                         Err(_) => break,
                     }
                 }
-                // 'M': the memory watchdog ends the run (P42). The boot owner
+                // 'M': the memory watchdog ends the run. The boot owner
                 // sends its last page and its typed end record, then exits 1.
                 Some(b'M') => {
                     let over = crate::sealed::limits::MemoryOver {
@@ -271,7 +271,7 @@ impl Fixture {
         Arc::new(self.vms())
     }
     /// The manager; in an `isolated` child, with that child's synthetic
-    /// home, whose image cache the staging reads (round 4: never `$HOME`).
+    /// home, whose image cache the staging reads (never `$HOME`).
     fn vms(&self) -> WorkerVms {
         let vms = WorkerVms::new(
             self.root.join("manager"),
@@ -324,7 +324,7 @@ impl Fixture {
     }
 }
 
-/// R7 rev 3: any host folder, read-only or writable, but only a project
+/// Any host folder, read-only or writable, but only a project
 /// token grants a writable one. Both refusals come before selection.
 #[tokio::test]
 async fn a_writable_folder_needs_project_authority_before_selection() {
@@ -587,7 +587,7 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
     .unwrap();
 }
 
-/// Rev 3.4, the managed route (no provisioned placement, like `from_env`):
+/// The managed route (no provisioned placement, like `from_env`):
 /// exact files, read-only or read-write, are admitted by the host folder
 /// rules on both boundaries and reach the boot child; a scoped token never
 /// gets a writable one. Then one mixed run: two folders and two files.
@@ -668,7 +668,7 @@ async fn exact_files_on_the_managed_route_reach_the_boot_child() {
     }
     let (error, selected, reached) = start(req, SealBoundary::Vm).await;
     assert_eq!((selected, reached), (1, 1), "{error}");
-    // Rev 3.4: a writable folder must not hold an exact file of the run; a
+    // A writable folder must not hold an exact file of the run; a
     // read-only one may.
     std::fs::write(f.root.join("drafts/c"), b"c").unwrap();
     std::fs::write(f.root.join("notes/c"), b"c").unwrap();
@@ -1131,7 +1131,7 @@ async fn seal_events_after_reap_answers_the_final_page() {
     .unwrap();
 }
 
-/// Smoke case a41: the memory watchdog's end reaches `worker::status` as a
+/// The memory watchdog's end reaches `worker::status` as a
 /// typed end reason, not only as the boot owner's exit code 1. Its final page
 /// stays. A run that ends by itself in another way has none.
 #[tokio::test]
@@ -1204,7 +1204,7 @@ fn proxy_running() -> bool {
     })
 }
 
-/// Rev 3.3: a run with folders ends in order, by itself or by a stop, on
+/// A run with folders ends in order, by itself or by a stop, on
 /// the VM and the jail. The view closes the stream, the proxy exits 0: no
 /// provider loss, so the run keeps its final page and its receipt.
 #[tokio::test]
@@ -1379,7 +1379,7 @@ async fn a_guest_command_line_refusal_with_exact_files_keeps_its_reason() {
     .unwrap();
 }
 
-/// C4 (try-9): a jail boot with a folder fails, then its drain is
+/// A jail boot with a folder fails, then its drain is
 /// unconfirmed. The start reports the boot's refusal first, with its code
 /// (S305); the stop's stage follows it.
 #[tokio::test]
@@ -1534,7 +1534,7 @@ async fn a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss() {
     .unwrap();
 }
 
-/// The manager's side of smoke cases 45, 46 and 41 (the boot owner's rule is
+/// The manager's side of these exits (the boot owner's rule is
 /// `sealed_vm::linux::end_exact`): a VM run with exact files whose workload
 /// ends by itself with a non-zero code, or whose VMM the memory limit kills.
 /// The boot owner reaps the VMM, writes its proof, closes its lanes and exits

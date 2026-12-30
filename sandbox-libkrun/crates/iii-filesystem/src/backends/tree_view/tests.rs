@@ -588,7 +588,7 @@ fn a_reply_to_no_request_ends_the_view() {
     peer.reply(id + 100, Ok(&Reply::Attr(attr(6))));
     assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
     assert_eq!(op::GETATTR, Request::Getattr { node: 1 }.op());
-    // The view's own fault: ABORT before its close (rev 3.5).
+    // The view's own fault: ABORT before its close.
     assert_eq!(peer.next().1, Request::Abort);
 }
 
@@ -664,7 +664,7 @@ fn a_name_over_255_bytes_fails_alone_and_the_stream_stays_up() {
     assert_eq!(max.join().unwrap().unwrap(), 7);
 }
 
-/// Review: the reader's fault never waits for a caller that holds the
+/// The reader's fault never waits for a caller that holds the
 /// stream mid-frame (that caller may wait for this reader); the caller
 /// sends ABORT after its whole frame. The view then shuts its write side
 /// only and reads on: the peer's replies after the fault never fail.
@@ -741,7 +741,7 @@ fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
     assert_eq!(errno(view.getattr(CTX, 6, None).unwrap_err()), libc::EIO);
 }
 
-/// Review M1: a frame cut by a failed send keeps its real tail; the ABORT
+/// A frame cut by a failed send keeps its real tail; the ABORT
 /// goes after it, so the proxy reads one whole frame, then ABORT, never
 /// ABORT's bytes as the cut frame's rest. A panic mid-frame (a poisoned
 /// lock) the same, on the reader's fault.
@@ -779,7 +779,7 @@ fn an_abort_after_a_cut_frame_follows_its_real_tail() {
     assert_eq!(peer.next().1, Request::Abort);
 }
 
-/// Review L3: the reader's ABORT never blocks on a full stream. Whole
+/// The reader's ABORT never blocks on a full stream. Whole
 /// requests fill the send buffer (no caller holds the stream); the peer
 /// reads none and sends 3 MiB of replies. The reader drops them while it
 /// waits to send ABORT (the peer's writes time out if it blocked).

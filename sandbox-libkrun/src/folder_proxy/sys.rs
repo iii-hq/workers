@@ -1,5 +1,5 @@
 //! C: the proxy's host calls. Every open is beneath a held directory,
-//! follows no link and crosses no mount. Linux: one `openat2`. macOS (R8):
+//! follows no link and crosses no mount. Linux: one `openat2`. macOS:
 //! one `openat` per plain name, the device checked at each step
 //! (`sys/macos.rs`).
 use super::tree::Errno;

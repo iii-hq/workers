@@ -1,5 +1,5 @@
 //! Roles: which payload the door runs, the `argv[1]` values it allows, and the
-//! rules for the rest of argv and for the environment (design sections 3, 12).
+//! rules for the rest of argv and for the environment.
 //!
 //! | role | payload file      | argv[0] set by the door | argv[1] allowed                       | rest of argv | env          | arches signed       | payload copied |
 //! |------|-------------------|-------------------------|---------------------------------------|--------------|--------------|---------------------|----------------|
@@ -14,7 +14,7 @@ pub const SIG_SUFFIX: &str = ".iii-sig";
 /// `argv[1]` values of role `vmm`.
 pub const VMM_MODES: &[&str] = &["__sealed-vmm"];
 /// `argv[1]` values of role `jail`. Not `install`/`uninstall`: v2 `iii-jail`
-/// has none (design section 12, review M5).
+/// has none.
 pub const JAIL_MODES: &[&str] = &["__managed-v1", "run", "build", "probe"];
 
 /// What the payload is.
@@ -126,7 +126,7 @@ impl Role {
 
     /// Whether the door runs a private copy of the payload (sealed memfd,
     /// mode 0100) in place of the caller's descriptor, so the payload stays
-    /// non-dumpable after the exec (design section 12, review H2).
+    /// non-dumpable after the exec.
     pub const fn copies_payload(self) -> bool {
         match self {
             Role::Vmm => false,

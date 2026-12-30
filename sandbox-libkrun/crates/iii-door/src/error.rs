@@ -5,10 +5,10 @@
 //! iii-door: <token>: <text>
 //! ```
 //!
-//! Texts never name a key id, a key or a hash (design section 4.1). Tokens
+//! Texts never name a key id, a key or a hash. Tokens
 //! and exit codes are an interface: the adapter maps `check`'s token to its
 //! readiness reason (`sandbox-libkrun` `sealed::door::DoorUnready`), and tests
-//! and smoke cases match them. Add variants; never reuse a token.
+//! match them. Add variants; never reuse a token.
 //!
 //! | exit | when                                                                 |
 //! |------|----------------------------------------------------------------------|
@@ -22,7 +22,7 @@
 //!
 //! After a successful exec the process is the payload, so its exit codes are
 //! the payload's: the adapter learns a start refusal's reason by running
-//! `check` from the same state (design section 12, Readiness).
+//! `check` from the same state (Readiness).
 
 use std::fmt;
 
@@ -45,7 +45,7 @@ pub enum DoorError {
     /// `/proc/self/status` could not be read through a procfs descriptor, or
     /// did not parse.
     StatusUnreadable,
-    /// `Seccomp:` is not `0`: a filter is attached (design section 12, H1).
+    /// `Seccomp:` is not `0`: a filter is attached.
     Seccomp,
     /// euid is 0.
     Root,
@@ -237,8 +237,7 @@ impl DoorError {
         }
     }
 
-    /// The exit code in `v1 check`: 2 for usage, 3 for every refusal (design
-    /// section 3); the token tells them apart.
+    /// The exit code in `v1 check`: 2 for usage, 3 for every refusal; the token tells them apart.
     pub fn check_exit_code(&self) -> i32 {
         match self {
             DoorError::Usage => EXIT_ENTRY,

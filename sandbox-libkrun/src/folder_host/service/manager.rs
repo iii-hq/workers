@@ -31,7 +31,7 @@ pub(super) enum Start {
     // An empty struct variant: a unit variant would ignore extra fields.
     #[serde(rename = "private-exact-manager-v1")]
     Exact {},
-    /// F12 v2: host folders (any mode, plain host paths in the start
+    /// Grants manager v2: host folders (any mode, plain host paths in the start
     /// request) and exact files; with `exact_root`, the exact files' project
     /// apart from the source root.
     #[serde(rename = "private-grants-manager-v2")]
@@ -152,7 +152,7 @@ pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::
 }
 
 /// Holds the exact project of `start` (one `P` packet), if any, and replies
-/// `{"exact_project":bool}`. `true` with the grants manager (F12 v2).
+/// `{"exact_project":bool}`. `true` with the grants manager (v2).
 fn place(
     manager: WorkerVms,
     start: Start,

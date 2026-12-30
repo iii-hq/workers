@@ -2,7 +2,7 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 //! The private child frame from the boot owner to the VMM exec (moved from
-//! `linux.rs`, R8: the same frame on macOS).
+//! `linux.rs`: the same frame on macOS).
 use super::grants;
 use super::unsupported;
 use std::io;
@@ -36,7 +36,7 @@ pub(in crate::cli::sealed_vm) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::cli::sealed_vm) folders: Option<RawFd>,
 }
-/// R2: the frame bound is derived from the exact file count, which leads
+/// The frame bound is derived from the exact file count, which leads
 /// the frame: the fixed fields, then one mode (`false,`) per file.
 fn cfg_max(files: u32) -> Option<usize> {
     const FIXED: usize = 64 * 1024;

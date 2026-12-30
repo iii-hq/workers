@@ -18,7 +18,7 @@ use super::symlinks;
 /// A copy in `~/.iii/lib/` that differs from the embedded bytes (another build's
 /// firmware; the macOS name carries no version) is replaced by the embedded one.
 ///
-/// Rev 3.6f: `~/.iii/lib` is this user's: a group-writable one is set to
+/// `~/.iii/lib` is this user's: a group-writable one is set to
 /// 0700 with a warning; one of another user, or writable by others, is
 /// refused. A copy there that is not strict ([`lib_dir_fault`]) is never
 /// loaded: the embedded bytes replace it, or the start is refused.
@@ -50,7 +50,7 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
         private(lib)?;
         remove_stale_copies(lib);
     }
-    // Rev 3.6f: a copy there that is not strict; the resolution chain skips it.
+    // A copy there that is not strict; the resolution chain skips it.
     let lax = home_lib
         .as_deref()
         .filter(|d| d.join(&filename).symlink_metadata().is_ok())
@@ -122,7 +122,7 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
 )]
 pub(crate) struct NotEmbedded;
 
-/// Round 4: removes the temporary copies and links
+/// Removes the temporary copies and links
 /// (`.libkrunfw.<name>.<pid>`) that an earlier start of this adapter left in
 /// `lib`, a private folder, when their process is gone or is this one. An
 /// older adapter made the copies under the umask; one the group can write,
@@ -304,7 +304,7 @@ mod tests {
         });
     }
 
-    /// Rev 3.6f: a group-writable `~/.iii/lib` is set to 0700 and kept; a
+    /// A group-writable `~/.iii/lib` is set to 0700 and kept; a
     /// copy in it that the group or others can write is never loaded but
     /// replaced from the embedded bytes, 0755; one that others can write
     /// with no embedded bytes is refused, unless the system has its own.
@@ -356,7 +356,7 @@ mod tests {
         });
     }
 
-    /// Rev 3.6f: a `~/.iii/lib` that others can write, or of another user, is
+    /// A `~/.iii/lib` that others can write, or of another user, is
     /// refused with a text that names no host path, and is left as it is.
     #[cfg(not(target_os = "macos"))]
     #[test]
@@ -388,7 +388,7 @@ mod tests {
         }
     }
 
-    /// Round 4: a temporary copy that an earlier start left, which the group
+    /// A temporary copy that an earlier start left, which the group
     /// can write, is removed before the scan; one of a live process stays.
     #[cfg(not(target_os = "macos"))]
     #[test]
@@ -426,9 +426,9 @@ mod tests {
         });
     }
 
-    /// Round 4: `~/.iii` and every folder above it take the 3.6d rule on the
-    /// lib path too. A sticky `~/.iii` passes (review F1), and group write
-    /// with a private group (decision 3); one that others can write, or
+    /// `~/.iii` and every folder above it take the folder rule on the
+    /// lib path too. A sticky `~/.iii` passes, and group write
+    /// with a private group; one that others can write, or
     /// another owner above, and no copy there is loaded or made.
     #[cfg(not(target_os = "macos"))]
     #[test]

@@ -376,7 +376,7 @@ async fn lost_waiter_is_not_a_normal_close() {
     assert!(matches!(owner.close().await, Err(Error::Unreaped)));
 }
 
-/// C4 (try-9): the boot owner's typed refusal and a lost reap are both ready
+/// The boot owner's typed refusal and a lost reap are both ready
 /// at the first poll. The refusal is the first cause and stays the error.
 #[tokio::test]
 async fn a_refusal_ready_with_a_lost_reap_stays_the_start_error() {

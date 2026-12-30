@@ -1,4 +1,4 @@
-//! The decision over a hashed payload (design sections 4.3, 12). Pure: the
+//! The decision over a hashed payload. Pure: the
 //! same function for `check` and for an exec.
 
 use crate::{

@@ -311,7 +311,7 @@ async fn registry(layer_body: LayerBody) -> SocketAddr {
     registry_with(layer_body, Token::None).await.0
 }
 
-/// F22: a connection that is open but never answers held a pull for minutes.
+/// A connection that is open but never answers held a pull for minutes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registry_that_accepts_and_never_answers_fails_in_the_read_phase() {
     let (addr, accepted) = silent_server("127.0.0.1:0").await;
@@ -434,7 +434,7 @@ async fn a_pull_that_works_asks_for_one_token() {
     let _ = std::fs::remove_dir_all(rootfs.parent().unwrap().parent().unwrap());
 }
 
-/// F22's other shape: TCP connects but the TLS handshake never ends.
+/// The other shape: TCP connects but the TLS handshake never ends.
 /// `127.0.0.2` is not a plain-HTTP registry, so the client speaks TLS.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]

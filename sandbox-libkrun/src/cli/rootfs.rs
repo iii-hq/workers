@@ -20,7 +20,7 @@ pub fn clone_rootfs(base: &std::path::Path, dest: &std::path::Path) -> Result<()
     .arg(base.as_os_str())
     .arg(dest.as_os_str());
     let spawned = {
-        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // No daemon spawn between a sealed descriptor's
         // creation and its FD_CLOEXEC.
         #[cfg(target_os = "macos")]
         let _fds = crate::sealed::platform::fd_lock();
@@ -39,7 +39,7 @@ pub fn clone_rootfs(base: &std::path::Path, dest: &std::path::Path) -> Result<()
 /// its top folder then set to the base's mode without group or other write,
 /// on its own descriptor. `cp -a` keeps the base's mode, and a base folder
 /// made under umask 002 or 000 is 0775 or 0777: a start replaces a `root`
-/// that others could write (review H1), so it would replace every clone.
+/// that others could write, so it would replace every clone.
 pub fn clone_root(base: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     clone_rootfs(base, dest)?;

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The OS-free parts of the sealed VM (R8), shared by the Linux KVM path
+//! The OS-free parts of the sealed VM, shared by the Linux KVM path
 //! (`linux.rs`) and the macOS HVF path (`macos.rs`): the private child frame
 //! (`config`), the guest command line check (`cmdline`), the VMM's progress
 //! bytes (`startup`, `entry`) and the grant devices (`grants`). Moved from

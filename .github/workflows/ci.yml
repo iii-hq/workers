@@ -911,7 +911,7 @@ jobs:
       - name: Door root step (ephemeral key)
         run: bash ../.github/scripts/door_ci.sh install target/x86_64-unknown-linux-musl/release --dev-key
 
-      # F25: the installed door runs no arbitrary binary, only signed payloads.
+      # The installed door runs no arbitrary binary, only signed payloads.
       - name: Door regression on a host that restricts user namespaces
         run: |
           python3 -I ../.github/scripts/door_regression.py --launcher target/x86_64-unknown-linux-musl/release/iii-jail \
@@ -1061,7 +1061,7 @@ jobs:
       - name: Door root step (ephemeral key)
         run: bash ../.github/scripts/door_ci.sh install target/aarch64-unknown-linux-musl/release --dev-key
 
-      # F25: the installed door runs no arbitrary binary, only signed payloads
+      # The installed door runs no arbitrary binary, only signed payloads
       # (among them the launcher's probe, which failed above).
       - name: Door regression on a host that restricts user namespaces
         run: |

@@ -1,4 +1,4 @@
-//! At most one `folders` and one `files` device (F3, F8): preconnected
+//! At most one `folders` and one `files` device: preconnected
 //! endpoints and lanes, never a host path.
 //!
 //! Both hosts build the same devices.

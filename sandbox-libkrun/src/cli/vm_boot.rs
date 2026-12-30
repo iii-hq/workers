@@ -295,7 +295,7 @@ pub fn resolve_krunfw_file_path() -> Option<std::path::PathBuf> {
     crate::cli::firmware::resolve::resolve_libkrunfw_file()
 }
 
-/// Round 4: the kernel `__vm-boot` boots: libkrunfw by the full path of a
+/// The kernel `__vm-boot` boots: libkrunfw by the full path of a
 /// checked copy (`libkrunfw_choice`), and `/init.krun`. Without a copy, the
 /// boot fails here with the reason (no path): never a load by name through
 /// the dynamic linker's search path, which could find another copy.
@@ -1694,7 +1694,7 @@ mod tests {
         }
     }
 
-    /// Round 4: the kernel loads libkrunfw only by the full path of a
+    /// The kernel loads libkrunfw only by the full path of a
     /// checked copy. With none, the boot fails with the reason, which names
     /// no path; never a kernel without a path (a load by name). A relative
     /// III_LIBKRUNFW_PATH is refused.

@@ -32,7 +32,7 @@ pub(super) enum ReservationPins<'a> {
     Direct(&'a PinnedMountSet),
     #[cfg(target_os = "linux")]
     Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
-    /// Rev 3.4: exact files admitted by the host folder rules.
+    /// Exact files admitted by the host folder rules.
     #[cfg(any(target_os = "linux", sealed_hvf))]
     Host(&'a crate::sealed::mounts::mediated::EligibleFiles),
 }
@@ -50,7 +50,7 @@ impl ReservationPins<'_> {
 pub(super) const STATE_ENTRY_LIMIT: usize = 4096;
 
 /// The hard `RLIMIT_NOFILE`, the most writable scopes one record may hold
-/// (R7 rev 3: no count cap; the host is the limit). A sealed scope is a
+/// (no count cap; the host is the limit). A sealed scope is a
 /// pinned mount and holds a descriptor. 0 when the limit cannot be read.
 fn scope_limit() -> usize {
     let mut limit = libc::rlimit {
@@ -78,13 +78,13 @@ fn refused(reason: &str) -> SandboxError {
 pub(super) fn state_fault(reason: &str) -> SandboxError {
     SandboxError::BootFailed(reason.to_owned())
 }
-/// Rev 3.6: the object at the end of `chain` (named by `named`) is in, at or
+/// The object at the end of `chain` (named by `named`) is in, at or
 /// above one of `roots`; not in one through a `.iii` name.
 fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id], named: &Path) -> bool {
     let visible = &chain[index::hidden_depth(chain, named, Path::new(""))..];
     roots.iter().any(|r| r.holds(visible) || r.within(chain))
 }
-/// Rev 3.6: the first run wins. Never names the other run's path or worker;
+/// The first run wins. Never names the other run's path or worker;
 /// the host log has the VM id of the live run or build (`other`).
 fn live_overlap(other: &str) -> SandboxError {
     tracing::warn!(
@@ -95,7 +95,7 @@ fn live_overlap(other: &str) -> SandboxError {
         "a writable grant overlaps a live sealed run's writable grant".into(),
     )
 }
-/// Rev 3.6: the ledger holds each live writable folder by its root chain.
+/// The ledger holds each live writable folder by its root chain.
 /// A folder whose chain cannot be read is refused, with no path.
 #[cfg(any(target_os = "linux", sealed_hvf))]
 pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
@@ -107,7 +107,7 @@ pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
         )
     })
 }
-/// Review C14: a part of a path is missing, or one above it is now a file.
+/// A part of a path is missing, or one above it is now a file.
 fn missing(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -121,10 +121,10 @@ pub(super) fn gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| missing(&e))
 }
 
-/// Review C14: which grant of the run a build that makes `path` again (it
+/// Which grant of the run a build that makes `path` again (it
 /// does not exist) would write in or over: one of `mine`, the run's writable
 /// folder roots, at or above `path`, by the identity chain of its nearest
-/// folder that exists and the parts below it; or (round 2) one of `files`,
+/// folder that exists and the parts below it; or one of `files`,
 /// the run's writable exact files, as a part of `path` that is now a file.
 /// A chain that cannot be read counts as a folder when `closed` (fail
 /// closed), else as none.
@@ -164,7 +164,7 @@ fn under_a_grant(
 
 const IN_A_FOLDER: &str = "in a writable folder";
 
-/// Review C14 round 2: the folder an unproven record names, by its identity
+/// The folder an unproven record names, by its identity
 /// chain only: no owner, mode or mount rule, as it is a hint and no proof.
 /// Links above the name are followed, not one at the name. `None` when no
 /// folder is at the name (a link, a FIFO, a file: ENOTDIR, ELOOP), or its
@@ -176,9 +176,9 @@ fn hinted_folder(path: &Path) -> Option<FolderRoot> {
     FolderRoot::of(&File::from(dir)).ok()
 }
 
-/// Review C14: a recorded build directory that does not exist, named in a
+/// A recorded build directory that does not exist, named in a
 /// host root or in `~`, and `what` of the run it would be made in or over.
-/// The host path goes to the log only (review L7).
+/// The host path goes to the log only.
 fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf], what: &str) -> SandboxError {
     let named = roots
         .iter()
@@ -198,7 +198,7 @@ fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf], what: &str) -> San
     refused(&text)
 }
 
-/// Review C14: a refusal for the build directory that VM `vm` recorded: it
+/// A refusal for the build directory that VM `vm` recorded: it
 /// names the VM.
 pub(super) fn of_record(vm: &str, e: SandboxError) -> SandboxError {
     let named = |m: String| format!("{m} (the build directory that VM {vm} recorded)");
@@ -218,7 +218,7 @@ fn state_io(e: io::Error) -> SandboxError {
 pub(super) struct Exclusions {
     held: Vec<Witness>,
     index: index::Held,
-    /// Rev 3.6: the live runs' writable folder roots, with each run's VM id.
+    /// The live runs' writable folder roots, with each run's VM id.
     roots: Vec<(String, FolderRoot)>,
 }
 
@@ -230,7 +230,7 @@ impl Exclusions {
             roots: vec![],
         }
     }
-    /// Rev 3.6: a build writes neither in nor above a live run's writable
+    /// A build writes neither in nor above a live run's writable
     /// folder, by the chain of `named`, the existing part of the build path.
     /// The rest is made below the chain's end, never above a root. In a
     /// folder through a `.iii` name is no overlap (`hidden_depth`).
@@ -251,7 +251,7 @@ impl Exclusions {
             None => Ok(()),
         }
     }
-    /// Rev 3.6 for a build that takes the proof (an exact-file seal is
+    /// The same rule for a build that takes the proof (an exact-file seal is
     /// live): also the host rule against each live writable folder root.
     fn check_roots_proved(
         &self,
@@ -267,7 +267,7 @@ impl Exclusions {
         }
         Ok(())
     }
-    /// Rev 3.6 when only folder runs are live: a proved containment is the
+    /// The same rule when only folder runs are live: a proved containment is the
     /// one refusal. No proof runs; a path whose chain cannot be read is no
     /// overlap.
     fn check_roots_only(&self, path: &Path, may_create: bool) -> Result<(), SandboxError> {
@@ -297,7 +297,7 @@ impl Exclusions {
         self.index.insert(&w);
         self.held.push(w);
     }
-    /// No count bound on what one audit walks (R7 rev 3).
+    /// No count bound on what one audit walks.
     fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
         w.validate(vms)
     }
@@ -569,7 +569,7 @@ impl WorkerVms {
             None,
         )
     }
-    /// `roots`: the run's writable folder roots (Rev 3.6), held in its
+    /// `roots`: the run's writable folder roots, held in its
     /// record until the generation ends.
     pub(super) fn reserve_sealed_generation(
         &self,
@@ -620,10 +620,10 @@ impl WorkerVms {
                 },
             )
         };
-        // Smoke case 47: the staging folders of released claims, removed
+        // The staging folders of released claims, removed
         // after the flock and `claims`, which drop first.
         let mut released = ended::Released::default();
-        // No path waits for the flock while it holds `slots` (review M3: a
+        // No path waits for the flock while it holds `slots` (a
         // spawn waits for `slots` while it holds the flock). `slots` is let
         // go above and taken again after the flock is released.
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
@@ -633,9 +633,9 @@ impl WorkerVms {
         if self.builds().contains(&vm) {
             return Err(SandboxError::BuildInProgress(vm.clone()));
         }
-        // Smoke case 47: a claim whose run ended with its adapter is released.
+        // A claim whose run ended with its adapter is released.
         let kept = ended::reclaim(&self.base, &mut released)?;
-        // R7 soak S1: so is the record of a build whose adapter is gone.
+        // So is the record of a build whose adapter is gone.
         let writers = ledger::reclaim_writers(&self.base)?;
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
@@ -708,7 +708,7 @@ impl WorkerVms {
             if !writes && roots.is_empty() {
                 continue;
             }
-            // Rev 3.6, the first run wins, on a proved containment only: no
+            // The first run wins, on a proved containment only: no
             // writable exact file of one live run in another's writable
             // folder; nor a live build's proved writable directory in, at or
             // above this run's folders. An unproved footprint is no overlap.
@@ -734,7 +734,7 @@ impl WorkerVms {
             if !writes {
                 continue;
             }
-            // R7 soak S1: a writer's refusal names its record.
+            // A writer's refusal names its record.
             let scopes = record.scopes().map_err(|e| match &writer {
                 Some(writer) => refused(&writer.refusal("unproved writer footprint")),
                 None => e,
@@ -744,7 +744,7 @@ impl WorkerVms {
                 batch.audit(self, &w)?;
             }
         }
-        // Rev 3.6: another VM's recorded build directory in, at or above
+        // Another VM's recorded build directory in, at or above
         // this run's folders, by its chain; one that cannot be read is no
         // overlap. The run's own build directory may be in them.
         if !roots.is_empty() {
@@ -758,7 +758,7 @@ impl WorkerVms {
                 }
             }
         }
-        // Review C14: the recorded build directories, of this session or not.
+        // The recorded build directories, of this session or not.
         // With writable exact files, every readable record (an unreadable one
         // is S216); with writable folders only, the folders that are gone.
         let records = if writes {
@@ -769,7 +769,7 @@ impl WorkerVms {
             Vec::new()
         };
         for (id, dir, proven) in records {
-            // Round 2: a name that is not absolute names no folder.
+            // A name that is not absolute names no folder.
             if !dir.is_absolute() {
                 continue;
             }
@@ -777,7 +777,7 @@ impl WorkerVms {
                 if !writes {
                     continue;
                 }
-                // Round 3: the name is one of the run's writable files (by
+                // The name is one of the run's writable files (by
                 // lstat: a link at the name is none). A build that makes the
                 // folder again replaces it.
                 use std::os::unix::fs::MetadataExt;
@@ -802,7 +802,7 @@ impl WorkerVms {
                         Err(e) => return Err(named(e)),
                     }
                 } else {
-                    // Round 2: maybe another project's, so a hint only: by
+                    // Maybe another project's, so a hint only: by
                     // identity, the run's writable files and its folder may
                     // not hold each other. No owner, mode, device, mount or
                     // tree rule; no folder at the name holds none.
@@ -837,7 +837,7 @@ impl WorkerVms {
         }
         // One durable high-water mark outside prunable VM state: even a destroy plus
         // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.
-        // Rev 3.6h: by descriptor from the state folder `lock` holds, which
+        // By descriptor from the state folder `lock` holds, which
         // `ensure` proved with the counter's entries.
         let counter = match at::folder(&lock, SEALED_INSTANCES.as_ref()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -854,7 +854,7 @@ impl WorkerVms {
             counter => counter,
         }
         .map_err(state_io)?;
-        // Review M1: `stored` was read before the flock. An ordinary start in
+        // `stored` was read before the flock. An ordinary start in
         // another adapter process on this state folder may have booted the key
         // since; under the flock its `state.json` shows it.
         let dir = super::state_dir::vm_dir_proven(&lock, &self.base, &vm)?;

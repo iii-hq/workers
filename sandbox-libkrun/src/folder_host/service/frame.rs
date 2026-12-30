@@ -72,7 +72,7 @@ pub(in crate::folder_host) fn read<T: DeserializeOwned>(
     serde_json::from_slice(&data).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// One frame with no fixed cap (R2): its bound is derived from its own
+/// One frame with no fixed cap: its bound is derived from its own
 /// content, `bound(&value)` bytes at most. The header alone is checked
 /// against `ceiling` before any body byte is read. The body grows only as its
 /// bytes arrive before `end`, never from the header alone.

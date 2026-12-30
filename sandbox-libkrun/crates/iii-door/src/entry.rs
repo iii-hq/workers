@@ -1,10 +1,10 @@
-//! Entry checks (design sections 4.1, 12). Each check is a function over a
+//! Entry checks. Each check is a function over a
 //! parsed `/proc/self/status`, so tests use text fixtures.
 //!
 //! [`check_process`] runs them in this order; the first failure wins:
 //!
 //! ```text
-//! seccomp     Seccomp: 0                       (first: after it, return values are honest; review H1-A)
+//! seccomp     Seccomp: 0                       (first: after it, return values are honest)
 //! root        euid != 0
 //! ids         uid == euid == suid == fsuid
 //! caps        CapInh == CapPrm == CapEff == CapAmb == 0
@@ -248,7 +248,7 @@ const STATUS_MAX: usize = 64 * 1024;
 #[cfg(target_os = "linux")]
 const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 
-/// Read `/proc/self/status` (review H1 fix 1): open it on a descriptor >= 3
+/// Read `/proc/self/status`: open it on a descriptor >= 3
 /// with `O_RDONLY|O_CLOEXEC`, refuse unless `fstatfs` reports
 /// `PROC_SUPER_MAGIC`, fill every output buffer with a known pattern before
 /// each call and refuse if a call did not write it, read to EOF, at most 64
@@ -327,8 +327,8 @@ pub fn dumpable() -> i32 {
 }
 
 /// The payload and signature descriptors: open (`fcntl(F_GETFD)`), >= 3,
-/// different, and set `FD_CLOEXEC` on both before anything else runs (review
-/// L1). `sig` `None` is `-`. Failure: [`DoorError::Fds`].
+/// different, and set `FD_CLOEXEC` on both before anything else runs. `sig`
+/// `None` is `-`. Failure: [`DoorError::Fds`].
 #[cfg(target_os = "linux")]
 pub fn check_fds(payload: i32, sig: Option<i32>) -> Result<(), DoorError> {
     if payload < 3 || sig.is_some_and(|s| s < 3 || s == payload) {
@@ -462,7 +462,7 @@ voluntary_ctxt_switches:\t1\n";
             let s = parsed(&text).unwrap();
             assert_eq!(check_process(&s, 0), Err(want), "{text}");
         }
-        // The bounding set is not an entry rule (design section 4.1).
+        // The bounding set is not an entry rule.
         let s = parsed(&with(
             "CapBnd:\t000001ffffffffff",
             "CapBnd:\t0000000000000000",
@@ -596,7 +596,7 @@ voluntary_ctxt_switches:\t1\n";
     }
 }
 
-/// The review's H1-A attack against real kernel state: a process sets
+/// The filtered-process attack against real kernel state: a process sets
 /// no_new_privs and attaches a static seccomp filter, then runs the entry
 /// checks. Each case runs in a fresh copy of this test binary (the filter
 /// stays for the life of the process).

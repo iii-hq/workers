@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Negative hints for the private host manager and qualification harness only.
+//! Negative hints for the private host manager and platform test harness only.
 //! Never accept these as readiness, authority, ownership or cleanup evidence.
 
 use serde::{Deserialize, Serialize};

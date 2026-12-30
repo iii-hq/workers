@@ -288,8 +288,8 @@ fn handles_check_their_file_at_every_use() {
     assert_eq!(t.dir(dh).err(), Some(libc::EBADF));
 }
 
-/// The host mode shows: set-ID bits (rev 3.5: a chmod sends them back to
-/// keep them) and, in a read-only folder, the write bits (rev 3.6b).
+/// The host mode shows: set-ID bits (a chmod sends them back to
+/// keep them) and, in a read-only folder, the write bits.
 #[test]
 fn attributes_show_the_host_mode() {
     let d = tempfile::tempdir().unwrap();

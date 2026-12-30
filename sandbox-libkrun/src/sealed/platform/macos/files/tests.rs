@@ -239,7 +239,7 @@ fn a_grant_above_a_protected_folder_probes_it() {
     );
 }
 
-/// Review G6 M1: the protected folders a grant holds are found by
+/// The protected folders a grant holds are found by
 /// identity, so another spelling of the home holds them too.
 #[test]
 fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
@@ -266,7 +266,7 @@ fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
     }
 }
 
-/// Review G6 M2: a grant of the home also probes the Full Disk Access
+/// A grant of the home also probes the Full Disk Access
 /// folders; a grant that holds other apps' data is refused (each app's data
 /// has its own prompt, so no sample stands for all), by any spelling.
 #[test]
@@ -347,7 +347,7 @@ fn a_linked_home_is_resolved_before_the_walk() {
     );
 }
 
-/// Review G6 L1: `/dev/fd/N` is never opened by the probe (that would read
+/// `/dev/fd/N` is never opened by the probe (that would read
 /// from this process's own open file), directly or through a link.
 #[test]
 fn a_device_path_is_never_probed() {

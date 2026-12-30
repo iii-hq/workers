@@ -1,4 +1,4 @@
-//! The one `folders` device of a sealed run (R7 rev 3): a FUSE client of the
+//! The one `folders` device of a sealed run: a FUSE client of the
 //! folder proxy over one TreeFs stream (`crate::tree_proto`). FUSE inode =
 //! proxy node; inode 1 = `TOP`, entry `"{j}"` = root of folder `j`. Entry
 //! and attribute TTL 0; `AUTO_INVAL_DATA`; no `DIRECT_IO`, no writeback
@@ -26,7 +26,7 @@
 //! before it reads the `ABORT`, so the proxy never takes the end for an
 //! orderly close.
 //!
-//! macOS (R8): the guest speaks Linux values, the proxy and this host
+//! macOS: the guest speaks Linux values, the proxy and this host
 //! macOS ones. OPEN and CREATE flags go to host values before the mask
 //! (`translate_open_flags`); every error, the proxy's and this view's, goes
 //! to its Linux errno (`linux_errno`) as the FUSE reply. RENAME flags and

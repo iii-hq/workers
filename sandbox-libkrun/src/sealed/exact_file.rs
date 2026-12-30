@@ -16,7 +16,7 @@ pub(crate) use client::Client;
 pub(crate) use client::require_idle;
 #[cfg(sealed_hvf)]
 pub(crate) use end::prove as prove_end;
-#[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
+#[cfg_attr(sealed_hvf, allow(unused_imports))]
 pub(crate) use host::Owner;
 pub(crate) use sqlite::{Admitted, Paths, admit};
 

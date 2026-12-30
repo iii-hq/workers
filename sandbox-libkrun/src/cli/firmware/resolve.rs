@@ -6,7 +6,7 @@
 //! On Linux, libkrunfw is looked up in order at:
 //! 1. `III_LIBKRUNFW_PATH` (a file, loaded as named, or a directory)
 //! 2. `~/.iii/lib/` (where the embedded copy is extracted), only when it and
-//!    every entry in it are this user's alone to write (Rev 3.6f)
+//!    every entry in it are this user's alone to write
 //! 3. System paths (`/usr/lib`, `/usr/local/lib`)
 //!
 //! An on-disk iii-init is only taken from `III_INIT_PATH`.
@@ -36,12 +36,12 @@ pub fn resolve_libkrunfw_dir() -> Option<PathBuf> {
 /// `~/.iii/lib` in refusals: never a host path.
 pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
 
-/// Rev 3.6f: why `dir`, the firmware folder, is not used, or `None` when it
+/// Why `dir`, the firmware folder, is not used, or `None` when it
 /// may be (or is missing). It must be a folder of this user with no group or
 /// other write, and so must every entry in it (a link: this user's). The
 /// `__vm-boot` child loads libkrunfw from it by its full path: who can write
-/// an entry chooses code that child runs. Round 4: `~/.iii` and the folders
-/// above it take the 3.6d rule (`home_folders`), or one who can write there
+/// an entry chooses code that child runs. `~/.iii` and the folders
+/// above it take the folder rule (`home_folders`), or one who can write there
 /// could swap the folder; a link's target must be this user's or root's
 /// (`link_fault`); an entry removed during the scan is skipped.
 pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
@@ -101,12 +101,12 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Round 4: why the target of `link`, an entry of the firmware folder, is
-/// not used, or `None` when it may be (or the link was removed). Review
-/// round 3: the link is resolved by the walk of the state folder
+/// Why the target of `link`, an entry of the firmware folder, is
+/// not used, or `None` when it may be (or the link was removed). The link is
+/// resolved by the walk of the state folder
 /// (`host_file`), never by `canonicalize`: each link on the way, the entry
 /// itself first, is read from the proven folder that holds it, so every
-/// folder on every chain takes the 3.6d rule, or one who can write there
+/// folder on every chain takes the folder rule, or one who can write there
 /// could swap a link or a folder. The file it ends on takes
 /// `target_strict`. A link whose target is missing is refused: who can
 /// make that path chooses the target.
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(result, Some(env.path().join(&filename)));
     }
 
-    /// Rev 3.6f: `~/.iii/lib` is skipped when it, or an entry in it, is not
+    /// `~/.iii/lib` is skipped when it, or an entry in it, is not
     /// this user's alone to write: the chain goes on to the system paths.
     #[test]
     fn a_lib_folder_that_others_could_write_is_skipped() {
@@ -370,8 +370,8 @@ mod tests {
         assert!(target_strict(0, 0o100644) && !target_strict(0, 0o100664));
     }
 
-    /// Round 4: a link's target is this user's or root's with no group or
-    /// other write, and its folders take the 3.6d rule; a link to a missing
+    /// A link's target is this user's or root's with no group or
+    /// other write, and its folders take the folder rule; a link to a missing
     /// target is refused.
     #[test]
     fn a_link_target_takes_the_entry_rule() {
@@ -437,7 +437,7 @@ mod tests {
         );
     }
 
-    /// Review round 3: every chain of a link's target takes the 3.6d rule,
+    /// Every chain of a link's target takes the folder rule,
     /// not only the folder of the file it ends on. A link through another
     /// link, or through a folder link, in a folder that others can write is
     /// refused, though the file it ends on is in a private folder.
@@ -500,7 +500,7 @@ mod tests {
         assert_eq!(found, Ok(lib.join(&filename)));
     }
 
-    /// Round 4: an entry removed during the scan is skipped, not refused.
+    /// An entry removed during the scan is skipped, not refused.
     #[test]
     fn an_entry_removed_during_the_scan_is_skipped() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

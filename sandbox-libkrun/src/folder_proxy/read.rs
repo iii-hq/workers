@@ -1,6 +1,6 @@
 //! C: LOOKUP, FORGET, GETATTR, OPEN, READ, RELEASE, OPENDIR, READDIR,
 //! RELEASEDIR, STATFS. Every op re-walks its node from the folder's root
-//! (`Tree::walk`); a listing shows only what LOOKUP admits. macOS (R8): a
+//! (`Tree::walk`); a listing shows only what LOOKUP admits. macOS: a
 //! listing pages from a directory stream (`sys::DirFd`), and an entry the
 //! proxy may not open (no permission) is not listed.
 use super::sys;

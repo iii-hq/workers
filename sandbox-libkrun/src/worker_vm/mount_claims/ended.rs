@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The end of a sealed run whose adapter is gone (smoke case 47). The run's
+//! The end of a sealed run whose adapter is gone. The run's
 //! staging folder is named by its write claim's generation. In it the adapter
 //! records itself, then each helper before it can serve the run (the folder
 //! proxy, the boot owner; on macOS the boot owner records its VMM too). A
@@ -9,7 +9,7 @@
 //! every recorded process is gone and, on Linux, the boot owner's witnesses
 //! show no cgroup leaf and no jail stage left (a jail stage drain that failed
 //! at the run's end counts with the run's leaf retired after it:
-//! `drain::ended_without_leaf`). macOS has no cgroup (P48): the VMM cannot
+//! `drain::ended_without_leaf`). macOS has no cgroup: the VMM cannot
 //! fork (Seatbelt), so the run is drained when its recorded VMM, boot owner
 //! and proxy are gone. Any other state keeps the claim: the refusal of its
 //! key tells why.
@@ -321,7 +321,7 @@ fn helpers_ended(stage: &File) -> Result<(), Held> {
     Ok(())
 }
 
-/// macOS (P48): whether the folder proxy, boot owner and VMM recorded in
+/// macOS: whether the folder proxy, boot owner and VMM recorded in
 /// the run's staging folder `stage` are all gone, the drain proof of a run
 /// with no cgroup. The adapter's stop checks it before it releases the
 /// run's claim.

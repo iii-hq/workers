@@ -83,7 +83,7 @@ fn a_move_never_replaces_a_name() {
     assert_eq!(std::fs::read(t.path().join("kept.1")).unwrap(), b"moved");
 }
 
-/// Review: a name taken between `unused_name_from` and the move is skipped, and
+/// A name taken between `unused_name_from` and the move is skipped, and
 /// the search goes on from the next suffix; a name always taken stops after
 /// `MOVE_TRIES` tries with EEXIST.
 #[test]
@@ -117,7 +117,7 @@ fn a_name_taken_before_the_move_is_skipped() {
     assert_eq!(std::fs::read(t.path().join("again")).unwrap(), b"stays");
 }
 
-/// Review: where the filesystem refuses the no-replace flag (EINVAL on NFS,
+/// Where the filesystem refuses the no-replace flag (EINVAL on NFS,
 /// ENOSYS, ENOTSUP), a file and a folder still move without replace, and
 /// keep their names and bytes.
 #[test]
@@ -154,7 +154,7 @@ fn a_move_without_the_flag_never_replaces() {
     }
 }
 
-/// Review: in the fallback a folder replaces only the empty folder the move
+/// In the fallback a folder replaces only the empty folder the move
 /// made; a non-empty folder or a file there makes the move fail.
 #[test]
 fn a_folder_move_without_the_flag_replaces_no_entry() {

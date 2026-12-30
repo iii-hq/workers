@@ -1,11 +1,11 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Smoke case 47: kill -9 of the adapter while a sealed VM run with a
+//! Kill -9 of the adapter while a sealed VM run with a
 //! writable exact file runs. The boot owner ends on its lifeline's EOF; the
 //! claim and the staging folder stay. A new adapter on the same state folder
 //! releases both once the run's processes are gone, and the key starts again.
-//! Soak S4: a graceful adapter exit never kills the boot owner before it
+//! A graceful adapter exit never kills the boot owner before it
 //! retires its leaf.
 use super::*;
 
@@ -92,7 +92,7 @@ async fn a_claim_left_by_a_killed_adapter_is_released_for_the_next_start() {
     .unwrap();
 }
 
-/// Soak S4: at a graceful exit the adapter's SDK drops its runtime, where the
+/// At a graceful exit the adapter's SDK drops its runtime, where the
 /// sealed start and the run's waiter run, while the run is live. The boot
 /// owner sees its lifeline end and retires its leaf (here 500 ms later, as a
 /// jail's ordered end can); the drop never kills it before that.

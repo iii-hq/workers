@@ -1,5 +1,4 @@
-//! The one path for `check` and exec (design sections 4.3, 4.4, 12, review
-//! M1, L1).
+//! The one path for `check` and exec.
 //!
 //! ```text
 //! admit(request): entry checks ─ env rule ─ fds (CLOEXEC) ─ native arch ─ memfd_noexec
@@ -614,7 +613,7 @@ mod tests {
             exe.to_string_lossy().starts_with("/memfd:iii-jail"),
             "{exe:?}"
         );
-        // Run from the 0100 copy: not dumpable (review H2).
+        // Run from the 0100 copy: not dumpable.
         assert_ne!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 1);
         println!("{MARK}");
     }

@@ -1,4 +1,4 @@
-# Sealed VM: qualification before feature advertisement
+# Sealed VM: checks before feature advertisement
 
 `unavailable()` is a negative preflight (it names the first failed prerequisite), not a receipt. On a host that restricts user namespaces it includes the door's readiness check, which can take seconds the first time and is then cached. `adapter::info` advertises `worker.seal` in the overlay mode when it or the jail's preflight passes, else it lists the reasons in `seal_unavailable`; the start itself stays fail-closed. Installation is private and fail-closed. Two profiles are implemented: Linux x86-64 (native 64-bit GNU ABI, KVM, `sealed_vmm_abi`) and macOS on Apple Silicon (Hypervisor.framework, `sealed_hvf`; see [macOS](#macos-hypervisorframework-apple-silicon)). There is no aarch64 KVM ioctl profile (an aarch64 Linux host seals in the jail) and no Intel Mac profile. Do not run ordinary VM boot on any sealed error.
 

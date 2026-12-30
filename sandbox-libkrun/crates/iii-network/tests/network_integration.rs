@@ -1353,7 +1353,7 @@ fn same_port_again(config: &PollLoopConfig, old: &TestGuest) -> TestGuest {
     guest
 }
 
-/// Soak case 92: a guest reuses a source port as soon as its own side of
+/// A guest reuses a source port as soon as its own side of
 /// the old connection is closed. Here the guest reset the old connection and
 /// its proxy ended, so its socket is Closed but still tracked until the next
 /// cleanup (at most 1 s later). The SYN of the new connection on that pair

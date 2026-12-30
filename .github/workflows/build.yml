@@ -280,7 +280,7 @@ jobs:
       interface_artifact: ${{ needs.resolve.outputs.fx_interface == 'true' && format('build-fx-{0}', inputs.worker) || '' }}
       door_payloads: ${{ needs.resolve.outputs.door_sign == 'true' && endsWith(matrix.target, '-unknown-linux-gnu') }}
 
-  # Signed door (design §7, §12), sandbox-libkrun only. Per Linux unit, the
+  # Signed door, sandbox-libkrun only. Per Linux unit, the
   # release key signs the adapter (role vmm, x86_64 only) and the launcher it
   # embeds (role jail), and the unit's archive is rebuilt from the raw adapter
   # with the .iii-sig files beside it. This job runs no repository code: only

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! R7 rev 3: no product cap on files, folders or sizes. The host is the
+//! No product cap on files, folders or sizes. The host is the
 //! limit: a run the host cannot serve is refused with a typed error (for
 //! example `exact_file::reserve_descriptors`).
 use crate::wire::SealLimits;

@@ -38,12 +38,12 @@ pub(crate) enum Next {
     /// code (0, or the workload's own). Every page before it was read.
     Ended(u8),
     /// The boot owner's typed end record: the memory watchdog ended the run
-    /// (P42, macOS). Every page before it was read.
+    /// (macOS). Every page before it was read.
     MemoryOver(crate::sealed::limits::MemoryOver),
 }
 
 impl<S: AsyncRead + Unpin> Parent<S> {
-    /// Every success delivers exactly one advancing R7 page, including explicit loss, or
+    /// Every success delivers exactly one advancing page, including explicit loss, or
     /// the end record. The caller must persist `next` AND the original retained events
     /// before publishing notices. `dropped > 0` is incomplete evidence. EOF/error is
     /// terminal, not an empty clean page. Consumes self so cancellation cannot retry

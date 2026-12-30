@@ -970,7 +970,7 @@ mod tests {
             decision(arch, libc::SYS_read as u32, 0, 0),
             libc::SECCOMP_RET_ALLOW
         );
-        // A static musl peer: truncate() and rename() by path (R7 folder lanes).
+        // A static musl peer: truncate() and rename() by path (folder platform tests).
         #[cfg(target_arch = "x86_64")]
         let renameat = libc::SYS_renameat as u32;
         #[cfg(target_arch = "aarch64")]

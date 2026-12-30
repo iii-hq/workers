@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent A. Host resource limits of a sealed VM where the host has no
-//! cgroup (macOS, owner decisions on P42 and P43, design section 7). Linux
+//! Host resource limits of a sealed VM where the host has no
+//! cgroup (macOS). Linux
 //! caps the VMM with its delegated cgroup leaf (`cgroup.rs`) and uses none
 //! of this.
 // Linux uses none of this outside its tests.
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// What the VMM process may use on top of the guest RAM (its own code,
 /// device threads, queues, ~65 pipes and 3 kqueues after `enter()`).
-/// Measured on an M-series Mac (macOS 15.8, the S0 msb_krun VMM, idle
+/// Measured on an M-series Mac (macOS 15.8, the msb_krun VMM, idle
 /// guest): the VMM's own footprint is 29-30 MB; `phys_footprint` with the
 /// touched guest pages is 67 MB (512 MiB, 1 vCPU) and 109 MB (2048 MiB,
 /// 4 vCPUs). 256 MiB leaves room for the grant devices' buffers.
@@ -42,7 +42,7 @@ pub(crate) fn overhead_mib() -> u64 {
 /// How often the watchdog samples the VMM.
 pub(crate) const WATCH_PERIOD: Duration = Duration::from_millis(500);
 
-/// P42: the most host memory a VMM with `memory_mib` of guest RAM may use:
+/// The most host memory a VMM with `memory_mib` of guest RAM may use:
 /// guest RAM plus [`VMM_OVERHEAD_MIB`] ([`overhead_mib`]), in bytes.
 pub(crate) fn memory_limit_bytes(memory_mib: u32) -> u64 {
     (u64::from(memory_mib) + overhead_mib()) << 20
@@ -72,7 +72,7 @@ impl fmt::Display for MemoryOver {
 
 impl std::error::Error for MemoryOver {}
 
-/// P42: samples `pid` (the VMM) every [`WATCH_PERIOD`] and returns when its
+/// Samples `pid` (the VMM) every [`WATCH_PERIOD`] and returns when its
 /// footprint passes `limit`. The caller (the boot owner, the VMM's parent)
 /// then kills the VMM and records the end as [`MemoryOver`]. An error: the
 /// sample failed, or `NotFound` once no process has `pid`. The caller drops
@@ -88,7 +88,7 @@ pub(crate) async fn watch_memory(pid: u32, limit: u64) -> io::Result<MemoryOver>
     }
 }
 
-/// P42 in the boot owner: waits for the VMM's spawn
+/// In the boot owner: waits for the VMM's spawn
 /// (`staging::record::spawned_vmm`), then watches it against
 /// `memory_mib` + [`VMM_OVERHEAD_MIB`]. Returns only when the run must end:
 /// the error holds [`MemoryOver`], or the VMM cannot be sampled (fail
@@ -126,7 +126,7 @@ async fn watch_process(vmm: crate::sealed::platform::ProcId, limit: u64) -> io::
     std::future::pending().await
 }
 
-/// P43: whole vCPUs for a CPU request, rounded up (macOS has no CPU quota).
+/// Whole vCPUs for a CPU request, rounded up (macOS has no CPU quota).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Vcpus {
     pub(crate) count: u32,

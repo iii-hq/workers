@@ -154,7 +154,7 @@ pub(super) fn move_new(from_dir: &File, from: &OsStr, dir: &File, to: &str) -> i
         })
     } else {
         match nix::unistd::linkat(from_dir, from, dir, to, AtFlags::empty()) {
-            // Review L2: SMB, exFAT and some FUSE filesystems have neither.
+            // SMB, exFAT and some FUSE filesystems have neither.
             Err(e)
                 if [
                     Errno::EPERM,
@@ -177,7 +177,7 @@ pub(super) fn move_new(from_dir: &File, from: &OsStr, dir: &File, to: &str) -> i
 
 /// A new empty file `name` in `dir`, open to write: what was there goes first
 /// (a link, or a hard link to a file elsewhere, loses only this name), so
-/// nothing outside `dir` is truncated or written (review M1). A folder
+/// nothing outside `dir` is truncated or written. A folder
 /// there is an error.
 pub(super) fn fresh_file(dir: &File, name: &str, mode: u32) -> io::Result<File> {
     match unlinkat(dir, name, UnlinkatFlags::NoRemoveDir) {
@@ -202,7 +202,7 @@ pub(super) fn fresh_file(dir: &File, name: &str, mode: u32) -> io::Result<File> 
 pub(super) fn replace_file(dir: &File, name: &str, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let tmp = format!("{name}.tmp");
-    // Review L7: a folder or a foreign file at the temp name is named.
+    // A folder or a foreign file at the temp name is named.
     let mut file = fresh_file(dir, &tmp, 0o600)
         .map_err(|e| io::Error::new(e.kind(), format!("`{tmp}`: {e}")))?;
     file.write_all(data)?;

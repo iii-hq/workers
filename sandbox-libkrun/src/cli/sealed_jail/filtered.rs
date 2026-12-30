@@ -154,7 +154,7 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
         _ => Err(unsupported("missing private filtered jail descriptor")),
     }
 }
-/// R8: `__jail-view folders`: fd 1 = the folders device, fd 3 = the folder
+/// `__jail-view folders`: fd 1 = the folders device, fd 3 = the folder
 /// proxy's TreeFs stream, fd 0 and fd 2 /dev/null; nothing else above
 /// stdio. Returns the command and its watch: a clone of the stream, so a
 /// proxy that ends stops the run.
@@ -174,7 +174,7 @@ fn folders_command_at(
     at_fd_3(&mut cmd, OwnedFd::from(stream));
     Ok((cmd, vec![watch]))
 }
-/// F5: `__jail-view files <gen> <count>`: fd 0 control (the owner's first
+/// `__jail-view files <gen> <count>`: fd 0 control (the owner's first
 /// frame there states every mode), fd 1 bytes, fd 3 = the one files device;
 /// nothing else above stdio. Returns the command and its watch: a clone of
 /// the control lane.
@@ -240,7 +240,7 @@ fn at_fd_3(cmd: &mut Command, fd: OwnedFd) {
         });
     }
 }
-/// R8: the folders helper's entry (`lib.rs`): `__jail-view folders`, fd 1
+/// The folders helper's entry (`lib.rs`): `__jail-view folders`, fd 1
 /// the device, fd 3 the stream; fd 0 is unused. Exit 0 only when the kernel
 /// ends the connection (ENODEV): `Helper::finish` reads that as its end.
 pub(crate) fn serve_folders(_zero: OwnedFd, device: OwnedFd, args: &[OsString]) -> i32 {
@@ -354,7 +354,7 @@ pub(super) struct Served {
     pub(super) files: Option<exact::View>,
 }
 
-/// Every stage helper of one run (F5). One `DEVICE` per stage, in stage
+/// Every stage helper of one run. One `DEVICE` per stage, in stage
 /// order, then one `INIT_PID`; at the end one `UNMOUNTED` for every stage.
 /// The run keeps ONE drain witness, written from `finish`.
 pub(super) struct Helpers(Vec<Helper>);

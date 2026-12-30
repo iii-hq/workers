@@ -115,7 +115,7 @@ fn jail_ready() -> Result<Launcher, String> {
 #[cfg(target_os = "linux")]
 pub(super) use leaf::BuildLeaf;
 
-// Only the aarch64 R7 lane runs it; built wherever the feature is, so
+// Only the aarch64 platform test runs it; built wherever the feature is, so
 // clippy checks it on every host.
 #[cfg(all(test, target_os = "linux", feature = "integration-jail"))]
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]

@@ -210,7 +210,7 @@ fn three_hundred_roots_in_two_messages_serve_then_drain_on_revoke() {
         ) else {
             panic!()
         };
-        // The mode shows the host's (rev 3.6b): a write open tells the folder.
+        // The mode shows the host's: a write open tells the folder.
         let write = Request::Open {
             node: n.node,
             flags: libc::O_WRONLY as u32,
@@ -534,7 +534,7 @@ fn more_roots_than_the_soft_descriptor_limit_still_arrive() {
     assert!(child.wait().unwrap().success());
 }
 
-/// Rev 3.5 exit codes of the process: 3 when the proxy ends the stream
+/// Exit codes of the process: 3 when the proxy ends the stream
 /// itself (here a second HELLO, and the view's ABORT), 0 when the view
 /// closes it or the manager revokes.
 #[test]

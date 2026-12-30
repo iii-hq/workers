@@ -1,5 +1,5 @@
 //! Fixed paths, the AppArmor profile, and the safety check of root-owned
-//! paths (design sections 3, 4, 12).
+//! paths.
 //!
 //! ```text
 //! /usr/local/libexec/iii/               root:root 0755 (install sets owner and mode)
@@ -28,7 +28,7 @@ pub const INSTALL_DIR_MODE: u32 = 0o755;
 /// `DOOR_BYTES`), and the AppArmor profile and label name.
 pub const DOOR_NAME: &str = "iii-door";
 /// The AppArmor profile (and label) name. `iii-jail` reads its own label to
-/// know it runs under the door (design section 12, review M2).
+/// know it runs under the door.
 pub const PROFILE_NAME: &str = "iii-door";
 /// The profile file.
 pub const PROFILE_PATH: &str = "/etc/apparmor.d/iii-door";
@@ -57,8 +57,7 @@ pub const APPARMOR_REMOVE: &str = "/sys/kernel/security/apparmor/.remove";
 pub const APPARMOR_ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
 /// `1` when unprivileged user namespaces need a profile: the host needs the door.
 pub const RESTRICT_USERNS: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
-/// `0` lets `aa-exec -p iii-door` give the label to any program (design
-/// section 1, review L3): `adapter::info` adds a note.
+/// `0` lets `aa-exec -p iii-door` give the label to any program: `adapter::info` adds a note.
 pub const RESTRICT_UNCONFINED: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined";
 /// `2` forbids every memfd exec (`DoorError::MemfdNoexec`).
 pub const MEMFD_NOEXEC: &str = "/proc/sys/vm/memfd_noexec";
@@ -117,7 +116,7 @@ pub enum RootPath {
 /// folder (no symlink), owned by uid 0, with no group or other write bit; the
 /// last part is a regular file (`O_NOFOLLOW`), owned by uid 0, with no group or
 /// other write bit and no set-ID bit. Used by the door on [`TRUST_FILE`] and
-/// by the adapter on [`INSTALLED`] (review M4). `mode & 0o111` is the
+/// by the adapter on [`INSTALLED`]. `mode & 0o111` is the
 /// caller's to check.
 ///
 /// The walk opens each part with `O_PATH|O_NOFOLLOW` relative to the folder

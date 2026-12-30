@@ -24,7 +24,7 @@ pub(super) fn hex_label(value: &str, prefix: &str, n: usize) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
-/// The R7 scenario this test drives, as the verifier names it.
+/// The scenario this test drives, as the verifier names it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Each platform builds the tests of its own lanes.
 pub(super) enum Scenario {

@@ -1,4 +1,4 @@
-"""The signed door's release signing in build.yml (design §7, §12).
+"""The signed door's release signing in build.yml.
 
 The sign job runs inline shell only, so these tests run that shell: each step
 script of the workflow file, with fake inputs, stock openssl, jq, tar and

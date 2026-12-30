@@ -81,7 +81,7 @@ pub(crate) enum MountError {
 
 type Result<T> = std::result::Result<T, MountError>;
 
-/// Rev 3.2 and 3.3: file systems whose names or identities are not stable,
+/// File systems whose names or identities are not stable,
 /// by their `statfs` magic (`linux/magic.h`). vfat and msdos (both
 /// `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and keep no stable inode
 /// numbers; cifs, smb, smb2, ntfs and ntfs3 alias names (8.3 short names,
@@ -114,7 +114,7 @@ pub(crate) type ObjectIdentity = (u64, u64);
 
 /// One exact file admitted by the host folder rules: its pin, identity and
 /// the identities of its parent and every directory above it.
-// R8: read on macOS once the managed exact files land there (agent C2).
+// Read on macOS once the managed exact files land there.
 #[cfg_attr(sealed_hvf, allow(dead_code))]
 pub(crate) struct HostFile {
     pub(crate) pin: File,
@@ -165,7 +165,7 @@ impl<'a> BootFileGrants<'a> {
 
     /// `pin` for mediated exact files: their guest paths reach the guest in
     /// the private boot plan, never on the kernel command line, so its budget
-    /// does not apply (R7 rev 3: no caps).
+    /// does not apply (no caps).
     #[cfg(target_os = "linux")]
     pub(crate) fn pin_private(
         self,
@@ -381,7 +381,7 @@ fn open_relative(dir: &File, rel: &Path, flags: OFlag, same_fs: bool) -> nix::Re
     }
     #[cfg(target_os = "macos")]
     {
-        // P11: one plain name at a time, never through a link, and with
+        // One plain name at a time, never through a link, and with
         // `same_fs` the device checked at each step, not only at the end.
         crate::sealed::platform::open_beneath(dir.as_fd(), rel, flags, Mode::empty(), same_fs)
             .map(File::from)
@@ -472,7 +472,7 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
     })
 }
 
-/// macOS (P9, P17) for a pinned grant `file` in `parent`: a local APFS
+/// macOS for a pinned grant `file` in `parent`: a local APFS
 /// volume, and no access control list that lets another user write the
 /// grant, its folder or any folder above it.
 #[cfg(target_os = "macos")]
@@ -487,7 +487,7 @@ fn mac_rules(file: &File, parent: &File) -> Result<()> {
     Ok(())
 }
 
-/// P17 on macOS: an access control list of `dir` or of a folder above it,
+/// On macOS: an access control list of `dir` or of a folder above it,
 /// up to `/` (mounts crossed), lets another user than its owner write it.
 /// Each `..` is opened for search only (`O_SEARCH`: no read right needed).
 /// A list or a folder that cannot be read counts as one (fail closed).

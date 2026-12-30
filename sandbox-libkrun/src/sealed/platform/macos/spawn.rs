@@ -1,11 +1,11 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent B1. macOS has no `SOCK_CLOEXEC`, `pipe2` or
+//! macOS has no `SOCK_CLOEXEC`, `pipe2` or
 //! `MSG_CMSG_CLOEXEC`: each sealed descriptor is made, then marked
 //! close-on-exec, under one process-wide lock that every spawn of the daemon
-//! also takes (P40 WEAKER). `spawn_clean` is `posix_spawn` with
-//! `POSIX_SPAWN_CLOEXEC_DEFAULT` and the cdhash check (P36, P37).
+//! also takes. `spawn_clean` is `posix_spawn` with
+//! `POSIX_SPAWN_CLOEXEC_DEFAULT` and the cdhash check.
 //!
 //! The child starts suspended (`POSIX_SPAWN_START_SUSPENDED`): it has its
 //! image and its kept descriptors, but runs no instruction until its cdhash
@@ -979,7 +979,7 @@ mod tests {
         }
     }
 
-    /// P37: another image at the spawn path is caught by its cdhash and
+    /// Another image at the spawn path is caught by its cdhash and
     /// killed before its first instruction: the shell never writes.
     #[test]
     fn a_swapped_image_never_runs() {

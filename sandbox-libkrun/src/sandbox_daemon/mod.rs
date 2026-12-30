@@ -1001,7 +1001,7 @@ mod registration_tests {
         assert_eq!(wire(vec![]), serde_json::json!([]));
     }
 
-    /// R7 rev 3: no fixed cap, mixed and writable folders, only with
+    /// No fixed cap, mixed and writable folders, only with
     /// `worker.seal` and a boundary. A Mac (the VM alone) gets every limit
     /// too: no cut.
     #[test]
@@ -1055,7 +1055,7 @@ mod registration_tests {
         );
     }
 
-    /// G4: on a host that needs the signed door and has none, `adapter::info`
+    /// On a host that needs the signed door and has none, `adapter::info`
     /// does not offer `worker.seal` and names the root step, the same line
     /// for `vm` and `jail`, each within `door::REASON_MAX` characters.
     #[cfg(target_os = "linux")]

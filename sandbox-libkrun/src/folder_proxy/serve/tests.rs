@@ -253,7 +253,7 @@ fn a_revoke_or_a_lost_manager_drains_and_ends_the_stream() {
     });
 }
 
-/// Rev 3.5: every end of the stream that the proxy makes itself, and the
+/// Every end of the stream that the proxy makes itself, and the
 /// view's ABORT, is a fault (exit 3), never an orderly close.
 #[test]
 fn a_bad_first_request_or_a_malformed_frame_ends_the_stream() {
@@ -443,7 +443,7 @@ fn requests_queued_when_the_view_closes_never_run() {
     });
 }
 
-/// Review: the view goes away right after its ABORT while the reader
+/// The view goes away right after its ABORT while the reader
 /// still waits to queue a request. The reply writes fail first; they set
 /// no cause, and the reader reads the buffered ABORT: a fault, not a close.
 #[test]
@@ -566,7 +566,7 @@ fn operations_of_the_writable_part_never_end_the_proxy() {
     });
 }
 
-/// Rev 3.3: at the revoke only the requests already started finish. Unread
+/// At the revoke only the requests already started finish. Unread
 /// 1 MiB replies hold every worker; MKDIRs wait in the queue and in the
 /// socket buffer. After `R`, none of them may run on the host.
 #[test]

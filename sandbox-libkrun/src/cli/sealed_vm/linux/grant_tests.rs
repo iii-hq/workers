@@ -279,7 +279,7 @@ fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
     }
 }
 
-/// R3/R8: one `folders` device and one `files` device for any mix; the
+/// One `folders` device and one `files` device for any mix; the
 /// specs list every folder entry, then every file entry, each in its mode.
 #[test]
 fn a_mixed_plan_has_one_folders_and_one_files_device_in_order() {
@@ -386,7 +386,7 @@ fn a_mixed_grant_that_differs_from_the_plan_fails_closed() {
     assert!(GrantPlan::prepare(&[], &slots, receive_tree(None, Some((&slots, &channels)))).is_ok());
 }
 
-/// R2: no count cap. The frame bound follows the file count it states, and
+/// No count cap. The frame bound follows the file count it states, and
 /// a frame that states another count, or exceeds its bound, is refused.
 #[test]
 fn the_vmm_frame_bound_comes_from_the_file_count() {

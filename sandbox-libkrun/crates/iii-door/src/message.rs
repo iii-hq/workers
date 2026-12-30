@@ -1,4 +1,4 @@
-//! The signed message (design section 12, replaces section 3):
+//! The signed message:
 //!
 //! ```text
 //! "iii-door/v1\0" ‖ role ‖ "\0" ‖ arch ‖ "\0" ‖ epoch (u32 big-endian, 4 bytes) ‖ sha256(payload) (32 bytes)

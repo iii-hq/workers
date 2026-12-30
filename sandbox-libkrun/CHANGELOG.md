@@ -488,7 +488,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **A killed adapter no longer locks its keys.** After a `kill -9` of the
   adapter while a sealed run with a writable mount ran, the run's write
   claim and staging folder stayed, and every later start of the key got
-  S501 "state key already has a write generation" (smoke case 47). The
+  S501 "state key already has a write generation". The
   staging folder is now named by the claim and made first; it records the
   adapter, then the folder proxy and the boot owner (machine, boot, pid
   namespace, pid and start time) before each gets anything of the run. A
@@ -499,7 +499,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   A claim of an earlier release, or of an adapter in another pid namespace,
   stays as before.
 - **A killed Compose no longer locks a jail worker's key.** A kill of
-  Compose's whole service unit (smoke case 47, phase C) also kills the jail
+  Compose's whole service unit also kills the jail
   launcher before it unmounts its stages, so the boot owner wrote the
   unmount failure in the drain witness, then retired the run's cgroup leaf.
   The next start of the key was refused with S501 "its jail stages were not
@@ -715,8 +715,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   workload that exited after it registered with a code other than 0 (a
   crash, `exit 3`, SIGKILL, SIGABRT) had no final page: the adapter served
   one only after a stop or a boot owner exit 0, so `worker::seal-events`
-  answered S300 and Compose marked the worker `FX_SEAL_LOST` (smoke case
-  46). When its VMM or jail launcher ends by itself with a code, the boot
+  answered S300 and Compose marked the worker `FX_SEAL_LOST`. When its VMM or jail launcher ends by itself with a code, the boot
   owner now sends the refusals its journal holds that it did not send yet,
   then an end record on its private control stream (the exit code and the
   journal's end), then exits with that code. The manager keeps the final
@@ -737,7 +736,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   state), so the guest waited for its SYN retry; once the socket was closed,
   until the next cleanup (at most 1 s), the stack answered the SYN with a
   RST, so connect failed with `ECONNREFUSED` on an allowed address, with no
-  refusal in the seal journal (soak smoke case 92; a focused test on a jail
+  refusal in the seal journal (a focused test on a jail
   saw 7 of 3 668 connects fail, at 7 connects per second). A guest that
   resets a connection whose server has not answered can reuse the port at
   once, and got the same RST. A SYN now first removes the socket of its own

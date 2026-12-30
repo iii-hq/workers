@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::BootPlan;
 
-// R2: no count cap. The frame states its entry count (folders and exact
+// No count cap. The frame states its entry count (folders and exact
 // files) after its length, and the bound follows from it: the fixed part of
 // the plan, plus one JSON-escaped PATH_MAX slot per entry.
 const FIXED: u64 = 2 * 1024 * 1024;
@@ -149,7 +149,7 @@ mod tests {
         );
     }
 
-    /// R2: a plan of any size fits one frame, whose bound its own entry
+    /// A plan of any size fits one frame, whose bound its own entry
     /// count gives, and comes back whole. A frame that states another count
     /// is refused.
     #[tokio::test]

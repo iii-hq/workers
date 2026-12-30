@@ -1,12 +1,12 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The folder proxy (`__folder-proxy`, R7 rev 3): one confined process per
+//! The folder proxy (`__folder-proxy`): one confined process per
 //! sealed run serves every granted host folder over one TreeFs stream
 //! (`iii_filesystem::tree_proto`). It holds the pinned roots; the VMM and
 //! the jail hold only the stream. Nothing of a folder's content is kept in
 //! memory: every operation re-walks the real directory with `openat2`
-//! (`RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV | NO_MAGICLINKS`; macOS, R8:
+//! (`RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV | NO_MAGICLINKS`; macOS:
 //! one `openat` per name, `sys/macos.rs`).
 //!
 //! Start (fd 0, a Unix stream from the manager): one `ProxyStart` frame
@@ -24,12 +24,12 @@
 //! drains the same way. Exit 0 also when the view closed the stream (EOF,
 //! also inside a frame, or ECONNRESET from a VMM that exits with replies
 //! unread); exit 3 when the proxy ended the stream itself or the view sent
-//! ABORT (rev 3.5; `serve::End`). A start failure exits 1.
+//! ABORT (`serve::End`). A start failure exits 1.
 
 #[cfg(target_os = "linux")]
 mod confine; // C
 #[cfg(target_os = "macos")]
-mod confine_macos; // C2 (R8)
+mod confine_macos;
 #[cfg(sealed_hvf)]
 pub(crate) use confine_macos::apply_for_check as apply_profile_for_check;
 mod read; // C
@@ -50,14 +50,13 @@ use std::time::Duration;
 
 /// The hidden CLI mode the manager spawns for the proxy (`main.rs` matches
 /// the same text).
-// Unit tests spawn a fake proxy instead. R8: the macOS manager side lands
-// with the sealed start (A, D); G3 removes `target_os = "macos"`.
+// Unit tests spawn a fake proxy instead.
 #[cfg_attr(any(test, target_os = "macos"), allow(dead_code))]
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
 #[cfg(target_os = "linux")]
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
-/// macOS (R8): the sealed descriptor batch of the platform facade, well
+/// macOS: the sealed descriptor batch of the platform facade, well
 /// inside what one XNU `SCM_RIGHTS` message carries.
 #[cfg(target_os = "macos")]
 pub(crate) const FDS_PER_MESSAGE: usize = crate::sealed::platform::MAX_RECEIVED_FDS;
@@ -66,7 +65,7 @@ pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
 pub(crate) const READY: u8 = b'K';
 /// The manager sends it; here any byte or EOF on fd 0 revokes.
-#[cfg_attr(sealed_hvf, allow(dead_code))] // R8: the macOS manager side lands with D.
+#[cfg_attr(sealed_hvf, allow(dead_code))]
 pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;

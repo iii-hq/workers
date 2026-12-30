@@ -1,10 +1,10 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! macOS admission of a sealed grant (design 3.4): privacy (TCC) before any
-//! open, the walk without `O_PATH`, a local APFS volume only (P9), and no
+//! macOS admission of a sealed grant: privacy (TCC) before any
+//! open, the walk without `O_PATH`, a local APFS volume only, and no
 //! access control list that lets another user write the grant or, for a
-//! writable folder or an exact file, a folder above it (P17).
+//! writable folder or an exact file, a folder above it.
 
 use super::*;
 use crate::sealed::platform;
@@ -106,7 +106,7 @@ pub(super) fn privacy(path: &str, grant: &str) -> Result<(), SandboxError> {
     }
 }
 
-/// P9 on macOS: a local APFS volume, else S305 with the type.
+/// On macOS: a local APFS volume, else S305 with the type.
 pub(super) fn filesystem(grant: &str, fd: &File) -> Result<(), SandboxError> {
     match platform::fs_refusal(fd.as_fd()) {
         Ok(None) => Ok(()),
@@ -119,7 +119,7 @@ pub(super) fn filesystem(grant: &str, fd: &File) -> Result<(), SandboxError> {
     }
 }
 
-/// P17: an ACL of `dir` lets another user write it, or, with `above`, an
+/// An ACL of `dir` lets another user write it, or, with `above`, an
 /// ACL of a folder above it does (`mounts::acl_lets_others_up`, to `/`).
 /// Any failure to read a list counts as one (fail closed).
 pub(super) fn shared(dir: &File, above: bool) -> bool {
@@ -131,7 +131,7 @@ pub(super) fn shared(dir: &File, above: bool) -> bool {
 }
 
 /// One folder grant of a run on macOS, in the order that keeps each
-/// refusal its own: privacy (S305) before any open; the walk (R10, S501);
+/// refusal its own: privacy (S305) before any open; the walk (S501);
 /// the file system (S305); then the ACL rule (S501) on the folder, and for
 /// a writable one on every folder above it.
 pub(in crate::worker_vm::sealed_start) fn admit_folder_scope(

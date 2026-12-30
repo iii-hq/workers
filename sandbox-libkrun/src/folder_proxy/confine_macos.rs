@@ -1,12 +1,12 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! C2 (R8): the folder proxy's confinement on macOS (design 3.4): Seatbelt
+//! The folder proxy's confinement on macOS: Seatbelt
 //! in place of Landlock and seccomp (`confine.rs`, Linux).
 //!
 //! ```text
 //! roots checked -> F_GETPATH of each pinned root -> sandbox_init:
-//!   deny default; no process-info of others (S0, P33)
+//!   deny default; no process-info of others
 //!   file-read* beneath a read-only root; file-read* file-write*
 //!   file-write-setugid beneath a writable one; nothing else by path; no
 //!   network, fork, exec or IPC
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 /// [`NO_III`].
 pub(super) const PROXY_PROFILE: &str = include_str!("proxy.sb");
 
-/// The second layer of P10: no data of a `.iii` (any ASCII case, trailing
+/// The second layer of the `.iii` rule: no data of a `.iii` (any ASCII case, trailing
 /// `.` or ` `) at any depth is read or written, whatever the proxy's own
 /// checks do. Its metadata stays (`platform::is_iii_object` stats it). The
 /// last matching rule wins: this follows the root rules.
@@ -123,7 +123,7 @@ pub(super) fn confine(roots: &[(PathBuf, bool)]) -> io::Result<()> {
     )))
 }
 
-/// Design 3.5 check 5: [`confine`] with one read-only root applies here.
+/// The profile start check: [`confine`] with one read-only root applies here.
 /// Only for the adapter's short `__seatbelt-check` child: the profile holds
 /// for the rest of its life.
 #[cfg(sealed_hvf)]

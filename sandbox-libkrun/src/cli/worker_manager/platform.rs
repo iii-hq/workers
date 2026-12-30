@@ -221,7 +221,7 @@ pub fn ensure_macos_entitlements(binary: &std::path::Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Review G6 L3: only "not signed at all" is an unsigned adapter; any
+    /// Only "not signed at all" is an unsigned adapter; any
     /// other `codesign -d` failure is an error, never a reason to sign again.
     #[test]
     fn only_an_unsigned_binary_has_no_signature() {
@@ -284,7 +284,7 @@ mod tests {
         assert!(signed_as_needed(runtime, pretty));
     }
 
-    /// Review G6 L3: `codesign` by its absolute path, never from `PATH`.
+    /// `codesign` by its absolute path, never from `PATH`.
     #[test]
     fn codesign_runs_by_its_absolute_path() {
         assert_eq!(CODESIGN, "/usr/bin/codesign");
@@ -293,7 +293,7 @@ mod tests {
         assert!(!source.contains(&call), "a codesign call by name");
     }
 
-    /// Review G6 L3: only an unsigned, linker-signed or ad hoc binary is
+    /// Only an unsigned, linker-signed or ad hoc binary is
     /// signed again; a certificate signature (Developer ID) is refused.
     #[test]
     fn only_an_ad_hoc_or_missing_signature_is_replaced() {

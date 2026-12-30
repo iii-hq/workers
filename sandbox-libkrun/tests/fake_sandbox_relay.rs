@@ -399,7 +399,7 @@ fn ensure_fake_rootfs(image: &str) -> RootfsGuard {
     // `bin/` is required by rootfs_cache::is_populated to treat the
     // rootfs as populated -- bare dir was previously accepted and masked
     // a class of auto_install silent-no-op bugs. Strict modes under any
-    // umask, as a pull leaves them (Rev 3.6f).
+    // umask, as a pull leaves them.
     common::home::warm_rootfs(&rootfs);
     RootfsGuard(td, orig)
 }

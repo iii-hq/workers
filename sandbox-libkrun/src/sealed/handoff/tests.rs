@@ -253,7 +253,7 @@ mod receive_grants {
         receive_grants(rx, &run(), folders, files, SealBoundary::Vm)
     }
 
-    /// R5: FRV3 then EFM1 on the one socket, read in that order.
+    /// FRV3 then EFM1 on the one socket, read in that order.
     #[test]
     fn a_mixed_run_reads_the_folder_stream_then_files() {
         let issuer = issuer();

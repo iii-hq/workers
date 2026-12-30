@@ -9,8 +9,7 @@
 //!   └─ execveat(payload, "", [argv0, mode, …], envp, AT_EMPTY_PATH): same PID, label kept
 //! ```
 //!
-//! Design: `signed-door-design.md` sections 3, 4 and 12 (12 overrides).
-//! `DESIGN-NOTES.md` beside this crate answers the review's open points.
+//! `DESIGN-NOTES.md` beside this crate has the design details.
 //!
 //! The format modules (roles, arches, signed message, signature file, trust
 //! file, `--abi` line, key ids) compile on every platform: the adapter uses
@@ -54,5 +53,5 @@ pub const DOOR_ABI: u32 = 1;
 /// This door's revision, printed by `--abi` (`rev <n>`). Raise it with every
 /// change to the door's checks; an adapter that needs a fix raises its own
 /// minimum (`sandbox-libkrun` `sealed::door::MIN_DOOR_REV`), which asks for the
-/// root step again on hosts with an older door (review M6).
+/// root step again on hosts with an older door.
 pub const DOOR_REV: u32 = 1;

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! One run with folders and exact files (R7 rev 3): admission before any
+//! One run with folders and exact files: admission before any
 //! host effect, and the order in which the run's grants end.
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -53,9 +53,9 @@ async fn refused(
     (error, selections.load(Ordering::SeqCst))
 }
 
-/// No caps (R1, R2): K folders, read-only, writable or both, with N exact
-/// files, on the VM and the jail. Each run passes folder admission (rev
-/// 3.3: before selection) and selects its boundary once. Rev 3.6e: the
+/// No caps: K folders, read-only, writable or both, with N exact
+/// files, on the VM and the jail. Each run passes folder admission (before
+/// selection) and selects its boundary once. The
 /// grants have the umask 002 layout ON PURPOSE (files 0664, folders 0775),
 /// set here, not by the umask, and pass the write reservation's grant
 /// checks; the first refusal is its key check after them, as another
@@ -170,7 +170,7 @@ async fn mixed_admission_matrix() {
     drop(held);
 }
 
-/// Rev 3.3: folder admission refuses before backend selection.
+/// Folder admission refuses before backend selection.
 #[tokio::test]
 async fn a_folder_is_admitted_before_selection() {
     let f = Fixture::new();
@@ -192,7 +192,7 @@ async fn a_folder_is_admitted_before_selection() {
     }
 }
 
-/// Rev 3.4: on the managed route (no placement) the host folder rules admit
+/// On the managed route (no placement) the host folder rules admit
 /// the exact files before backend selection, as the folders.
 #[tokio::test]
 async fn managed_exact_files_are_admitted_before_selection() {
@@ -255,7 +255,7 @@ async fn folders_alone_start_one_proxy_and_reach_the_boot_child() {
     }
 }
 
-/// Review C14: a recorded build folder that is gone refuses a writable
+/// A recorded build folder that is gone refuses a writable
 /// folder at or above it. A read-only folder there is no writable root
 /// (`writable_roots`): that start reaches the boot child.
 #[tokio::test]

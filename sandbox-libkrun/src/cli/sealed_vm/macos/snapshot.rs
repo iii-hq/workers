@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent B1. The workspace snapshot on macOS (the `workspace` tag,
+//! The workspace snapshot on macOS (the `workspace` tag,
 //! read-only), with no Seatbelt file rule. The VMM's profile denies every
 //! open by name, so the snapshot is read once, before `sandbox_init`: from
 //! the held folder descriptor, each folder is listed and each regular file

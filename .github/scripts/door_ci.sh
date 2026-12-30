@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The signed door in a CI test job (design §7): an EPHEMERAL Ed25519 key per
+# The signed door in a CI test job: an EPHEMERAL Ed25519 key per
 # job, made here with openssl. No secret; only the door on this runner trusts
 # the key, and the key lives in $RUNNER_TEMP/door-ci-key.
 #

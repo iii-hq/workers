@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Candidate drivers for the base-owned R7 verifier. No standalone evidence mode.
+//! Candidate drivers for the verifier of the platform tests. No standalone evidence mode.
 mod evidence;
 mod forwarding;
 use super::*;
@@ -295,7 +295,7 @@ async fn drive(scenario: Scenario) -> Result<()> {
     // `$TMPDIR` (the unit's private tmpfs, `/run/r7`).
     let home = tempfile::tempdir()?;
     ensure!(!home.path().starts_with(&project));
-    // Rev 3.6d/3.6e: `mixed` runs as on a umask 002 host. The adapter makes its
+    // `mixed` runs as on a umask 002 host. The adapter makes its
     // own folders under it, and its trust walks pass a group-writable HOME.
     if scenario == Scenario::Mixed {
         use std::os::unix::fs::PermissionsExt;
@@ -374,7 +374,7 @@ async fn drive(scenario: Scenario) -> Result<()> {
                     for (name, read_only) in [("a", true), ("b", read_only)] {
                         req.seal.mounts.push(file_mount(root, name, format!("/data/{name}"), read_only)?);
                     }
-                    // The peer's flow (.github/r7-ci/peer.c): `rw` adds the jail's refusal checks on B.
+                    // The platform test peer's flow: `rw` adds the jail's refusal checks on B.
                     let peer = match scenario {
                         Scenario::ExactRo | Scenario::JailBuild => "ro",
                         Scenario::ExactRw => "rw",

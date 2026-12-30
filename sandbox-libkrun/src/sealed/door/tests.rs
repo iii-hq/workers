@@ -175,7 +175,7 @@ fn each_reason_names_its_remedy() {
     }
 }
 
-/// D3: a release build never points at the dev key, whatever the reason.
+/// A release build never points at the dev key, whatever the reason.
 #[test]
 fn a_release_text_never_names_the_dev_key() {
     for reason in every_reason() {
@@ -561,7 +561,7 @@ fn only_a_regular_bounded_signature_file_is_read() {
 }
 
 /// Every door child starts with no_new_privs and only its kept
-/// descriptors (design section 12, Readiness: the check's state is the
+/// descriptors (Readiness: the check's state is the
 /// start's).
 #[test]
 fn a_door_child_keeps_only_its_descriptors() {

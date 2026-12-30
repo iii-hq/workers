@@ -294,7 +294,7 @@ fn run(
     } else {
         args.push("-".into());
     }
-    // R3: one folders stage, then one files stage, counts only. PID 1 takes
+    // One folders stage, then one files stage, counts only. PID 1 takes
     // each entry's mode from the gate plan.
     if served.is_some() {
         args.extend(
@@ -549,7 +549,7 @@ fn end_failed_install(drain: Option<super::drain::Pending>, whole: bool) {
     }
 }
 
-/// The gate's slots and what serves them (F2, F3): one `folders` stage for
+/// The gate's slots and what serves them: one `folders` stage for
 /// every folder and one `files` stage for every exact file, as on the VM.
 /// Every slot is a private stage of the launcher; no host file or folder
 /// descriptor reaches it.
@@ -820,7 +820,7 @@ mod tests {
         let (specs, served) = jail_slots(&[], &[], ReceivedGrants::Files(vec![])).unwrap();
         assert!(specs.is_empty() && served.is_none());
     }
-    /// R3 on the jail: every folder entry of the one `folders` stage, each in
+    /// On the jail: every folder entry of the one `folders` stage, each in
     /// its own mode, then every file entry of the one `files` stage.
     #[test]
     fn a_mixed_jail_run_serves_one_folders_and_one_files_stage() {

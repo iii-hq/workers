@@ -1,11 +1,10 @@
-"""F25 regression for the signed door, on a host that restricts user namespaces.
+"""Regression test for the signed door, on a host that restricts user namespaces.
 
 The v1 root step installed `iii-sealed-vmm`, which ran ANY descriptor it got
-with the userns grant (F25a). With the door, an arbitrary program given to
+with the userns grant. With the door, an arbitrary program given to
 the installed door must be refused, and a payload signed by a trusted key
 must run with the grant. Run as the unprivileged CI user after
-`door_ci.sh install` (design §9: "an arbitrary binary through the installed
-door is refused; a signed payload runs; check matches exec").
+`door_ci.sh install`.
 
     python3 -I door_regression.py --launcher <this build's iii-jail> --key <trusted key.pem> \\
         --epoch <EPOCH> --work <empty folder>
@@ -119,7 +118,7 @@ def file_fd(path: Path) -> int:
 
 
 def foreign(elf: bytes) -> bytes:
-    """The same ELF with the other arch's e_machine (review H3)."""
+    """The same ELF with the other arch's e_machine."""
     other = next(m for a, m in E_MACHINE.items() if a != native_arch())
     return elf[:18] + other.to_bytes(2, "little") + elf[20:]
 
@@ -227,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
              probe_mode(), EXIT_SIGNATURE, "sig-arch"),
         Case("the launcher with a signature below the door's epoch", "jail", memfd("iii-jail", launcher),
              sig(sign(trusted, "jail", arch, 0, launcher, work)), probe_mode(), EXIT_SIGNATURE, "epoch"),
-        Case("a foreign-arch ELF signed by the trusted key (H3)", "jail", memfd("foreign", foreign(probe)),
+        Case("a foreign-arch ELF signed by the trusted key", "jail", memfd("foreign", foreign(probe)),
              sig(sign(trusted, "jail", arch, epoch, foreign(probe), work)), probe_mode(), EXIT_PAYLOAD,
              "not-native"),
         Case("the launcher in a memfd that is not sealed", "jail", memfd("iii-jail", launcher, sealed=False),
@@ -245,9 +244,9 @@ def main(argv: list[str] | None = None) -> int:
              stdout="PROBE RAN label=iii-door userns-caps=yes"),
     ]
     if arch == "x86_64":
-        # F25a itself: the VMM role, the v1 helper's job, with an arbitrary binary.
+        # The VMM role, the v1 helper's job, with an arbitrary binary.
         cases += [
-            Case("F25a: an arbitrary static binary as the VMM payload", "vmm", memfd("probe", probe), None,
+            Case("an arbitrary static binary as the VMM payload", "vmm", memfd("probe", probe), None,
                  ["__sealed-vmm"], EXIT_SIGNATURE, "no-signature"),
             Case("the launcher's signature for the VMM role", "vmm", memfd("iii-jail", launcher), sig(jail_sig),
                  ["__sealed-vmm"], EXIT_SIGNATURE, "sig-role"),

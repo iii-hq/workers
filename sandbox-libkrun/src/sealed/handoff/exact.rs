@@ -118,7 +118,7 @@ pub(crate) fn receive(
     })
 }
 
-// macOS: receive is `platform::recv_fds` (agent B1); these run there once it lands.
+// macOS: receive is `platform::recv_fds`.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

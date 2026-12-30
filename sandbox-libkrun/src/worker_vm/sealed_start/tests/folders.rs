@@ -42,7 +42,7 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
             roots.push(other.path().into());
         }
         let manager = WorkerVms::new(f.root.join("manager"), Some(TOKEN.into()), roots);
-        // Rev 3.4: the managed route admits the files before selection, so
+        // The managed route admits the files before selection, so
         // the source case has an existing file.
         let file = if extra_root { "a" } else { "absent" };
         let (p, start) = manager.tracked_start(
@@ -132,7 +132,7 @@ async fn the_project_root_admits_mounts_among_many_roots() {
     );
 }
 
-/// B3: a sealed Compose package with read-only and writable folders and an
+/// A sealed Compose package with read-only and writable folders and an
 /// exact file. The proxy hides `.iii/workers` and the package by identity.
 #[tokio::test]
 async fn a_package_source_takes_folders_and_files() {
@@ -212,7 +212,7 @@ async fn a_package_source_takes_folders_and_files() {
     assert!(package.iter().all(|p| run.reserved().contains(p)));
 }
 
-/// B3: the overlap check is by identity, not by name. A grant whose folder,
+/// The overlap check is by identity, not by name. A grant whose folder,
 /// or a folder above it, has the identity of the pinned package (a bind
 /// mount of it, simulated here by taking `rw` as the package) is refused.
 #[tokio::test]
@@ -320,7 +320,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         )
         .await
     };
-    // Rev 3.4: with no placement, the host folder rules admit the file.
+    // With no placement, the host folder rules admit the file.
     let (_, Pins::Exact(host)) = admit(&manager).await.unwrap() else {
         panic!("expected host files")
     };
@@ -363,7 +363,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     assert!(admit(&manager).await.is_ok());
 }
 
-/// Round 4: the placement route holds the adapter's own home (`with_home`),
+/// The placement route holds the adapter's own home (`with_home`),
 /// not `$HOME` now. A home on the placement's device is refused; `new`
 /// holds no home, so a `$HOME` there changes nothing.
 #[tokio::test]
@@ -416,10 +416,10 @@ async fn the_placement_route_holds_the_home_of_the_adapter() {
     drop(env);
 }
 
-/// Review C14: the build directory records of earlier sessions (Compose
+/// The build directory records of earlier sessions (Compose
 /// mints a token per session) still reserve their folders, and never fail
 /// the start: with such records (a folder gone, or under a file) a file
-/// outside them is admitted. Round 2: an unproven record that holds the
+/// outside them is admitted. An unproven record that holds the
 /// placement, or is it, refuses by identity; one on the placement's device
 /// apart from it does not, and a proven one there does. Each refusal names
 /// the VM. A name that is a FIFO or a link holds no file: no wait, no
