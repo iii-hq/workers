@@ -11,24 +11,27 @@ in-process.
 
 | Path | Responsibility |
 |---|---|
-| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 26 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
-| [src/config.rs](../src/config.rs) | `WorkerConfig { adapter, default_list_limit, max_list_limit }` with serde + `schemars::JsonSchema`. `adapter` is an adjacently tagged enum `StorageAdapter` (`name` + `config`, `rename_all = "snake_case"`) → `Fs(FsBackendConfig)` / `Bridge(BridgeBackendConfig)`, each `config` a typed `deny_unknown_fields` struct; `schemars` emits a `oneOf` so the console shows a variant picker plus the selected adapter's fields. `resolve_adapter()` returns the typed selection; bridge `url` is required at parse time. `~/` expansion for `data_dir`; `${VAR}` seed expansion; `json_schema()` / `to_json` / `from_json` / `from_file`; `boot_signature()` = the `adapter` half, compared on reload to decide rebuild-vs-tune. |
+| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 37 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
+| [src/config.rs](../src/config.rs) | `WorkerConfig { adapter, default_list_limit, max_list_limit, max_attachment_bytes, max_upload_bytes, search_cache_mb }` with serde + `schemars::JsonSchema`. `adapter` is an adjacently tagged enum `StorageAdapter` (`name` + `config`, `rename_all = "snake_case"`) → `Fs(FsBackendConfig)` / `Bridge(BridgeBackendConfig)`, each `config` a typed `deny_unknown_fields` struct; `schemars` emits a `oneOf` so the console shows a variant picker plus the selected adapter's fields. `resolve_adapter()` returns the typed selection; bridge `url` is required at parse time. `~/` expansion for `data_dir`; `${VAR}` seed expansion; `json_schema()` / `to_json` / `from_json` / `from_file`; `boot_signature()` = the `adapter` half, compared on reload to decide rebuild-vs-tune. |
 | [src/configuration.rs](../src/configuration.rs) | Integration with the `configuration` worker: `register_config` (schema + seed), `fetch_config`, the hot-swappable `AppState` (live `SessionRuntime` + reload lock + `ReloadStatus`), `apply_runtime` / `reload_serialized` (build a candidate then swap; last-good on failure), `register_config_observer` (registers `session::on-config-change` and observes `configuration::on-updated` with it, filtered to this entry's `configuration:updated` events), `register_config_status` (`session::config-status`), `ConfigCell` (per-call list-limit snapshot). |
 | [src/runtime.rs](../src/runtime.rs) | `SessionRuntime` (store + service + sink + local emitter + `AdapterMode` + optional bridge remote and relay; `close_bridge` retires both), `SessionBuildContext`, `build_runtime` (constructs the runtime for an adapter; pure, so the reload path builds a candidate and only swaps on success). |
 | [src/resync.rs](../src/resync.rs) | `resync_observers`: after an adapter swap, replays the new store's state (`session::on-created` + per-entry `session::on-message-added` / `session::on-message-updated`) through the local emitter and calls `session::on-deleted` for vanished sessions, so observers stay real-time without a refetch. It builds only the events the emitter wants (`Emitter::wants`), reads entries only while a message event is wanted, and reads nothing when no event is. |
-| [src/reading.rs](../src/reading.rs) | What an attachment is and how an agent reads it: `AttachmentKind` (the ADE's order: pdf, office document, markup as text, image, text, else binary; non-UTF-8 text is binary), the text window, `human_size`, the notes on an office document (`document_note`, `unconverted`), and `how_to_read`, the `fp::pipe` recipes (`pdf::to-markdown`, saving a copy in a temporary folder through `shell::exec`) for the functions the engine has. Pure, unit-tested. |
+| [src/reading.rs](../src/reading.rs) | What an attachment is and how an agent reads it: `AttachmentKind` (the ADE's order: pdf, office document, markup as text, image, text, else binary; non-UTF-8 text is binary), the text window (`WindowScan`: a file read a piece at a time), `human_size`, the notes on an office document (`document_note`, `unconverted`), and `how_to_read`, the `fp::pipe` recipes (`pdf::to-markdown`, saving a copy in a temporary folder through `shell::exec`, in parts when one message cannot carry the file) for the functions the engine has. Pure, unit-tested. |
+| [src/names.rs](../src/names.rs) | `unique_name`: an attachment's name, numbered when the session has it. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
 | [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
-| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (19 methods, `attachment_owners` with a scanning default; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
+| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
+| [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
+| [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -66,7 +69,10 @@ State per session (logical model, independent of backend):
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
   it, set at creation, changed only by `session::set-harness`, copied by
-  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional
+  `earlier_harnesses` (the harnesses that ran it before, written only by
+  `session::set-harness` in the same record, copied by `fork`), optional app
+  `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
@@ -163,6 +169,11 @@ get_entry / put_entry / list_entries / delete_entries
 get_active_leaf / set_active_leaf / delete_active_leaf
 put_attachment / get_attachment / list_attachments / delete_attachment / delete_attachments
 attachment_owners        (default: walk every session's attachments)
+add_attachment           (default: list, number the name, put: not one step)
+get_attachment_up_to / read_attachment / copy_attachment
+                         (default: the whole file through memory)
+create_upload / list_uploads / append_upload / finish_upload / delete_upload / delete_idle_uploads
+                         (default: a store that takes no uploads in parts)
 ```
 
 `list_*` return values carry their identity inline (`meta.session_id`,
@@ -186,7 +197,36 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update; the superseded ones go when the file is trimmed.
+- **Trims.** After an append, or once its index is read from it, a file holding
+  at least 16 MiB of superseded lines, and more of them than live ones, is
+  rewritten without them in the background, one file at a time. The live lines go to
+  `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
+  meanwhile are copied after them, and the file is renamed into place under
+  the lock. All but the last few lines are synced before the rename, those
+  right after it. A rewrite or a delete in between drops the copy; a failed
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete is made
+  under that lock, so none works from an index that another store has made
+  stale. This does not reach another process on the same folder, nor the same
+  folder mounted twice.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` files a crash left there, and deleting a chat's entries or meta
+  removes its copy. Both only try: a copy that cannot be removed is logged and
+  stays, with the text in it. Where that text has to be gone, check that no such
+  file is left. A version without trims does not know them: after going back to
+  one, stop the worker and remove them by hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -224,10 +264,34 @@ Record per line, discriminated by `type`:
   for `session::read-attachment` and the `@attachment` mention) answers from
   `attachment id -> sessions`, built by one walk of
   `attachments/<encoded session>/*.json` on first use and kept by
-  `put_attachment` / `delete_attachment` / `delete_attachments`. Several
+  every write and removal of one. Several
   sessions hold one id after a fork (copies under the same id); the service
   answers from the session the caller named when it is a holder, else the
   first (sorted).
+- **Copies on fork.** `copy_attachment` hard-links `<id>.bin` into the new
+  session's folder (a `.bin` is never written in place) and writes its own
+  `<id>.json`; where the file system has no links it copies the file. Either
+  way no bytes pass through memory, and each session's files are removed
+  without touching the other's.
+- **Uploads in parts** (`store/uploads.rs`). An open upload is two files in its
+  session's attachment folder: `<upload_id>.upload`, its state, and
+  `<upload_id>.part`, the bytes, whose length is how much is held. The SHA-256
+  is made as they arrive; after a restart it is made again from the part. The
+  finish renames the part to `<attachment_id>.bin`, then writes the `.json`,
+  as `put_attachment` does (no fsync in either), so a listed attachment always
+  has its bytes, and one cut between the two steps is completed by the next
+  finish. The state stays, marked finished, to answer a finish sent again. A
+  worker from before uploads ignores both files. `main.rs` sweeps the uploads
+  idle for over 24 hours at boot and every 15 minutes, those whose state does
+  not read included (by when their files were written); a file that cannot be
+  removed is logged and left for the next sweep. Deleting the session removes
+  its own.
+- **Names.** `add_attachment` and `create_upload` hold one lock
+  (`Uploads::naming`) from reading the names taken, in the sidecars and the
+  open uploads, to writing the `.json` or `.upload` that takes the new one.
+  `put_attachment` writes the name it is given: a copy's, or an older bridge's.
+  `create_upload` looks for the `client_key` and counts the open uploads under
+  the same lock. A sidecar that does not read is warned about and passed over.
 
 ### 5.3 BridgeStore
 
@@ -241,14 +305,19 @@ source of truth. A transcript read asks for summaries
 (`list-entry-summaries`) and then only the bodies it returns
 (`get-entries`), never the whole session twice; against an older main that
 answers `function_not_found` for those two, it falls back to `list-entries`.
+Attachments are read, and upload chunks sent, 1 MiB a call, so none has to
+outlast `timeout_ms`; a copy is made by the main. A new file is one
+`add-attachment` call, named by the main. An older main gets whole
+files named from a listing of its own, answers metadata only in that listing,
+and refuses an upload when it is started.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twenty functions registered by `store_protocol::register_store_protocol`:
+Twenty-eight functions registered by `store_protocol::register_store_protocol`:
 the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
 `list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
 `list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
-`set_active_leaf`, `delete_active_leaf`, the attachment calls and
+`set_active_leaf`, `delete_active_leaf`, the attachment and upload calls and
 `stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
@@ -392,7 +461,7 @@ Boot rules (see `main.rs` header for the full sequence):
   `session::store::on-events` feed (both registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
-  21 functions → `session::on-config-change` and its observer of
+  37 functions → `session::on-config-change` and its observer of
   `configuration::on-updated` → `session::config-status`.
   Handlers read the live runtime from `AppState` per call, so registration
   happens once and never needs to repeat across a reload.
@@ -504,10 +573,10 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **A file nobody opens keeps its superseded lines** (§5.2). A file is trimmed
+  after an append or a read of its transcript, and passed over while another
+  trim runs. `session::search` reads every transcript it has no text of, so
+  the first searches after a start reach most files.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

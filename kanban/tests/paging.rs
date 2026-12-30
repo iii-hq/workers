@@ -6,9 +6,29 @@ use iii_kanban::board::{
     BoardContext, CreateTicketInput, TicketFilter, create_ticket, list_tickets, move_ticket, page,
 };
 use iii_kanban::config::{Column, KanbanConfig};
-use iii_kanban::functions::{BoardGetInput, TicketListInput, board_view, ticket_list_view};
+use iii_kanban::functions::{self, BoardGetInput, BoardView, TicketList, TicketListInput};
 use iii_kanban::store::Board;
+use iii_kanban::working::Moment;
 use serde_json::{Value, json};
+
+/// The board as it is answered now, with nobody at work.
+fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+    functions::board_view(board, config, input, &moment())
+}
+
+fn moment() -> Moment {
+    let zone = iii_kanban::days::zone(None).unwrap();
+    let calendar = iii_kanban::days::Calendar::new(chrono::Utc::now(), zone);
+    Moment {
+        calendar,
+        workers: Vec::new(),
+        person: Default::default(),
+    }
+}
+
+fn ticket_list_view(board: &Board, input: &TicketListInput) -> TicketList {
+    functions::ticket_list_view(board, &config(), input, &moment()).unwrap()
+}
 
 fn context() -> BoardContext {
     BoardContext {
@@ -21,6 +41,7 @@ fn context() -> BoardContext {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         priorities: ["low", "medium", "high", "urgent"]

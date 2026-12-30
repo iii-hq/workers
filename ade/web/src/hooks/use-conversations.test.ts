@@ -725,6 +725,12 @@ describe('unordered directory events', () => {
     expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
       'Untitled session',
     )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
     // What the person writes next may name it again, and stays until stored.
     const named = applyConversationMetadataEvent(
       { ...cleared, title: 'Add a test' },
@@ -2658,6 +2664,17 @@ describe('unsentDraft', () => {
 
   it('prefers the draft in front of you', () => {
     expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {

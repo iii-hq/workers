@@ -42,6 +42,7 @@ pub const SECRET_ID: &str = "iii-cloud::secret";
 pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const GENERATE_ID: &str = "iii-cloud::secret::generate";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
+pub const AGENTS_ALLOW_ID: &str = "iii-cloud::agents::allow";
 pub const AUTO_DEPLOY_ID: &str = "iii-cloud::auto::deploy";
 pub const AUTO_FILL_ID: &str = "iii-cloud::auto::fill";
 pub const AUTO_ROLLBACK_ID: &str = "iii-cloud::auto::rollback";
@@ -107,7 +108,8 @@ pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env, for an open request (`request_id`) or for any name the person types (`name`, which makes the request itself). `environment_id`: another environment than the one in use, which stays in use; `local` says no_folder when its project has no folder here. Agents never call it, and the value never comes back.";
 pub const GENERATE_DESC: &str = "The page's own: give a secret of an environment a random value nobody types or sees. The worker makes it (32 bytes as hex, or `bytes`), writes it straight to iii cloud and answers with the name only. A name that is set is refused (ALREADY_SET) unless `replace` is true. Agents never call it.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
-pub const AUTO_DEPLOY_DESC: &str = "Deploy your hand-off's newest ready check to its environment, after `check {run: true}` said ready. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh (a branch with a merge queue is the person's: ASK_THE_PERSON); `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.";
+pub const AGENTS_ALLOW_DESC: &str = "The page's own, from a screen: let any agent on this machine deploy a ready check to one environment that is not production (`deploy: true`), until it is taken back (`deploy: false`). Refuses with PERSON_ONLY or PRODUCTION_IS_THE_PERSONS. Agents never call it.";
+pub const AUTO_DEPLOY_DESC: &str = "Deploy a ready check, after `check {run: true}` said ready. With `check_id`: any agent may, where the person lets agents deploy (`agents_deploy` in the status and in the brief) and never in production; else it refuses with AGENTS_NOT_ALLOWED. With `handoff_id`: your hand-off's newest ready check, to its environment. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh (a branch with a merge queue is the person's: ASK_THE_PERSON); `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.";
 pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
 pub const AUTO_ROLLBACK_DESC: &str = "Go back to an older version that served (`deployment_id`) in your hand-off's environment. Production needs the reach the person gave. `why`: one plain sentence they read. `expected_serving`: the deployment you saw serving; when another serves now it answers MOVED_ON and sends nothing. Going back is never counted. Data and secrets do not go back. Answers like a deploy; follow it with `iii-cloud::watch`.";
 pub const AUTO_RETRY_DESC: &str = "Try a failed deployment of your hand-off's environment again. In production only when it is of the commit your newest check found ready, or of its merge, and it counts as a deployment. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.";
@@ -160,7 +162,7 @@ pub struct FunctionSpec {
     pub response_schema: schemars::schema::RootSchema,
 }
 
-fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
+pub(crate) fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
     schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>()
@@ -210,6 +212,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ProvideRequest, SecretRequest>(PROVIDE_ID, PROVIDE_DESC),
         spec::<SecretGenerate, SecretGenerated>(GENERATE_ID, GENERATE_DESC),
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
+        spec::<AgentsAllow, AgentsAllowed>(AGENTS_ALLOW_ID, AGENTS_ALLOW_DESC),
         spec::<AutoDeployRequest, Deploy>(AUTO_DEPLOY_ID, AUTO_DEPLOY_DESC),
         spec::<AutoFillRequest, AutoFilled>(AUTO_FILL_ID, AUTO_FILL_DESC),
         spec::<AutoDeploymentRequest, Deploy>(AUTO_ROLLBACK_ID, AUTO_ROLLBACK_DESC),
@@ -368,6 +371,7 @@ fn register<Req, Resp, F, Fut>(
 /// Register every `iii-cloud::*` function. Keep in lockstep with [`catalog`].
 pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     crate::observed::guard(iii, ctx);
+    crate::identity::register(iii, ctx);
     iii.register_function(
         ON_CHANGE_FN,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
@@ -553,6 +557,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         DEPLOY_DESC,
         false,
         |c, r: DeployRequest| async move { crate::deploy::deploy(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AGENTS_ALLOW_ID,
+        AGENTS_ALLOW_DESC,
+        false,
+        |c, r: AgentsAllow| async move { crate::allowed::allow(&c, r).await },
     );
     register(
         iii,
