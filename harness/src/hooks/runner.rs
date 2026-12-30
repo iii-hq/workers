@@ -21,7 +21,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{HookBinding, HookPoint, HookRegistry, ordered};
+use super::gate::GATE_AWAY;
+use super::{APPROVAL_GATE_ID, HookBinding, HookPoint, HookRegistry, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
@@ -251,22 +252,26 @@ impl HookRegistry {
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
     async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
-        self.call_point_with(point, input, None, None).await
+        let observers = self.iii.observers(point.function_id());
+        self.call_point_with(point, input, observers, None, None)
+            .await
     }
 
-    /// [`Self::call_point`] for the turn loop's pre_generate call, which hands
-    /// the Memory hook the transcript the step already loaded and the Memory
-    /// ownership its turn already proved, and for its post_turn call, whose
-    /// `deps` say what an agent's validator may do.
+    /// [`Self::call_point`] over the `observers` the caller read, and for the
+    /// turn loop's pre_generate call, which hands the Memory hook the
+    /// transcript the step already loaded and the Memory ownership its turn
+    /// already proved, and for its post_turn call, whose `deps` say what an
+    /// agent's validator may do.
     async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
+        observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
         deps: Option<&Deps>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
-        if !self.iii.is_observed(function_id) {
+        if observers.is_empty() {
             return None;
         }
         // A hook function returns its input, so the call a filter sees has
@@ -277,7 +282,6 @@ impl HookRegistry {
             output: Some(input),
             ..Call::default()
         };
-        let observers = self.iii.observers(function_id);
         // The span the engine used to open for the call: it groups the
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
@@ -342,8 +346,15 @@ impl HookRegistry {
                 .map(|functions| functions.expose)
                 .unwrap_or_default(),
         });
+        let observers = self.iii.observers(HookPoint::PreGenerate.function_id());
         match self
-            .call_point_with(HookPoint::PreGenerate, input, Some(entries), None)
+            .call_point_with(
+                HookPoint::PreGenerate,
+                input,
+                observers,
+                Some(entries),
+                None,
+            )
             .await
         {
             None => PreGenerateOutcome::Continue {
@@ -379,9 +390,10 @@ impl HookRegistry {
     /// `function::resolve`): the chain resumes AFTER the named holder (see
     /// [`chain_slice`]), over the checkpointed arguments it already mutated.
     /// `description` is the `agent_call` wrapper's display-only description,
-    /// sent as `call.description` when present.
+    /// sent as `call.description` when present. A `gated` call is refused when
+    /// the approval gate is not among the observers this chain runs.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn pre_call_chain(
+    pub(crate) async fn pre_call_chain(
         &self,
         record: &TurnRecord,
         step: u64,
@@ -391,7 +403,12 @@ impl HookRegistry {
         arguments: &Value,
         description: Option<&str>,
         resume_after: Option<&str>,
+        gated: bool,
     ) -> PreCallOutcome {
+        let observers = self.iii.observers(HookPoint::PreCall.function_id());
+        if gated && !observers.iter().any(|o| o.target() == APPROVAL_GATE_ID) {
+            return PreCallOutcome::Deny(GATE_AWAY.to_string());
+        }
         let mut input = self.call_hook_input(
             HookPoint::PreCall,
             record,
@@ -408,7 +425,8 @@ impl HookRegistry {
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let Some(outcome) = self.call_point(HookPoint::PreCall, input).await else {
+        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, None);
+        let Some(outcome) = chain.await else {
             return PreCallOutcome::Continue {
                 arguments: arguments.clone(),
                 annotations: Map::new(),
@@ -512,7 +530,8 @@ impl HookRegistry {
     ) -> Result<(), PostTurnDeny> {
         let mut input = self.envelope(HookPoint::PostTurn, record, step);
         input["result"] = result.clone();
-        let outcome = self.call_point_with(HookPoint::PostTurn, input, None, Some(deps));
+        let observers = self.iii.observers(HookPoint::PostTurn.function_id());
+        let outcome = self.call_point_with(HookPoint::PostTurn, input, observers, None, Some(deps));
         match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome

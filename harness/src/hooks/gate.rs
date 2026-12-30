@@ -200,8 +200,7 @@ impl HookRegistry {
     }
 
     /// [`Self::gate_settled`], for a gate that also has to show the person
-    /// `namespace`. Nothing is awaited after the gate was last seen, so the
-    /// hooks the caller then runs have it among them.
+    /// `namespace`. Nothing is awaited after the gate was last seen.
     async fn gate_judges(
         &self,
         turn_id: &str,
@@ -263,6 +262,7 @@ impl HookRegistry {
                 arguments,
                 description,
                 resume_after,
+                gated,
             )
             .await;
         // It left meanwhile: whether it judged this call, nobody can tell.

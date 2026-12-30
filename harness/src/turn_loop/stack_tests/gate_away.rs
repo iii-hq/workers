@@ -295,6 +295,37 @@ async fn a_gate_that_leaves_while_it_is_looked_up_is_waited_for_again() {
     assert!(!ran(&calls, PRE_CALL), "no hook sees it: {calls:?}");
 }
 
+/// The gate goes between the look for it and the read of the hooks to run. One
+/// that is there is not asked again about a call a later hook held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hooks_read_without_the_gate_do_not_judge_a_call_that_needs_it() {
+    let mut hooks = observed_by(&[GATE, OTHER]);
+    hooks["frames_before"] = json!({ "test::leave": [gate_leaves(2)] });
+    let drive = |deps: Deps| async move {
+        let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
+        let record = record.await.unwrap().unwrap();
+        let args = json!({});
+        let chain = |holder| {
+            let (id, hooks) = ("test::one", &deps.hooks);
+            hooks.pre_call_chain(&record, 1, "call_1", id, "", &args, None, holder, true)
+        };
+        let released = chain(Some(OTHER)).await;
+        engine_moves(&deps, "test::leave", GATE, false).await;
+        (released, chain(None).await)
+    };
+    let ((released, missed), calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, drive).await;
+    assert!(
+        matches!(released, PreCallOutcome::Continue { .. }),
+        "{released:?}"
+    );
+    assert!(
+        matches!(&missed, PreCallOutcome::Deny(reason) if reason == GATE_AWAY),
+        "{missed:?}"
+    );
+    assert!(!ran(&calls, PRE_CALL), "no hook sees either: {calls:?}");
+}
+
 /// The gate observes the pre-call hook a moment before its file access watch
 /// observes the post-call one. The first call waits for the gate, the second
 /// runs in that moment.
