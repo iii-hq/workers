@@ -338,6 +338,38 @@ it("waits behind another agent's compaction, where Stop finds it", async () => {
   expect(queueMessage.mock.calls[0]?.[2]).toMatchObject({ compactFirst: true })
 })
 
+it("keeps the order of a second message behind another agent's compaction", async () => {
+  setChatCapabilitiesForTests({
+    autocompact: true,
+    chatSettings: true,
+    harnesses: true,
+  })
+  await open(report(), { ...chat, harness: 'claude-code' }, 'real')
+  // The harness has not answered the first one yet.
+  let answer = () => {}
+  queueMessage.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+  )
+  let first: unknown
+  await act(async () => {
+    first = composer.onSubmit?.({ text: 'And the docs.', attachments: [] })
+  })
+  await send('And the tests.')
+  await act(async () => {
+    answer()
+    await first
+  })
+  expect(stream).not.toHaveBeenCalled()
+  expect(queueMessage.mock.calls.map(([text]) => text)).toEqual([
+    'And the docs.',
+    'And the tests.',
+  ])
+  expect(queueMessage.mock.calls[1]?.[2].compactFirst).toBeUndefined()
+})
+
 it("is shown as sent only once the harness doesn't hold it any more", async () => {
   setChatCapabilitiesForTests({
     autocompact: true,

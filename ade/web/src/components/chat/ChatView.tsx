@@ -3002,10 +3002,12 @@ export function ChatView({
       const willQueue =
         !isCompact &&
         // Another agent compacts in a turn of its own: the message waits
-        // behind it, and a Stop gives it back like any that waits.
+        // behind it, and a Stop gives it back like any that waits. So does
+        // one sent right after it, before the chat is seen working.
         (isStreaming ||
           serverWorking ||
-          (compactFirst && !harnessSendRef.current.compact)) &&
+          (!harnessSendRef.current.compact &&
+            (compactFirst || queuedDraftsRef.current.length > 0))) &&
         Boolean(backend.queueMessage)
 
       // The send failed. Puts the message back in the composer and says why
