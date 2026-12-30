@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -401,6 +402,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_ID,
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
     );
     register(
         iii,
@@ -886,6 +908,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -1020,6 +1049,7 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -1085,11 +1115,16 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",

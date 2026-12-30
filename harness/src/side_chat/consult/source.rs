@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use super::mask::masked;
 
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::AgentFunction;
@@ -247,6 +248,7 @@ fn escaped(text: &str) -> String {
 
 impl Source {
     pub fn new(entries: &[LoadedEntry], agent: &str) -> Self {
+        let mut files = FileNames::default();
         let items = entries
             .iter()
             .filter_map(|entry| Some((entry, entry.message.as_ref()?)))
@@ -256,7 +258,8 @@ impl Source {
                 let entry_id = entry.entry_id.clone();
                 Some(match message {
                     AgentMessage::User(message) => {
-                        let said = result_text(&message.content);
+                        let said = result_text(&listed(&message.content, &files, Reader::Model));
+                        files.remember(&message.content);
                         Item {
                             n,
                             entry_id,
@@ -901,6 +904,29 @@ mod tests {
             "{hit:?}"
         );
         assert!(hit.text.starts_with('…') && hit.text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_file_the_person_mentions_goes_by_its_name() {
+        let sent = |text: &str, id: &str| {
+            entry(
+                id,
+                json!({ "role": "user", "timestamp": 1, "content": [
+                    { "type": "text", "text": text },
+                    { "type": "file", "attachment_id": id, "name": "plan.md", "mime": "text/markdown", "size": 1 }
+                ] }),
+            )
+        };
+        let entries = [
+            sent("Read @attachment(id=\"a_1\")", "a_1"),
+            sent("This one", "a_2"),
+        ];
+        let outline = Source::new(&entries, "C").outline().unwrap();
+        assert!(
+            outline.contains("Read plan.md\n[file plan.md (a_1)]"),
+            "{outline}"
+        );
+        assert!(outline.contains("This one\n[file plan.md]"), "{outline}");
     }
 
     #[test]

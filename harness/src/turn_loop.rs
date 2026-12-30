@@ -981,6 +981,7 @@ async fn generate_step(
         &record.session_id,
         &entries,
         anchor.window_start,
+        &anchor.files,
         prev_watermark.as_deref(),
         Some(&ids::assistant_entry_id(&record.turn_id, payload.step)),
     );
@@ -4702,7 +4703,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())
@@ -5497,7 +5498,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                     &arguments,
                     &session_id,
                     true, // as inline: only interceptions read it
-                    Some(observe::CallerModel::from_options(&options)),
+                    Some(observe::CallerModel::from_options(&options).calling(&call.id)),
                 )
                 .await
             }
@@ -5674,6 +5675,7 @@ async fn assemble_context(
         compaction_budget,
         compaction_instructions,
         provider_options,
+        notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
     let mut out = match context.assemble(params).await {
@@ -5752,7 +5754,7 @@ async fn assemble_context(
             .tail_start_index
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| candidate.get(i))
-            .map(|(id, _)| id.clone());
+            .map(|(id, _)| id.as_str());
         // `budget`: the autocompact budget fired it (below `usable`);
         // otherwise the model's own limit did, as before autocompact.
         let by_budget = out
@@ -5790,6 +5792,10 @@ async fn assemble_context(
         if let Some(rule) = &rule {
             data["rule"] = json!(rule);
         }
+        crate::compaction::record_files(
+            &mut data,
+            &crate::window::files_before(tail_entry, entries, candidate, &anchor.files),
+        );
         inline = Some(InlineCompaction {
             compaction_id,
             entry_id: ids::compaction_entry_id(&record.turn_id, step),
@@ -5937,6 +5943,9 @@ pub(crate) struct CompactionAnchor {
     /// Path index of the record whose summary is in the prompt (0 when none):
     /// the entries before it were logged under a prefix that is gone.
     pub(crate) record_index: usize,
+    /// The files named before the window. None in a record from before it
+    /// kept them, nor when the window is the whole path.
+    pub(crate) files: crate::types::attachment_names::FileNames,
 }
 
 /// Resolve the window from the latest compaction entry:
@@ -5962,38 +5971,41 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
         .get("summary")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let window_start = match (&summary, data.get("tail_start_entry_id")) {
+    let tail_start = match (&summary, data.get("tail_start_entry_id")) {
         (None, _) => {
             tracing::warn!(
                 session_id,
                 "compaction record carries no summary; sending the whole path"
             );
-            0
+            None
         }
-        (Some(_), Some(Value::Null)) => index + 1,
+        (Some(_), Some(Value::Null)) => Some(index + 1),
         (Some(_), Some(Value::String(tail))) => entries
             .iter()
             .position(|entry| &entry.entry_id == tail)
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 tracing::warn!(
                     session_id,
                     tail_start_entry_id = tail,
                     "compaction boundary is not on the active path; sending the whole path"
                 );
-                0
+                None
             }),
         (Some(_), _) => {
             tracing::warn!(
                 session_id,
                 "compaction record has no usable boundary; sending the whole path"
             );
-            0
+            None
         }
     };
     CompactionAnchor {
         record_index: if summary.is_some() { index } else { 0 },
         summary,
-        window_start,
+        window_start: tail_start.unwrap_or(0),
+        files: tail_start
+            .map(|_| crate::compaction::recorded_files(data))
+            .unwrap_or_default(),
         // The console's entry carries only `tokens_before` (the head size).
         summarized_head_tokens: data
             .get("summarized_head_tokens")
@@ -7509,6 +7521,7 @@ mod tests {
                 window_start: 2,
                 summarized_head_tokens: Some(7),
                 record_index: 3,
+                files: Default::default(),
             }
         );
         // The summary is in the prompt even when the boundary is off the
@@ -7528,6 +7541,19 @@ mod tests {
             start(&[msg("u1"), compaction("c1", "s", json!("gone")), msg("u2")]),
             0
         );
+        // The files named before the window: none when it is the whole path,
+        // nor in a record that keeps no list or one that can't be read.
+        let names = json!([{ "attachment_id": "a_1", "name": "plan.md" }]);
+        let files = |tail: Value, names: &Value| {
+            let mut record = compaction("c1", "s", tail);
+            record.custom.as_mut().unwrap().data["file_names"] = names.clone();
+            json!(compaction_anchor("s", &[msg("u1"), record, msg("u2")]).files)
+        };
+        assert_eq!(files(Value::Null, &names), names);
+        assert_eq!(files(json!("u1"), &names), names);
+        assert_eq!(files(json!("gone"), &names), json!([]));
+        assert_eq!(files(Value::Null, &Value::Null), json!([]));
+        assert_eq!(files(Value::Null, &json!({ "a_1": "plan.md" })), json!([]));
         // Only an explicit null is the after-record boundary: a missing or
         // non-string field, or a record without a summary, is the whole path.
         let raw = |data: Value| -> LoadedEntry {
@@ -7599,7 +7625,8 @@ mod tests {
         };
         let wanted = |path: &[LoadedEntry]| {
             let anchor = compaction_anchor("s", path);
-            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            let window =
+                crate::window::build("s", path, anchor.window_start, &anchor.files, None, None);
             todo_notice_wanted(&anchor, path, &window)
         };
 

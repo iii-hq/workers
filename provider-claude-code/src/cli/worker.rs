@@ -216,9 +216,13 @@ impl Worker {
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
+            let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
+            s.typed = saved.typed.or(command);
+            s.pasted = saved.pasted;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
+            s.copies = saved.copies;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -232,7 +236,7 @@ impl Worker {
             // are not on their way any more.
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
-                self.steers_taken_while_away(&id, end);
+                self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
@@ -427,9 +431,13 @@ impl Worker {
                 held: s.held.clone(),
                 let_through: s.let_through.clone(),
                 prompt: s.prompt.clone(),
+                typed: s.typed.clone(),
+                shell: None,
+                pasted: s.pasted,
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
+                copies: s.copies.clone(),
             });
         }
         SavedState {
@@ -476,6 +484,7 @@ impl Worker {
                 model: true,
                 effort: true,
                 attachments: true,
+                attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
                 // A conversation runs on its Claude Code account (the turn's
@@ -1469,6 +1478,7 @@ mod tests {
                 entry_id: entry.into(),
                 turn_id: "t1".into(),
                 text: text.map(str::to_string),
+                typed: None,
                 held: false,
             });
         }
@@ -1631,6 +1641,15 @@ mod tests {
         let capabilities = w.describe().await["capabilities"].clone();
         assert_eq!(capabilities["delegation"], true, "{capabilities}");
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
+    }
+
+    // Prevents: the Chat leaving a file's place out of the words for an agent
+    // that reads its name there.
+    #[tokio::test]
+    async fn describe_declares_that_a_files_token_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let capabilities = worker(dir.path()).describe().await["capabilities"].clone();
+        assert_eq!(capabilities["attachment_mentions"], true, "{capabilities}");
     }
 
     // Prevents: every Claude Code conversation refusing the Chat's /compact

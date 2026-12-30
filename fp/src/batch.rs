@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use iii_sdk::IIIClient;
-use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 
 use crate::pipe;
 use crate::util;
@@ -247,6 +246,7 @@ async fn one(
     args: Value,
     timeout_ms: u64,
     max_bytes: usize,
+    session: Option<&str>,
 ) -> BatchResult {
     let id = call.id.clone().unwrap_or_else(|| index.to_string());
     let function = call.function.clone();
@@ -255,21 +255,12 @@ async fn one(
     let outcome: Result<Value, (String, String)> = match util::apply(&function, &args) {
         Some(result) => result.map_err(|message| ("INVALID_ARGS".to_string(), message)),
         None => {
-            let request = CallRequest {
-                function_id: function.clone(),
-                payload: args,
-                action: None,
-                timeout_ms: Some(timeout_ms),
-            };
-            let request: CallRequestWithMetadata =
-                match pipe::named_namespace(call.namespace.as_deref()) {
-                    Some(namespace) => request.namespace(namespace),
-                    None => request.into(),
-                };
+            let namespace = call.namespace.as_deref();
+            let request = pipe::step_request(&function, namespace, args, timeout_ms, session);
             // As in `pipe::run`: the gate can register while earlier calls
             // run, so a call its state decides reads it again.
             let own = iii.namespace().unwrap_or_else(|| "default".into());
-            let gated = pipe::gate_refusals(&function, call.namespace.as_deref(), &own, BATCH_ID);
+            let gated = pipe::gate_refusals(&function, namespace, &own, BATCH_ID);
             if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
                 Err(("FORBIDDEN".to_string(), gated.join("; ")))
             } else {
@@ -316,6 +307,7 @@ fn split_gate(passes_without_gate: bool, lookup: Result<bool, String>) -> Result
 
 pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse, String> {
     let own = iii.namespace().unwrap_or_else(|| "default".into());
+    let session = pipe::calling_session();
     let warnings = match (
         validate_with_approval_gate(&req, false, &own),
         validate_with_approval_gate(&req, true, &own),
@@ -375,7 +367,10 @@ pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse
     if stop_on_error {
         for (i, call, args, timeout) in prepared {
             let result = match args {
-                Ok(args) => one(iii.clone(), i, call, args, timeout, max_bytes).await,
+                Ok(args) => {
+                    let session = session.as_deref();
+                    one(iii.clone(), i, call, args, timeout, max_bytes, session).await
+                }
                 Err(message) => invalid(i, &call, message),
             };
             let failed = matches!(result, BatchResult::Error { .. });
@@ -394,10 +389,14 @@ pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse
         for (i, call, args, timeout) in prepared {
             let iii = iii.clone();
             let gate = gate.clone();
+            let session = session.clone();
             set.spawn(async move {
                 let _permit = gate.acquire_owned().await;
                 let result = match args {
-                    Ok(args) => one(iii, i, call, args, timeout, max_bytes).await,
+                    Ok(args) => {
+                        let session = session.as_deref();
+                        one(iii, i, call, args, timeout, max_bytes, session).await
+                    }
                     Err(message) => invalid(i, &call, message),
                 };
                 (i, result)

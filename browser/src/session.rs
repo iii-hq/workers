@@ -36,8 +36,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    BrowserEngine, LiveView, SharedConfig, WorkerConfig, origin_label,
-    origin_policy_config_key_for, origin_policy_for,
+    BrowserEngine, SharedConfig, WorkerConfig, origin_label, origin_policy_config_key_for,
+    origin_policy_for,
 };
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
@@ -47,7 +47,12 @@ use crate::functions::frame::ViewerLease;
 use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
+use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
+use crate::pull::Pulls;
+use crate::recorder::Recording;
+use crate::recorder::library::Library;
+use crate::sharp::{Next, Rest};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -73,6 +78,14 @@ const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// that frame while the page has not laid out its new size yet.
 const FRESH_FRAME_ATTEMPTS: u32 = 10;
 const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// A picture of a page nobody watches is as good as new this long (ms) for a
+/// plain read, which captures another one after it.
+const SEED_AGE_MS: i64 = 1_000;
+/// How long a plain read waits for its capture. It is a viewer's first look
+/// before its own pictures come: late, it is worth nothing.
+const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+/// How long a recording waits for its first picture.
+const FIRST_FRAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
 /// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
@@ -341,11 +354,13 @@ pub fn read_ring<T: Clone>(
 /// owned copy of the base64 payload happens in the `browser::frame` handler,
 /// which a viewer calls once to seed its first paint. `seq` is the change
 /// cursor `browser::frame` compares against `since_frame`.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct LatestFrame {
     pub frame: Arc<ScreencastFrameEvent>,
     pub seq: u64,
     pub timestamp: i64,
+    /// Pixels of the picture per CSS pixel of the page.
+    pub density: f64,
 }
 
 type ScreencastFrameEvent = cdp_page::EventScreencastFrame;
@@ -357,6 +372,12 @@ impl LatestFrame {
 
     pub fn height(&self) -> u32 {
         self.frame.metadata.device_height.max(0.0) as u32
+    }
+
+    /// Its size as it travels (KB of base64).
+    pub fn kb(&self) -> f64 {
+        let data: &str = self.frame.data.as_ref();
+        data.len() as f64 / 1024.0
     }
 }
 
@@ -375,10 +396,78 @@ struct Viewer {
 /// extension host, and the lease that keeps it (and the tab) alive.
 struct StreamViewer {
     stream_id: String,
+    /// The host that sends it: the stream is gone when that closed.
+    host: Arc<crate::live::LiveHost>,
     expires_at: std::time::Instant,
     /// Frame pixels it wants per CSS pixel, already held to the browser's
     /// `frame_density`.
     density: f64,
+}
+
+/// The WebRTC viewers of a tab.
+#[derive(Default)]
+struct Streams {
+    open: HashMap<String, StreamViewer>,
+    /// Those whose stream is opening, each with a mark of its own. The host
+    /// takes seconds for one on a loaded machine: the lock is not held for it,
+    /// or no other viewer could answer, renew or stop meanwhile. One that was
+    /// stopped by then, or started again, does not find its mark here.
+    opening: HashMap<String, uuid::Uuid>,
+    /// Streams that ended while one was opening, by id: the host can say so
+    /// before the stream is in `open`.
+    ended: Vec<String>,
+}
+
+impl Streams {
+    /// Those that hold the tab.
+    fn count(&self) -> usize {
+        self.open.len() + self.opening.len()
+    }
+}
+
+/// What a tab went through since Chromium first refused to capture it for a
+/// capture that is gone (`CallError::Held`).
+#[derive(Default)]
+struct Held {
+    since: Option<std::time::Instant>,
+    asked: Option<std::time::Instant>,
+    loaded_again: Option<std::time::Instant>,
+}
+
+/// Only another load of the extension frees such a tab, and it ends every
+/// stream of the browser. While somebody watches another tab that waits this
+/// long: the viewer has pictures, and asks for video again within a minute.
+const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+/// Viewers ask for video again every 60 s: after a longer silence a refusal is
+/// another occasion, and waits anew.
+const HELD_SILENCE: std::time::Duration = std::time::Duration::from_secs(90);
+/// A tab that is held again so soon after a load is not worth another.
+const LOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(45);
+
+impl Held {
+    /// Whether to load the extension again for this refusal.
+    fn load_again(&mut self, others_watch: bool, now: std::time::Instant) -> bool {
+        if self.asked.is_some_and(|at| now - at > HELD_SILENCE) {
+            self.since = None;
+        }
+        self.asked = Some(now);
+        let since = *self.since.get_or_insert(now);
+        if self.loaded_again.is_some_and(|at| now - at < LOAD_AGAIN) {
+            return false;
+        }
+        let again = !others_watch || now - since >= HELD_PATIENCE;
+        if again {
+            self.loaded_again = Some(now);
+        }
+        again
+    }
+
+    /// The tab was captured: the next refusal is another occasion, also held
+    /// to `LOAD_AGAIN`.
+    fn freed(&mut self) {
+        self.since = None;
+        self.asked = None;
+    }
 }
 
 /// Refs kept per session before the safety valve clears the table. Only
@@ -398,47 +487,6 @@ const MAX_REFS: usize = 20_000;
 pub enum SessionKind {
     Launched,
     Attached { owns_page: bool },
-}
-
-/// An in-progress screen recording: the ffmpeg child the screencast pump
-/// feeds decoded JPEG frames, plus the bookkeeping `recording::stop` returns.
-pub struct Recording {
-    pub child: tokio::process::Child,
-    /// Bounded queue the screencast pump feeds decoded JPEG frames onto with
-    /// `try_send` (dropping frames when full) so the pump never awaits ffmpeg
-    /// I/O. Drained by `writer`.
-    pub tx: tokio::sync::mpsc::Sender<Vec<u8>>,
-    /// Dedicated task that writes queued frames to ffmpeg's stdin and bumps
-    /// `frames` per successful write.
-    pub writer: tokio::task::JoinHandle<()>,
-    /// Frames actually written to ffmpeg, shared with the writer task.
-    pub frames: Arc<AtomicU64>,
-    pub path: String,
-    pub started_ms: i64,
-}
-
-/// Bounded frame queue depth: a few frames of slack so a brief ffmpeg stall
-/// doesn't drop everything, small enough that memory stays bounded and stale
-/// frames are dropped rather than buffered forever.
-const RECORDING_QUEUE_DEPTH: usize = 8;
-
-/// Drain decoded frames onto ffmpeg's stdin, counting successful writes.
-/// Exits when the channel closes (recording stopped) or the pipe breaks
-/// (ffmpeg gone), shutting stdin so ffmpeg can finalize the file.
-async fn recording_writer(
-    mut stdin: tokio::process::ChildStdin,
-    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    frames: Arc<AtomicU64>,
-) {
-    use tokio::io::AsyncWriteExt;
-    while let Some(bytes) = rx.recv().await {
-        if stdin.write_all(&bytes).await.is_ok() {
-            frames.fetch_add(1, Ordering::Relaxed);
-        } else {
-            break;
-        }
-    }
-    let _ = stdin.shutdown().await;
 }
 
 /// The back/forward stack a tab keeps for itself. Chromium's own navigation
@@ -873,13 +921,27 @@ pub struct SharedBrowser {
     /// jar on the way out).
     child: tokio::sync::Mutex<Option<tokio::process::Child>>,
     /// The WebRTC live view's extension loaded into this browser
-    /// (`live_view: webrtc` at launch, and `Extensions.loadUnpacked` took
-    /// it). Without it every stream start is refused and viewers keep the
+    /// (`live_video` at launch, and `Extensions.loadUnpacked` took it).
+    /// Without it every stream start is refused and viewers keep the
     /// screencast.
     pub live_loaded: AtomicBool,
-    /// The extension's host page, opened once per browser (eagerly after
-    /// launch, so its encoder warm-up runs before anyone watches).
+    /// Where that extension is, to load it again (`live_host`).
+    live_dir: std::sync::OnceLock<PathBuf>,
+    /// The extension's host page, opened once per browser: by the first
+    /// stream, or on a Mac right after launch (`load_live_extension`).
     live_host: tokio::sync::Mutex<Option<Arc<crate::live::LiveHost>>>,
+    /// Whether it composites without a GPU, once it said so.
+    software: std::sync::OnceLock<bool>,
+    /// How many times the extension was loaded again (`Held::load_again`).
+    live_reloads: AtomicU64,
+}
+
+fn load_live_params(
+    dir: &std::path::Path,
+) -> chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams {
+    chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams::new(
+        dir.to_string_lossy().to_string(),
+    )
 }
 
 impl SharedBrowser {
@@ -900,7 +962,10 @@ impl SharedBrowser {
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
             live_loaded: AtomicBool::new(false),
+            live_dir: std::sync::OnceLock::new(),
             live_host: tokio::sync::Mutex::new(None),
+            software: std::sync::OnceLock::new(),
+            live_reloads: AtomicU64::new(0),
         })
     }
 
@@ -1012,6 +1077,11 @@ impl SharedBrowser {
 /// tab is open: long enough for a caller rendering a document page by page
 /// to reuse one launch.
 pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long closing or sleeping a tab waits for a launch in progress before it
+/// answers and leaves the idle browser to be closed after it. A launch takes
+/// up to minutes when a `chromium_provider`'s build has to be downloaded.
+const LAUNCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Each idle period has a unique token. A new render invalidates the old
 /// deadline, and a replacement browser never inherits its predecessor's token.
@@ -1167,6 +1237,13 @@ enum Backing {
     Own(Box<tokio::sync::Mutex<Browser>>),
 }
 
+/// How long a capture waits for the document a navigation brings, and a
+/// navigation for a capture that began before it.
+const SWAP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A tab's `page_navigation`, held.
+type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
+
 /// A tab with its page open. Everything here is bound to the page and dies
 /// with it (a sleeping tab keeps only its `Tab`).
 pub struct Session {
@@ -1192,6 +1269,12 @@ pub struct Session {
     /// The newest frame for the `browser::on-frame-event` pusher (latest
     /// wins). Fed only by `Session::publish_frame`, with the slot above.
     frames: tokio::sync::watch::Sender<Option<LatestFrame>>,
+    /// The viewers that ask for each picture (`browser::frame` with a
+    /// `viewer_id`), fed with the slot above.
+    pub pulls: Pulls,
+    /// Whether the page moves or rests, for the viewers in `pulls` whose
+    /// moving pictures are light.
+    rest: Rest,
     /// Bumped by every `Sessions::expect_fresh_frame`, so only the latest
     /// pending check after a burst of restarts captures.
     fresh_epoch: AtomicU64,
@@ -1209,6 +1292,12 @@ pub struct Session {
     /// 1->0, so stopping a recording never cuts off a UI viewer (and vice
     /// versa). A watched tab is never put to sleep.
     pub screencast_consumers: std::sync::atomic::AtomicUsize,
+    /// When a navigation left the tab's document behind, until the next one
+    /// is there; see `leave_document`.
+    leaving: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    /// Held while the live view opens a capture of the tab.
+    capturing: tokio::sync::Mutex<()>,
+    live_held: Mutex<Held>,
     /// Console panes watching (screencast consumers minus previews and
     /// recordings): a pane auto-fit is arbitrated on this count only.
     pub pane_viewers: std::sync::atomic::AtomicUsize,
@@ -1218,15 +1307,19 @@ pub struct Session {
     /// interleave.
     viewers: tokio::sync::Mutex<HashMap<String, Viewer>>,
     /// The largest `scale` among `viewers` (f64 bits; 0 while there is
-    /// none), read without the lock whenever the screencast (re)starts.
+    /// none), read without the lock whenever the screencast (re)starts. A
+    /// viewer whose network only takes light pictures counts as 1 at most.
     viewer_scale: AtomicU64,
+    /// The same with every viewer at the scale it asked for: what a capture
+    /// of the page at rest is taken at.
+    sharp_scale: AtomicU64,
     /// Viewers that did not name themselves (the console's panes and
     /// corner previews): each start adds one, each stop takes one back.
     anon_viewers: AtomicUsize,
     /// WebRTC live-view viewers by viewer id. They never touch the CDP
     /// screencast; they keep the tab awake and count as panes.
-    streams: tokio::sync::Mutex<HashMap<String, StreamViewer>>,
-    /// `streams.len()`, readable without the lock (sleep and room checks).
+    streams: tokio::sync::Mutex<Streams>,
+    /// `streams.count()`, readable without the lock (sleep and room checks).
     stream_viewers: AtomicUsize,
     /// Frame pixels per CSS pixel the running screencast was started with
     /// (f64 bits); a change of viewers that moves it restarts the cast.
@@ -1246,9 +1339,12 @@ pub struct Session {
     /// Phone emulation in force (`browser::resize` with `mobile: true`):
     /// touch input and an Android user agent on top of the mobile viewport.
     mobile: AtomicBool,
-    /// Set while a `browser::recording` is capturing; the screencast pump
-    /// writes decoded frames into it.
+    /// Set while a `browser::recording` is capturing `frames`.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
+    /// Frame pixels per CSS pixel a recording films at (f64 bits; 0 without
+    /// one): the screencast gives it that until its end, whoever comes, goes,
+    /// or has a slow network.
+    filming: AtomicU64,
     pub page: Page,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
@@ -1286,6 +1382,9 @@ pub struct Session {
     /// a navigation that turned into a download ends instead of waiting for
     /// a load that never comes; see `navigate_like_a_browser`.
     download_began: tokio::sync::watch::Sender<Option<BeganDownload>>,
+    /// The page of a tab that slept is loading again: who acts on it waits,
+    /// whoever woke the tab (`Sessions::activate`).
+    restoring: AtomicBool,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -1345,14 +1444,51 @@ impl Session {
         self.viewport_height.store(height, Ordering::Relaxed);
     }
 
+    /// The viewport, after a resize that is on its way (not one that a page
+    /// which is stuck holds up).
+    async fn settled_viewport(&self) -> (u32, u32) {
+        let resized = self.emulation.lock();
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), resized).await;
+        self.viewport()
+    }
+
     /// `Page.navigate` the way a browser does it: Chromium commits its own
     /// error page for a network failure or an empty HTTP error response, and
     /// the tab shows that page. The error text is returned for the caller to
     /// report; only a broken CDP connection is an `Err`.
     pub async fn navigate(&self, url: &str) -> Result<Option<String>, String> {
-        self.navigate_page(url)
+        let turn = self.navigation_turn().await;
+        self.navigate_in_turn(url, turn)
             .await
             .map_err(|e| format!("navigation failed: {e}"))
+    }
+
+    async fn navigation_turn(&self) -> NavigationTurn {
+        self.page_navigation.clone().lock_owned().await
+    }
+
+    /// Before the worker sends the tab to another document, or to the same
+    /// one again. A capture that begins as a document goes away is lost with
+    /// it, and Chromium then holds the tab for it (`CallError::Held`): one on
+    /// its way goes first, and the next waits for the new document
+    /// (`document_settled`). A phone's first look at a page is that case: its
+    /// `resize` changes the mode, and it reloads the page and starts its
+    /// stream at once.
+    pub async fn leave_document(&self) {
+        let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
+        self.leaving.send_replace(Some(tokio::time::Instant::now()));
+    }
+
+    /// Back when no navigation of the worker's is between two documents, or
+    /// after `SWAP_PATIENCE`: a server can take its time, and what turns out
+    /// to be a download or a fragment brings no document.
+    async fn document_settled(&self) {
+        let mut leaving = self.leaving.subscribe();
+        let since = *leaving.borrow();
+        if let Some(since) = since {
+            let arrived = leaving.wait_for(Option::is_none);
+            let _ = tokio::time::timeout_at(since + SWAP_PATIENCE, arrived).await;
+        }
     }
 
     /// `Page.navigate`, handed to chromiumoxide only once it has let go of
@@ -1363,7 +1499,16 @@ impl Session {
     /// this future before the hand-over sends nothing; after it, the
     /// navigation keeps the tab until chromiumoxide lets go of it.
     async fn navigate_page(&self, url: &str) -> Result<Option<String>, CdpError> {
-        let held = self.page_navigation.clone().lock_owned().await;
+        let turn = self.navigation_turn().await;
+        self.navigate_in_turn(url, turn).await
+    }
+
+    async fn navigate_in_turn(
+        &self,
+        url: &str,
+        held: NavigationTurn,
+    ) -> Result<Option<String>, CdpError> {
+        self.leave_document().await;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1480,6 +1625,7 @@ impl Session {
     /// the page the tab stayed on gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
+        self.leave_document().await;
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
@@ -1572,6 +1718,12 @@ impl Session {
         self.screencast_on() || self.stream_viewers.load(Ordering::Relaxed) > 0
     }
 
+    /// The tab's streams changed (held lock).
+    fn note_streams(&self, streams: &Streams) {
+        self.stream_viewers
+            .store(streams.count(), Ordering::Relaxed);
+    }
+
     /// At least one WebRTC live-view stream watches the tab.
     pub fn streamed(&self) -> bool {
         self.stream_viewers.load(Ordering::Relaxed) > 0
@@ -1614,16 +1766,54 @@ impl Session {
     /// way a frame goes out, for the screencast pump and the worker's own
     /// capture alike; numbered under the slot's lock so the slot and the
     /// push only ever move forward.
-    fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>) -> LatestFrame {
-        let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
-        let latest = LatestFrame {
+    async fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+        let latest = {
+            let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
+            let latest = self.numbered(frame, density);
+            *slot = Some(latest.clone());
+            self.frames.send_replace(Some(latest.clone()));
+            latest
+        };
+        let now = tokio::time::Instant::now();
+        if !self.light_cast() {
+            self.rest.sharp_picture(now);
+            self.pulls.offer(&latest);
+        } else if self
+            .rest
+            .light_picture(latest.frame.data.as_ref(), now)
+            .await
+        {
+            self.pulls.offer(&latest);
+        }
+        latest
+    }
+
+    /// A screencast is about to start: the page went on unseen since the last
+    /// one, whose pictures would show it as it was.
+    fn forget_pictures(&self) {
+        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.pulls.forget();
+        self.rest.forget();
+    }
+
+    fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+        LatestFrame {
             frame,
             seq: self.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1,
             timestamp: now_ms(),
-        };
-        *slot = Some(latest.clone());
-        self.frames.send_replace(Some(latest.clone()));
-        latest
+            density,
+        }
+    }
+
+    /// Whether the running screencast is lighter than its viewers want, so
+    /// that a page at rest is captured for them (`crate::sharp`).
+    fn light_cast(&self) -> bool {
+        self.cast_frame_density() + 0.01 < self.sharp_density()
+    }
+
+    /// The newest `frame_seq` this tab gave a frame.
+    pub fn latest_seq(&self) -> u64 {
+        self.tab.frame_seq.load(Ordering::Relaxed)
     }
 
     /// Whether a frame of the current viewport has gone out, newer than
@@ -1639,12 +1829,16 @@ impl Session {
                 || (latest.width(), latest.height()) == self.viewport())
     }
 
-    /// The visible viewport as a frame like the screencast's: a JPEG at the
-    /// density the viewers call for, described in CSS pixels. Refused (to be
+    /// The visible viewport as a frame like the screencast's: a JPEG at
+    /// `density`, described in CSS pixels. Refused (to be
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
     /// as a frame of the new one.
-    async fn capture_frame(&self, quality: i64) -> Result<ScreencastFrameEvent, String> {
+    async fn capture_frame(
+        &self,
+        quality: i64,
+        density: f64,
+    ) -> Result<ScreencastFrameEvent, String> {
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -1669,7 +1863,6 @@ impl Session {
                 ));
             }
         }
-        let (density, _) = self.frame_limits();
         let (width, height, scale) = match &self.backing {
             // The clip is in document pixels and comes out at its size times
             // `scale` times the emulated device scale factor.
@@ -1832,14 +2025,43 @@ impl Session {
 
     /// Record the largest `scale` among the named viewers (held lock).
     fn note_viewer_scale(&self, viewers: &HashMap<String, Viewer>) {
-        let largest = viewers.values().map(|v| v.scale).fold(0.0, f64::max);
+        let sharp = viewers.values().map(|v| v.scale).fold(0.0, f64::max);
+        let largest = viewers
+            .iter()
+            .map(|(id, v)| match self.pulls.light(id) {
+                true => v.scale.min(1.0),
+                false => v.scale,
+            })
+            .fold(0.0, f64::max);
+        self.sharp_scale.store(sharp.to_bits(), Ordering::Relaxed);
         self.viewer_scale
             .store(largest.to_bits(), Ordering::Relaxed);
     }
 
+    /// The density the named viewers asked for, held like the cast's.
+    fn sharp_density(&self) -> f64 {
+        match &self.backing {
+            Backing::Shared(shared) => {
+                f64::from_bits(self.sharp_scale.load(Ordering::Relaxed)).min(shared.frame_density)
+            }
+            Backing::Own(_) => 0.0,
+        }
+    }
+
+    /// What a recording beginning now films at: what the page's viewers asked
+    /// for, by video too, and at least 1.
+    async fn film_density(&self) -> f64 {
+        let streams = self.streams.lock().await;
+        streams
+            .open
+            .values()
+            .map(|viewer| viewer.density)
+            .fold(self.sharp_density().max(1.0), f64::max)
+    }
+
     /// The frame density a (re)started screencast should stream at, and
     /// the frame-size cap that gives it. The density is the largest named
-    /// viewer's `scale` held to the launch `frame_density` (and to at least
+    /// viewer's `scale` (or a recording's) held to the launch `frame_density` (and to at least
     /// 1 while a console viewer also watches), or 1 with no named viewer.
     /// No cap keeps Chromium's own frame, the viewport in CSS pixels, which
     /// is all a browser launched at `frame_density` 1 paints; a page in a
@@ -1849,7 +2071,8 @@ impl Session {
         let Backing::Shared(shared) = &self.backing else {
             return (1.0, None);
         };
-        let named = f64::from_bits(self.viewer_scale.load(Ordering::Relaxed));
+        let named = f64::from_bits(self.viewer_scale.load(Ordering::Relaxed))
+            .max(f64::from_bits(self.filming.load(Ordering::Relaxed)));
         let density = if named > 0.0 {
             let floor = if self.anon_viewers.load(Ordering::Relaxed) > 0 {
                 1.0
@@ -1921,6 +2144,7 @@ impl Session {
             .clear();
         *self.snapshot_keys.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.leaving.send_replace(None);
     }
 
     pub fn push_console(&self, entry: ConsoleEntry) {
@@ -1954,6 +2178,7 @@ impl Session {
             viewers.clear();
             count
         };
+        self.pulls.close();
         if leased > 0 {
             tracing::info!(session_id = %self.id, viewers = leased, "page closed; dropped its leased screencast viewers");
         }
@@ -1961,30 +2186,21 @@ impl Session {
         // tab ends, and the host closes its connections on its own).
         let streams = {
             let mut streams = self.streams.lock().await;
-            let count = streams.len();
-            streams.clear();
-            self.stream_viewers.store(0, Ordering::Relaxed);
+            let count = streams.count();
+            *streams = Streams::default();
+            self.note_streams(&streams);
             count
         };
         if streams > 0 {
             tracing::info!(session_id = %self.id, streams, "page closed; dropped its live-view streams");
         }
-        // Finalize any recording first: closing the sender ends the writer,
-        // which shuts ffmpeg's stdin so it flushes the file; then reap the
-        // child so it is not orphaned. Bound the wait so an ffmpeg that
-        // ignores its closed stdin cannot block shutdown forever; on timeout,
-        // kill it and reap the terminated process.
-        if let Some(recording) = self.recording.lock().await.take() {
-            let mut child = recording.child;
-            drop(recording.tx);
-            if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-            let _ = recording.writer.await;
+        // Finish any recording first: its video is kept like one stopped by
+        // hand, and the wait is bounded there.
+        let recording = self.recording.lock().await.take();
+        if let Some(recording) = recording
+            && let Err(error) = recording.close().await
+        {
+            tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
         for task in self
             .tasks
@@ -2105,6 +2321,8 @@ pub struct Sessions {
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
+    /// The recordings kept under `data_dir`.
+    pub recordings: Arc<Library>,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2128,6 +2346,7 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
             handoff_counter: AtomicU64::new(0),
+            recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
             emitter,
@@ -2138,6 +2357,7 @@ impl Sessions {
             sessions.arm_expiry(&tab);
         }
         sessions.spawn_viewer_reaper();
+        sessions.recordings.spawn_keeper();
         sessions
     }
 
@@ -2183,6 +2403,7 @@ impl Sessions {
     pub fn config_changed(&self) {
         self.render_slots
             .resize(self.config.load().render_pdf_max_concurrent);
+        self.recordings.config_changed();
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -2399,8 +2620,8 @@ impl Sessions {
         self.persist();
         self.arm_expiry(&tab);
 
-        let session = match self.wake(&tab, request.headful).await {
-            Ok(session) => session,
+        let session = match self.wake(&tab, request.headful, false).await {
+            Ok((session, _)) => session,
             Err(error) => {
                 self.stop(&id, "stopped").await;
                 return Err(error);
@@ -2439,9 +2660,33 @@ impl Sessions {
     /// The live session for a tab, opening its page again if it sleeps.
     /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
+        let (session, loading) = self.reopen(id).await?;
+        // The caller is about to act on the page: give the load the default
+        // navigation budget before handing the tab over.
+        if loading {
+            let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
+            let load = async {
+                drop(session.navigation_turn().await);
+                session.page.wait_for_navigation().await
+            };
+            let _ = tokio::time::timeout(wait, load).await;
+        }
+        Ok(session)
+    }
+
+    /// `activate` for one who watches: the page is shown, and sized, while it
+    /// loads.
+    pub async fn activate_to_watch(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
+        self.reopen(id).await.map(|(session, _)| session)
+    }
+
+    /// The live session of a tab, and whether its page is loading because the
+    /// tab slept.
+    async fn reopen(self: &Arc<Self>, id: &str) -> Result<(Arc<Session>, bool), String> {
         if let Some(session) = self.get(id) {
             session.touch();
-            return Ok(session);
+            let loading = session.restoring.load(Ordering::Relaxed);
+            return Ok((session, loading));
         }
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
@@ -2453,32 +2698,41 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
-        let session = self.wake(&tab, None).await?;
-        if url != "about:blank" && !url.is_empty() {
-            session.clear_navigation_error();
-            let navigation = session.navigate(&url).await;
-            let _ = session.take_navigation_error();
-            // The caller is about to act on the page: give the load the
-            // default navigation budget before handing the tab over.
-            if matches!(navigation, Ok(None)) {
-                let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
-                let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
-            }
+        let restores = url != "about:blank" && !url.is_empty();
+        let (session, turn) = self.wake(&tab, None, restores).await?;
+        if !restores {
+            return Ok((session, false));
         }
-        Ok(session)
+        // Of calls that come at once, the one that opened the page loads it.
+        // A second navigation would load it twice, or never end: to a url
+        // with a fragment, the page is there already and loads nothing.
+        // The load goes on by itself: who only watches does not wait for it.
+        if let Some(turn) = turn {
+            let opened = session.clone();
+            tokio::spawn(async move {
+                opened.clear_navigation_error();
+                let _ = opened.navigate_in_turn(&url, turn).await;
+                let _ = opened.take_navigation_error();
+                opened.restoring.store(false, Ordering::Relaxed);
+            });
+        }
+        Ok((session, true))
     }
 
     /// Open the page for `tab` in the shared browser (launching it if needed)
     /// and register the session as live. Serialized so a burst of calls on
-    /// one sleeping tab opens one page.
+    /// one sleeping tab opens one page: the call that opened it also has the
+    /// turn of the page's first navigation. `restores`: that navigation brings
+    /// the tab's own page back.
     async fn wake(
         self: &Arc<Self>,
         tab: &Arc<Tab>,
         headful: Option<bool>,
-    ) -> Result<Arc<Session>, String> {
+        restores: bool,
+    ) -> Result<(Arc<Session>, Option<NavigationTurn>), String> {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
-            return Ok(session);
+            return Ok((session, None));
         }
         // Refuse a proxy the engine cannot honour before making room puts
         // another tab to sleep (or closes an idle incognito one): the engine
@@ -2488,7 +2742,7 @@ impl Sessions {
             proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
         }
         self.make_room(&tab.id).await?;
-        let shared = self.ensure_browser(headful).await?;
+        let shared = self.ensure_browser(headful, None).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
@@ -2574,15 +2828,21 @@ impl Sessions {
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
+            pulls: Pulls::default(),
+            rest: Rest::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
+            leaving: tokio::sync::watch::Sender::new(None),
+            capturing: tokio::sync::Mutex::new(()),
+            live_held: Mutex::default(),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
+            sharp_scale: AtomicU64::new(0),
             anon_viewers: AtomicUsize::new(0),
-            streams: tokio::sync::Mutex::new(HashMap::new()),
+            streams: tokio::sync::Mutex::default(),
             stream_viewers: AtomicUsize::new(0),
             cast_density: AtomicU64::new(1.0f64.to_bits()),
             cast_limits: Mutex::new(None),
@@ -2590,6 +2850,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            filming: AtomicU64::new(0),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -2602,6 +2863,7 @@ impl Sessions {
             inflight_changed: tokio::sync::Notify::new(),
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
+            restoring: AtomicBool::new(restores),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
@@ -2630,12 +2892,13 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .extend(pumps);
         tab.touch();
+        let turn = session.navigation_turn().await;
         self.live
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
         self.emit_updated(tab, true).await;
-        Ok(session)
+        Ok((session, Some(turn)))
     }
 
     /// Put unwatched tabs to sleep, least recently used first, until a page
@@ -2649,10 +2912,14 @@ impl Sessions {
             }
             let mut candidates: Vec<Arc<Session>> = Vec::new();
             for session in self.live_sessions() {
-                if session.id != for_id
-                    && !session.watched()
-                    && session.recording.lock().await.is_none()
-                {
+                if session.id == for_id || session.watched() {
+                    continue;
+                }
+                // One that ended by itself only waits for its stop, and
+                // needs the tab no more.
+                let recording = session.recording.lock().await;
+                if recording.as_ref().is_none_or(Recording::over) {
+                    drop(recording);
                     candidates.push(session);
                 }
             }
@@ -2670,10 +2937,12 @@ impl Sessions {
 
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda and Obscura have no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show. A launch waits
+    /// for a `chromium_provider` until about `provider_until`.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
+        provider_until: Option<tokio::time::Instant>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
         if let Some(shared) = self.browser.lock().await.as_ref() {
@@ -2699,7 +2968,13 @@ impl Sessions {
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+                crate::chromium::provider::prepare(
+                    &caller,
+                    provider,
+                    asked_headless,
+                    provider_until,
+                )
+                .await
             }
             _ => {
                 crate::chromium::provider::clear();
@@ -2735,7 +3010,7 @@ impl Sessions {
                     Some(headful) => !headful,
                     None => cfg.headless,
                 };
-                let live_extension = if cfg.live_view == LiveView::Webrtc {
+                let live_extension = if cfg.live_video {
                     match crate::live::install(&self.data_dir) {
                         Ok(dir) => Some(dir),
                         Err(error) => {
@@ -2859,13 +3134,16 @@ impl Sessions {
     /// runs; once the last guard drops with no tab live, the browser closes
     /// after [`RENDER_LINGER`], so pages rendered one after another share
     /// one launch. Chromium only: the other engines have no PDF viewer.
+    /// Its own launch waits for a provider until `provider_until`; one that a
+    /// tab began has the tab's time.
     pub(crate) async fn render_browser(
         self: &Arc<Self>,
+        provider_until: tokio::time::Instant,
     ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
         let _activation = self.activate_lock.lock().await;
         let running = self.browser.lock().await.as_ref().map(|b| b.engine);
         render_engine_check(running.unwrap_or(self.config.load().engine))?;
-        let shared = self.ensure_browser(None).await?;
+        let shared = self.ensure_browser(None, Some(provider_until)).await?;
         render_engine_check(shared.engine)?;
         shared
             .renders
@@ -2879,18 +3157,41 @@ impl Sessions {
         Ok((shared, guard))
     }
 
+    /// [`Self::shutdown_browser_if_idle`] for a caller that waits for the
+    /// answer: behind somebody else's launch it is done later.
+    async fn shutdown_browser_soon(self: &Arc<Self>) {
+        match tokio::time::timeout(LAUNCH_PATIENCE, self.lock_if_idle()).await {
+            Ok(Some(activation)) => self.shutdown_idle_browser(activation, None).await,
+            Ok(None) => {}
+            Err(_) => {
+                let sessions = self.clone();
+                tokio::spawn(async move { sessions.shutdown_browser_if_idle(None).await });
+            }
+        }
+    }
+
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
     async fn shutdown_browser_if_idle(&self, deadline: Option<&Arc<()>>) {
-        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+        if let Some(activation) = self.lock_if_idle().await {
+            self.shutdown_idle_browser(activation, deadline).await;
+        }
+    }
+
+    async fn lock_if_idle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        lock_if_no_tabs(&self.activate_lock, || {
             self.live_sessions()
                 .iter()
                 .any(|s| s.kind == SessionKind::Launched)
         })
         .await
-        else {
-            return;
-        };
+    }
+
+    async fn shutdown_idle_browser(
+        &self,
+        _activation: tokio::sync::MutexGuard<'_, ()>,
+        deadline: Option<&Arc<()>>,
+    ) {
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.take_if(|shared| {
             shared
@@ -2954,6 +3255,10 @@ impl Sessions {
         let Some(session) = self.get(id) else {
             return;
         };
+        // Somebody may have begun to watch it since it was chosen.
+        if reason == "idle" && session.watched() {
+            return;
+        }
         if !session.tab.persists() {
             self.stop_inner(id, reason, close_browser).await;
             return;
@@ -2965,7 +3270,7 @@ impl Sessions {
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
     }
 
@@ -3071,15 +3376,21 @@ impl Sessions {
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
+            pulls: Pulls::default(),
+            rest: Rest::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
+            leaving: tokio::sync::watch::Sender::new(None),
+            capturing: tokio::sync::Mutex::new(()),
+            live_held: Mutex::default(),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
+            sharp_scale: AtomicU64::new(0),
             anon_viewers: AtomicUsize::new(0),
-            streams: tokio::sync::Mutex::new(HashMap::new()),
+            streams: tokio::sync::Mutex::default(),
             stream_viewers: AtomicUsize::new(0),
             cast_density: AtomicU64::new(1.0f64.to_bits()),
             cast_limits: Mutex::new(None),
@@ -3087,6 +3398,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            filming: AtomicU64::new(0),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -3099,6 +3411,7 @@ impl Sessions {
             inflight_changed: tokio::sync::Notify::new(),
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
+            restoring: AtomicBool::new(false),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
@@ -3276,7 +3589,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
         true
     }
@@ -3365,103 +3678,62 @@ impl Sessions {
         Some(key)
     }
 
-    /// Start recording a session's viewport to `path`, encoded as `codec`
-    /// via ffmpeg reading the screencast JPEG stream on stdin. Ensures
-    /// screencast is on (remembering whether we turned it on) so a plain
-    /// `recording::start` works without a separate screencast call.
-    pub async fn start_recording(
-        &self,
+    /// Hold the screencast on for a recording, whoever else watches, and
+    /// return the tab's frames once the newest one is of the page as it is
+    /// now: a page that does not repaint is captured. Pair with
+    /// `let_frames_go`.
+    pub(crate) async fn hold_frames(
+        self: &Arc<Self>,
         session: &Arc<Session>,
-        path: &str,
-        codec: &str,
-    ) -> Result<(), String> {
-        // Hold the recording lock across the whole check-and-set so two
-        // concurrent starts cannot both spawn ffmpeg and overwrite each
-        // other's Recording (leaking a process).
-        let mut guard = session.recording.lock().await;
-        if guard.is_some() {
-            return Err(format!(
-                "session '{}' is already recording; stop it first",
-                session.id
-            ));
+    ) -> Result<tokio::sync::watch::Receiver<Option<LatestFrame>>, String> {
+        let mut frames = session.frames.subscribe();
+        let before = session.tab.frame_seq.load(Ordering::Relaxed);
+        // Before the acquire, as with a viewer's scale.
+        let density = session.film_density().await;
+        session.filming.store(density.to_bits(), Ordering::Relaxed);
+        let began = match self.acquire_screencast(session).await {
+            Ok(began) => began,
+            Err(error) => {
+                session.filming.store(0, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        if !began {
+            self.refresh_cast_density(session).await;
+            self.expect_fresh_frame(session, false);
         }
-
-        // Acquire a screencast consumer (starts CDP screencast if we are the
-        // first). Released again on any failure below.
-        self.acquire_screencast(session).await?;
-
-        let args = crate::functions::recording::ffmpeg_args(codec, path);
-        let spawn = tokio::process::Command::new("ffmpeg")
-            .args(&args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let mut child = match spawn {
-            Ok(c) => c,
-            Err(e) => {
-                self.release_screencast(session).await;
-                return Err(format!(
-                    "failed to launch ffmpeg ({e}); install ffmpeg and put it on PATH"
-                ));
-            }
-        };
-        let stdin = match child.stdin.take() {
-            Some(s) => s,
-            None => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                self.release_screencast(session).await;
-                return Err("ffmpeg stdin unavailable".to_string());
-            }
-        };
-
-        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(RECORDING_QUEUE_DEPTH);
-        let frames = Arc::new(AtomicU64::new(0));
-        let writer = tokio::spawn(recording_writer(stdin, rx, frames.clone()));
-
-        *guard = Some(Recording {
-            child,
-            tx,
-            writer,
-            frames,
-            path: path.to_string(),
-            started_ms: now_ms(),
+        let density = session.frame_limits().0;
+        // Not `has_fresh_frame`: it takes the lock `publish_frame` holds
+        // while it writes to this channel.
+        let sized = matches!(session.backing, Backing::Shared(_));
+        let current = frames.wait_for(|latest| {
+            latest.as_ref().is_some_and(|latest| {
+                (!began || latest.seq > before)
+                    // The first picture gives the film its size.
+                    && latest.density + 0.01 >= density
+                    && (!sized || (latest.width(), latest.height()) == session.viewport())
+            })
         });
-        Ok(())
+        let found = tokio::time::timeout(FIRST_FRAME_LIMIT, current)
+            .await
+            .is_ok_and(|found| found.is_ok());
+        if found {
+            return Ok(frames);
+        }
+        self.let_frames_go(session).await;
+        Err("no picture of the page came; is it still loading?".to_string())
     }
 
-    /// Stop a session's recording: close ffmpeg's stdin so it finalizes the
-    /// file, wait for it, and turn screencast back off if recording started
-    /// it. Returns None when nothing was recording.
-    pub async fn stop_recording(&self, session_id: &str) -> Option<(String, i64, u64)> {
-        let session = self.get(session_id)?;
-        let recording = session.recording.lock().await.take()?;
-        let Recording {
-            mut child,
-            tx,
-            writer,
-            frames,
-            path,
-            started_ms,
-        } = recording;
-        // Closing the sender ends the writer, which drains queued frames and
-        // shuts ffmpeg's stdin so ffmpeg finalizes the file.
-        drop(tx);
-        // Bound the reap so an ffmpeg that ignores its closed stdin cannot
-        // hang the caller; on timeout kill and reap the terminated process.
-        if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        // The child is done (or killed), so the writer's pipe is closed and
-        // it exits promptly; awaiting it makes the frame count final.
-        let _ = writer.await;
-        self.release_screencast(&session).await;
-        Some((path, now_ms() - started_ms, frames.load(Ordering::Relaxed)))
+    /// The recording needs no more frames. It always happens, on a task of
+    /// its own; the wait for it is short, since the page may be gone.
+    pub(crate) async fn let_frames_go(self: &Arc<Self>, session: &Arc<Session>) {
+        let (sessions, session) = (self.clone(), session.clone());
+        let release = tokio::spawn(async move {
+            session.filming.store(0, Ordering::Relaxed);
+            sessions.release_screencast(&session).await;
+            sessions.refresh_cast_density(&session).await;
+        });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), release).await;
     }
 
     /// Register a screencast consumer (a console viewer or a recording).
@@ -3470,6 +3742,9 @@ impl Sessions {
     /// rolled back so it stays honest.
     pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
         let cast = session.cast.lock().await;
+        if !session.screencast_on() {
+            session.forget_pictures();
+        }
         let prev = session
             .screencast_consumers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3529,7 +3804,8 @@ impl Sessions {
                 // No resize may land between the layout check, the capture
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
-                let captured = session.capture_frame(quality).await;
+                let density = session.frame_limits().0;
+                let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
                         || (
@@ -3541,7 +3817,7 @@ impl Sessions {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
                     Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
-                        let published = session.publish_frame(Arc::new(frame));
+                        let published = session.publish_frame(Arc::new(frame), density).await;
                         tracing::debug!(
                             session_id = %session.id,
                             frame_seq = published.seq,
@@ -3570,6 +3846,53 @@ impl Sessions {
         });
     }
 
+    /// The page's picture for a plain read (`browser::frame`): the newest of
+    /// the screencast, or one of now while nobody watches. None when there is
+    /// none to have in time.
+    pub async fn picture(&self, session: &Session) -> Option<LatestFrame> {
+        let newest = || {
+            let slot = session
+                .latest_frame
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            slot.clone().filter(|latest| {
+                session.screencast_on() || now_ms() - latest.timestamp <= SEED_AGE_MS
+            })
+        };
+        if let Some(latest) = newest() {
+            return Some(latest);
+        }
+        // A screencast that just started brings its first frame by itself.
+        if session.screencast_on()
+            || matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
+        {
+            return None;
+        }
+        let capture = async {
+            // As in `expect_fresh_frame`.
+            let _emulation = session.emulation.lock().await;
+            // Another read may have taken one meanwhile.
+            if let Some(latest) = newest() {
+                return Some(latest);
+            }
+            let density = session.frame_limits().0;
+            let captured = session.capture_frame(self.cast_quality(), density).await;
+            let frame = captured
+                .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
+                .ok()?;
+            let mut slot = session
+                .latest_frame
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            // The frames of a screencast that started meanwhile are newer.
+            if !session.screencast_on() {
+                *slot = Some(session.numbered(Arc::new(frame), density));
+            }
+            slot.clone()
+        };
+        tokio::time::timeout(SEED_WAIT, capture).await.ok()?
+    }
+
     /// The viewers changed: restart a running screencast whose density no
     /// longer matches theirs, through the counted `nudge` path.
     async fn refresh_cast_density(&self, session: &Arc<Session>) {
@@ -3581,6 +3904,80 @@ impl Sessions {
         if (wanted - running).abs() > f64::EPSILON {
             tracing::debug!(session_id = %session.id, from = running, to = wanted, "screencast density changed; restarting");
             self.nudge_screencast(session).await;
+        }
+    }
+
+    /// The network of a viewer that pulls got slower or faster: the cast goes
+    /// light or sharp for it.
+    async fn viewers_pace_changed(&self, session: &Arc<Session>) {
+        let viewers = session.viewers.lock().await;
+        session.note_viewer_scale(&viewers);
+        drop(viewers);
+        self.refresh_cast_density(session).await;
+    }
+
+    /// Give the viewers of a light screencast a sharp picture whenever the
+    /// page rests (`crate::sharp`), and the screencast the density their
+    /// networks take. Runs as long as the page.
+    async fn keep_sharp(self: Arc<Self>, session: Arc<Session>) {
+        let mut failed = 0;
+        loop {
+            let due = session.rest.next(tokio::time::Instant::now());
+            let wait = async {
+                match due {
+                    Next::Nothing => std::future::pending().await,
+                    Next::At(at) => tokio::time::sleep_until(at).await,
+                    Next::Now => {}
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = session.pulls.slowed.notified() => {
+                    self.viewers_pace_changed(&session).await;
+                    continue;
+                }
+                _ = session.rest.changed.notified() => continue,
+                _ = wait => {}
+            }
+            if !session.light_cast() || !session.screencast_on() {
+                session.rest.give_up();
+                continue;
+            }
+            if session.pulls.rest() {
+                self.viewers_pace_changed(&session).await;
+                continue;
+            }
+            // A picture nobody waits for would be old when somebody does.
+            if !session.pulls.wanted() {
+                session.pulls.asked.notified().await;
+                continue;
+            }
+            let capture = session.rest.capture();
+            // As in `expect_fresh_frame`: no resize between the layout check
+            // and the picture.
+            let emulation = session.emulation.lock().await;
+            let density = session.sharp_density();
+            let captured = session.capture_frame(self.cast_quality(), density).await;
+            drop(emulation);
+            match captured {
+                Ok(frame) => {
+                    failed = 0;
+                    let now = tokio::time::Instant::now();
+                    session.rest.captured(&capture, now, || {
+                        let sharp = session.numbered(Arc::new(frame), density);
+                        session.pulls.offer(&sharp);
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    tracing::debug!(session_id = %session.id, %error, failed, "sharp capture failed");
+                    if failed >= FRESH_FRAME_ATTEMPTS {
+                        failed = 0;
+                        session.rest.give_up();
+                    }
+                    tokio::time::sleep(FRESH_FRAME_RETRY).await;
+                }
+            }
         }
     }
 
@@ -3660,11 +4057,14 @@ impl Sessions {
                 let started = match self.acquire_screencast(session).await {
                     Ok(started) => started,
                     Err(error) => {
+                        session.pulls.leave(&lease.viewer_id);
                         viewers.remove(&lease.viewer_id);
                         session.note_viewer_scale(&viewers);
                         return Err(error);
                     }
                 };
+                // After the acquire: what is there now is of the running cast.
+                session.pulls.join(&lease.viewer_id);
                 if !preview {
                     session.pane_viewers.fetch_add(1, Ordering::Relaxed);
                 }
@@ -3699,6 +4099,7 @@ impl Sessions {
         let Some(viewer) = viewers.remove(viewer_id) else {
             return false;
         };
+        session.pulls.leave(viewer_id);
         session.note_viewer_scale(&viewers);
         self.release_viewer(session, &viewer).await;
         drop(viewers);
@@ -3728,6 +4129,7 @@ impl Sessions {
             .live_sessions()
             .into_iter()
             .map(|session| async move {
+                session.pulls.resend_lost();
                 let mut viewers = session.viewers.lock().await;
                 let lapsed: Vec<String> = viewers
                     .iter()
@@ -3739,6 +4141,7 @@ impl Sessions {
                 }
                 for viewer_id in lapsed {
                     if let Some(viewer) = viewers.remove(&viewer_id) {
+                        session.pulls.leave(&viewer_id);
                         self.release_viewer(&session, &viewer).await;
                         tracing::info!(session_id = %session.id, viewer_id, "screencast viewer lease expired");
                     }
@@ -3751,28 +4154,36 @@ impl Sessions {
     }
 
     // -----------------------------------------------------------------------
-    // WebRTC live view (`live_view: webrtc`; see `crate::live`)
+    // WebRTC live view (`live_video`; see `crate::live`)
 
     /// Load the live-view extension into a freshly launched Chromium over
-    /// CDP (branded Chrome ignores `--load-extension`), then open its host
-    /// in the background so the encoder warm-up runs before anyone watches.
+    /// CDP (branded Chrome ignores `--load-extension`). On a Mac its host
+    /// also opens in the background: the hardware encoder takes about two
+    /// seconds to come up the first time, so it warms up before anyone
+    /// watches. Elsewhere nothing runs until the first stream.
     async fn load_live_extension(
         self: &Arc<Self>,
         shared: &Arc<SharedBrowser>,
         dir: &std::path::Path,
     ) {
-        let params = chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams::new(
-            dir.to_string_lossy().to_string(),
-        );
-        let loaded = shared.browser.lock().await.execute(params).await;
+        let loaded = shared
+            .browser
+            .lock()
+            .await
+            .execute(load_live_params(dir))
+            .await;
         match loaded {
             Ok(response) if response.result.id == crate::live::EXTENSION_ID => {
+                let _ = shared.live_dir.set(dir.to_path_buf());
                 shared.live_loaded.store(true, Ordering::Relaxed);
                 tracing::info!("webrtc live view ready (extension loaded)");
+                if !cfg!(target_os = "macos") {
+                    return;
+                }
                 let sessions = self.clone();
                 let shared = shared.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = sessions.live_host(&shared).await {
+                    if let Err(error) = sessions.live_host(&shared, None).await {
                         tracing::warn!(%error, "webrtc live view host did not open");
                     }
                 });
@@ -3786,31 +4197,63 @@ impl Sessions {
         }
     }
 
-    /// The browser's live-view host, opened on first use.
+    /// The browser's live-view host, opened on first use, or another one in
+    /// place of `gone`: the page can close while Chromium stays up, or hang,
+    /// or the extension with it be loaded again (`CallError::Held`).
     async fn live_host(
         self: &Arc<Self>,
         shared: &Arc<SharedBrowser>,
+        gone: Option<(&Arc<crate::live::LiveHost>, &CallError)>,
     ) -> Result<Arc<crate::live::LiveHost>, String> {
         if !shared.live_loaded.load(Ordering::Relaxed) {
             return Err("the webrtc live view is not loaded in this browser".to_string());
         }
         let mut slot = shared.live_host.lock().await;
         if let Some(host) = slot.as_ref() {
-            // The host page can close while Chromium stays up: a host that
-            // no longer answers is replaced instead of handed out again.
-            if host.call("list", serde_json::Value::Null).await.is_ok() {
+            // Another viewer may have found out before this one.
+            let Some((_, why)) = gone.filter(|(gone, _)| Arc::ptr_eq(gone, host)) else {
+                return Ok(host.clone());
+            };
+            // It ends every stream of every tab: for one that only fell behind,
+            // not while another tab is watched.
+            let tabs = self.live_sessions().into_iter();
+            let streams: usize = tabs
+                .map(|tab| tab.stream_viewers.load(Ordering::Relaxed))
+                .sum();
+            if matches!(why, CallError::Gone(_)) && streams > 1 && host.answers().await {
                 return Ok(host.clone());
             }
-            tracing::warn!("webrtc live view host stopped answering; opening a new one");
+            tracing::warn!(%why, streams, "webrtc live view: opening a new host");
             if let Some(dead) = slot.take() {
-                dead.close().await;
+                dead.close(&shared.browser).await;
+            }
+            if let (CallError::Held(_), Some(dir)) = (why, shared.live_dir.get()) {
+                let times = shared.live_reloads.fetch_add(1, Ordering::Relaxed) + 1;
+                tracing::warn!(times, "webrtc live view: loading the extension again");
+                let again = shared
+                    .browser
+                    .lock()
+                    .await
+                    .execute(load_live_params(dir))
+                    .await;
+                again.map_err(|e| format!("the live view did not load again: {e}"))?;
             }
         }
-        let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url());
+        // Asked once: every other command of the browser waits for the answer.
+        let software = match shared.software.get() {
+            Some(software) => *software,
+            None => {
+                let browser = shared.browser.lock().await;
+                let said = crate::live::composites_in_software(&browser).await;
+                said.is_some_and(|said| *shared.software.get_or_init(|| said))
+            }
+        };
+        let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url(software));
         params.new_window = Some(true);
         params.background = Some(true);
-        let page = open_page(shared, params)
+        let page = tokio::time::timeout(crate::live::CALL_TIMEOUT, open_page(shared, params))
             .await
+            .map_err(|_| "the live-view host did not open in time".to_string())?
             .map_err(|e| format!("cannot open the live-view host: {e}"))?;
         let sessions = Arc::downgrade(self);
         let runtime = tokio::runtime::Handle::current();
@@ -3832,6 +4275,7 @@ impl Sessions {
                 for session in self.live_sessions() {
                     let mut streams = session.streams.lock().await;
                     let ended: Vec<String> = streams
+                        .open
                         .iter()
                         .filter(|(_, viewer)| viewer.stream_id == stream_id)
                         .map(|(id, _)| id.clone())
@@ -3839,18 +4283,31 @@ impl Sessions {
                     // Only the tab whose stream ended: touching every tab
                     // would push back an unwatched tab's idle deadline.
                     if ended.is_empty() {
+                        if !streams.opening.is_empty() {
+                            streams.ended.push(stream_id.clone());
+                        }
                         continue;
                     }
                     for viewer_id in ended {
-                        streams.remove(&viewer_id);
+                        streams.open.remove(&viewer_id);
                         tracing::info!(session_id = %session.id, %viewer_id, %reason, "live-view stream ended");
                     }
-                    session
-                        .stream_viewers
-                        .store(streams.len(), Ordering::Relaxed);
+                    session.note_streams(&streams);
                     drop(streams);
                     session.touch();
                 }
+            }
+            crate::live::HostEvent::Reshaped {
+                target_id,
+                over: true,
+                ..
+            } => {
+                tracing::warn!(%target_id, "live-view frames keep another shape than their page; left alone until its size changes");
+            }
+            crate::live::HostEvent::Reshaped {
+                target_id, anew, ..
+            } => {
+                tracing::info!(%target_id, anew, "live-view frames had another shape than their page; asked again");
             }
             crate::live::HostEvent::State { stream_id, state } => {
                 tracing::debug!(%stream_id, %state, "live-view stream state");
@@ -3867,8 +4324,8 @@ impl Sessions {
 
     /// Why a tab cannot stream over WebRTC, if it cannot.
     fn stream_refusal(&self, session: &Session) -> Option<String> {
-        if self.config.load().live_view != LiveView::Webrtc {
-            return Some("the live view is set to screencast (live_view)".to_string());
+        if !self.config.load().live_video {
+            return Some("video is off (live_video)".to_string());
         }
         if session.incognito {
             return Some("incognito tabs stream over the screencast".to_string());
@@ -3899,69 +4356,170 @@ impl Sessions {
             return Err(format!("webrtc live view unavailable: {refusal}"));
         }
         let shared = session.shared_browser().ok_or("no shared browser")?;
-        let host = self.live_host(&shared).await?;
+        let viewer_id = &request.viewer_id;
+        let mark = uuid::Uuid::new_v4();
+        // A reconnect: the viewer's old connection goes first.
+        let previous = {
+            let mut streams = session.streams.lock().await;
+            streams.opening.insert(viewer_id.clone(), mark);
+            let previous = streams.open.remove(viewer_id);
+            session.note_streams(&streams);
+            previous
+        };
+        let opened = self.open_stream(session, &shared, request, previous).await;
+        let mut streams = session.streams.lock().await;
+        let ours = streams.opening.get(viewer_id) == Some(&mark);
+        if ours {
+            streams.opening.remove(viewer_id);
+        }
+        let over = opened
+            .as_ref()
+            .is_ok_and(|(stream, _)| streams.ended.contains(&stream.stream_id));
+        if streams.opening.is_empty() {
+            streams.ended.clear();
+        }
+        let mut output = match opened {
+            Ok(_) if over => {
+                session.note_streams(&streams);
+                return Err("the stream ended while it opened".to_string());
+            }
+            Ok((stream, output)) if ours => {
+                tracing::info!(
+                    session_id = %session.id,
+                    %viewer_id,
+                    density = stream.density,
+                    frame_width = output.frame_width,
+                    frame_height = output.frame_height,
+                    "live-view stream offered"
+                );
+                streams.open.insert(viewer_id.clone(), stream);
+                session.note_streams(&streams);
+                output
+            }
+            Ok((stream, _)) => {
+                drop(streams);
+                close_stream(&stream, "stopped").await;
+                return Err("the stream was stopped while it opened".to_string());
+            }
+            Err(error) => {
+                session.note_streams(&streams);
+                tracing::warn!(session_id = %session.id, %viewer_id, %error, "live-view stream refused");
+                return Err(error);
+            }
+        };
+        drop(streams);
+        session.touch();
+        // A viewer sends its size and starts its stream at once. A resize that
+        // landed while the host was opening this stream found no stream to
+        // tell: bring it, and this answer, to the size the tab has now.
+        for _ in 0..3 {
+            let (width, height) = session.settled_viewport().await;
+            if (width, height) == (output.width, output.height) {
+                break;
+            }
+            let Some((frame_width, frame_height)) = self.resize_streams(session).await else {
+                break;
+            };
+            output = crate::functions::stream::StreamStartOutput {
+                width,
+                height,
+                frame_width,
+                frame_height,
+                ..output
+            };
+        }
+        Ok(output)
+    }
+
+    /// The host's part of `stream_start`, for which nobody else waits but
+    /// another stream of the same tab.
+    async fn open_stream(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        shared: &Arc<SharedBrowser>,
+        request: &crate::functions::stream::StreamRequest,
+        previous: Option<StreamViewer>,
+    ) -> Result<(StreamViewer, crate::functions::stream::StreamStartOutput), String> {
+        let mut host = match self.live_host(shared, None).await {
+            Ok(host) => host,
+            Err(error) => {
+                if let Some(previous) = &previous {
+                    close_stream(previous, "replaced").await;
+                }
+                return Err(error);
+            }
+        };
         let cfg = self.config.load_full();
         let density = request.scale.min(shared.frame_density).max(0.5);
-        let (width, height) = session.viewport();
         // A fresh id per open: a late `closed` from the stream this one
         // replaces can then never end the new one.
-        let stream_id = format!(
-            "{}/{}/{}",
-            session.id,
-            request.viewer_id,
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        );
+        let fresh_id = || {
+            let mark = uuid::Uuid::new_v4().simple().to_string();
+            format!("{}/{}/{}", session.id, request.viewer_id, &mark[..8])
+        };
+        let mut stream_id = fresh_id();
         let ice_servers: Vec<serde_json::Value> = cfg
             .live_view_ice_servers
             .iter()
             .filter_map(|server| serde_json::to_value(server).ok())
             .collect();
-        // Held across the open so a renew, stop or lapse of this viewer
-        // never interleaves with it.
-        let mut streams = session.streams.lock().await;
-        if let Some(previous) = streams.remove(&request.viewer_id) {
-            // A reconnect: the viewer's old connection goes first.
-            let _ = host
-                .call(
-                    "close",
-                    serde_json::json!({ "stream_id": previous.stream_id, "reason": "replaced" }),
-                )
-                .await;
-        }
-        let offer = host
-            .call(
-                "open",
-                serde_json::json!({
-                    "stream_id": stream_id,
-                    "target_id": session.target_id(),
-                    "width": width,
-                    "height": height,
-                    "density": density,
-                    "fps": 60,
-                    "max_bitrate_kbps": cfg.live_view_max_kbps(),
-                    "ice_servers": ice_servers,
-                    "input": !session.read_only,
-                    "screen": request.screen.map(|(width, height)| {
-                        serde_json::json!({ "width": width, "height": height })
-                    }),
-                }),
-            )
-            .await;
-        let offer = match offer {
-            Ok(offer) => offer,
-            Err(error) => {
-                session
-                    .stream_viewers
-                    .store(streams.len(), Ordering::Relaxed);
-                return Err(error);
+        let previous =
+            previous.map(|p| serde_json::json!({ "stream_id": p.stream_id, "reason": "replaced" }));
+        let _capturing = session.capturing.lock().await;
+        session.document_settled().await;
+        let (width, height) = session.settled_viewport().await;
+        let mut args = serde_json::json!({
+            "stream_id": stream_id,
+            "target_id": session.target_id(),
+            "width": width,
+            "height": height,
+            "density": density,
+            "fps": 60,
+            "max_bitrate_kbps": cfg.live_view_max_kbps(),
+            "ice_servers": ice_servers,
+            "input": !session.read_only,
+            "screen": request.screen.map(|(width, height)| {
+                serde_json::json!({ "width": width, "height": height })
+            }),
+        });
+        let open = async |host: &crate::live::LiveHost, args: serde_json::Value| {
+            if let Some(previous) = &previous {
+                host.call("close", previous.clone()).await?;
             }
+            host.call("open", args).await
         };
-        let field = |name: &str| {
-            offer
-                .get(name)
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as u32
+        let mut offer = open(&host, args.clone()).await;
+        // Once more, with a new host in place of one that hangs or cannot
+        // have the tab.
+        let again = match &offer {
+            Err(why @ CallError::Gone(_)) => Some(why),
+            Err(why @ CallError::Held(_)) => {
+                let others_watch = self
+                    .live_sessions()
+                    .iter()
+                    .any(|other| other.id != session.id && other.streamed());
+                let mut held = session.live_held.lock().unwrap_or_else(|p| p.into_inner());
+                held.load_again(others_watch, std::time::Instant::now())
+                    .then_some(why)
+            }
+            _ => None,
         };
+        if let Some(why) = again {
+            offer = match self.live_host(shared, Some((&host, why))).await {
+                Ok(fresh) => {
+                    host = fresh;
+                    stream_id = fresh_id();
+                    args["stream_id"] = stream_id.clone().into();
+                    open(&host, args).await
+                }
+                Err(error) => Err(CallError::Failed(error)),
+            };
+        }
+        let offer = offer.map_err(|error| error.to_string())?;
+        let mut held = session.live_held.lock().unwrap_or_else(|p| p.into_inner());
+        held.freed();
+        drop(held);
+        let (frame_width, frame_height) = frame_size(&offer).unwrap_or_default();
         let output = crate::functions::stream::StreamStartOutput {
             stream_id: stream_id.clone(),
             sdp: offer
@@ -3971,46 +4529,22 @@ impl Sessions {
                 .to_string(),
             width,
             height,
-            frame_width: field("frame_width"),
-            frame_height: field("frame_height"),
+            frame_width,
+            frame_height,
             input: offer
                 .get("input")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             ice_servers,
         };
-        let expires_at =
-            std::time::Instant::now() + std::time::Duration::from_millis(request.lease_ms);
-        let opened = streams
-            .insert(
-                request.viewer_id.clone(),
-                StreamViewer {
-                    stream_id,
-                    expires_at,
-                    density,
-                },
-            )
-            .is_none();
-        session
-            .stream_viewers
-            .store(streams.len(), Ordering::Relaxed);
-        drop(streams);
-        session.touch();
-        tracing::info!(
-            session_id = %session.id,
-            viewer_id = %request.viewer_id,
+        let lease = std::time::Duration::from_millis(request.lease_ms);
+        let stream = StreamViewer {
+            stream_id,
+            host,
+            expires_at: std::time::Instant::now() + lease,
             density,
-            frame_width = output.frame_width,
-            frame_height = output.frame_height,
-            opened,
-            "live-view stream offered"
-        );
-        // A resize that landed while the host was opening this stream found
-        // no stream to tell: bring it to the size the tab has now.
-        if session.viewport() != (output.width, output.height) {
-            self.resize_streams(session).await;
-        }
-        Ok(output)
+        };
+        Ok((stream, output))
     }
 
     /// `browser::stream::answer`: hand the viewer's answer to the host.
@@ -4020,20 +4554,21 @@ impl Sessions {
         viewer_id: &str,
         sdp: &str,
     ) -> Result<(), String> {
-        let stream_id = {
+        let (stream_id, host) = {
             let streams = session.streams.lock().await;
             streams
+                .open
                 .get(viewer_id)
-                .map(|viewer| viewer.stream_id.clone())
+                .filter(|viewer| !viewer.host.closed())
+                .map(|viewer| (viewer.stream_id.clone(), viewer.host.clone()))
                 .ok_or_else(|| format!("no live-view stream for viewer '{viewer_id}'; start one"))?
         };
-        let shared = session.shared_browser().ok_or("no shared browser")?;
-        let host = self.live_host(&shared).await?;
         host.call(
             "answer",
             serde_json::json!({ "stream_id": stream_id, "sdp": sdp }),
         )
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -4048,8 +4583,8 @@ impl Sessions {
     ) -> bool {
         let (alive, moved) = {
             let mut streams = session.streams.lock().await;
-            match streams.get_mut(viewer_id) {
-                Some(viewer) => {
+            match streams.open.get_mut(viewer_id) {
+                Some(viewer) if !viewer.host.closed() => {
                     viewer.expires_at =
                         std::time::Instant::now() + std::time::Duration::from_millis(lease_ms);
                     let mut moved = None;
@@ -4057,19 +4592,19 @@ impl Sessions {
                         let density = scale.min(shared.frame_density).max(0.5);
                         if (density - viewer.density).abs() > f64::EPSILON {
                             viewer.density = density;
-                            moved = Some(density);
+                            moved = Some((viewer.stream_id.clone(), density));
                         }
                     }
                     (true, moved)
                 }
-                None => (false, None),
+                _ => (streams.opening.contains_key(viewer_id), None),
             }
         };
         if alive {
             session.touch();
         }
-        if let Some(density) = moved {
-            self.resize_streams_at(session, Some(density)).await;
+        if let Some(moved) = moved {
+            self.resize_streams_at(session, Some(moved)).await;
         }
         alive
     }
@@ -4079,53 +4614,41 @@ impl Sessions {
     pub async fn stream_stop(self: &Arc<Self>, session: &Arc<Session>, viewer_id: &str) -> bool {
         let removed = {
             let mut streams = session.streams.lock().await;
-            let removed = streams.remove(viewer_id);
-            session
-                .stream_viewers
-                .store(streams.len(), Ordering::Relaxed);
+            // One that still opens is closed as soon as it is there.
+            let opening = streams.opening.remove(viewer_id).is_some();
+            let removed = streams.open.remove(viewer_id);
+            session.note_streams(&streams);
+            if removed.is_none() && !opening {
+                return false;
+            }
             removed
         };
-        let Some(viewer) = removed else {
-            return false;
-        };
-        self.close_stream(session, &viewer.stream_id, "stopped")
-            .await;
+        if let Some(stream) = removed {
+            close_stream(&stream, "stopped").await;
+        }
         session.touch();
         true
     }
 
-    async fn close_stream(self: &Arc<Self>, session: &Session, stream_id: &str, reason: &str) {
-        let Some(shared) = session.shared_browser() else {
-            return;
-        };
-        let host = shared.live_host.lock().await.clone();
-        if let Some(host) = host {
-            let _ = host
-                .call(
-                    "close",
-                    serde_json::json!({ "stream_id": stream_id, "reason": reason }),
-                )
-                .await;
-        }
-    }
-
     /// The tab's viewport changed (`browser::resize`): every stream of it
     /// captures at the new size and tells its viewer the new coordinate
-    /// space. Nothing to renegotiate.
-    pub async fn resize_streams(self: &Arc<Self>, session: &Arc<Session>) {
-        self.resize_streams_at(session, None).await;
+    /// space. Nothing to renegotiate. The size of its frames then; None
+    /// without a stream.
+    pub async fn resize_streams(self: &Arc<Self>, session: &Arc<Session>) -> Option<(u32, u32)> {
+        self.resize_streams_at(session, None).await
     }
 
-    async fn resize_streams_at(self: &Arc<Self>, session: &Arc<Session>, density: Option<f64>) {
-        if session.stream_viewers.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        let Some(shared) = session.shared_browser() else {
-            return;
-        };
-        let host = shared.live_host.lock().await.clone();
-        let Some(host) = host else {
-            return;
+    async fn resize_streams_at(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        moved: Option<(String, f64)>,
+    ) -> Option<(u32, u32)> {
+        // Their own host, and not whichever is being opened: a page that
+        // changes its size does not wait for that.
+        let host = {
+            let streams = session.streams.lock().await;
+            let mut hosts = streams.open.values().map(|stream| &stream.host);
+            hosts.find(|host| !host.closed())?.clone()
         };
         let (width, height) = session.viewport();
         let mut args = serde_json::json!({
@@ -4133,11 +4656,15 @@ impl Sessions {
             "width": width,
             "height": height,
         });
-        if let Some(density) = density {
-            args["density"] = serde_json::json!(density);
+        if let Some((stream_id, density)) = moved {
+            args["moved"] = serde_json::json!({ "stream_id": stream_id, "density": density });
         }
-        if let Err(error) = host.call("resize", args).await {
-            tracing::debug!(session_id = %session.id, %error, "live-view resize failed");
+        match host.call("resize", args).await {
+            Ok(resized) => frame_size(&resized),
+            Err(error) => {
+                tracing::debug!(session_id = %session.id, %error, "live-view resize failed");
+                None
+            }
         }
     }
 
@@ -4149,20 +4676,21 @@ impl Sessions {
             let lapsed: Vec<StreamViewer> = {
                 let mut streams = session.streams.lock().await;
                 let ids: Vec<String> = streams
+                    .open
                     .iter()
-                    .filter(|(_, viewer)| viewer.expires_at <= now)
+                    .filter(|(_, viewer)| viewer.expires_at <= now || viewer.host.closed())
                     .map(|(id, _)| id.clone())
                     .collect();
-                let lapsed = ids.iter().filter_map(|id| streams.remove(id)).collect();
-                session
-                    .stream_viewers
-                    .store(streams.len(), Ordering::Relaxed);
+                let lapsed = ids
+                    .iter()
+                    .filter_map(|id| streams.open.remove(id))
+                    .collect();
+                session.note_streams(&streams);
                 lapsed
             };
-            for viewer in lapsed {
-                tracing::info!(session_id = %session.id, stream_id = %viewer.stream_id, "live-view stream lease lapsed");
-                self.close_stream(&session, &viewer.stream_id, "lapsed")
-                    .await;
+            for stream in lapsed {
+                tracing::info!(session_id = %session.id, stream_id = %stream.stream_id, "live-view stream lease lapsed");
+                close_stream(&stream, "lapsed").await;
                 session.touch();
             }
         }
@@ -4477,6 +5005,20 @@ impl LaunchFailure {
     }
 }
 
+/// Drop the list of windows the last Chromium on `profile` left open: it
+/// closed with some (the live view's host always is one) and would open them
+/// again next to the ones the worker asks for, one more at every launch, the
+/// pages in them alive and drawn by nobody. The tabs are the worker's to
+/// remember (`tabs.json`); cookies, storage and history live elsewhere.
+fn forget_windows(profile: &std::path::Path) {
+    let windows = profile.join("Default").join("Sessions");
+    if let Err(error) = std::fs::remove_dir_all(&windows)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %windows.display(), %error, "cannot drop the last windows of the browser");
+    }
+}
+
 /// Launch `resolved` (with a provider's switches and environment when
 /// `provided`), retrying once after reaping an orphan on the profile, or
 /// without the sandbox when a cache copy aborted for want of one.
@@ -4513,9 +5055,11 @@ async fn launch_resolved(
         )
         .map_err(config_failure)
     };
+    forget_windows(profile);
     match Browser::launch(config(no_sandbox)?).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
+            forget_windows(profile);
             // A provided build's error is not logged whole: its stderr may
             // echo what its provider passed it.
             if provided.is_some() {
@@ -5042,12 +5586,19 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
         // On its own task: putting the tab to sleep aborts this timer with
         // the page's other tasks.
         tokio::spawn(async move {
-            let still_this_page = sessions
-                .get(&session.id)
-                .is_some_and(|live| Arc::ptr_eq(&live, &session));
-            if still_this_page {
+            let still_this_page = || {
+                let live = sessions.get(&session.id);
+                live.is_some_and(|live| Arc::ptr_eq(&live, &session))
+            };
+            if still_this_page() {
                 tracing::info!(session_id = %session.id, "sleeping idle tab");
                 sessions.sleep(&session.id, "idle").await;
+            }
+            // Somebody began to watch it just then.
+            if still_this_page() {
+                let timer = spawn_idle_timer(sessions.clone(), session.clone());
+                let mut tasks = session.tasks.lock().unwrap_or_else(|p| p.into_inner());
+                tasks.push(timer);
             }
         });
     })
@@ -5575,14 +6126,16 @@ async fn spawn_event_pumps(
     // keeps pushing. Delivery to the console (a call of
     // `browser::on-frame-event`, delivered to the tab's viewers) runs on its
     // own task fed by a watch channel — latest frame wins — so a slow bus
-    // never stalls the pump or builds a backlog of stale pictures; a viewer
-    // observes with `max_in_flight: 1` and skips the frames it cannot take.
+    // never stalls the pump. An observer skips nothing, whatever its
+    // `max_in_flight`: the engine queues what it cannot take (up to 1,024
+    // calls), so a viewer on a slow network pulls instead (`crate::pull`).
     // The worker's own captures (`Sessions::expect_fresh_frame`) go out on
     // the same channel.
     if let Ok(mut events) = page
         .event_listener::<cdp_page::EventScreencastFrame>()
         .await
     {
+        tasks.push(tokio::spawn(sessions.clone().keep_sharp(session.clone())));
         let mut frame_rx = session.frames.subscribe();
         {
             let s = session.clone();
@@ -5623,7 +6176,7 @@ async fn spawn_event_pumps(
             // (the settled page after a resize or a navigation) is always
             // delivered. Dropping it instead left a stale picture on a
             // static page.
-            let mut held: Option<(Arc<ScreencastFrameEvent>, Vec<u8>)> = None;
+            let mut held: Option<(Arc<ScreencastFrameEvent>, f64)> = None;
             loop {
                 let wait = std::time::Duration::from_millis(
                     (FRAME_MIN_INTERVAL_MS - (now_ms() - last_push_ms))
@@ -5654,7 +6207,8 @@ async fn spawn_event_pumps(
                     // frame usually follows at once; on a page that does
                     // not repaint it may not, and
                     // `Sessions::expect_fresh_frame` captures one instead.
-                    if !s.frame_fits(&event, &bytes, s.cast_frame_density()) {
+                    let density = s.cast_frame_density();
+                    if !s.frame_fits(&event, &bytes, density) {
                         tracing::debug!(
                             session_id = %s.id,
                             width = event.metadata.device_width,
@@ -5666,27 +6220,22 @@ async fn spawn_event_pumps(
                         );
                         continue;
                     }
-                    held = Some((event, bytes));
+                    // With the density it came at: the cast may be another one
+                    // by the time it goes out.
+                    held = Some((event, density));
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
                 }
-                let Some((event, bytes)) = held.take() else {
+                let Some((event, density)) = held.take() else {
                     continue;
                 };
                 last_push_ms = now_ms();
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
-                // seed for a fresh viewer's first paint.
-                s.publish_frame(event);
-                // Feed the recorder the same capped frame flow through a
-                // bounded queue with try_send: the pump never awaits ffmpeg
-                // I/O, and frames are dropped rather than backing up if the
-                // encoder falls behind.
-                let rec = s.recording.lock().await;
-                if let Some(recording) = rec.as_ref() {
-                    let _ = recording.tx.try_send(bytes);
-                }
+                // seed for a fresh viewer's first paint, and a recording
+                // reads the same channel at its own pace.
+                s.publish_frame(event, density).await;
             }
         }));
     }
@@ -5773,6 +6322,19 @@ async fn spawn_event_pumps(
     Ok(tasks)
 }
 
+async fn close_stream(stream: &StreamViewer, reason: &str) {
+    let args = serde_json::json!({ "stream_id": stream.stream_id, "reason": reason });
+    if !stream.host.closed() {
+        let _ = stream.host.call("close", args).await;
+    }
+}
+
+/// The size of a stream's frames in an answer of the live-view host.
+fn frame_size(answer: &serde_json::Value) -> Option<(u32, u32)> {
+    let field = |name: &str| u32::try_from(answer.get(name)?.as_u64()?).ok();
+    Some((field("frame_width")?, field("frame_height")?))
+}
+
 /// How long after a capture stood in for a restart's frame Chromium gets to
 /// show its cast is alive (any frame, published or not) before the worker
 /// starts it again.
@@ -5816,7 +6378,7 @@ fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
 }
 
 /// A JPEG's (or PNG's) pixel size, read from its header.
-fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(jpeg))
         .with_guessed_format()
         .ok()?
@@ -6141,6 +6703,48 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    // Prevents: an idle browser that nobody closes, because the stop that would
+    // have closed it answered while a launch was going on.
+    #[tokio::test]
+    async fn an_idle_browser_is_closed_after_the_launch_a_stop_did_not_wait_for() {
+        if crate::chromium::resolve_executable(&WorkerConfig::default()).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        let profile = create_private_temp_dir("iii-browser-test", "idle", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: profile.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        // It never connects: nothing here needs the engine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.clone().into_shared(), emitter, iii);
+        // Not through `ensure_browser`, which resets the provider's status for
+        // the whole process, and other tests read it.
+        let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+            .await
+            .unwrap();
+        let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+        let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+        *sessions.browser.lock().await = Some(shared);
+
+        let launching = sessions.activate_lock.lock().await;
+        let patience = std::time::Duration::from_secs(15);
+        let answered = tokio::time::timeout(patience, sessions.shutdown_browser_soon()).await;
+        assert!(answered.is_ok(), "it waits for the launch");
+        assert!(sessions.browser_running().await, "a launch has the browser");
+        drop(launching);
+        let closed = tokio::time::timeout(patience, async {
+            while sessions.browser_running().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(closed.await.is_ok(), "nobody closed the idle browser");
+        pump.abort();
+        remove_profile(profile).await;
     }
 
     #[tokio::test]
@@ -6682,5 +7286,39 @@ mod provider_launch_tests {
             "{mine:?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The extension's reload frees a held tab and ends every other stream:
+    /// at once when nobody else watches, else only when nothing else helped,
+    /// and not again and again.
+    #[test]
+    fn a_held_tab_loads_the_extension_again_when_that_costs_nobody() {
+        let start = std::time::Instant::now();
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        let mut alone = Held::default();
+        assert!(alone.load_again(false, at(0)));
+        assert!(!alone.load_again(false, at(5)));
+        assert!(alone.load_again(false, at(60)));
+        let mut beside = Held::default();
+        assert!(!beside.load_again(true, at(0)));
+        assert!(!beside.load_again(true, at(4)));
+        // The other one went.
+        assert!(beside.load_again(false, at(6)));
+        let mut waited = Held::default();
+        assert!(!waited.load_again(true, at(0)));
+        assert!(waited.load_again(true, at(60)));
+        // One that freed it for a moment only is not repeated at once.
+        let mut freed = Held::default();
+        assert!(freed.load_again(false, at(0)));
+        freed.freed();
+        assert!(!freed.load_again(false, at(5)));
+        assert!(freed.load_again(false, at(45)));
+        // Long after, the wait begins anew.
+        let mut later = Held::default();
+        assert!(!later.load_again(true, at(0)));
+        assert!(!later.load_again(true, at(600)));
+        assert!(later.load_again(true, at(660)));
+        // And after a load that freed it for a while.
+        assert!(!later.load_again(true, at(1800)));
     }
 }
