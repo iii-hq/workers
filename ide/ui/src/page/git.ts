@@ -21,6 +21,11 @@ interface ExecResponse {
     write index". The worker's own git does the same (`GIT_OPTIONAL_LOCKS=0`). */
 export const READ_ONLY = '--no-optional-locks'
 
+/** The page reads why git refused, so git says it in English, whatever
+    language the machine speaks. Not `LC_ALL`: that would break other letters
+    in file names. */
+export const IN_ENGLISH = { LANGUAGE: 'C' }
+
 async function git(
   host: Host,
   cwd: string,
@@ -31,6 +36,7 @@ async function git(
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 

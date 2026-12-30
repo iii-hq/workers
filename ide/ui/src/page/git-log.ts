@@ -4,7 +4,14 @@
    argv form, cwd-scoped to the browsed root, so nothing is shell-tokenized. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
+import {
+  type GitComparisonEntry,
+  type GitFileStatus,
+  IN_ENGLISH,
+  type NameStatusEntry,
+  parseNameStatus,
+  READ_ONLY,
+} from './git'
 import { gitFiltered, literal } from './git-actions'
 
 interface ExecResponse {
@@ -26,6 +33,7 @@ function git(host: Host, cwd: string, args: string[]): Promise<ExecResponse> {
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 
