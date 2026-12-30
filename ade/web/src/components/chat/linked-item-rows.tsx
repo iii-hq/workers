@@ -35,7 +35,7 @@ export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider
 }
 
-/** Where an item is: its service, or the host one only claims to be GitHub's. */
+/** Where an item is: its service, or the host when that isn't the service's own. */
 const placeName = (item: LinkedItem) =>
   foreignHost(item) ?? providerName(item.provider)
 

@@ -192,9 +192,11 @@ describe('what a chat is linked to, in the Context panel', () => {
 
   it('shows a linked pull request that was dismissed before', async () => {
     const dismissed = { context_dismissed_prs: ['acme/web#482'] }
-    expect((await render([pull], { items }, dismissed))?.textContent).toContain(
-      '#482',
-    )
+    const section = await render([pull], { items }, dismissed)
+    // The pull request's own row, not the plain one of anything linked.
+    expect(
+      section?.querySelector('[aria-label="Actions for acme/web#482"]'),
+    ).not.toBeNull()
   })
 
   it('lists a linked address once, not among the links too', async () => {
@@ -368,11 +370,12 @@ describe('what a chat is linked to, in the Context panel', () => {
       session_id: 'main',
       items: [pull.id],
     })
-    expect(onDismissPullRequest).toHaveBeenCalledWith('acme/web#482')
+    expect(onDismissPullRequest).toHaveBeenCalledWith('acme/web#482', true)
     act(() => root?.unmount())
     container?.remove()
     mocks.call.mockClear()
     await choose(await render([], extra), 'acme/web#482', 'Dismiss')
+    expect(onDismissPullRequest).toHaveBeenLastCalledWith('acme/web#482', false)
     expect(mocks.call).not.toHaveBeenCalledWith(
       'harness::unlink',
       expect.anything(),
@@ -459,6 +462,9 @@ describe('what a chat is linked to, in the Context panel', () => {
     await act(() => vi.advanceTimersByTimeAsync(500))
     expect(dialog()?.textContent).toContain('Fix the till')
     expect(dialog()?.textContent).toContain('Draft')
+    // Read as the harness reads it, not up to the first number.
+    await type(input, 'https://github.com/acme/shop/pull/7/../9')
+    expect(dialog()?.textContent).toContain('acme/shop #9')
     // Another address: the old title must not stay beside it.
     await type(input, 'https://github.com/acme/shop/pull/8')
     expect(dialog()?.textContent).toContain('acme/shop #8')

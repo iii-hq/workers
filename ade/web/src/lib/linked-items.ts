@@ -182,6 +182,17 @@ export function linkHolder<
 }
 
 /**
+ * The chats that no longer list a pull request once it is unlinked from
+ * `conversation`: that one, and the one that held the link.
+ */
+export function unlinkedFrom<
+  T extends Pick<Conversation, 'id' | 'parentId' | 'sessionMetadata'>,
+>(conversation: T, conversations: readonly T[]): T[] {
+  const holder = linkHolder(conversation, conversations)
+  return holder.id === conversation.id ? [holder] : [conversation, holder]
+}
+
+/**
  * Whether an address is the item's own page or, for a pull request or an
  * issue, another one of it: its files tab, a comment, a ticket over its board.
  * What is below another page, such as a whole repository, is something else.
@@ -204,19 +215,30 @@ export function githubPullRequest(item: LinkedItem): PullRequestRef | null {
   return pr && githubPullRequestId(pr) === item.id ? pr : null
 }
 
+/** Where a service is by itself. Forgejo has no such place. */
+const OWN_HOSTS: Record<string, RegExp | null> = {
+  github: /^github\.com$/,
+  gitlab: /^gitlab\.com$/,
+  bitbucket: /^bitbucket\.org$/,
+  gitea: /^gitea\.com$/,
+  forgejo: null,
+  jira: /\.atlassian\.net$/,
+  linear: /^linear\.app$/,
+}
+
 /**
- * Where an item that says it is on GitHub leads, when that is not github.com:
- * an Enterprise server, or a site that only claims to be it. Anybody can write
- * a session's metadata.
+ * Where an item leads when that is not its service's own site: somebody's own
+ * server, or a site that only claims to be the service. Anybody can write a
+ * session's metadata.
  */
 export function foreignHost({
   provider,
   url,
 }: Pick<LinkedItem, 'provider' | 'url'>): string | undefined {
-  if (provider !== 'github' || !url) return undefined
+  if (!url || !Object.hasOwn(OWN_HOSTS, provider)) return undefined
   try {
     const { host } = new URL(url)
-    return host === 'github.com' ? undefined : host
+    return OWN_HOSTS[provider]?.test(host) ? undefined : host
   } catch {
     // No browser opens it either.
     return undefined

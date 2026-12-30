@@ -91,6 +91,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { unlinkedFrom } from '@/lib/linked-items'
 import {
   deleteSession,
   setSessionDraft,
@@ -993,11 +994,16 @@ export function ChatAside({
           [AUTO_FIX_KEY]: seen ? { ...rest, [key]: seen } : rest,
         })
       }}
-      onDismissPullRequest={(key) =>
-        ctx.setSessionMetadata(conversation.id, {
-          [DISMISSED_PRS_KEY]: [...dismissedPullRequests(conversation), key],
-        })
-      }
+      onDismissPullRequest={(key, unlinked) => {
+        const chats = unlinked
+          ? unlinkedFrom(conversation, ctx.conversations)
+          : [conversation]
+        for (const chat of chats) {
+          ctx.setSessionMetadata(chat.id, {
+            [DISMISSED_PRS_KEY]: [...dismissedPullRequests(chat), key],
+          })
+        }
+      }}
       landBlocked={landBlocked}
       active={visible}
       items={contextItems}
