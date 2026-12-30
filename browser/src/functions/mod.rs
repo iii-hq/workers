@@ -1026,8 +1026,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let id = tab.conversation_id.as_deref();
                     tab.conversation = id.map(|id| sx.names().of(id));
                     tab.holder = sx.holder(&tab.session_id);
-                    let live = sx.get(&tab.session_id);
-                    tab.asks = live.map_or(0, |session| session.asks().count());
+                    tab.asks = sx.asks(&tab.session_id);
                 }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }

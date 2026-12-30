@@ -3452,7 +3452,11 @@ impl Sessions {
     }
 
     async fn emit_updated(&self, tab: &Tab) {
-        let _in_order = self.holding.telling.lock().await;
+        let mut told = self.holding.telling.lock().await;
+        let holder = self.holder(&tab.id);
+        let asks = self.asks(&tab.id);
+        let shown = holds::Shown::new(holder.as_ref(), asks);
+        told.insert(tab.id.clone(), shown);
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
@@ -3463,7 +3467,8 @@ impl Sessions {
                     active: self.get(&tab.id).is_some(),
                     url: tab.url(),
                     title: tab.title(),
-                    holder: self.holder(&tab.id),
+                    holder,
+                    asks,
                     timestamp: now_ms(),
                 },
             )
@@ -6048,7 +6053,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
-    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    let counted = sessions.holding.asks.clone();
+    let asks = crate::field::ask::follow(&session, &sessions.emitter, counted);
     tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and

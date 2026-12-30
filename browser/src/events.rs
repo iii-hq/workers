@@ -131,7 +131,9 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 its page's title changed, or somebody else has the page now (`holder`). Returns the SessionUpdatedEvent it is called with. \
+                 its page's title changed, somebody else has the page now (`holder`), or more or \
+                 fewer of its questions wait for whoever watches it (`asks`; observing this function \
+                 doesn't count as watching). Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."
             }
             EventKind::Step => {
@@ -372,8 +374,8 @@ pub struct SessionStoppedEvent {
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
 /// open again), went to sleep (`active: false`, page closed, tab kept), its
 /// live page's title changed (`active: true`; reported by an in-page title
-/// watcher the page cannot see), or its `holder` did. The tab strip re-reads
-/// `browser::sessions::list` on this; URL moves arrive as
+/// watcher the page cannot see), or its `holder` or `asks` did. The tab strip
+/// re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -384,6 +386,10 @@ pub struct SessionUpdatedEvent {
     /// Who has the page now, as in `browser::sessions::list`. Null: nobody.
     #[serde(default)]
     pub holder: Option<crate::holder::Holder>,
+    /// How many questions of the page wait for the person who watches it, as in
+    /// `browser::sessions::list`.
+    #[serde(default)]
+    pub asks: u32,
     pub timestamp: i64,
 }
 

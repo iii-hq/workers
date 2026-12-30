@@ -1731,10 +1731,12 @@ impl Session {
     }
 }
 
-/// Follow what a page asks from its first document on.
+/// Follow what a page asks from its first document on. `counted` hears that more
+/// or fewer of its questions wait.
 pub async fn follow(
     session: &Arc<Session>,
     emitter: &Arc<Emitter>,
+    counted: Arc<Notify>,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, chromiumoxide::error::CdpError> {
     let page = &session.fields.page;
     let mut opening = page
@@ -1768,6 +1770,7 @@ pub async fn follow(
     );
     let keep = tokio::spawn(async move {
         let mut said = Vec::new();
+        let mut waited = 0;
         let mut held = false;
         if let Some(session) = weak.upgrade()
             && emitter.is_observed(EventKind::AskEvent, &session.id)
@@ -1792,9 +1795,18 @@ pub async fn follow(
             }
             held = holds;
             let event = session.ask_event();
+            let waits = session.asks().count();
+            let is_same = waits == waited && event.asks == said;
+            if waits != waited {
+                counted.notify_one();
+                waited = waits;
+            }
             if event.asks != said {
                 emitter.emit(EventKind::AskEvent, &session.id, &event).await;
                 said = event.asks;
+            }
+            // A page can change them as fast as it likes.
+            if !is_same {
                 tokio::time::sleep(EVERY).await;
             }
         }

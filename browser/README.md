@@ -1285,7 +1285,7 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its `holder` did ([Who has a page](#who-has-a-page)) | `{ session_id, active, url, title, holder, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its `holder` ([Who has a page](#who-has-a-page)) or `asks` did ([What a page asks](#what-a-page-asks)) | `{ session_id, active, url, title, holder, asks, timestamp }` |
 | `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
@@ -1753,6 +1753,10 @@ three functions can be observed. A date or a colour that counts as a password
   phone may be between two networks), or called `browser::ask::get` in the
   last minute. A viewer of the video alone does not count, as it may have no
   way to show a question.
+- **How many wait** for whoever watches is `asks` in `browser::sessions::list`
+  and in `browser::on-session-updated`, which is called when that number
+  changes: a list of the tabs shows it without reading again. Observing that
+  function doesn't count as watching: what a page asks still ends as below.
 - **With nobody there** a page never stands still: after a second an `alert` is
   accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
   are left to the browser. A `leave` that `browser::navigate` or

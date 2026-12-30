@@ -1,11 +1,12 @@
 //! Who has each page (`crate::holder`), put to work: agents are told, observers
-//! hear of it, and what ends by itself ends.
+//! hear of it and of how many questions of the page wait, and what ends by itself
+//! ends.
 
 use std::collections::HashSet;
 use std::sync::Weak;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::caller::{Caller, Names};
 use crate::events::{HandoffRequestedEvent, HandoffResolvedEvent};
@@ -28,15 +29,34 @@ pub(super) struct Holding {
     /// A conversation rests that `message` waits for.
     pub turns: watch::Sender<()>,
     names: Arc<Names>,
-    /// Kept while a tab's state is read and told, so that an older one is never
-    /// told last.
-    pub telling: tokio::sync::Mutex<()>,
+    /// More or fewer questions of some page wait (`crate::field::ask`).
+    pub asks: Arc<Notify>,
+    /// What was last told of each tab. Kept while its state is read and told, so
+    /// that an older one is never told last.
+    pub telling: tokio::sync::Mutex<HashMap<String, Shown>>,
+}
+
+/// What `browser::on-session-updated` says of a tab that the keeper looks after.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Shown {
+    /// Without its step: those are told on their own.
+    holder: Option<Holder>,
+    asks: u32,
+}
+
+impl Shown {
+    pub fn new(holder: Option<&Holder>, asks: u32) -> Self {
+        let mut holder = holder.cloned();
+        if let Some(holder) = &mut holder {
+            holder.step = None;
+        }
+        Self { holder, asks }
+    }
 }
 
 /// What the keeper has told of already.
 #[derive(Default)]
 struct Told {
-    holders: HashMap<String, Holder>,
     /// The state of what a person has that whoever waits was told of.
     rev: u64,
     /// The same as `tabs.json` has it.
@@ -277,6 +297,11 @@ impl Sessions {
         Some(holder)
     }
 
+    /// How many questions of the page wait for whoever watches it.
+    pub fn asks(&self, tab: &str) -> u32 {
+        self.get(tab).map_or(0, |session| session.asks().count())
+    }
+
     pub fn names(&self) -> &Arc<Names> {
         &self.holding.names
     }
@@ -419,7 +444,7 @@ impl Sessions {
             return;
         };
         let mut changed = self.holding.changed.subscribe();
-        let names = self.holding.names.clone();
+        let (names, asks) = (self.holding.names.clone(), self.holding.asks.clone());
         let sessions = Arc::downgrade(self);
         runtime.spawn(async move {
             let mut told = Told::default();
@@ -439,6 +464,7 @@ impl Sessions {
                         return;
                     },
                     () = names.changed.notified() => {}
+                    () = asks.notified() => {}
                     () = tokio::time::sleep(TICK), if !is_idle => {}
                 }
             }
@@ -483,26 +509,22 @@ impl Sessions {
         let tabs = self.list_tabs();
         let mut ids = Vec::new();
         for tab in &tabs {
-            let mut holder = self.holder(&tab.id);
-            // Those are told on their own.
-            if let Some(holder) = &mut holder {
-                holder.step = None;
-            }
-            let of_holder = holder
-                .as_ref()
-                .and_then(|holder| holder.conversation.as_ref());
-            ids.extend(of_holder.map(|conversation| conversation.id.clone()));
-            if told.holders.get(&tab.id) == holder.as_ref() {
-                continue;
-            }
-            self.emit_updated(tab).await;
-            match holder {
-                Some(holder) => told.holders.insert(tab.id.clone(), holder),
-                None => told.holders.remove(&tab.id),
+            let holder = self.holder(&tab.id);
+            let shown = Shown::new(holder.as_ref(), self.asks(&tab.id));
+            let of_holder = holder.and_then(|holder| holder.conversation);
+            ids.extend(of_holder.map(|conversation| conversation.id));
+            let is_told = {
+                let told = self.holding.telling.lock().await;
+                let told = told.get(&tab.id);
+                told.map_or(shown == Shown::default(), |told| *told == shown)
             };
+            if !is_told {
+                self.emit_updated(tab).await;
+            }
         }
-        told.holders
-            .retain(|id, _| tabs.iter().any(|tab| tab.id == *id));
+        let mut telling = self.holding.telling.lock().await;
+        telling.retain(|id, _| self.tab(id).is_some());
+        drop(telling);
         // Not waited for: `Names::changed` brings the keeper back.
         let (names, iii) = (self.holding.names.clone(), self.iii.clone());
         tokio::spawn(async move { names.look_up(&iii, ids).await });
@@ -601,6 +623,52 @@ mod tests {
         let tab = Arc::new(Tab::new(&sessions.next_id(), &request, None));
         sessions.tabs.lock().unwrap().push(tab.clone());
         tab
+    }
+
+    /// What observers of every tab hear.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<serde_json::Value>>);
+
+    #[async_trait::async_trait]
+    impl crate::events::EventSink for Heard {
+        fn is_observed(&self, kind: EventKind, _: &str) -> bool {
+            matches!(kind, EventKind::SessionUpdated)
+        }
+
+        async fn call(&self, _: EventKind, event: serde_json::Value) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    // Prevents: a tab goes to sleep with a question of its page's, which is told
+    // with that, and the next one is taken for the one that was told before.
+    #[tokio::test]
+    async fn what_was_told_of_a_tab_with_something_else_counts_as_told() {
+        let dir = Dir::new();
+        let cfg = WorkerConfig {
+            data_dir: dir.0.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let (iii, heard) = (
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            Arc::new(Heard::default()),
+        );
+        let emitter = Arc::new(Emitter::new(heard.clone()));
+        let sessions = Sessions::new(cfg.into_shared(), emitter, Arc::new(iii));
+        let tab = open(&sessions, OpenRequest::default());
+        let asked = Shown::new(None, 1);
+        let telling = &sessions.holding.telling;
+        telling.lock().await.insert(tab.id.clone(), asked);
+        sessions.emit_updated(&tab).await;
+        assert_eq!(telling.lock().await[&tab.id], Shown::default());
+        // Nor is it told twice.
+        sessions.keep_holds(&mut Told::default()).await;
+        assert_eq!(heard.0.lock().unwrap().len(), 1);
+        assert_eq!(heard.0.lock().unwrap()[0]["asks"], 0);
+        // And a tab that is gone is not kept.
+        sessions.remove_tab(&tab.id, "stopped");
+        sessions.keep_holds(&mut Told::default()).await;
+        assert!(telling.lock().await.is_empty());
     }
 
     #[tokio::test]
