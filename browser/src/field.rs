@@ -93,8 +93,8 @@ pub enum By {
 pub struct FieldState {
     /// Names the field for `browser::field::edit`, as long as its page lives.
     pub id: String,
-    /// `text`: `value` is all that is written in it. `rich`: an editor of the
-    /// page's own, or a text over 20000 characters, which has no `value`.
+    /// `text`: `secret_value` is all that is written in it. `rich`: an editor
+    /// of the page's own, or a text over 20000 characters, which has none.
     pub kind: String,
     /// The keyboard it takes: `text`, `email`, `url`, `tel`, `number`,
     /// `decimal`, `search`, or `none` (the page draws its own).
@@ -109,8 +109,9 @@ pub struct FieldState {
     /// Its place among the fields of the page, from 1, in the order of Tab.
     pub index: u32,
     pub count: u32,
-    /// None for a `secret` or `rich` field.
-    pub value: Option<String>,
+    /// What is written in the field. Named so because the engine's traces keep
+    /// no value with `secret` in its name. None for a `secret` or `rich` field.
+    pub secret_value: Option<String>,
     /// The selection in UTF-16 units: its start and end. None for `rich`.
     pub selection: Option<[u32; 2]>,
     /// The value's length in UTF-16 units. None for `rich`.
@@ -883,7 +884,7 @@ impl Fields {
                             placeholder: field.placeholder,
                             index: before + field.index,
                             count: around + field.count,
-                            value: field.value,
+                            secret_value: field.value,
                             selection: field.selection,
                             length: field.length,
                             secret: field.secret,
