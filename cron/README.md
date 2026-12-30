@@ -485,7 +485,9 @@ The chat keeps its place in the console and gains no unread Done mark. An
 earlier unread answer stays unread. Cron marks the session with
 [`quiet_turn`](../session-manager/README.md#quiet-turns), carrying the row's
 time over consecutive quiet runs. Cron waits briefly for the chat to finish and checks the
-answer again if it had to wait. A later update makes the mark stale. If the
+answer again if it had to wait. A later update makes the mark stale. The
+first quiet run after a failed turn gets no mark, so the chat shows as unread
+until somebody opens it. If the
 chat never finishes or a read or the patch fails, the list behaves as usual.
 
 Every other answer is a finding: the sentence with something around it, one in

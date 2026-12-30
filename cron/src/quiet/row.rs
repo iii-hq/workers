@@ -44,6 +44,9 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
         if schedule_of(before) != Some(schedule)
             || before["created_at"] != created
             || before["status"] == "working"
+            // This finish took the failure's place in the list. It stays unread,
+            // so that somebody comes and sees it.
+            || before["status"] == "error"
         {
             return None;
         }
@@ -136,6 +139,25 @@ mod tests {
         assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 7);
         next["message_count"] = json!(5);
         assert!(mark(&chat, &next, &messages).is_none());
+    }
+
+    #[test]
+    fn a_quiet_run_does_not_hide_the_failure_before_it() {
+        let messages = [
+            json!({"message":{"role":"user"}}),
+            json!({"message":{"role":"assistant"}}),
+        ];
+        let chat = |status: &str, at: i64, count: u64| {
+            json!({
+                "created_at": 1, "updated_at": at, "status": status, "message_count": count,
+                "metadata": { "cron_schedule": "s", "quiet_turn": { "previous": 1, "through": 5 } }
+            })
+        };
+        let (failed, next) = (chat("error", 10, 4), chat("done", 20, 6));
+        assert_eq!(mark(&failed, &next, &messages), None);
+        // The one after it is quiet again, and leaves that finish unread.
+        let later = mark(&next, &chat("done", 30, 8), &messages).unwrap();
+        assert_eq!(later, json!({"previous":20, "through":30}));
     }
 
     #[test]

@@ -16,7 +16,7 @@ const away = new Set<string>()
 const quiet = { previous: 10, through: 30 }
 
 function chat(
-  status: 'working' | 'done',
+  status: 'working' | 'done' | 'error',
   at: number,
   verdict?: typeof quiet,
 ): Conversation {
@@ -205,6 +205,21 @@ it('takes a chat made for one run like the lasting one', () => {
   device.show(oneRun(30, quiet))
   expect(device.state()).toBe('read')
   expect(chatListRow(oneRun(30, quiet)).updatedAt).toBe(10)
+})
+
+it('stays unread over quiet runs after a failure', () => {
+  const reader = tab()
+  reader.show(chat('error', 20))
+  reader.show(chat('working', 25))
+  // Cron leaves the first quiet finish after a failure without a mark.
+  reader.show(chat('done', 30))
+  reader.show(chat('working', 35))
+  const later = chat('done', 40, { previous: 30, through: 40 })
+  reader.show(later)
+  expect(reader.state()).toBe('unread')
+  expect(stored(30)).toBe('1')
+  expect(stored(40)).toBeNull()
+  expect(chatListRow(later).updatedAt).toBe(30)
 })
 
 it('dates a finish even before the chat metadata arrives', () => {
