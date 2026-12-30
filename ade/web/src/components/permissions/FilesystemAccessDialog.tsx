@@ -64,7 +64,7 @@ export function FilesystemAccessDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
-        <DialogTitle className="text-sm">Filesystem access</DialogTitle>
+        <DialogTitle>Filesystem access</DialogTitle>
         <DialogDescription className="mt-1">
           {workspaceScoped
             ? 'folders the agent can read and write in this conversation.'
