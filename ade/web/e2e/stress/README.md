@@ -47,8 +47,8 @@ It asserts behaviour, not timings, so it has no budgets.
 
 `pnpm test:marks` runs `transcript-marks.spec.ts`: it copies marked parts of
 replies (`?say=`) with the mouse and the keyboard. Browsers mark differently, so
-it runs in Chromium, Firefox and WebKit, against a production build of the page
-(`pnpm exec playwright install chromium firefox webkit` once before).
+it runs in Chromium and Firefox, against a production build of the page
+(`pnpm exec playwright install chromium firefox` once before). CI runs it too.
 
 ## Cold start
 

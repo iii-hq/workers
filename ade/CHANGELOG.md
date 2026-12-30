@@ -60,6 +60,8 @@
 - **A whole chat can be copied or saved.** "Export" in a chat's menu copies it as Markdown, downloads
   it, or downloads it with its sub-agents; the command palette has the first two. It is the whole chat,
   also what isn't loaded, and what a worker keeps out of the raw view of its calls stays out here.
+  An export needs the workers' pages, since they say what stays out of a view: where they didn't load,
+  it stops and says so, and where a single one is missing it names that worker.
 - **A marked part of a chat is copied as Markdown.** Links keep their address, lists their numbers,
   code its fence, and tables, mentions and pictures what they mean; a mail or a document gets clean
   HTML. Words marked inside one line stay just those words, and lines inside one code block just those

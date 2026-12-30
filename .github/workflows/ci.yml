@@ -1493,7 +1493,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.ade_web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1536,6 +1536,12 @@ jobs:
 
       - name: ADE console tests
         run: pnpm --filter chat-app test
+
+      - name: A marked part of a chat is copied, in two browsers
+        # Browsers mark differently, and jsdom doesn't mark at all.
+        run: |
+          pnpm --filter chat-app exec playwright install --with-deps chromium firefox
+          pnpm --filter chat-app test:marks
 
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test

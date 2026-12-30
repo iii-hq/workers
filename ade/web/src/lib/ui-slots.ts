@@ -472,25 +472,69 @@ export function getUiAssetsStatus(): UiAssetsStatus {
   return uiAssetsStatusStore.get()
 }
 
-/** Resolves once the workers' scripts are in, or won't come. */
+/** The workers' scripts didn't come, so what they say isn't known here. */
+export class WorkerPagesMissingError extends Error {
+  constructor() {
+    super('The workers’ pages did not load.')
+    this.name = 'WorkerPagesMissingError'
+  }
+}
+
+/** Resolves once the workers' scripts are in, or the engine serves none.
+ *  Rejects with `WorkerPagesMissingError` where they should be and aren't. */
 export function whenUiAssetsSettled(timeoutMs: number): Promise<void> {
-  if (getUiAssetsStatus() !== 'loading') return Promise.resolve()
+  const settled = (): Promise<void> | null => {
+    const status = getUiAssetsStatus()
+    if (status === 'loading') return null
+    return status === 'ready' || uiAssetsDisabled
+      ? Promise.resolve()
+      : Promise.reject(new WorkerPagesMissingError())
+  }
+  const now = settled()
+  if (now) return now
   return new Promise((resolve, reject) => {
     const unsubscribe = uiAssetsStatusStore.subscribe(() => {
-      if (getUiAssetsStatus() === 'loading') return
+      const then = settled()
+      if (!then) return
       clearTimeout(timer)
       unsubscribe()
-      resolve()
+      then.then(resolve, reject)
     })
     const timer = setTimeout(() => {
       unsubscribe()
-      reject(new Error('The workers’ pages did not load.'))
+      reject(new WorkerPagesMissingError())
     }, timeoutMs)
   })
 }
 
-export function setUiAssetsStatus(status: UiAssetsStatus): void {
+let uiAssetsDisabled = false
+
+/** `disabled`: unavailable because the engine is set to serve no pages. */
+export function setUiAssetsStatus(
+  status: UiAssetsStatus,
+  { disabled = false }: { disabled?: boolean } = {},
+): void {
+  uiAssetsDisabled = disabled
   uiAssetsStatusStore.set(status)
+}
+
+/** Whether the engine is set to serve no worker pages at all. */
+export function getUiAssetsDisabled(): boolean {
+  return uiAssetsDisabled
+}
+
+const failedScripts = new Set<string>()
+
+/** Whether a worker's script (`<worker>/page.js`) could not be set up, with no
+ *  earlier version of it in place. */
+export function setWorkerScriptFailed(path: string, failed: boolean): void {
+  if (failed) failedScripts.add(path)
+  else failedScripts.delete(path)
+}
+
+/** The workers whose own script is missing in this tab. */
+export function getFailedWorkers(): string[] {
+  return [...new Set([...failedScripts].map((path) => path.split('/')[0]))]
 }
 
 /** Whether this tab leaves out its engine's worker pages (lib/ui-loader.tsx). */

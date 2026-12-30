@@ -15,6 +15,7 @@ import {
   registerExtRenderer,
   setUiAssetsStatus,
   setWorkerPagesOff,
+  setWorkerScriptFailed,
 } from './ui-slots'
 
 const chat: Conversation = {
@@ -90,6 +91,7 @@ const noticeShown = () => {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setUiAssetsStatus('ready')
   copied = []
   takes = true
   vi.stubGlobal('ClipboardItem', undefined)
@@ -132,6 +134,46 @@ it('says that nothing is held back where worker pages are off', async () => {
   setWorkerPagesOff(true)
   await exportChat('copy', chat)
   expect(copied[0]).toContain('TOPSECRET')
+  expect(noticeShown()).toMatch(/^Chat copied\. Worker pages are off/)
+})
+
+it.each([
+  ['copy', 'did not come'],
+  ['copy', 'are late'],
+  ['download', 'did not come'],
+  ['download-with-subagents', 'did not come'],
+] as const)('refuses to %s where the pages %s', async (what, how) => {
+  store(login)
+  setUiAssetsStatus(how === 'are late' ? 'loading' : 'unavailable')
+  const done = exportChat(what, chat)
+  setUiAssetsStatus('unavailable')
+  await done
+  expect(copied).toEqual([])
+  expect(reads()).toBe(0)
+  expect(noticeShown()).toMatch(/^Nothing was exported: .* try again\.$/)
+  // They came after all.
+  setUiAssetsStatus('ready')
+  await exportChat('copy', chat)
+  expect(noticeShown()).toBe('Chat copied.')
+})
+
+it('names a worker whose page did not load, also when the browser refused first', async () => {
+  store(login)
+  setWorkerScriptFailed('cloud/page.js', true)
+  takes = false
+  await exportChat('copy', chat)
+  setWorkerScriptFailed('cloud/page.js', false)
+  takes = true
+  await exportChat('copy', chat)
+  expect(copied).toHaveLength(1)
+  expect(noticeShown()).toContain('Chat copied. It can hold values that cloud')
+})
+
+it('goes on where the engine is set to serve no pages, and says so', async () => {
+  store(login)
+  setUiAssetsStatus('unavailable', { disabled: true })
+  await exportChat('copy', chat)
+  expect(copied).toHaveLength(1)
   expect(noticeShown()).toMatch(/^Chat copied\. Worker pages are off/)
 })
 

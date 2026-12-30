@@ -21,7 +21,10 @@ import { downloadConversationWithSubagents } from './export-session-full'
 import {
   getExtObserverActivityRenderers,
   getExtRenderers,
+  getFailedWorkers,
+  getUiAssetsDisabled,
   getWorkerPagesOff,
+  WorkerPagesMissingError,
   whenUiAssetsSettled,
 } from './ui-slots'
 
@@ -37,7 +40,12 @@ export interface ExportNotice {
 const running = new Set<string>()
 let notice: ExportNotice | null = null
 /** A text the browser refused, for the next try: that click comes in time. */
-let refused: { id: string; updatedAt: number; text: string } | null = null
+let refused: {
+  id: string
+  updatedAt: number
+  text: string
+  caution: string
+} | null = null
 const listeners = new Set<() => void>()
 
 const subscribe = (listener: () => void) => {
@@ -121,43 +129,56 @@ function redactMessages(messages: Message[]): Message[] {
 /** After this long the workers' pages aren't coming, and nothing is written. */
 const WORKER_PAGES_TIMEOUT_MS = 30_000
 
-/** Said with an export from an engine whose workers' pages aren't loaded. */
-const NOTHING_HELD_BACK =
-  ' Worker pages are off for this engine, so it can hold values a worker would hide.'
+/** What to say with an export that a worker had no word in: its page tells what
+ *  stays out of a view, and in this tab it isn't there. */
+function cautionNow(): string {
+  if (getWorkerPagesOff() || getUiAssetsDisabled()) {
+    return ' Worker pages are off for this engine, so it can hold values a worker would hide.'
+  }
+  const failed = getFailedWorkers()
+  return failed.length > 0
+    ? ` It can hold values that ${failed.join(', ')} would hide: that worker page didn’t load. Reload the page and try again to leave them out.`
+    : ''
+}
 
 async function run(what: ChatExport, conversation: Conversation) {
   // Before a worker's page is loaded nobody knows what it keeps out.
+  let caution = ''
   const redact = async (): Promise<RedactMessages> => {
     await whenUiAssetsSettled(WORKER_PAGES_TIMEOUT_MS)
+    caution = cautionNow()
     return redactMessages
   }
   if (what === 'download') {
     await downloadConversationAsMarkdown(conversation, await redact())
-    return 'Chat downloaded.'
+    return `Chat downloaded.${caution}`
   }
   if (what === 'download-with-subagents') {
     const whole = await downloadConversationWithSubagents(
       conversation,
       await redact(),
     )
-    return whole
-      ? 'Chat downloaded with its sub-agents.'
-      : 'Downloaded, but some sub-agents are missing.'
+    return (
+      (whole
+        ? 'Chat downloaded with its sub-agents.'
+        : 'Downloaded, but some sub-agents are missing.') + caution
+    )
   }
   const { id, updatedAt } = conversation
   const kept =
-    refused?.id === id && refused.updatedAt === updatedAt ? refused.text : null
+    refused?.id === id && refused.updatedAt === updatedAt ? refused : null
   refused = null
+  if (kept) caution = kept.caution
   const text =
     kept === null
       ? redact().then((known) => exportAsMarkdown(conversation, known))
-      : Promise.resolve(kept)
+      : Promise.resolve(kept.text)
   // Not after an await: the browser asks for the click.
   if (!(await copyTextWhenReady(text))) {
-    refused = { id, updatedAt, text: await text }
+    refused = { id, updatedAt, text: await text, caution }
     throw new Error('The browser refused the clipboard.')
   }
-  return 'Chat copied.'
+  return `Chat copied.${caution}`
 }
 
 /** Copies or saves a whole chat. Never rejects: the notice says how it went. */
@@ -172,13 +193,17 @@ export async function exportChat(
   let text: string
   try {
     text = await run(what, conversation)
-    if (getWorkerPagesOff()) text += NOTHING_HELD_BACK
   } catch (error) {
     console.error('[export] failed', error)
-    text =
-      what === 'copy'
-        ? 'The chat could not be copied. Try again.'
-        : 'The chat could not be downloaded. Try again.'
+    if (error instanceof WorkerPagesMissingError) {
+      text =
+        'Nothing was exported: the workers’ pages didn’t load, and they say what to leave out. Reload the page and try again.'
+    } else {
+      text =
+        what === 'copy'
+          ? 'The chat could not be copied. Try again.'
+          : 'The chat could not be downloaded. Try again.'
+    }
   }
   running.delete(key)
   notice = { seq: (notice?.seq ?? 0) + 1, text }

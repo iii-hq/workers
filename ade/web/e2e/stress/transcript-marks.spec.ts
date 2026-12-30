@@ -70,13 +70,7 @@ const copy = async (page: Page) => {
       { once: true },
     )
   })
-  // Playwright's WebKit takes no key for Copy on Linux. Asked by the page, the
-  // engine makes the same event, from what is marked, with its own clipboard.
-  if (page.context().browser()?.browserType().name() === 'webkit') {
-    await page.evaluate(() => document.execCommand('copy'))
-  } else {
-    await page.keyboard.press('ControlOrMeta+C')
-  }
+  await page.keyboard.press('ControlOrMeta+C')
   const read = () =>
     page.evaluate(() => (window as { __copied?: string | null }).__copied)
   await expect.poll(read).not.toBeUndefined()

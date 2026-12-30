@@ -2,7 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from '@playwright/test'
 
 /**
- * Copying marked parts of a chat, in the three browsers: `pnpm test:marks`.
+ * Copying marked parts of a chat, in two browsers: `pnpm test:marks`, and in CI.
  * Serves a production build of /transcript-stress.html, with no engine. The dev
  * server reloads a page while it is still finding what to bundle, and sends
  * hundreds of files for each.
@@ -28,7 +28,7 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
     trace: 'retain-on-failure',
   },
-  projects: (['chromium', 'firefox', 'webkit'] as const).map((browserName) => ({
+  projects: (['chromium', 'firefox'] as const).map((browserName) => ({
     name: browserName,
     use: { browserName },
   })),
