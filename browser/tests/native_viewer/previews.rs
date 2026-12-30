@@ -282,9 +282,19 @@ async fn a_tab_with_only_thumbnails_sleeps_and_shows_its_last_picture() {
     let awake = cell.sees(RED).await;
     assert!(awake.get("asleep").is_none(), "{awake}");
 
-    // Cleared with all the browser knows, or closed, nothing of it is left.
-    call(&client, "browser::clear-browser-data", json!({})).await;
+    // Cleared with all the browser knows, or closed, nothing of it is left, also
+    // when something else can't be deleted.
+    let in_the_way = h.data_dir.join("data/browser/lightpanda");
+    std::fs::write(&in_the_way, "no folder").unwrap();
+    let failed = try_call(&client, "browser::clear-browser-data", json!({})).await;
+    let error = failed.expect_err("a file is no folder");
+    assert!(error.contains("lightpanda"), "{error}");
     assert!(kept(&h).is_empty(), "{:?}", kept(&h));
+    cell.start().await;
+    let nothing = cell.ask(500).await;
+    assert!(nothing.get("frame").is_none(), "{nothing}");
+    std::fs::remove_file(&in_the_way).unwrap();
+    call(&client, "browser::clear-browser-data", json!({})).await;
     evaluate(&client, &id, "true").await;
     cell.sees(RED).await;
     let by = Instant::now() + Duration::from_secs(15);

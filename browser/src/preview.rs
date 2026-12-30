@@ -82,7 +82,9 @@ struct Taken {
 
 /// Chromium numbers the screencasts of a page, one after another, and puts the
 /// number on their pictures. Counted here as well, a picture of the small one
-/// is known for one however late it comes.
+/// is known for one however late it comes. CDP calls `sessionId` a "Frame number",
+/// but it is the screencast's: `PageHandler::StartScreencast` alone raises
+/// `session_id_` (content/browser/devtools/protocol/page_handler.cc).
 #[derive(Default)]
 pub struct Casts {
     last: AtomicI64,

@@ -5191,6 +5191,8 @@ impl Sessions {
         if let Some(shared) = taken {
             shared.close().await;
         }
+        // Before the folders: the first that can't be deleted ends this.
+        let pictures = self.previews.clear();
         for dir in [
             self.profile_dir(),
             self.downloads_dir(),
@@ -5203,9 +5205,7 @@ impl Sessions {
                 Err(e) => return Err(format!("removing {} failed: {e}", dir.display())),
             }
         }
-        self.previews
-            .clear()
-            .map_err(|e| format!("removing the tabs' pictures failed: {e}"))?;
+        pictures.map_err(|e| format!("removing the tabs' pictures failed: {e}"))?;
         for tab in self.list_tabs() {
             tab.downloads
                 .lock()
