@@ -33,7 +33,14 @@
  * in-memory drafts with the same API surface.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
   agentIdFromSystemPrompt,
@@ -101,9 +108,12 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  loadMoreSessions,
   patchSessionMeta,
+  sessionListHasMore,
   setSessionDraft,
   setSessionMeta,
+  subscribeSessionListHasMore,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
@@ -1880,6 +1890,10 @@ export interface ConversationsApi {
   conversationsError: string | null
   conversationLoadErrors: Readonly<Record<string, string>>
   retryConversations: () => void
+  /** Conversations older than the listed ones are left to load. */
+  conversationsHasMore: boolean
+  /** Add the next page of older conversations; rejects when the read fails. */
+  loadMoreConversations: () => Promise<void>
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: { text: string; title?: string }) => string
@@ -2725,6 +2739,34 @@ export function useConversations(
         })
     }
     attempt(1)
+  }, [])
+
+  const conversationsHasMore = useSyncExternalStore(
+    subscribeSessionListHasMore,
+    sessionListHasMore,
+    sessionListHasMore,
+  )
+  /** The page being read: every chat list on screen shares it. */
+  const loadMoreRef = useRef<Promise<void> | null>(null)
+  const loadMoreConversations = useCallback(() => {
+    const read = async () => {
+      const began = archiveReadBegins(archiveRef.current)
+      const deletesBefore = deletesRef.current.count
+      const page = await loadMoreSessions()
+      const archive = archiveRef.current
+      reconcileListedArchives(archive, page, began)
+      setArchiveVersion(archive.version)
+      // A chat deleted while the page was read stays deleted.
+      const metas = page.filter(
+        (meta) =>
+          (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
+      )
+      setConversations((prev) => mergeSessionListSnapshot(prev, metas))
+    }
+    loadMoreRef.current ??= read().finally(() => {
+      loadMoreRef.current = null
+    })
+    return loadMoreRef.current
   }, [])
 
   const lookupSessionMeta = useCallback(
@@ -5029,6 +5071,8 @@ export function useConversations(
       ...transcriptSubscriptionErrors,
     },
     retryConversations,
+    conversationsHasMore,
+    loadMoreConversations,
     missingConversationIds,
     createNew,
     restoreDraft,

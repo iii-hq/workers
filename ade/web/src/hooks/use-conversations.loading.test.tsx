@@ -8,6 +8,7 @@ import {
   fetchTranscriptTail,
   getSession,
   listSessions,
+  loadMoreSessions,
 } from '@/lib/sessions/api'
 import {
   type SessionTranscriptHandlers,
@@ -20,6 +21,7 @@ vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
   listSessions: vi.fn(),
+  loadMoreSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
 }))
@@ -104,6 +106,24 @@ describe('conversation loading feedback', () => {
     )
     expect(api.conversations.some((item) => item.id === draft)).toBe(true)
     expect(host.textContent).toBe('')
+  })
+
+  it('adds a page of older chats after the listed ones, read once for every list on screen', async () => {
+    vi.mocked(loadMoreSessions).mockResolvedValue([
+      { ...meta, session_id: 'older-chat', updated_at: 1 },
+    ])
+    await mount()
+    await act(async () => {
+      await Promise.all([
+        api.loadMoreConversations(),
+        api.loadMoreConversations(),
+      ])
+    })
+    expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+    expect(api.conversations.filter((c) => !c.draft).map((c) => c.id)).toEqual([
+      'saved-chat',
+      'older-chat',
+    ])
   })
 
   it('distinguishes a pending read from a successfully empty directory', async () => {

@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
+  conversations, and the sub-agents and side chats beside them no longer count. Older ones come with
+  "Load more" at the end of the list.
 - **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
