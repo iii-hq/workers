@@ -54,7 +54,7 @@ impl Scenario {
             Self::JailBuild => "jail-build",
         }
     }
-    /// Whether the run has host folders (under `R7_TREE`).
+    /// Whether the run has host folders (under `PT_TREE`).
     pub(super) fn tree(self) -> bool {
         matches!(
             self,
@@ -83,7 +83,7 @@ impl Prepare {
         ensure!(self.v == 1 && self.stage == "prepare" && self.scenario == scenario.name());
         ensure!(
             hex_label(&self.label, "sealed-canary-", 24)
-                && hex_label(&self.state_key, "r7-", 32)
+                && hex_label(&self.state_key, "pt-", 32)
                 && hex_label(&self.seal_id, "", 32)
         );
         ensure!(self.allow_port != 0 && self.deny_port != 0 && self.allow_port != self.deny_port);
@@ -110,13 +110,13 @@ pub(super) fn asynchronous(s: UnixStream) -> Result<AsyncStream> {
 }
 /// The evidence lane and, on an exact lane, the exact project (root, held fd).
 pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, File)>)> {
-    let n = number("R7_EVIDENCE_FD")?;
+    let n = number("PT_EVIDENCE_FD")?;
     let ctrl = UnixStream::from(adopt(n)?);
     let pin = if exact {
-        let p = number("R7_EXACT_PROJECT_FD")?;
+        let p = number("PT_EXACT_PROJECT_FD")?;
         ensure!(p != n);
         let file = File::from(adopt(p)?);
-        let root = PathBuf::from(std::env::var("R7_EXACT_PROJECT_ROOT")?);
+        let root = PathBuf::from(std::env::var("PT_EXACT_PROJECT_ROOT")?);
         ensure!(root.parent() == Some(Path::new("/dev/shm")) && root.canonicalize()? == root);
         let a = file.metadata()?;
         let b = fs::symlink_metadata(&root)?;
@@ -129,8 +129,8 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, Fi
         Some((root, file))
     } else {
         ensure!(
-            std::env::var_os("R7_EXACT_PROJECT_ROOT").is_none()
-                && std::env::var_os("R7_EXACT_PROJECT_FD").is_none()
+            std::env::var_os("PT_EXACT_PROJECT_ROOT").is_none()
+                && std::env::var_os("PT_EXACT_PROJECT_FD").is_none()
         );
         None
     };
@@ -151,15 +151,15 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, Fi
     );
     Ok((asynchronous(ctrl)?, pin))
 }
-/// `R7_TREE`: the canonical host root of every folder of the run, not in
-/// `/dev/shm`. With `outside`, `R7_OUTSIDE` must be a sibling that the run
+/// `PT_TREE`: the canonical host root of every folder of the run, not in
+/// `/dev/shm`. With `outside`, `PT_OUTSIDE` must be a sibling that the run
 /// never names.
 pub(super) fn tree_root(scenario: Scenario) -> Result<Option<PathBuf>> {
     if !scenario.tree() {
-        ensure!(std::env::var_os("R7_TREE").is_none());
+        ensure!(std::env::var_os("PT_TREE").is_none());
         return Ok(None);
     }
-    let root = PathBuf::from(std::env::var("R7_TREE")?);
+    let root = PathBuf::from(std::env::var("PT_TREE")?);
     ensure!(
         root.is_absolute()
             && root.canonicalize()? == root
@@ -167,7 +167,7 @@ pub(super) fn tree_root(scenario: Scenario) -> Result<Option<PathBuf>> {
             && !root.starts_with("/dev/shm")
     );
     if scenario.outside() {
-        let outside = PathBuf::from(std::env::var("R7_OUTSIDE")?);
+        let outside = PathBuf::from(std::env::var("PT_OUTSIDE")?);
         ensure!(
             outside.canonicalize()? == outside
                 && outside.parent() == root.parent()

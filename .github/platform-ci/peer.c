@@ -1,4 +1,4 @@
-/* R7 qualification workload. Build this reviewed source as an unprivileged
+/* Platform qualification workload. Build this reviewed source as an unprivileged
  * dependency user, before candidate code. All paths and network addresses
  * below belong to the disposable test. No shell, host mount or admin lane. */
 #include <arpa/inet.h>
@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 /* The step in progress, its code (order) and its name. The exact-file lanes
- * report a failed step as one fixed 16-byte frame, "r7-peer-failed" + two
+ * report a failed step as one fixed 16-byte frame, "pt-peer-failed" + two
  * digits, never text. The folder lanes send one JSON line per check (name
  * and ok, or what the peer read); a failed check is its line with ok false. */
 #define STEPS(X) \
@@ -57,7 +57,7 @@ enum { MIB = 1 << 20, REL_SIZE = 256, DEPTH = 8, LINE_SIZE = 512 };
 static int peer = -1, step = NO_STEP, lines = 0;
 static void need(int ok) {
     if (ok) return;
-    char frame[64] = "r7-peer-failed00"; size_t n = 16;
+    char frame[64] = "pt-peer-failed00"; size_t n = 16;
     if (lines) {
         int k = snprintf(frame, sizeof(frame), "{\"check\":\"%s\",\"ok\":false}\n", step_names[step]);
         n = k > 0 && (size_t)k < sizeof(frame) ? (size_t)k : 0;

@@ -6,7 +6,7 @@ import stat
 import sys
 from contextlib import ExitStack
 
-BASE = '/opt/r7-qualification'
+BASE = '/opt/pt-qualification'
 # The host adapter folder: the product root step runs <adapter folder>/iii-jail.
 ADAPTER = BASE + '/adapter/'
 IMAGE = BASE + '/root/infra/'
@@ -25,7 +25,7 @@ MAX_SIZE = {'EPOCH': 11}
 
 
 def main(role):
-    uid = pwd.getpwnam('r7build').pw_uid
+    uid = pwd.getpwnam('ptbuild').pw_uid
     plan = dict(PLAN[role])
     with ExitStack() as stack:
         directory = os.open(BASE + '/out', os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -56,7 +56,7 @@ def main(role):
                         raise ValueError('short artifact')
                     os.fchmod(dst.fileno(), 0o555)
                 # Audit only; the controller compares installed files itself.
-                print(f'R7 import {name} -> {dest}: sha256={digest.hexdigest()}')
+                print(f'Platform import {name} -> {dest}: sha256={digest.hexdigest()}')
 
 
 if __name__ == '__main__':

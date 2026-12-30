@@ -25,7 +25,7 @@ use crate::cli::local_worker::jail_build::jail_build_command;
 use crate::cli::local_worker::open_build_export;
 
 /// The base image of the lane: a name no registry serves.
-pub(in crate::worker_vm) const OFFLINE_BASE: &str = "r7.invalid/busybox-static:offline";
+pub(in crate::worker_vm) const OFFLINE_BASE: &str = "platform.invalid/busybox-static:offline";
 const BUILD_LIMIT: Duration = Duration::from_secs(60);
 
 /// Put the host's static busybox in the rootfs cache as [`OFFLINE_BASE`]:

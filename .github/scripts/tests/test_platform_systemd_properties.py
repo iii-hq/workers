@@ -1,4 +1,4 @@
-"""Offline only: every systemd-run -p of the R7 controller is a transient form that systemd 255 accepts.
+"""Offline only: every systemd-run -p of the platform controller is a transient form that systemd 255 accepts.
 
 The runners are Ubuntu 24.04 (systemd 255). systemd-run parses each -p in
 src/shared/bus-unit-util.c and PID 1 applies it in the transient setters of
@@ -20,7 +20,7 @@ import time
 import unittest
 from pathlib import Path
 
-INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
+INFRA = Path(__file__).resolve().parents[2] / 'platform-ci'
 SOURCES = ('grant.sh', 'qualify.sh')
 
 BOOLEAN = {'1', 'yes', 'y', 'true', 't', 'on', '0', 'no', 'n', 'false', 'f', 'off'}  # parse-util.c:22
@@ -325,7 +325,7 @@ def controller_properties():
         for m in re.finditer(r'(?<![\w-])-p\s+(' + WORD + ')', text):
             if text[:m.start()].rstrip().endswith('mkdir'):
                 continue
-            word = re.sub(r'\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?', r'/r7/\1', m.group(1))
+            word = re.sub(r'\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?', r'/pt/\1', m.group(1))
             [value] = shlex.split(word)
             found.append((name, value))
     return found
@@ -338,8 +338,8 @@ class TransientProperties(unittest.TestCase):
         self.assertEqual(refused, [])
         # The root step, control, acceptance, build and probe units are all in the scan.
         values = {value for _, value in found}
-        for expected in ('CapabilityBoundingSet=CAP_MAC_ADMIN', 'MemoryMax=6G', 'User=r7accept', 'User=r7build',
-                         'ProtectProc=default', 'StandardError=truncate:/r7/err', 'SystemCallErrorNumber=EPERM'):
+        for expected in ('CapabilityBoundingSet=CAP_MAC_ADMIN', 'MemoryMax=6G', 'User=ptaccept', 'User=ptbuild',
+                         'ProtectProc=default', 'StandardError=truncate:/pt/err', 'SystemCallErrorNumber=EPERM'):
             self.assertIn(expected, values)
         self.assertGreater(len(found), 80)
 
@@ -400,7 +400,7 @@ class TransientProperties(unittest.TestCase):
         self.assertIsNone(refusal('RestrictAddressFamilies='))
         self.assertIsNone(refusal('RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX'))
         root_step = (INFRA / 'grant.sh').read_text()
-        root_step = root_step[root_step.index('r7_root_step() {'):]
+        root_step = root_step[root_step.index('pt_root_step() {'):]
         self.assertIn('-p RestrictAddressFamilies= \\\n', root_step[:root_step.index('unit_gone')])
 
 

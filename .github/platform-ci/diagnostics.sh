@@ -1,7 +1,7 @@
 #!/bin/bash
 # Diagnostic exit statuses; not authorization or evidence of a successful run.
 # Only code selected by a reviewed wrapper is converted into a public label.
-r7_failure_label() {
+pt_failure_label() {
   case "$1:$2" in
     peer:31) echo peer-identity;; peer:32) echo peer-compile;;
     build:40) echo build-identity;; build:41) echo toolchain-dns;;
@@ -40,9 +40,9 @@ r7_failure_label() {
 }
 
 # Every check key execute.py can name: the slug of each base Check/require()
-# literal, then the allow-listed exception classes. test_r7_stage_diagnostics
+# literal, then the allow-listed exception classes. test_platform_stage_diagnostics
 # keeps this list equal to the verifier.
-r7_accept_checks=(
+pt_accept_checks=(
   a-process-has-its-root-in-a-host-folder-after-stop a-process-holds-a-host-file-open-after-stop
   a-process-maps-a-host-file-after-stop a-process-of-the-unit-could-not-be-inspected
   a-process-runs-in-another-mount-namespace-after-stop
@@ -78,7 +78,7 @@ r7_accept_checks=(
 # Every step key: none, the verifier's own steps, the peer's steps
 # (witness.PEER_STEPS, by code or name) and other for an unknown one. Kept
 # equal by the same test.
-r7_accept_steps=(
+pt_accept_steps=(
   none other read-a read-b refuse-write-a hide-sibling write-request held-inode-pwrite
   refuse-write-b reread-request reread-b
   open-rw-b refuse-truncate-b refuse-append-b refuse-chmod-b refuse-utimes-b
@@ -103,8 +103,8 @@ r7_accept_steps=(
 # A second line, the drain check's facts on a process it could not inspect
 # (`drain pid=... cmdline=...`, escaped by witness.py, no `#`), is printed
 # after the record only when the record is printed.
-# usage: r7_accept_detail <file> <unit status>
-r7_accept_detail() {
+# usage: pt_accept_detail <file> <unit status>
+pt_accept_detail() {
   local LC_ALL=C record='' note='' second=no size
   local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) step=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
   local note_re='^drain( [a-z]+=[!-~]+){1,8}$'
@@ -128,19 +128,19 @@ r7_accept_detail() {
   if [[ $record =~ $re ]]; then
     phase=${BASH_REMATCH[1]} check=${BASH_REMATCH[2]} step=${BASH_REMATCH[4]}
   fi
-  for item in "${r7_accept_checks[@]}"; do
+  for item in "${pt_accept_checks[@]}"; do
     [[ $item != "$check" ]] || known=yes
   done
-  for item in "${r7_accept_steps[@]}"; do
+  for item in "${pt_accept_steps[@]}"; do
     [[ $item != "$step" ]] || named=yes
   done
   # A note belongs to the drain check only.
   [[ $second == no || ( $check == a-process-of-the-unit-could-not-be-inspected && $step == drain ) ]] || known=no
   if [[ $known == yes && $named == yes && $phase == "$2" ]]; then
-    printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
-    [[ $second == no ]] || printf 'R7 accept note (unit process facts, not evidence): %s\n' "$note"
+    printf 'Platform accept detail (diagnostic, not evidence): %s\n' "$record"
+    [[ $second == no ]] || printf 'Platform accept note (unit process facts, not evidence): %s\n' "$note"
   else
-    printf 'R7 accept detail: unavailable\n'
+    printf 'Platform accept detail: unavailable\n'
   fi
 }
 
@@ -148,9 +148,9 @@ r7_accept_detail() {
 # harness transcript (fd 4). Untrusted candidate text, never parsed: at most
 # 2 lines and 300 bytes; bytes outside ' '..'~' are dropped and `#` becomes
 # `\x23`, so no line holds `##[` (the runner parses that anywhere in a line);
-# the fixed prefix keeps `::` and `R7 ` out of column 0.
-# usage: r7_accept_panic <file>
-r7_accept_panic() {
+# the fixed prefix keeps `::` and `Platform ` out of column 0.
+# usage: pt_accept_panic <file>
+pt_accept_panic() {
   local LC_ALL=C text line left=300 n=0
   [[ -f $1 && ! -L $1 ]] || return 0
   text=$(head -c 1024 -- "$1" | tr -cd ' -~\n' | sed 's/#/\\x23/g') || return 0
@@ -159,20 +159,20 @@ r7_accept_panic() {
     line=${line:0:left}
     left=$(( left - ${#line} ))
     n=$(( n + 1 ))
-    printf 'R7 accept panic (candidate text, not evidence): %s\n' "$line"
+    printf 'Platform accept panic (candidate text, not evidence): %s\n' "$line"
   done <<< "$text"
 }
 
-r7_unit() {
+pt_unit() {
   local unit=$1 status label
   shift
-  printf 'R7 unit start: %s\n' "$unit"
+  printf 'Platform unit start: %s\n' "$unit"
   if "$@"; then
-    printf 'R7 unit completed: %s\n' "$unit"
+    printf 'Platform unit completed: %s\n' "$unit"
   else
     status=$?
-    label=$(r7_failure_label "$unit" "$status")
-    printf 'R7 unit failed: %s; phase=%s; status=%d\n' "$unit" "$label" "$status" >&2
+    label=$(pt_failure_label "$unit" "$status")
+    printf 'Platform unit failed: %s; phase=%s; status=%d\n' "$unit" "$label" "$status" >&2
     return "$status"
   fi
 }
@@ -180,7 +180,7 @@ r7_unit() {
 # Fixed categories for one run of the trusted fixture F (ns-reference.c).
 # Status = label base (70 exact, 80 different, 90 unreadable, 110 component,
 # 120 bare "unconfined") + the first namespace step not done (0-4; 5 = all).
-r7_control_profile() {
+pt_control_profile() {
   case $1 in
     7[0-5]) echo expected;; 8[0-5]) echo different;; 9[0-5]) echo unreadable;;
     11[0-5]) echo expected-component;; 12[0-5]) echo bare-unconfined;;
@@ -188,7 +188,7 @@ r7_control_profile() {
   esac
 }
 
-r7_control_phase() {
+pt_control_phase() {
   case $1 in
     7[0-5]|8[0-5]|9[0-5]|11[0-5]|12[0-5])
       case ${1: -1} in
@@ -200,28 +200,28 @@ r7_control_phase() {
   esac
 }
 
-# Only a status with its exact R7N1 record from inside F counts.
+# Only a status with its exact PTN1 record from inside F counts.
 #   denied   label is exactly the expected one ("unconfined"); userns refused
 #   granted  label is exactly the expected profile; all maps written
 #   no-grant change_onexec or its exec refused, or userns refused under any label
-r7_control_verdict() {
+pt_control_verdict() {
   local id=$1 expect=$2 status=$3 proof=$4 profile phase record=mismatch ok=false
-  profile=$(r7_control_profile "$status")
-  phase=$(r7_control_phase "$status")
-  if [[ $profile != unknown && -f $proof && ! -L $proof ]] && cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); then
+  profile=$(pt_control_profile "$status")
+  phase=$(pt_control_phase "$status")
+  if [[ $profile != unknown && -f $proof && ! -L $proof ]] && cmp -s -- "$proof" <(printf 'PTN1:%s' "$status"); then
     record=match
     case $expect:$status in
       denied:70|denied:71|granted:75|no-grant:5[67]|no-grant:[789][01]|no-grant:1[12][01]) ok=true;;
     esac
   fi
-  printf 'R7 control %s: profile=%s; phase=%s; record=%s; expected=%s; passed=%s\n' \
+  printf 'Platform control %s: profile=%s; phase=%s; record=%s; expected=%s; passed=%s\n' \
     "$id" "$profile" "$phase" "$record" "$expect" "$ok"
   [[ $ok == true ]]
 }
 
 # NC7: only the launcher's exit status and the fixed prefix of its first
 # stderr line are read; the line itself is never printed.
-r7_probe_verdict() {
+pt_probe_verdict() {
   local id=$1 expect=$2 status=$3 err=$4 line='' seen=other ok=false
   if [[ -f $err && ! -L $err ]]; then IFS= read -r line < "$err" || :; fi
   if [[ $status == 0 ]]; then
@@ -232,6 +232,6 @@ r7_probe_verdict() {
     seen=refused-at-setgroups
   fi
   case $expect:$seen in works:works|refused:refused-at-unshare|refused:refused-at-setgroups) ok=true;; esac
-  printf 'R7 control %s: launcher=%s; expected=%s; passed=%s\n' "$id" "$seen" "$expect" "$ok"
+  printf 'Platform control %s: launcher=%s; expected=%s; passed=%s\n' "$id" "$seen" "$expect" "$ok"
   [[ $ok == true ]]
 }

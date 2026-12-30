@@ -13,10 +13,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-INFRA = ROOT / '.github/r7-ci'
+INFRA = ROOT / '.github/platform-ci'
 DRIVER = INFRA / 'qualify.sh'
 GRANT = INFRA / 'grant.sh'
-WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
+WORKFLOW = ROOT / '.github/workflows/_platform-qualification.yml'
 # The door's profile text and test vectors; absent in a tree without the door.
 DOOR_PATHS = ROOT / 'sandbox-libkrun/crates/iii-door/src/paths.rs'
 VECTORS = ROOT / 'sandbox-libkrun/crates/iii-door/tests/vectors'
@@ -75,7 +75,7 @@ CASES = {
     ('aarch64', 'mixed'): ('Mixed folders and files (jail)', 'ubuntu-24.04-arm'),
     ('aarch64', 'jail-build'): ('Jail build (jail)', 'ubuntu-24.04-arm'),
 }
-# Host folders below /srv/r7-tree (accept.sh); the rest has only exact files.
+# Host folders below /srv/pt-tree (accept.sh); the rest has only exact files.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 EXACT_LANES = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 JAIL_TEXT = '''# Written by `iii-jail install`. Lets the iii sandbox launcher create a
@@ -116,12 +116,12 @@ profile iii-door /usr/local/libexec/iii/iii-door flags=(unconfined) {
 
 def grant(script, *args, base_copies=None, kind='v1'):
     """Run one pure grant.sh function; nothing here touches the host.
-    base_copies stands in for qualify.sh's r7_base_copies (the reference),
-    kind for its r7_kind (None: unset)."""
+    base_copies stands in for qualify.sh's pt_base_copies (the reference),
+    kind for its pt_kind (None: unset)."""
     if base_copies is not None:
-        script = f'r7_base_copies={shlex.quote(base_copies)}; ' + script
+        script = f'pt_base_copies={shlex.quote(base_copies)}; ' + script
     if kind is not None:
-        script = f'r7_kind={shlex.quote(kind)}; ' + script
+        script = f'pt_kind={shlex.quote(kind)}; ' + script
     return subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ' + script,
                            'test', str(GRANT), *map(str, args)],
                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
@@ -243,7 +243,7 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn('packages', bootstrap)
         phases = ['if ! debootstrap ', 'signed-by=', '/usr/bin/apt-get -o',
                   '/usr/bin/apt-get install -y --no-install-recommends', '/usr/bin/dpkg --audit',
-                  'for u in r7deps r7build r7accept']
+                  'for u in ptdeps ptbuild ptaccept']
         positions = [driver.index(p) for p in phases]
         self.assertEqual(positions, sorted(positions))
 
@@ -268,17 +268,17 @@ class PlanTests(unittest.TestCase):
         accept = (INFRA / 'accept.sh').read_text()
         self.assertEqual(re.findall(r'^groups_lane=(.*)$', driver, re.M), ['exact-ro'])
         self.assertEqual(re.findall(r'^if \[\[ \$scenario == (\S+) \]\]; then$', accept, re.M), ['exact-ro'])
-        self.assertIn("GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'r7extra'\n", (INFRA / 'witness.py').read_text())
+        self.assertIn("GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'ptextra'\n", (INFRA / 'witness.py').read_text())
         self.assertEqual([arch for arch, s in CASES if s == 'exact-ro'], ['aarch64'])
         self.assertNotEqual(self.plan('x86_64', 'exact-ro').returncode, 0)
-        # r7extra has no member: units with User=r7accept (F) keep only its own group.
-        self.assertEqual(re.findall(r'groupadd [^\n]*r7extra', driver),
-                         ['groupadd --gid "$n" r7extra', 'groupadd --gid "$n" r7extra'])
+        # ptextra has no member: units with User=ptaccept (F) keep only its own group.
+        self.assertEqual(re.findall(r'groupadd [^\n]*ptextra', driver),
+                         ['groupadd --gid "$n" ptextra', 'groupadd --gid "$n" ptextra'])
         for word in ('usermod', '--users', '-U ', 'gpasswd', 'adduser', 'groupmems', '--groups', ' -G ', '-aG'):
             self.assertNotIn(word, driver)
-        # Only the groups lane: r7extra, the subgid range and the newgidmap exception.
+        # Only the groups lane: ptextra, the subgid range and the newgidmap exception.
         start = driver.index('if [[ $scenario == "$groups_lane" ]]; then\n  # No member')
-        self.assertLess(driver.index('for u in r7deps r7build r7accept'), start)
+        self.assertLess(driver.index('for u in ptdeps ptbuild ptaccept'), start)
         self.assertLess(start, driver.index('stage=prepare-paths'))
         rest, blocks = driver, 0
         while 'if [[ $scenario == "$groups_lane" ]]; then\n' in rest:
@@ -287,24 +287,24 @@ class PlanTests(unittest.TestCase):
             blocks += 1
         self.assertEqual(blocks, 2)
         code = [line for line in rest.splitlines() if not line.lstrip().startswith('#')]
-        for word in ('r7extra', 'subgid', 'newgidmap', 'dpkg -s'):
+        for word in ('ptextra', 'subgid', 'newgidmap', 'dpkg -s'):
             self.assertEqual([line for line in code if word in line], [], word)
         self.assertEqual([line.strip() for line in code if 'uidmap' in line],
                          ['[[ $1 != "$groups_lane" ]] || packages+=(uidmap)'])
 
-    def test_the_groups_lane_adds_one_subgid_range_for_r7accept(self):
+    def test_the_groups_lane_adds_one_subgid_range_for_ptaccept(self):
         driver = DRIVER.read_text()
         first = '[[ -e $r/etc/subgid ]] || install -m 0644 /dev/null "$r/etc/subgid"'
-        last = 'printf \'r7accept:%s:65536\\n\' "$start" >> "$r/etc/subgid"'
+        last = 'printf \'ptaccept:%s:65536\\n\' "$start" >> "$r/etc/subgid"'
         block = driver[driver.index(first):driver.index(last) + len(last)]
         for before, after in [
-            (None, 'r7accept:100000:65536\n'),
-            # useradd's ranges stay; r7accept's own is replaced by one past them all.
-            ('r7deps:100000:65536\nr7build:165536:65536\nr7accept:231072:65536\n',
-             'r7deps:100000:65536\nr7build:165536:65536\nr7accept:231072:65536\n'),
-            ('r7accept:100000:65536\nr7accept:300000:10\nother:400000:65536\n',
-             'other:400000:65536\nr7accept:465536:65536\n'),
-            ('# comment\nbad:x:y\n', '# comment\nbad:x:y\nr7accept:100000:65536\n'),
+            (None, 'ptaccept:100000:65536\n'),
+            # useradd's ranges stay; ptaccept's own is replaced by one past them all.
+            ('ptdeps:100000:65536\nptbuild:165536:65536\nptaccept:231072:65536\n',
+             'ptdeps:100000:65536\nptbuild:165536:65536\nptaccept:231072:65536\n'),
+            ('ptaccept:100000:65536\nptaccept:300000:10\nother:400000:65536\n',
+             'other:400000:65536\nptaccept:465536:65536\n'),
+            ('# comment\nbad:x:y\n', '# comment\nbad:x:y\nptaccept:100000:65536\n'),
         ]:
             with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
                 (Path(tmp) / 'etc').mkdir()
@@ -328,7 +328,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(lines[3].strip(), 'find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/newgidmap" -exec chmod a-s {} +')
         # The printed facts: the package status, the range and the helper's owner and mode.
         for fact in ("chroot \"$r\" /usr/bin/dpkg-query -W -f='${db:Status-Abbrev}' uidmap)",
-                     'chroot "$r" /usr/bin/dpkg -s uidmap)', """grep '^r7accept:' "$r/etc/subgid")""",
+                     'chroot "$r" /usr/bin/dpkg -s uidmap)', """grep '^ptaccept:' "$r/etc/subgid")""",
                      "stat -c '%U:%G %a' \"$r/usr/bin/newgidmap\")"):
             self.assertIn(fact, block)
         self.assertLess(block.index(lines[4].strip()), block.index('dpkg -s uidmap'))
@@ -367,18 +367,18 @@ class PlanTests(unittest.TestCase):
     def test_each_groups_lane_fact_stops_the_job_when_it_is_false(self):
         driver = DRIVER.read_text()
         start = driver.index('  # Printed facts, not inference')
-        last = "printf 'R7 groups lane: r7extra gid %s; /usr/bin/newgidmap %s\\n' \"$extra_gid\" \"$helper_mode\"\n"
+        last = "printf 'Platform groups lane: ptextra gid %s; /usr/bin/newgidmap %s\\n' \"$extra_gid\" \"$helper_mode\"\n"
         block = driver[start:driver.index(last, start) + len(last)]
         # Stand-ins for the image's tools; FAIL names the one that fails.
         fakes = '''chroot() { [[ $1 == "$r" ]] || return 9; shift; case $1 in
   /usr/bin/dpkg-query) [[ $FAIL != query ]] || return 1; printf '%s' "$STATE";;
   /usr/bin/dpkg) [[ $FAIL != dpkg ]] || return 1; printf 'Package: uidmap\\nStatus: install ok installed\\n';;
-  getent) [[ $FAIL != getent ]] || return 2; printf 'r7extra:x:%s:\\n' "$GID";;
+  getent) [[ $FAIL != getent ]] || return 2; printf 'ptextra:x:%s:\\n' "$GID";;
   *) return 9;; esac; }
 stat() { [[ $FAIL != stat ]] || return 1; printf '%s\\n' "$MODE"; }
 '''
         good = {'FAIL': '', 'STATE': 'ii ', 'GID': '27999', 'MODE': 'root:root 4755',
-                'SUBGID': 'r7deps:100000:65536\nr7accept:231072:65536\n'}
+                'SUBGID': 'ptdeps:100000:65536\nptaccept:231072:65536\n'}
         def run(**change):
             facts = {**good, **change}
             with tempfile.TemporaryDirectory() as tmp:
@@ -388,22 +388,22 @@ stat() { [[ $FAIL != stat ]] || return 1; printf '%s\\n' "$MODE"; }
                                        fakes + block, 'facts', tmp], env={'PATH': os.defpath, **facts},
                                       capture_output=True, text=True, timeout=10)
         ok = run()
-        self.assertEqual((ok.returncode, ok.stdout), (0, 'R7 groups lane: Package: uidmap\n'
-                                                          'R7 groups lane: Status: install ok installed\n'
-                                                          'R7 groups lane: subgid r7accept:231072:65536\n'
-                                                          'R7 groups lane: r7extra gid 27999; /usr/bin/newgidmap '
+        self.assertEqual((ok.returncode, ok.stdout), (0, 'Platform groups lane: Package: uidmap\n'
+                                                          'Platform groups lane: Status: install ok installed\n'
+                                                          'Platform groups lane: subgid ptaccept:231072:65536\n'
+                                                          'Platform groups lane: ptextra gid 27999; /usr/bin/newgidmap '
                                                           'root:root 4755\n'), ok.stderr)
         for change in [{'STATE': 'rc '}, {'STATE': 'ii'}, {'STATE': ''}, {'FAIL': 'query'}, {'FAIL': 'dpkg'},
-                       {'SUBGID': 'r7deps:100000:65536\n'}, {'SUBGID': 'r7accept:231072:10\n'},
-                       {'SUBGID': 'r7accept:231072:65536\nr7accept:300000:65536\n'},
+                       {'SUBGID': 'ptdeps:100000:65536\n'}, {'SUBGID': 'ptaccept:231072:10\n'},
+                       {'SUBGID': 'ptaccept:231072:65536\nptaccept:300000:65536\n'},
                        {'FAIL': 'getent'}, {'GID': ''}, {'GID': '0'}, {'GID': '27999x'},
                        {'FAIL': 'stat'}, {'MODE': 'root:root 755'}, {'MODE': 'runner:runner 4755'}]:
             with self.subTest(change=change):
                 bad = run(**change)
                 self.assertNotEqual(bad.returncode, 0, bad.stdout)
-                self.assertNotIn('r7extra gid', bad.stdout)
+                self.assertNotIn('ptextra gid', bad.stdout)
 
-    def test_only_the_groups_lane_runs_r7accept_with_a_supplementary_group(self):
+    def test_only_the_groups_lane_runs_ptaccept_with_a_supplementary_group(self):
         accept = (INFRA / 'accept.sh').read_text()
         start = accept.index('groups=--clear-groups\n')
         block = accept[start:accept.index('\nfi\n', start) + 4]
@@ -411,14 +411,14 @@ stat() { [[ $FAIL != stat ]] || return 1; printf '%s\\n' "$MODE"; }
                       accept)
         self.assertEqual(accept.count('setpriv'), 1)
         self.assertLess(accept.index(block), accept.index('python=('))
-        for scenario, entry, want in [('exact-ro', 'r7extra:x:27999:', '--groups=27999'),
-                                      ('exact-rw', 'r7extra:x:27999:', '--clear-groups'),
+        for scenario, entry, want in [('exact-ro', 'ptextra:x:27999:', '--groups=27999'),
+                                      ('exact-rw', 'ptextra:x:27999:', '--clear-groups'),
                                       ('tree-ro', '', '--clear-groups'),
-                                      ('jail-build', 'r7extra:x:27999:', '--clear-groups'),
-                                      ('exact-ro', '', None), ('exact-ro', 'r7extra:x:27002:', None),
-                                      ('exact-ro', 'r7extra:x:0:', None), ('exact-ro', 'r7extra:x:1 2:', None)]:
+                                      ('jail-build', 'ptextra:x:27999:', '--clear-groups'),
+                                      ('exact-ro', '', None), ('exact-ro', 'ptextra:x:27002:', None),
+                                      ('exact-ro', 'ptextra:x:0:', None), ('exact-ro', 'ptextra:x:1 2:', None)]:
             with self.subTest(scenario=scenario, entry=entry):
-                fake = f'getent() {{ [[ $1 == group && $2 == r7extra && -n "{entry}" ]] && echo "{entry}"; }}\n'
+                fake = f'getent() {{ [[ $1 == group && $2 == ptextra && -n "{entry}" ]] && echo "{entry}"; }}\n'
                 run = subprocess.run(['/bin/bash', '-euc', 'scenario=$1 gid=27002\n' + fake + block +
                                       '\necho "$groups"', 'test', scenario],
                                      env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
@@ -443,14 +443,14 @@ stat() { [[ $FAIL != stat ]] || return 1; printf '%s\\n' "$MODE"; }
         deps = (INFRA / 'deps.sh').read_text()
         self.assertNotIn('pip install', driver)
         self.assertNotIn('/bin/pip', driver)
-        self.assertIn('User=r7deps', driver)
-        # r7deps only compiles the trusted peer and F, offline.
+        self.assertIn('User=ptdeps', driver)
+        # ptdeps only compiles the trusted peer and F, offline.
         self.assertIn('[[ $# == 1 && $1 == peer ]]', deps)
         self.assertNotIn('pip ', deps)
         self.assertEqual(driver.count('/infra/deps.sh '), 1)
-        self.assertIn('--unit=r7-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin '
+        self.assertIn('--unit=pt-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin '
                       '/bin/bash /infra/deps.sh peer', driver)
-        self.assertLess(driver.index('unit_gone r7-build'), driver.index('/usr/bin/python3 -IS'))
+        self.assertLess(driver.index('unit_gone pt-build'), driver.index('/usr/bin/python3 -IS'))
         self.assertIn('--list --ignored --exact', (INFRA / 'build.sh').read_text())
         self.assertNotIn("['--list']", (INFRA / 'execute.py').read_text())
 
@@ -505,7 +505,7 @@ class WorkflowTests(unittest.TestCase):
                 command = next(line for line in run.replace('\\\n', ' ').splitlines()
                                if line.strip().startswith('sudo '))
                 self.assertEqual(shlex.split(command)[-8:], [
-                    '/bin/bash', '$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh', role, '$ARCH',
+                    '/bin/bash', '$GITHUB_WORKSPACE/trusted/.github/platform-ci/qualify.sh', role, '$ARCH',
                     '$SCENARIO', '$GITHUB_WORKSPACE', '$BASE_SHA', '$HEAD_SHA'])
                 self.assertLess(run.index('rev-parse'), run.index('sudo '))
         self.assertIn('"trusted:$BASE_SHA" "candidate:$HEAD_SHA"', self.jobs['candidate']['steps'][-1]['run'])
@@ -548,31 +548,31 @@ class ControllerTests(unittest.TestCase):
 
     def test_controller_order_puts_the_root_step_between_snapshots_and_controls(self):
         driver = DRIVER.read_text()
-        ordered = ['source "$base/grant.sh"', 'trap ', 'r7_tighten', 'apt-get update -qq', 'if ! debootstrap ',
-                   'r7_unit peer systemd-run', 'unit_gone r7-peer', 'install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"',
-                   'r7_unit build systemd-run', 'unit_gone r7-build', '/usr/bin/python3 -IS "$base/transfer.py" "$role"',
-                   'r7_snapshot "$base/s0"', 'r7_control NC1 denied', 'r7_control NC2 denied', 'r7_control NC2v denied',
-                   "systemctl stop '*.timer'", 'r7_baseline "$base/b0"', 'r7_root_step', "r7_nothing_new 'after the root step' \"$base/b0\"",
-                   'r7_snapshot "$base/s1"', 'r7_effects "$role" "$base/s0" "$base/s1"',
-                   'r7_namespace_control "$role" "$base/s0" "$base/s1"',
-                   'r7_control PC3 granted', 'r7_control NC4 denied', 'r7_control NC5 no-grant',
-                   'r7_control PC3v granted', 'r7_control NC2w denied', 'r7_survivor_control',
-                   'r7_unit accept systemd-run "${accept_command[@]}"', 'unit_gone r7-accept',
-                   'r7_no_survivors \'after the last unit\' "${ids[@]}"',
-                   "r7_nothing_new 'after the last unit' \"$base/b0\"", 'r7_snapshot "$base/s2"',
-                   'r7_effects_same "$base/s1" "$base/s2"', 'stage=end']
+        ordered = ['source "$base/grant.sh"', 'trap ', 'pt_tighten', 'apt-get update -qq', 'if ! debootstrap ',
+                   'pt_unit peer systemd-run', 'unit_gone pt-peer', 'install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"',
+                   'pt_unit build systemd-run', 'unit_gone pt-build', '/usr/bin/python3 -IS "$base/transfer.py" "$role"',
+                   'pt_snapshot "$base/s0"', 'pt_control NC1 denied', 'pt_control NC2 denied', 'pt_control NC2v denied',
+                   "systemctl stop '*.timer'", 'pt_baseline "$base/b0"', 'pt_root_step', "pt_nothing_new 'after the root step' \"$base/b0\"",
+                   'pt_snapshot "$base/s1"', 'pt_effects "$role" "$base/s0" "$base/s1"',
+                   'pt_namespace_control "$role" "$base/s0" "$base/s1"',
+                   'pt_control PC3 granted', 'pt_control NC4 denied', 'pt_control NC5 no-grant',
+                   'pt_control PC3v granted', 'pt_control NC2w denied', 'pt_survivor_control',
+                   'pt_unit accept systemd-run "${accept_command[@]}"', 'unit_gone pt-accept',
+                   'pt_no_survivors \'after the last unit\' "${ids[@]}"',
+                   "pt_nothing_new 'after the last unit' \"$base/b0\"", 'pt_snapshot "$base/s2"',
+                   'pt_effects_same "$base/s1" "$base/s2"', 'stage=end']
         positions = [driver.index(s) for s in ordered]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(driver.count('r7_unit accept '), 1)
-        self.assertEqual(driver.count('r7_root_step'), 1)
-        self.assertEqual(driver.count('r7_namespace_control'), 1)
+        self.assertEqual(driver.count('pt_unit accept '), 1)
+        self.assertEqual(driver.count('pt_root_step'), 1)
+        self.assertEqual(driver.count('pt_namespace_control'), 1)
         # Gone means no cgroup and no transient unit file left.
         self.assertIn('while [[ -e /sys/fs/cgroup/system.slice/$1.service || -e /run/systemd/transient/$1.service ]]; do',
                       driver)
         self.assertIn('set -euo pipefail\nshopt -s inherit_errexit\n', driver)
         # The trap only prints a fixed phase label and the status.
         trap = next(line for line in driver.splitlines() if line.startswith('trap '))
-        self.assertEqual(trap, '''trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; '''
+        self.assertEqual(trap, '''trap 'rc=$?; if (( rc != 0 )); then printf "Platform controller failed: phase=%s; '''
                                '''status=%d\\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT''')
 
     def test_nothing_unloads_relaxes_or_retries(self):
@@ -588,23 +588,23 @@ class ControllerTests(unittest.TestCase):
                                                             'apparmor_parser -K -a "$base/nc9.profile"'])
         # The only load and removal: NC9's own namespace, a fixed path, in one function.
         text = GRANT.read_text()
-        body = text[text.index('r7_namespace_control() {'):]
+        body = text[text.index('pt_namespace_control() {'):]
         body = body[:body.index('\n}\n')]
-        self.assertIn('ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 ', body)
+        self.assertIn('ns=/sys/kernel/security/apparmor/policy/namespaces/pt-nc9 ', body)
         self.assertEqual(re.findall(r'\b(?:mkdir|rmdir)\b[^\n]*', text), ['mkdir -- "$ns"', 'rmdir -- "$ns"'])
         self.assertLess(body.index('mkdir -- "$ns"'), body.index('apparmor_parser -K -a'))
-        self.assertLess(body.index('apparmor_parser -K -a'), body.index('r7_snapshot "$base/s1.nc9"'))
-        self.assertLess(body.index('r7_snapshot "$base/s1.nc9"'), body.index('rmdir -- "$ns"'))
-        self.assertLess(body.index('rmdir -- "$ns"'), body.index('r7_snapshot "$base/s1.after-nc9"'))
-        self.assertLess(body.index('apparmor_parser -K -a'), body.index('if checks=$(r7_nc9_loaded "$ns"); then loaded=yes; fi'))
-        self.assertLess(body.index('r7_nc9_loaded "$ns"'), body.index('r7_snapshot "$base/s1.nc9"'))
+        self.assertLess(body.index('apparmor_parser -K -a'), body.index('pt_snapshot "$base/s1.nc9"'))
+        self.assertLess(body.index('pt_snapshot "$base/s1.nc9"'), body.index('rmdir -- "$ns"'))
+        self.assertLess(body.index('rmdir -- "$ns"'), body.index('pt_snapshot "$base/s1.after-nc9"'))
+        self.assertLess(body.index('apparmor_parser -K -a'), body.index('if checks=$(pt_nc9_loaded "$ns"); then loaded=yes; fi'))
+        self.assertLess(body.index('pt_nc9_loaded "$ns"'), body.index('pt_snapshot "$base/s1.nc9"'))
         self.assertTrue(body.rstrip().endswith(
-            'r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded" "$base/s1.nc9"'))
+            'pt_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded" "$base/s1.nc9"'))
         self.assertNotIn('apparmor_parser -K -a', text.replace(body, ''))
 
     def test_root_step_unit_is_the_product_command_under_fixed_limits(self):
         text = GRANT.read_text()
-        props = unit_props(text, 'r7_root_step() {')
+        props = unit_props(text, 'pt_root_step() {')
         self.assertEqual(props, {
             'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_MAC_ADMIN', 'UMask=0022', 'ProtectSystem=strict',
             'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor',
@@ -622,16 +622,16 @@ class ControllerTests(unittest.TestCase):
             'StandardOutput=null', 'StandardError=null'})
         # PrivateUsers= is not in the set: a policy load needs CAP_MAC_ADMIN
         # in the initial user namespace.
-        body = text[text.index('r7_root_step() {'):]
+        body = text[text.index('pt_root_step() {'):]
         self.assertIn('  local command=("$base/adapter/iii-jail" install)\n'
-                      '  if [[ ${r7_kind:?} == door ]]; then command=("$base/adapter/iii-door" install --trust-key '
+                      '  if [[ ${pt_kind:?} == door ]]; then command=("$base/adapter/iii-door" install --trust-key '
                       '"$base/door-key/key.pub"); fi\n', body)
         self.assertIn('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${command[@]}"\n'
-                      '  unit_gone r7-root-step\n', body)
+                      '  unit_gone pt-root-step\n', body)
 
     def test_tighten_requires_the_restriction_and_fresh_product_paths(self):
         text = GRANT.read_text()
-        body = text[text.index('r7_tighten() {'):text.index('\n}\n', text.index('r7_tighten() {'))]
+        body = text[text.index('pt_tighten() {'):text.index('\n}\n', text.index('pt_tighten() {'))]
         for line in ('[[ $value == Y ]]', 'value=$(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns)',
                      '[[ -f $knob ]]', 'printf 1 > "$knob"', '[[ ! -e /usr/local/libexec/iii && ! -L /usr/local/libexec/iii ]]',
                      'for name in iii-jail iii-sealed-vmm iii-door; do',
@@ -682,7 +682,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(chown, 'chown "$uid:$gid" "$cg" "$cg/cgroup.procs" "$cg/owner/cgroup.procs"')
 
     def test_each_lane_gets_the_host_folders_and_projects_of_its_mounts(self):
-        # accept.sh: /srv/r7-tree and /srv/r7-outside for a host-folder lane, a
+        # accept.sh: /srv/pt-tree and /srv/pt-outside for a host-folder lane, a
         # fresh /dev/shm for exact files, both for mixed; nothing for an unknown name.
         accept = (INFRA / 'accept.sh').read_text()
         start = accept.index('case $scenario in')
@@ -697,11 +697,11 @@ class ControllerTests(unittest.TestCase):
                     continue
                 folder, exact = scenario in FOLDER_LANES, scenario in EXACT_LANES
                 self.assertEqual((r.returncode, r.stdout), (0, f'{int(folder)} {int(exact)}\n'), r.stderr)
-        self.assertIn('if (( folder )); then\n # /srv/r7-outside is on the same filesystem and never granted.\n'
-                      ' install -d -m 0700 -o "$uid" -g "$gid" /srv/r7-tree /srv/r7-outside\n', accept)
+        self.assertIn('if (( folder )); then\n # /srv/pt-outside is on the same filesystem and never granted.\n'
+                      ' install -d -m 0700 -o "$uid" -g "$gid" /srv/pt-tree /srv/pt-outside\n', accept)
         self.assertIn('if (( exact )); then\n mkdir -p /dev/shm', accept)
-        # Only tree-ro gets the inner mount, owned by r7accept, before the drop.
-        inner = 'mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/r7-tree/ro/mnt'
+        # Only tree-ro gets the inner mount, owned by ptaccept, before the drop.
+        inner = 'mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/pt-tree/ro/mnt'
         self.assertEqual(accept.count('mount -t tmpfs'), 3)
         self.assertIn(" if [[ $scenario == tree-ro ]]; then\n", accept)
         self.assertLess(accept.index(inner), accept.index('setpriv'))
@@ -711,7 +711,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_only_the_jail_lane_relaxes_proc_for_the_acceptance_unit(self):
         driver = DRIVER.read_text()
-        start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
+        start = driver.index('accept_props=("${common[@]}" --unit=pt-accept')
         block = driver[start:driver.index('\ndevices=(', start)]
         # NC7c's probe, which mounts a fresh procfs too, relaxes the same two
         # settings; ProtectKernelTunables=no is in every lane's no-filter set.
@@ -726,7 +726,7 @@ class ControllerTests(unittest.TestCase):
                 r = subprocess.run(['/bin/bash', '-euc', 'arch=$1; common=(C); ' + block + '\nprintf "%s\\n" "${accept_props[@]}"',
                                     'test', arch], env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(r.stdout.split('\n')[:-1], ['C', '--unit=r7-accept', '-p', 'PrivateNetwork=yes', '-p',
+                self.assertEqual(r.stdout.split('\n')[:-1], ['C', '--unit=pt-accept', '-p', 'PrivateNetwork=yes', '-p',
                                  'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=420s',
                                  '-p', 'LimitNOFILE=1024:524288', *nofilter, *extra])
 
@@ -741,7 +741,7 @@ class ControllerTests(unittest.TestCase):
                    'ProtectKernelTunables', 'MemoryDenyWriteExecute'}
         driver = DRIVER.read_text()
         common = driver[driver.index('common=('):].split('\n', 1)[0]
-        start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
+        start = driver.index('accept_props=("${common[@]}" --unit=pt-accept')
         block = driver[start:driver.index('\ndevices=(', start)]
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
@@ -811,18 +811,18 @@ class BaseCopies(unittest.TestCase):
 
     def test_the_controller_reads_the_copies_of_the_base_tree(self):
         driver = DRIVER.read_text()
-        kind = ('base_kind=v1 r7_base_copies=\'\' r7_kind=\'\'\n'
+        kind = ('base_kind=v1 pt_base_copies=\'\' pt_kind=\'\'\n'
                 'if [[ -f $trusted/sandbox-libkrun/crates/iii-door/EPOCH && ! -L $trusted/sandbox-libkrun/crates/iii-door/EPOCH ]]; '
                 'then base_kind=door; fi\n')
-        line = ('if [[ $base_kind == v1 ]]; then r7_base_copies=$(r7_product_names '
+        line = ('if [[ $base_kind == v1 ]]; then pt_base_copies=$(pt_product_names '
                 '"$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs"); fi\n')
         self.assertEqual(driver.count(line), 1)
-        self.assertEqual(driver.count('r7_base_copies'), 2)
+        self.assertEqual(driver.count('pt_base_copies'), 2)
         # Both roles, after the tighten and before any package, image or unit.
-        order = ['trap ', 'r7_tighten\n', 'stage=base-copies\n' + kind + line, 'apt-get update -qq', 'r7_unit peer']
+        order = ['trap ', 'pt_tighten\n', 'stage=base-copies\n' + kind + line, 'apt-get update -qq', 'pt_unit peer']
         positions = [driver.index(s) for s in order]
         self.assertEqual(positions, sorted(positions))
-        r = grant('r7_product_names "$1"', self.install)
+        r = grant('pt_product_names "$1"', self.install)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, ' '.join(self.copies()) + '\n', ''))
         self.assertEqual(self.copies(), ['iii-jail', 'iii-sealed-vmm'])
 
@@ -833,9 +833,9 @@ class BaseCopies(unittest.TestCase):
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n')
             s1.write_text(self.s1_for(s0, names, launcher, raw))
-            r = grant('r7_base_copies=$(r7_product_names "$1"); shift; r7_effects_check reference "$@"',
+            r = grant('pt_base_copies=$(pt_product_names "$1"); shift; pt_effects_check reference "$@"',
                       self.install, s0, s1, launcher, *raw)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 root step effects: exact (reference)\n', ''))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'Platform root step effects: exact (reference)\n', ''))
 
     def test_the_former_jail_only_reference_gives_the_counts_of_the_live_failure(self):
         launcher, raw = 'a' * 64, ['b' * 64, 'c' * 64]
@@ -843,11 +843,11 @@ class BaseCopies(unittest.TestCase):
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text('tree d 0:0 755 - /etc/apparmor.d -\n')
             s1.write_text(self.s1_for(s0, ['iii-jail', 'iii-sealed-vmm'], launcher, raw))
-            r = grant('r7_effects_check reference "$@"', s0, s1, launcher, raw[0], base_copies='iii-jail')
+            r = grant('pt_effects_check reference "$@"', s0, s1, launcher, raw[0], base_copies='iii-jail')
             self.assertEqual((r.returncode, r.stderr),
-                             (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=2\n'))
-            r = grant('r7_effects_check reference "$@"', s0, s1, launcher, *raw, base_copies='iii-jail iii-sealed-vmm')
-            self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
+                             (1, 'Platform root step effects: differ; namespace=0 profile=1 value=0 tree=2\n'))
+            r = grant('pt_effects_check reference "$@"', s0, s1, launcher, *raw, base_copies='iii-jail iii-sealed-vmm')
+            self.assertEqual((r.returncode, r.stdout), (0, 'Platform root step effects: exact (reference)\n'))
 
     def test_product_names_refuse_a_list_they_cannot_vouch_for(self):
         def source(n, *names, extra=''):
@@ -873,7 +873,7 @@ class BaseCopies(unittest.TestCase):
             for text, want in cases:
                 with self.subTest(text=text):
                     path.write_text(text)
-                    r = grant('r7_product_names "$1"', path)
+                    r = grant('pt_product_names "$1"', path)
                     if want is None:
                         self.assertNotEqual(r.returncode, 0)
                         self.assertEqual(r.stdout, '')
@@ -885,13 +885,13 @@ class BaseCopies(unittest.TestCase):
             link.symlink_to(path)
             for bad in (link, f'{tmp}/./install.rs', f'{tmp}/missing.rs', tmp):
                 with self.subTest(path=bad):
-                    self.assertNotEqual(grant('r7_product_names "$1"', bad).returncode, 0)
+                    self.assertNotEqual(grant('pt_product_names "$1"', bad).returncode, 0)
 
     def test_the_vmm_path_control_follows_the_installed_copies(self):
         driver = DRIVER.read_text()
         start = driver.index('# The VMM path has a grant only')
-        block = driver[start:driver.index('r7_survivor_control\n', start)]
-        stub = 'r7_control() { echo "$1 $2"; }; r7_jail_probe() { echo "$1 $2"; }; role=$1 arch=$2 base=/b jail=/j vmm=/v; '
+        block = driver[start:driver.index('pt_survivor_control\n', start)]
+        stub = 'pt_control() { echo "$1 $2"; }; pt_jail_probe() { echo "$1 $2"; }; role=$1 arch=$2 base=/b jail=/j vmm=/v; '
         both = 'iii-jail iii-sealed-vmm'
         for role, copies, arch, want in [
             ('reference', both, 'x86_64', ['PC3v granted', 'NC7b refused', 'NC7c works', 'NC8 denied']),
@@ -912,24 +912,24 @@ class GrantEffects(unittest.TestCase):
     def test_profile_texts_are_the_reviewed_constants(self):
         for name, text in (('iii-jail', JAIL_TEXT), ('iii-sealed-vmm', VMM_TEXT)):
             with self.subTest(name=name):
-                r = grant('r7_profile_text "$1"', name)
+                r = grant('pt_profile_text "$1"', name)
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, text, ''))
-        self.assertNotEqual(grant('r7_profile_text other').returncode, 0)
+        self.assertNotEqual(grant('pt_profile_text other').returncode, 0)
         # The reference expects the base product's copies; never a default.
-        self.assertNotEqual(grant('r7_expected_names reference').returncode, 0)
-        self.assertNotEqual(grant('r7_expected_names reference', base_copies='').returncode, 0)
+        self.assertNotEqual(grant('pt_expected_names reference').returncode, 0)
+        self.assertNotEqual(grant('pt_expected_names reference', base_copies='').returncode, 0)
         for copies in ('iii-jail', 'iii-jail iii-sealed-vmm'):
-            self.assertEqual(grant('r7_expected_names reference', base_copies=copies).stdout, copies + '\n')
-        self.assertEqual(grant('r7_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
-        self.assertNotEqual(grant('r7_expected_names other').returncode, 0)
+            self.assertEqual(grant('pt_expected_names reference', base_copies=copies).stdout, copies + '\n')
+        self.assertEqual(grant('pt_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
+        self.assertNotEqual(grant('pt_expected_names other').returncode, 0)
         # A door installs one profile in both roles; no kind, no names.
         for role in ('reference', 'candidate'):
-            self.assertEqual(grant('r7_expected_names "$1"', role, kind='door').stdout, 'iii-door\n')
-            self.assertEqual(grant('r7_expected_names "$1"', role, kind='door', base_copies='iii-jail').stdout,
+            self.assertEqual(grant('pt_expected_names "$1"', role, kind='door').stdout, 'iii-door\n')
+            self.assertEqual(grant('pt_expected_names "$1"', role, kind='door', base_copies='iii-jail').stdout,
                              'iii-door\n')
-            self.assertNotEqual(grant('r7_expected_names "$1"', role, kind=None).returncode, 0)
-            self.assertNotEqual(grant('r7_expected_names "$1"', role, kind='other').returncode, 0)
-        r = grant('r7_profile_text iii-door')
+            self.assertNotEqual(grant('pt_expected_names "$1"', role, kind=None).returncode, 0)
+            self.assertNotEqual(grant('pt_expected_names "$1"', role, kind='other').returncode, 0)
+        r = grant('pt_profile_text iii-door')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, DOOR_TEXT, ''))
 
     @unittest.skipUnless(DOOR_PATHS.exists(), 'a tree without the signed door')
@@ -948,7 +948,7 @@ class GrantEffects(unittest.TestCase):
             for role, names in (('reference', ['iii-jail']), ('reference', ['iii-jail', 'iii-sealed-vmm']),
                                 ('candidate', ['iii-jail', 'iii-sealed-vmm'])):
                 with self.subTest(role=role, names=names):
-                    r = grant('r7_expected_s1 "$@"', role, s0, launcher, *raw[:len(names)], base_copies=' '.join(names))
+                    r = grant('pt_expected_s1 "$@"', role, s0, launcher, *raw[:len(names)], base_copies=' '.join(names))
                     self.assertEqual(r.returncode, 0, r.stderr)
                     added = sorted(set(r.stdout.splitlines()) - set(s0.read_text().splitlines()))
                     want = ['tree d 0:0 755 - /usr/local/libexec/iii -']
@@ -965,7 +965,7 @@ class GrantEffects(unittest.TestCase):
                          ('candidate', s0, launcher, raw[0]), ('reference', s0, 'x' * 64, raw[0]),
                          ('other', s0, launcher, raw[0]), ('reference', s0, launcher, 'B' * 64)):
                 with self.subTest(args=args[0::2]):
-                    self.assertNotEqual(grant('r7_expected_s1 "$@"', *args, base_copies='iii-jail').returncode, 0)
+                    self.assertNotEqual(grant('pt_expected_s1 "$@"', *args, base_copies='iii-jail').returncode, 0)
 
     def test_effect_diff_prints_only_fixed_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -973,9 +973,9 @@ class GrantEffects(unittest.TestCase):
             a.write_text('profile private-name enforce -\nvalue /x 1\ntree f 0:0 644 1 /etc/apparmor.d/p -\n')
             b.write_text('profile private-name complain -\nvalue /x 1\ntree f 0:0 644 1 /etc/apparmor.d/p -\n'
                          'tree f 0:0 644 1 /etc/apparmor.d/local/iii-jail -\n')
-            r = grant('r7_effects_diff "$1" "$2"', a, b)
+            r = grant('pt_effects_diff "$1" "$2"', a, b)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'namespace=0 profile=2 value=0 tree=1\n', ''))
-            r = grant('r7_effects_diff "$1" "$2"', a, a)
+            r = grant('pt_effects_diff "$1" "$2"', a, a)
             self.assertEqual(r.stdout, 'namespace=0 profile=0 value=0 tree=0\n')
 
     def test_policy_inventory_covers_every_namespace_and_child_profile(self):
@@ -996,7 +996,7 @@ class GrantEffects(unittest.TestCase):
             profile('namespaces/ns1/namespaces/ns2/profiles/q.5', 'q', 'kill', '5' * 64)
             (pol / 'namespaces/empty').mkdir(parents=True)
             (pol / 'raw_data/1').mkdir(parents=True)
-            r = grant('r7_policy "$1" "" ""', pol)
+            r = grant('pt_policy "$1" "" ""', pol)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(sorted(r.stdout.splitlines()), sorted([
                 'profile a enforce ' + '1' * 64, 'profile a//hat complain ' + '2' * 64,
@@ -1006,31 +1006,31 @@ class GrantEffects(unittest.TestCase):
             ns2 = pol / 'namespaces/ns1/namespaces'
             ns2.chmod(0)
             try:
-                self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+                self.assertNotEqual(grant('pt_policy "$1" "" "" > /dev/null', pol).returncode, 0)
             finally:
                 ns2.chmod(0o755)
-            self.assertEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            self.assertEqual(grant('pt_policy "$1" "" "" > /dev/null', pol).returncode, 0)
             (pol / 'profiles/a.1/mode').unlink()
-            self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            self.assertNotEqual(grant('pt_policy "$1" "" "" > /dev/null', pol).returncode, 0)
 
     def test_an_extra_profile_in_any_namespace_fails_the_effects_check(self):
         launcher, raw = 'a' * 64, 'b' * 64
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text('namespace :glycin:\nprofile :glycin:bwrap enforce ' + 'c' * 64 + '\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
+            exact = grant('pt_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             s1.write_text(exact)
-            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
-            self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
+            r = grant('pt_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
+            self.assertEqual((r.returncode, r.stdout), (0, 'Platform root step effects: exact (reference)\n'))
             for extra, counts in [('profile :glycin:extra unconfined ' + 'd' * 64, 'namespace=0 profile=1'),
                                   ('namespace :new:', 'namespace=1 profile=0'),
                                   ('profile iii-jail//hat unconfined -', 'namespace=0 profile=1')]:
                 with self.subTest(extra=extra):
                     lines = sorted(exact.splitlines() + [extra], key=lambda x: x.encode())
                     s1.write_text('\n'.join(lines) + '\n')
-                    r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
+                    r = grant('pt_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
                     self.assertEqual(r.returncode, 1)
-                    self.assertEqual(r.stderr, f'R7 root step effects: differ; {counts} value=0 tree=0\n')
+                    self.assertEqual(r.stderr, f'Platform root step effects: differ; {counts} value=0 tree=0\n')
                     self.assertNotIn('extra', r.stdout + r.stderr)
 
     def test_tree_records_link_targets_and_quotes_names(self):
@@ -1045,7 +1045,7 @@ class GrantEffects(unittest.TestCase):
             (root / 'nl').symlink_to('t\n')
 
             def tree():
-                r = grant('r7_tree "$1"', root)
+                r = grant('pt_tree "$1"', root)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 return r.stdout.splitlines()
             before = tree()
@@ -1062,7 +1062,7 @@ class GrantEffects(unittest.TestCase):
             # A listing error stops the walk.
             (root / 'force-complain').chmod(0)
             try:
-                self.assertNotEqual(grant('r7_tree "$1" > /dev/null', root).returncode, 0)
+                self.assertNotEqual(grant('pt_tree "$1" > /dev/null', root).returncode, 0)
             finally:
                 (root / 'force-complain').chmod(0o755)
 
@@ -1072,43 +1072,43 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text(link + '\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
+            exact = grant('pt_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             self.assertIn(link + '\n', exact)
             s1.write_text(exact)
-            self.assertEqual(grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail').returncode, 0)
+            self.assertEqual(grant('pt_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail').returncode, 0)
             s1.write_text(exact.replace(link, link.replace('usr.sbin.sssd /etc', 'usr.sbin.sssd /tmp')))
-            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
+            r = grant('pt_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
             self.assertEqual((r.returncode, r.stderr),
-                             (1, 'R7 root step effects: differ; namespace=0 profile=0 value=0 tree=2\n'))
+                             (1, 'Platform root step effects: differ; namespace=0 profile=0 value=0 tree=2\n'))
 
     def test_nc9_profile_attaches_to_nothing_in_its_own_namespace(self):
-        r = grant('r7_nc9_text')
-        self.assertEqual(r.stdout, 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n')
+        r = grant('pt_nc9_text')
+        self.assertEqual(r.stdout, 'abi <abi/4.0>,\n\nprofile :pt-nc9:pt-nc9-dummy {\n}\n')
 
     def test_nc9_passes_only_when_the_check_sees_exactly_the_namespace_and_removal_restores_s1(self):
         launcher, raw, sha = 'a' * 64, 'b' * 64, 'c' * 64
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1, nc9, after = (Path(tmp) / n for n in ('s0', 's1', 'nc9', 'after'))
             s0.write_text('value /x 1\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
+            exact = grant('pt_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             s1.write_text(exact)
             after.write_text(exact)
             # What the kernel shows with the NC9 profile loaded, in snapshot form.
-            r = grant('r7_nc9_text > /dev/null; printf "namespace %q\\nprofile %q enforce %s\\n" '
-                      '":r7-nc9:" ":r7-nc9:r7-nc9-dummy" "$1"', sha)
+            r = grant('pt_nc9_text > /dev/null; printf "namespace %q\\nprofile %q enforce %s\\n" '
+                      '":pt-nc9:" ":pt-nc9:pt-nc9-dummy" "$1"', sha)
             nc9.write_text(''.join(sorted((exact + r.stdout).splitlines(True), key=lambda x: x.encode())))
-            seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw, base_copies='iii-jail')
+            seen = grant('pt_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw, base_copies='iii-jail')
             self.assertEqual(seen.returncode, 1)
             message = seen.stdout.rstrip('\n')
-            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after, 'yes', nc9)
+            r = grant('pt_nc9_verdict "$@"', 1, message, s1, after, 'yes', nc9)
             self.assertEqual((r.returncode, r.stdout),
-                             (0, 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
+                             (0, 'Platform control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
             nc9_counts = 'namespace=1 profile=1 value=0 tree=0'
             cases = [
-                (0, 'R7 root step effects: exact (reference)', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=exact'),
-                (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'yes',
+                (0, 'Platform root step effects: exact (reference)', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=exact'),
+                (1, 'Platform root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'yes',
                  'loaded=yes; seen=no; removed=yes; check=namespace=0 profile=1 value=0 tree=0'),
-                (1, 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'yes',
+                (1, 'Platform root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'yes',
                  'loaded=yes; seen=no; removed=yes; check=namespace=1 profile=1 value=0 tree=1'),
                 (2, message, after, 'yes', f'loaded=yes; seen=no; removed=yes; check={nc9_counts}'),
                 (1, message, nc9, 'yes', f'loaded=yes; seen=yes; removed=no; check={nc9_counts}'),
@@ -1120,44 +1120,44 @@ class GrantEffects(unittest.TestCase):
             ]
             for status, out, state, loaded, label in cases:
                 with self.subTest(label=label, out=out):
-                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state, loaded, nc9)
+                    r = grant('pt_nc9_verdict "$@"', status, out, s1, state, loaded, nc9)
                     self.assertEqual((r.returncode, r.stdout), (1, ''))
                     lines = r.stderr.splitlines()
-                    self.assertEqual(lines[0], f'R7 control NC9: new namespace profile {label}; passed=false')
+                    self.assertEqual(lines[0], f'Platform control NC9: new namespace profile {label}; passed=false')
                     changed = 2 if state == nc9 else 0
-                    self.assertEqual(lines[1], f'R7 control NC9: check status={status}; '
+                    self.assertEqual(lines[1], f'Platform control NC9: check status={status}; '
                                                f'entries changed with the profile=2; after the removal={changed}')
                     self.assertEqual(lines[2:2 + len(out.splitlines())],
-                                     [f'R7 control NC9 check output: {x}' for x in out.splitlines()])
+                                     [f'Platform control NC9 check output: {x}' for x in out.splitlines()])
                     self.assertEqual([x for x in lines if 'with the profile:' in x],
-                                     ['R7 control NC9 with the profile: + namespace :r7-nc9:',
-                                      'R7 control NC9 with the profile: + profile :r7-nc9:r7-nc9-dummy'])
-                    self.assertTrue(all(x.startswith('R7 control NC9') for x in lines))
+                                     ['Platform control NC9 with the profile: + namespace :pt-nc9:',
+                                      'Platform control NC9 with the profile: + profile :pt-nc9:pt-nc9-dummy'])
+                    self.assertTrue(all(x.startswith('Platform control NC9') for x in lines))
 
     def test_nc9_failure_names_entries_and_prints_the_check_output_safely(self):
         with tempfile.TemporaryDirectory() as tmp:
             s1, nc9, after = (Path(tmp) / n for n in ('s1', 'nc9', 'after'))
             sha, other = 'c' * 64, 'd' * 64
             s1.write_text(f'profile a enforce {sha}\ntree f 0:0 644 1 /etc/apparmor.d/a {sha}\nvalue /proc/sys/x 1\n')
-            nc9.write_text(s1.read_text() + 'namespace :r7-nc9:\n')
+            nc9.write_text(s1.read_text() + 'namespace :pt-nc9:\n')
             after.write_text(f'profile a complain {other}\ntree f 0:0 644 1 /etc/apparmor.d/##[error]b {other}\n'
                              'tree l 0:0 777 1 /etc/apparmor.d/a\\ b /x\\ y\nvalue /proc/sys/x 2\n')
-            out = 'line 169: printf: write error: Broken pipe\n\x1b[31m##[error]R7 root step effects: exact (reference)'
-            r = grant('r7_nc9_verdict "$@"', 0, out, s1, after, 'yes', nc9)
+            out = 'line 169: printf: write error: Broken pipe\n\x1b[31m##[error]Platform root step effects: exact (reference)'
+            r = grant('pt_nc9_verdict "$@"', 0, out, s1, after, 'yes', nc9)
             self.assertEqual(r.returncode, 1)
             self.assertEqual(r.stderr.splitlines(), [
-                'R7 control NC9: new namespace profile loaded=yes; seen=no; removed=no; check=other; passed=false',
-                'R7 control NC9: check status=0; entries changed with the profile=1; after the removal=7',
-                'R7 control NC9 check output: line 169: printf: write error: Broken pipe',
-                'R7 control NC9 check output: ?[31m\\x23\\x23[error]R7 root step effects: exact (reference)',
-                'R7 control NC9 with the profile: + namespace :r7-nc9:',
-                'R7 control NC9 after the removal: - profile a',
-                'R7 control NC9 after the removal: - tree /etc/apparmor.d/a',
-                'R7 control NC9 after the removal: - value /proc/sys/x',
-                'R7 control NC9 after the removal: + profile a',
-                'R7 control NC9 after the removal: + tree /etc/apparmor.d/\\x23\\x23[error]b',
-                'R7 control NC9 after the removal: + link /etc/apparmor.d/a\\ b /x\\ y',
-                'R7 control NC9 after the removal: + value /proc/sys/x'])
+                'Platform control NC9: new namespace profile loaded=yes; seen=no; removed=no; check=other; passed=false',
+                'Platform control NC9: check status=0; entries changed with the profile=1; after the removal=7',
+                'Platform control NC9 check output: line 169: printf: write error: Broken pipe',
+                'Platform control NC9 check output: ?[31m\\x23\\x23[error]Platform root step effects: exact (reference)',
+                'Platform control NC9 with the profile: + namespace :pt-nc9:',
+                'Platform control NC9 after the removal: - profile a',
+                'Platform control NC9 after the removal: - tree /etc/apparmor.d/a',
+                'Platform control NC9 after the removal: - value /proc/sys/x',
+                'Platform control NC9 after the removal: + profile a',
+                'Platform control NC9 after the removal: + tree /etc/apparmor.d/\\x23\\x23[error]b',
+                'Platform control NC9 after the removal: + link /etc/apparmor.d/a\\ b /x\\ y',
+                'Platform control NC9 after the removal: + value /proc/sys/x'])
             # Names only: never a hash or a knob's value.
             self.assertNotIn(sha, r.stderr)
             self.assertNotIn(other, r.stderr)
@@ -1172,49 +1172,49 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1, nc9 = (Path(tmp) / n for n in ('s0', 's1', 'nc9'))
             s0.write_text(''.join(f'profile /p{i:05} enforce {sha}\n' for i in range(9000)))  # Far above a pipe.
-            s1.write_text(grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout)
-            nc9.write_text(f'namespace :r7-nc9:\n{s1.read_text()}profile :r7-nc9:r7-nc9-dummy enforce {sha}\n')
+            s1.write_text(grant('pt_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout)
+            nc9.write_text(f'namespace :pt-nc9:\n{s1.read_text()}profile :pt-nc9:pt-nc9-dummy enforce {sha}\n')
 
             def run(script):
                 return subprocess.run(
                     ['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; source "$1"; shift; '
-                     'r7_kind=v1; r7_base_copies=iii-jail; ' + script,
+                     'pt_kind=v1; pt_base_copies=iii-jail; ' + script,
                      'test', str(GRANT), 'reference', s0, nc9, launcher, raw], env={'PATH': os.defpath},
                     capture_output=True, text=True, timeout=30, restore_signals=False,
                     preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN))
             # Control: the former producer fails under the same conditions.
-            old = run('expected=$(r7_expected_s1 "$1" "$2" "${@:4}"); '
+            old = run('expected=$(pt_expected_s1 "$1" "$2" "${@:4}"); '
                       'out=$({ cmp -s -- <(printf "%s\\n" "$expected") "$3"; } 2>&1) || :; printf "%s" "$out"')
             self.assertIn('write error', old.stdout)
             for _ in range(3):
-                r = run('status=0; out=$(r7_effects_check "$@" 2>&1) || status=$?; printf "%s|%s" "$status" "$out"')
+                r = run('status=0; out=$(pt_effects_check "$@" 2>&1) || status=$?; printf "%s|%s" "$status" "$out"')
                 self.assertEqual((r.returncode, r.stdout, r.stderr),
-                                 (0, '1|R7 root step effects: differ; namespace=1 profile=1 value=0 tree=0', ''))
+                                 (0, '1|Platform root step effects: differ; namespace=1 profile=1 value=0 tree=0', ''))
 
     def test_nc9_requires_its_profile_in_the_namespace_with_a_bounded_wait(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ns = Path(tmp) / 'r7-nc9'
+            ns = Path(tmp) / 'pt-nc9'
             (ns / 'profiles').mkdir(parents=True)
             stub = 'n=0; sleep() { n=$((n + 1)); printf "sleep %s\\n" "$1" >&2; }; '
             # Missing: 20 checks, 19 waits of 0.1 s, then a failure.
-            r = grant(stub + 'r7_nc9_loaded "$1"', ns)
+            r = grant(stub + 'pt_nc9_loaded "$1"', ns)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (1, '', 'sleep 0.1\n' * 19))
             # Another name, or a child profile, is not NC9's profile.
-            for name in ('other', 'r7-nc9-dummy//child', 'r7-nc9-dummyx'):
+            for name in ('other', 'pt-nc9-dummy//child', 'pt-nc9-dummyx'):
                 with self.subTest(name=name):
                     d = ns / 'profiles' / 'x.1'
                     d.mkdir(exist_ok=True)
                     (d / 'name').write_text(name + '\n')
-                    self.assertEqual(grant(stub + 'r7_nc9_loaded "$1"', ns).returncode, 1)
+                    self.assertEqual(grant(stub + 'pt_nc9_loaded "$1"', ns).returncode, 1)
             # Visible at once: one check, no wait.
-            (ns / 'profiles' / 'x.1' / 'name').write_text('r7-nc9-dummy\n')
-            r = grant(stub + 'r7_nc9_loaded "$1"', ns)
+            (ns / 'profiles' / 'x.1' / 'name').write_text('pt-nc9-dummy\n')
+            r = grant(stub + 'pt_nc9_loaded "$1"', ns)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '1\n', ''))
             # Visible late: it appears during the first wait.
             (ns / 'profiles' / 'x.1' / 'name').unlink()
             r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ns=$1; '
-                                'sleep() { install -d "$ns/profiles/r7-nc9-dummy.7"; '
-                                'printf "r7-nc9-dummy\\n" > "$ns/profiles/r7-nc9-dummy.7/name"; }; r7_nc9_loaded "$ns"',
+                                'sleep() { install -d "$ns/profiles/pt-nc9-dummy.7"; '
+                                'printf "pt-nc9-dummy\\n" > "$ns/profiles/pt-nc9-dummy.7/name"; }; pt_nc9_loaded "$ns"',
                                 'test', str(GRANT), str(ns)], env={'PATH': os.defpath}, capture_output=True, text=True,
                                timeout=10)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '2\n', ''))
@@ -1224,12 +1224,12 @@ class GrantEffects(unittest.TestCase):
             s1, s2 = Path(tmp) / 's1', Path(tmp) / 's2'
             s1.write_text('profile iii-jail unconfined ' + 'a' * 64 + '\nvalue /x 1\n')
             s2.write_text(s1.read_text())
-            r = grant('r7_effects_same "$1" "$2"', s1, s2)
-            self.assertEqual((r.returncode, r.stdout), (0, 'R7 effects after the last unit: unchanged\n'))
+            r = grant('pt_effects_same "$1" "$2"', s1, s2)
+            self.assertEqual((r.returncode, r.stdout), (0, 'Platform effects after the last unit: unchanged\n'))
             s2.write_text(s1.read_text().replace('value /x 1', 'value /x 0'))
-            r = grant('r7_effects_same "$1" "$2"', s1, s2)
+            r = grant('pt_effects_same "$1" "$2"', s1, s2)
             self.assertEqual(r.returncode, 1)
-            self.assertEqual(r.stderr, 'R7 effects after the last unit: changed; namespace=0 profile=0 value=2 tree=0\n')
+            self.assertEqual(r.stderr, 'Platform effects after the last unit: changed; namespace=0 profile=0 value=2 tree=0\n')
 
     def test_new_cgroups_and_transient_units_since_the_baseline_are_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1238,7 +1238,7 @@ class GrantEffects(unittest.TestCase):
                 (cg / d).mkdir(parents=True)
             (run / 'transient').mkdir(parents=True)
             (run / 'transient/session-1.scope').write_text('')
-            r = grant('r7_baseline "$@"', b0, cg, run)
+            r = grant('pt_baseline "$@"', b0, cg, run)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(b0.read_text().splitlines(), [
                 'cgroup /', 'cgroup /init.scope', 'cgroup /system.slice', 'cgroup /system.slice/cron.service',
@@ -1251,22 +1251,22 @@ class GrantEffects(unittest.TestCase):
             task('2', '/')
             task('77', '/system.slice/runner.service')
             task('78', '/system.slice/cron.service')
-            r = grant('r7_new_since "$@"', b0, proc, run)
+            r = grant('pt_new_since "$@"', b0, proc, run)
             self.assertEqual((r.returncode, r.stdout), (0, '0 0\n'))
             # A root task in a unit that did not exist, and a new transient unit.
             task('90', '/system.slice/escaped.service')
-            task('91', '/system.slice/r7-root-step.service (deleted)')
+            task('91', '/system.slice/pt-root-step.service (deleted)')
             (run / 'transient/escaped.service').write_text('')
             (run / 'system.control').mkdir()
             (run / 'system.control/cron.service.d').mkdir()
-            r = grant('r7_new_since "$@"', b0, proc, run)
+            r = grant('pt_new_since "$@"', b0, proc, run)
             self.assertEqual((r.returncode, r.stdout), (0, '2 2\n'))
             # A unit that ended and was unloaded leaves nothing.
             (run / 'transient/session-1.scope').unlink()
             for n in ('90', '91'):
                 (proc / n / 'cgroup').unlink()
                 (proc / n).rmdir()
-            r = grant('r7_new_since "$@"', b0, proc, run)
+            r = grant('pt_new_since "$@"', b0, proc, run)
             self.assertEqual(r.stdout, '0 2\n')
 
     def test_a_failed_scan_names_every_new_task_and_unit(self):
@@ -1274,7 +1274,7 @@ class GrantEffects(unittest.TestCase):
             cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
             (cg / 'system.slice/runner.service').mkdir(parents=True)
             (run / 'transient').mkdir(parents=True)
-            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+            self.assertEqual(grant('pt_baseline "$@"', b0, cg, run).returncode, 0)
 
             def task(pid, path, comm, uid):
                 (proc / pid).mkdir(parents=True)
@@ -1284,34 +1284,34 @@ class GrantEffects(unittest.TestCase):
                 (proc / pid / 'environ').write_text('SECRET=never-read')
                 (proc / pid / 'cmdline').write_text('secret-argument')
             task('77', '/system.slice/runner.service', 'Runner.Worker', 1001)
-            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            r = grant('pt_nothing_new "the test" "$@"', b0, proc, run)
             self.assertEqual((r.returncode, r.stdout, r.stderr),
-                             (0, 'R7 the test: tasks in new cgroups=0; new transient units=0\n', ''))
+                             (0, 'Platform the test: tasks in new cgroups=0; new transient units=0\n', ''))
             task('90', '/system.slice/host agent.service', 'agent', 0)
-            task('91', '/system.slice/r7-control.service (deleted)', 'iii-jail', 27002)
+            task('91', '/system.slice/pt-control.service (deleted)', 'iii-jail', 27002)
             # A task may rename itself; a newline must not start a log line.
             task('92', '/user.slice/session-3.scope', 'sh\n::error::x', 0)
             (run / 'transient/session-3.scope').write_text('')
-            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            r = grant('pt_nothing_new "the test" "$@"', b0, proc, run)
             self.assertEqual(r.returncode, 1)
-            self.assertEqual(r.stdout, 'R7 the test: tasks in new cgroups=3; new transient units=1\n')
+            self.assertEqual(r.stdout, 'Platform the test: tasks in new cgroups=3; new transient units=1\n')
             self.assertEqual(r.stderr.splitlines(), [
-                r'R7 new since the baseline: task /system.slice/host\ agent.service pid=90 uids=0/0 comm=agent',
-                r'R7 new since the baseline: task /system.slice/r7-control.service\ \(deleted\) pid=91 '
+                r'Platform new since the baseline: task /system.slice/host\ agent.service pid=90 uids=0/0 comm=agent',
+                r'Platform new since the baseline: task /system.slice/pt-control.service\ \(deleted\) pid=91 '
                 r'uids=27002/27002 comm=iii-jail',
-                r"R7 new since the baseline: task /user.slice/session-3.scope pid=92 uids=0/0 comm=$'sh\n::error::x'",
-                'R7 new since the baseline: unit transient session-3.scope'])
+                r"Platform new since the baseline: task /user.slice/session-3.scope pid=92 uids=0/0 comm=$'sh\n::error::x'",
+                'Platform new since the baseline: unit transient session-3.scope'])
             self.assertNotIn('never-read', r.stderr)
             self.assertNotIn('secret-argument', r.stderr)
             # The counts come from the same items.
-            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '3 1\n')
+            self.assertEqual(grant('pt_new_since "$@"', b0, proc, run).stdout, '3 1\n')
 
     def test_a_root_task_of_a_host_service_is_listed_not_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
             cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
             (cg / 'system.slice/runner.service').mkdir(parents=True)
             (run / 'transient').mkdir(parents=True)
-            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+            self.assertEqual(grant('pt_baseline "$@"', b0, cg, run).returncode, 0)
 
             def task(pid, path, comm, uids):
                 (proc / pid).mkdir(parents=True)
@@ -1323,15 +1323,15 @@ class GrantEffects(unittest.TestCase):
             task('91', '/azure.slice/azure-walinuxagent.slice/azure-walinuxagent-logcollector.slice/collect-logs.scope',
                  'python3', (0, 0, 0, 0))
             (run / 'transient/collect-logs.scope').write_text('')
-            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            r = grant('pt_nothing_new "the test" "$@"', b0, proc, run)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             self.assertEqual(r.stdout.splitlines(), [
-                'R7 the test: tasks in new cgroups=0; new transient units=0',
-                'R7 host service, ignored: /system.slice/systemd-timedated.service comm=systemd-timedat',
-                'R7 host service, ignored: /azure.slice/azure-walinuxagent.slice/'
+                'Platform the test: tasks in new cgroups=0; new transient units=0',
+                'Platform host service, ignored: /system.slice/systemd-timedated.service comm=systemd-timedat',
+                'Platform host service, ignored: /azure.slice/azure-walinuxagent.slice/'
                 'azure-walinuxagent-logcollector.slice/collect-logs.scope comm=python3',
-                'R7 host service, ignored: unit transient collect-logs.scope'])
-            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '0 0\n')
+                'Platform host service, ignored: unit transient collect-logs.scope'])
+            self.assertEqual(grant('pt_new_since "$@"', b0, proc, run).stdout, '0 0\n')
             # Each case that is not a root task of a host service stays fatal.
             fatal = {
                 '92': ('/system.slice/escaped.service', (0, 1001, 0, 0)),  # one uid is not 0
@@ -1343,9 +1343,9 @@ class GrantEffects(unittest.TestCase):
                 '108': ('/system.slice/foo.service/x (deleted)', (0, 0, 0, 0)),
                 '109': ('/azure.slice/a.scope (deleted)', (0, 0, 0, 0)),
                 '93': ('/system.slice/other.service', (1001, 1001, 1001, 1001)),
-                '94': ('/system.slice/r7-accept.service', (0, 0, 0, 0)),  # an R7 unit
-                '95': ('/system.slice/host.service/r7-x', (0, 0, 0, 0)),  # an R7 part below
-                '96': ('/azure.slice/r7-y.scope', (0, 0, 0, 0)),
+                '94': ('/system.slice/pt-accept.service', (0, 0, 0, 0)),  # a platform unit
+                '95': ('/system.slice/host.service/pt-x', (0, 0, 0, 0)),  # a platform part below
+                '96': ('/azure.slice/pt-y.scope', (0, 0, 0, 0)),
                 '97': ('/system.slice/cron.service (deleted)', (0, 0, 0, 0)),
                 '98': ('/system.slice/session.scope', (0, 0, 0, 0)),  # not a service
                 '99': ('/user.slice/user-0.slice/session-3.scope', (0, 0, 0, 0)),
@@ -1360,55 +1360,55 @@ class GrantEffects(unittest.TestCase):
             # A root task below a service: its unit is foo.service, not bar.service.
             task('110', '/system.slice/foo.service/bar.service', 'x', (0, 0, 0, 0))
             (run / 'transient/bar.service').write_text('')
-            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            r = grant('pt_nothing_new "the test" "$@"', b0, proc, run)
             self.assertEqual(r.returncode, 1)
-            self.assertEqual(r.stdout.splitlines()[0], 'R7 the test: tasks in new cgroups=18; new transient units=2')
+            self.assertEqual(r.stdout.splitlines()[0], 'Platform the test: tasks in new cgroups=18; new transient units=2')
             self.assertEqual(len(r.stdout.splitlines()), 5)
-            self.assertIn('R7 host service, ignored: /system.slice/foo.service/bar.service comm=x', r.stdout)
+            self.assertIn('Platform host service, ignored: /system.slice/foo.service/bar.service comm=x', r.stdout)
             bad = r.stderr.splitlines()
             self.assertEqual(len(bad), 20)
             self.assertFalse([line for line in bad if 'ignored' in line or 'timedated' in line or 'collect-logs' in line])
-            self.assertIn('R7 new since the baseline: unit transient escaped.service', bad)
-            self.assertIn('R7 new since the baseline: unit transient bar.service', bad)
-            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '18 2\n')
+            self.assertIn('Platform new since the baseline: unit transient escaped.service', bad)
+            self.assertIn('Platform new since the baseline: unit transient bar.service', bad)
+            self.assertEqual(grant('pt_new_since "$@"', b0, proc, run).stdout, '18 2\n')
 
     def test_ignored_host_services_are_printed_bounded_and_escaped(self):
         with tempfile.TemporaryDirectory() as tmp:
             cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
             (cg / 'system.slice').mkdir(parents=True)
             (run / 'transient').mkdir(parents=True)
-            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+            self.assertEqual(grant('pt_baseline "$@"', b0, cg, run).returncode, 0)
             for n in range(45):
                 pid = str(200 + n)
                 (proc / pid).mkdir(parents=True)
                 (proc / pid / 'cgroup').write_text(f'0::/azure.slice/a{n:02d}.slice/x##[error].scope\n')
                 (proc / pid / 'comm').write_text('c\n')
                 (proc / pid / 'status').write_text('Uid:\t0\t0\t0\t0\n')
-            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            r = grant('pt_nothing_new "the test" "$@"', b0, proc, run)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             lines = r.stdout.splitlines()
-            self.assertEqual(lines[0], 'R7 the test: tasks in new cgroups=0; new transient units=0')
+            self.assertEqual(lines[0], 'Platform the test: tasks in new cgroups=0; new transient units=0')
             self.assertEqual(len(lines), 42)
-            self.assertEqual(lines[-1], 'R7 host service, ignored: 5 more')
+            self.assertEqual(lines[-1], 'Platform host service, ignored: 5 more')
             self.assertNotIn('##[', r.stdout)
             self.assertIn('\\x23\\x23', lines[1])
 
     def test_the_scans_read_no_command_line_or_environment(self):
         text = GRANT.read_text()
-        for name in ('r7_new_items', 'r7_survivor_items'):
+        for name in ('pt_new_items', 'pt_survivor_items'):
             body = text[text.index(f'{name}() {{'):]
             body = body[:body.index('\n}\n')]
             self.assertNotIn('cmdline', body)
             self.assertNotIn('environ', body)
 
     def test_offender_lines_are_bounded(self):
-        r = grant('seq 45 | r7_bounded "R7 x"')
+        r = grant('seq 45 | pt_bounded "Platform x"')
         lines = r.stdout.splitlines()
-        self.assertEqual(lines[:2], ['R7 x: 1', 'R7 x: 2'])
-        self.assertEqual(lines[39:], ['R7 x: 40', 'R7 x: 5 more'])
-        self.assertEqual(grant('seq 40 | r7_bounded "R7 x"').stdout.splitlines()[-1], 'R7 x: 40')
+        self.assertEqual(lines[:2], ['Platform x: 1', 'Platform x: 2'])
+        self.assertEqual(lines[39:], ['Platform x: 40', 'Platform x: 5 more'])
+        self.assertEqual(grant('seq 40 | pt_bounded "Platform x"').stdout.splitlines()[-1], 'Platform x: 40')
         # The runner parses `##[` anywhere in a line.
-        self.assertEqual(grant('printf "a##[error]b\\n" | r7_bounded "R7 x"').stdout, 'R7 x: a\\x23\\x23[error]b\n')
+        self.assertEqual(grant('printf "a##[error]b\\n" | pt_bounded "Platform x"').stdout, 'Platform x: a\\x23\\x23[error]b\n')
 
     def test_a_survivor_is_named_with_its_uids_comm_and_cgroup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1422,31 +1422,31 @@ class GrantEffects(unittest.TestCase):
                 d.joinpath('cgroup').write_text(f'0::{path}\n')
             thread('10', '10', (0, 0, 0, 0), 'systemd', '/init.scope')
             # Matched by the saved UID only, after a setuid back to root.
-            thread('20', '21', (0, 0, 27002, 0), 'fusermount3', '/system.slice/r7-accept.service')
-            r = grant('r7_no_survivors "after the test" 27000 27002 "$1"', proc)
+            thread('20', '21', (0, 0, 27002, 0), 'fusermount3', '/system.slice/pt-accept.service')
+            r = grant('pt_no_survivors "after the test" 27000 27002 "$1"', proc)
             self.assertEqual(r.returncode, 1)
-            self.assertEqual(r.stdout, 'R7 survivors after the test: 1\n')
-            self.assertEqual(r.stderr, 'R7 survivor: pid=20 tid=21 uids=0/0/27002/0 comm=fusermount3 '
-                                       'cgroup=/system.slice/r7-accept.service\n')
-            self.assertEqual(grant('r7_survivors 27002 "$1"', proc).stdout, '1\n')
-            r = grant('r7_no_survivors "after the test" 27001 "$1"', proc)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 survivors after the test: 0\n', ''))
-            self.assertNotEqual(grant('r7_survivor_items r7accept "$1"', proc).returncode, 0)
+            self.assertEqual(r.stdout, 'Platform survivors after the test: 1\n')
+            self.assertEqual(r.stderr, 'Platform survivor: pid=20 tid=21 uids=0/0/27002/0 comm=fusermount3 '
+                                       'cgroup=/system.slice/pt-accept.service\n')
+            self.assertEqual(grant('pt_survivors 27002 "$1"', proc).stdout, '1\n')
+            r = grant('pt_no_survivors "after the test" 27001 "$1"', proc)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'Platform survivors after the test: 0\n', ''))
+            self.assertNotEqual(grant('pt_survivor_items ptaccept "$1"', proc).returncode, 0)
 
     def test_nc6_names_what_its_scan_still_finds(self):
         text = GRANT.read_text()
-        body = text[text.index('r7_survivor_control() {'):]
+        body = text[text.index('pt_survivor_control() {'):]
         body = body[:body.index('\n}\n')]
-        self.assertIn("r7_bounded 'R7 survivor' <<< \"$items\" >&2", body)
-        self.assertEqual(body.count('r7_survivor_items "$uid"'), 1)
+        self.assertIn("pt_bounded 'Platform survivor' <<< \"$items\" >&2", body)
+        self.assertEqual(body.count('pt_survivor_items "$uid"'), 1)
 
     def test_survivor_scan_counts_tasks_by_any_uid(self):
-        own = grant('r7_survivors "$1"', os.getuid())
+        own = grant('pt_survivors "$1"', os.getuid())
         self.assertEqual(own.returncode, 0, own.stderr)
         self.assertGreaterEqual(int(own.stdout), 1)
-        unused = grant('r7_survivors 4000000000 3999999999')
+        unused = grant('pt_survivors 4000000000 3999999999')
         self.assertEqual((unused.returncode, unused.stdout), (0, '0\n'))
-        self.assertNotEqual(grant('r7_survivors r7accept').returncode, 0)
+        self.assertNotEqual(grant('pt_survivors ptaccept').returncode, 0)
 
 
 if __name__ == '__main__':
@@ -1461,7 +1461,7 @@ def driver_block(start, end):
 
 
 class DoorRootStep(unittest.TestCase):
-    """The signed door's root step (r7_kind=door): `iii-door install
+    """The signed door's root step (pt_kind=door): `iii-door install
     --trust-key` with a key the controller makes, one profile, the door 0711
     and its trust file 0644, signatures beside the candidate's binaries."""
 
@@ -1473,7 +1473,7 @@ class DoorRootStep(unittest.TestCase):
             s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n')
             for role in ('reference', 'candidate'):
                 with self.subTest(role=role):
-                    r = grant('r7_expected_s1 "$@"', role, s0, door, trust, raw, kind='door')
+                    r = grant('pt_expected_s1 "$@"', role, s0, door, trust, raw, kind='door')
                     self.assertEqual(r.returncode, 0, r.stderr)
                     added = sorted(set(r.stdout.splitlines()) - set(s0.read_text().splitlines()))
                     self.assertEqual(added, sorted([
@@ -1486,7 +1486,7 @@ class DoorRootStep(unittest.TestCase):
             # The trust hash and one compiled hash, both hex digests; nothing more.
             for args in ((door,), (door, trust), (door, raw, trust, raw), (door, 'x' * 64, raw), (door, trust, 'B' * 64)):
                 with self.subTest(args=len(args)):
-                    self.assertNotEqual(grant('r7_expected_s1 "$@"', 'candidate', s0, *args, kind='door').returncode, 0)
+                    self.assertNotEqual(grant('pt_expected_s1 "$@"', 'candidate', s0, *args, kind='door').returncode, 0)
 
     @unittest.skipUnless(VECTORS.exists(), 'a tree without the signed door')
     def test_the_inline_vector_is_the_crates(self):
@@ -1503,12 +1503,12 @@ class DoorRootStep(unittest.TestCase):
             key = Path(tmp) / 'key'
             key.mkdir()
             (key / 'key.pem').write_bytes(VECTOR['test-only-key.pem'])
-            # The id as r7_door_key derives it from the public key.
-            r = grant('r7_hex_bytes "$(tr -d "\\n" < "$1")" | sha256sum | cut -c1-16', vectors / 'test-only-key.pub')
+            # The id as pt_door_key derives it from the public key.
+            r = grant('pt_hex_bytes "$(tr -d "\\n" < "$1")" | sha256sum | cut -c1-16', vectors / 'test-only-key.pub')
             self.assertEqual(r.stdout, '30e136a4bc5601f4\n')
             (key / 'key.id').write_text(r.stdout)
             out = Path(tmp) / 'payload.iii-sig'
-            r = grant('r7_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', out)
+            r = grant('pt_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', out)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(out.read_bytes(), VECTOR['payload.iii-sig'])
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o444)
@@ -1517,7 +1517,7 @@ class DoorRootStep(unittest.TestCase):
                 if existing != out:
                     existing.symlink_to(Path(tmp) / 'elsewhere')
                 with self.subTest(existing=existing.name):
-                    r = grant('r7_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', existing)
+                    r = grant('pt_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', existing)
                     self.assertNotEqual(r.returncode, 0)
             self.assertFalse((Path(tmp) / 'elsewhere').exists())
             self.assertEqual(out.read_bytes(), VECTOR['payload.iii-sig'])
@@ -1525,7 +1525,7 @@ class DoorRootStep(unittest.TestCase):
             for bad in (('vmm', 'riscv64', '1'), ('root', 'x86_64', '1'), ('jail', 'x86_64', '0'),
                         ('jail', 'x86_64', '01'), ('jail', 'x86_64', '4294967296')):
                 with self.subTest(bad=bad):
-                    r = grant('r7_door_sign "$@"', key, payload, *bad, Path(tmp) / 'bad.iii-sig')
+                    r = grant('pt_door_sign "$@"', key, payload, *bad, Path(tmp) / 'bad.iii-sig')
                     self.assertNotEqual(r.returncode, 0)
                     self.assertFalse((Path(tmp) / 'bad.iii-sig').exists())
 
@@ -1533,7 +1533,7 @@ class DoorRootStep(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / 'door-key'
             # A group-write umask (the door refuses a group-writable key.pub).
-            r = grant('umask 002; r7_door_key "$1"', key)
+            r = grant('umask 002; pt_door_key "$1"', key)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE((key / 'key.pem').stat().st_mode), 0o600)
@@ -1544,7 +1544,7 @@ class DoorRootStep(unittest.TestCase):
             import hashlib
             self.assertEqual(kid, hashlib.sha256(bytes.fromhex(pub.strip())).hexdigest()[:16] + '\n')
             # One key per job: an existing folder stops it.
-            self.assertNotEqual(grant('r7_door_key "$1"', key).returncode, 0)
+            self.assertNotEqual(grant('pt_door_key "$1"', key).returncode, 0)
 
     def test_the_key_folder_is_below_root_owned_folders_only(self):
         # Without SUDO_USER the door reads --trust-key only below folders that
@@ -1554,17 +1554,17 @@ class DoorRootStep(unittest.TestCase):
         first = driver_block('if [[ $0 == "$src/qualify.sh" ]]; then\n', '  exec /bin/bash')
         self.assertLess(first.index('  chmod go-w /opt\n'), first.index('  mkdir -m 0755 "$base"\n'))
         self.assertEqual(driver.count('chmod go-w /opt'), 1)
-        door = driver_block('  r7_door_key "$base/door-key"\n', '  if [[ $role == candidate ]]')
+        door = driver_block('  pt_door_key "$base/door-key"\n', '  if [[ $role == candidate ]]')
         self.assertEqual([line for line in door.splitlines() if not line.lstrip().startswith('#')],
-                         ['  r7_door_key "$base/door-key"', '  r7_root_chain "$base/door-key"',
-                          '  r7_root_chain /usr/local/libexec', '  r7_root_chain /etc/apparmor.d'])
+                         ['  pt_door_key "$base/door-key"', '  pt_root_chain "$base/door-key"',
+                          '  pt_root_chain /usr/local/libexec', '  pt_root_chain /etc/apparmor.d'])
         for path in ('/', '/usr', '/usr/bin'):
             with self.subTest(path=path):
-                self.assertEqual(grant('r7_root_chain "$1"', path).returncode, 0)
+                self.assertEqual(grant('pt_root_chain "$1"', path).returncode, 0)
         with tempfile.TemporaryDirectory() as tmp:
-            for path in (tmp, 'usr', '/usr/', '/usr/./bin', '/usr/../usr', '/usr//bin', '', '/no-such-r7-folder'):
+            for path in (tmp, 'usr', '/usr/', '/usr/./bin', '/usr/../usr', '/usr//bin', '', '/no-such-pt-folder'):
                 with self.subTest(path=path):
-                    self.assertNotEqual(grant('r7_root_chain "$1"', path).returncode, 0)
+                    self.assertNotEqual(grant('pt_root_chain "$1"', path).returncode, 0)
 
     def test_the_trust_file_is_one_header_line_and_the_jobs_key(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1603,25 +1603,25 @@ class DoorRootStep(unittest.TestCase):
             ]:
                 with self.subTest(text=text):
                     trust.write_text(text)
-                    r = grant('r7_trust_check "$@"', trust, key, kind='door')
+                    r = grant('pt_trust_check "$@"', trust, key, kind='door')
                     self.assertEqual(r.returncode == 0, ok, r.stderr)
             # The same result in a UTF-8 locale, where [ -~] would follow collation.
             trust.write_text(f'# Written by `iii-door install`.\n{line}\n')
             for env in ({'LC_ALL': 'en_US.UTF-8'}, {'LANG': 'C.UTF-8'}):
                 with self.subTest(env=env):
-                    r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; r7_kind=door; '
-                                        'r7_trust_check "$@"', 'test', str(GRANT), str(trust), str(key)],
+                    r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; pt_kind=door; '
+                                        'pt_trust_check "$@"', 'test', str(GRANT), str(trust), str(key)],
                                        env={'PATH': os.defpath, **env}, capture_output=True, text=True, timeout=10)
                     self.assertEqual(r.returncode, 0, r.stderr)
             # A big file, a link or a FIFO stops the check before it reads.
             trust.write_text('# ' + 'x' * 600 + f'\n{line}\n')
-            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
+            self.assertNotEqual(grant('pt_trust_check "$@"', trust, key, kind='door').returncode, 0)
             trust.unlink()
             trust.symlink_to('/dev/zero')
-            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
+            self.assertNotEqual(grant('pt_trust_check "$@"', trust, key, kind='door').returncode, 0)
             trust.unlink()
             os.mkfifo(trust)
-            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
+            self.assertNotEqual(grant('pt_trust_check "$@"', trust, key, kind='door').returncode, 0)
 
     def kind_block(self, role, base_kind, built, arch='x86_64'):
         block = driver_block('stage=product-kind\n', 'stage=snapshot-before\n')
@@ -1631,35 +1631,35 @@ class DoorRootStep(unittest.TestCase):
             for name in built:
                 (base / 'adapter' / name).write_text('x')
             (base / 'EPOCH').write_text('7\n')
-            stub = ('r7_door_key() { echo "key $1"; }; r7_root_chain() { echo "chain $1"; }; '
-                    'r7_door_sign() { echo "sign $2 $3 $4 $5 $6"; }; '
-                    'rm() { echo "rm $*"; }; r7_snapshot() { :; }; '
+            stub = ('pt_door_key() { echo "key $1"; }; pt_root_chain() { echo "chain $1"; }; '
+                    'pt_door_sign() { echo "sign $2 $3 $4 $5 $6"; }; '
+                    'rm() { echo "rm $*"; }; pt_snapshot() { :; }; '
                     'role=$1 base_kind=$2 arch=$3 base=$4 r=/r '
                     'jail=/j vmm=/v door=/d trust=/t\n')
-            r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail\n' + stub + block + 'echo "kind $r7_kind"',
+            r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail\n' + stub + block + 'echo "kind $pt_kind"',
                                 'k', role, base_kind, arch, base], env={'PATH': os.defpath},
                                capture_output=True, text=True, timeout=10)
             return r.returncode, r.stdout.replace(str(base), '$base').splitlines()
 
     def test_the_kind_follows_the_build_and_never_goes_back_to_v1(self):
         drop = ['rm -- $base/door-key/key.pem', 'rm -f -- $base/door-key/message $base/door-key/signature']
-        door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
+        door = ['Platform root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
                 'sign $base/adapter/iii-jail jail x86_64 7 /r/infra/iii-jail.iii-sig',
                 'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', *drop, 'kind door']
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         self.assertEqual(self.kind_block('candidate', 'door', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         # aarch64 signs no vmm payload.
         self.assertEqual(self.kind_block('candidate', 'door', ['iii-door'], 'aarch64')[1],
-                         ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
+                         ['Platform root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
                           'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', *drop, 'kind door'])
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail']),
-                         (0, ['R7 root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
+                         (0, ['Platform root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
         # The reference signs nothing (no acceptance run) and must match its base.
         self.assertEqual(self.kind_block('reference', 'door', ['iii-jail', 'iii-door']),
-                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d', *drop,
+                         (0, ['Platform root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d', *drop,
                               'kind door']))
         self.assertEqual(self.kind_block('reference', 'v1', ['iii-jail']),
-                         (0, ['R7 root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
+                         (0, ['Platform root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
         for role, base_kind, built in (('candidate', 'door', ['iii-jail']), ('reference', 'door', ['iii-jail']),
                                        ('reference', 'v1', ['iii-jail', 'iii-door'])):
             with self.subTest(role=role, base_kind=base_kind, built=built):
@@ -1669,9 +1669,9 @@ class DoorRootStep(unittest.TestCase):
 
     def test_the_controls_follow_the_kind(self):
         before = driver_block('stage=controls-before\n', 'stage=baseline\n')
-        after = driver_block('stage=controls-after\n', 'r7_survivor_control\n')
-        stub = ('r7_control() { echo "$1 $2 $3 $5"; }; r7_jail_probe() { echo "$1 $2"; }; '
-                'role=$1 arch=$2 r7_kind=$3 base=/b jail=/j vmm=/v door=/d neutral=/n\n')
+        after = driver_block('stage=controls-after\n', 'pt_survivor_control\n')
+        stub = ('pt_control() { echo "$1 $2 $3 $5"; }; pt_jail_probe() { echo "$1 $2"; }; '
+                'role=$1 arch=$2 pt_kind=$3 base=/b jail=/j vmm=/v door=/d neutral=/n\n')
         for role, kind, arch, copies, want in [
             ('candidate', 'door', 'x86_64', None,
              ['NC1 denied /n unconfined', 'NC2 denied /d unconfined', 'NC2v denied /d unconfined',
@@ -1698,7 +1698,7 @@ class DoorRootStep(unittest.TestCase):
     def test_acceptance_binds_the_door_and_its_trust_file(self):
         driver = DRIVER.read_text()
         self.assertIn('door=/usr/local/libexec/iii/iii-door trust=/usr/local/libexec/iii/iii-door.trust\n', driver)
-        self.assertIn('  if [[ $r7_kind == door ]]; then\n    accept_props+=(-p "BindReadOnlyPaths=$door $trust")\n'
+        self.assertIn('  if [[ $pt_kind == door ]]; then\n    accept_props+=(-p "BindReadOnlyPaths=$door $trust")\n'
                       '  else\n    accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")\n  fi\n', driver)
 
     def test_the_build_gives_the_door_its_epoch_and_the_release_form(self):

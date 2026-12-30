@@ -20,7 +20,7 @@ LARGE = 2 * 1024 * 1024 + 37  # deterministic size of disposable test data only
 # step as this prefix and two digits; the folder lanes as its name in a JSON
 # line. Only a key of this table crosses; the candidate carries the bytes,
 # so the key is a diagnostic, never evidence.
-PEER_FAILED = b'r7-peer-failed'
+PEER_FAILED = b'pt-peer-failed'
 PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 'hide-sibling',
               b'05': 'write-request', b'06': 'held-inode-pwrite', b'07': 'refuse-write-b',
               b'08': 'reread-request', b'09': 'reread-b', b'10': 'open-rw-b', b'11': 'refuse-truncate-b',
@@ -47,17 +47,17 @@ BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': ('aarch64',),
              'tree-ro': BOTH, 'tree-rw': BOTH, 'big-file': BOTH, 'many-files': BOTH, 'many-folders': BOTH,
              'mixed': BOTH, 'jail-build': ('aarch64',)}
-# The groups lane: r7accept keeps one extra group (accept.sh), which the jail
+# The groups lane: ptaccept keeps one extra group (accept.sh), which the jail
 # launcher drops through newgidmap. Every other lane has none.
-GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'r7extra'
+GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'ptextra'
 # The scenarios with a private exact project (execute.py makes it).
 EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 # The scenarios with host folders below TREE (Trees builds them before the
 # harness starts). OUTSIDE is never granted; only tree-ro and tree-rw put
-# files there, and the harness gets R7_OUTSIDE only on those.
+# files there, and the harness gets PT_OUTSIDE only on those.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 OUTSIDE_LANES = ('tree-ro', 'tree-rw')
-TREE, OUTSIDE = '/srv/r7-tree', '/srv/r7-outside'  # accept.sh makes both, on one filesystem
+TREE, OUTSIDE = '/srv/pt-tree', '/srv/pt-outside'  # accept.sh makes both, on one filesystem
 # Seconds from the harness's start to the verdict. jail-build's harness
 # builds its image first.
 LONG = ('big-file', 'many-files', 'jail-build')
@@ -405,7 +405,7 @@ class Trees:
         self.scenario, self.stack = scenario, ExitStack()
         self.dirs, self.before, self.content = {}, {}, {}
         self.setid = self.setid_before = None  # tree-rw: the chmod 4755 outcome; the host's (mode, dev, ino) before it
-        self.env = {'R7_TREE': TREE}
+        self.env = {'PT_TREE': TREE}
         try:
             self.tree = self.root(TREE)
             entries = ['ro'] if scenario == 'tree-ro' else []
@@ -416,7 +416,7 @@ class Trees:
             require(not os.listdir(self.outside) and
                     os.fstat(self.outside).st_dev == os.fstat(self.tree).st_dev, 'ineligible host tree')
             if scenario in OUTSIDE_LANES:
-                self.env['R7_OUTSIDE'] = OUTSIDE
+                self.env['PT_OUTSIDE'] = OUTSIDE
             getattr(self, 'build_' + scenario.replace('-', '_'))(arch)
             self.names = sorted(os.listdir(self.tree))
             for name, fd in self.dirs.items():
@@ -508,7 +508,7 @@ class Trees:
                 h.update(chunk)
                 write_all(fd, chunk)
         self.big_sha = h.hexdigest()
-        self.env['R7_BIG_FILE_SHA256'] = self.big_sha
+        self.env['PT_BIG_FILE_SHA256'] = self.big_sha
 
     def build_many_folders(self, _):
         for j in range(FOLDERS):
@@ -952,7 +952,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
     arch = os.uname().machine
     require(arch in SCENARIOS[scenario], 'wrong architecture')
     boundary = 'vm' if arch == 'x86_64' else 'jail'
-    key, seal = 'r7-' + secrets.token_hex(16), secrets.token_hex(16)
+    key, seal = 'pt-' + secrets.token_hex(16), secrets.token_hex(16)
     label = 'sealed-canary-' + secrets.token_hex(12)
     with ExitStack() as stack:
         leaf_parent = delegated_parent()

@@ -1,4 +1,4 @@
-name: Trusted R7 platform qualification
+name: Trusted platform qualification
 
 # The consumer calls this workflow at a reviewed, full commit SHA, not via
 # a local workflow path. The control plane has no caller-provided inputs,
@@ -122,8 +122,8 @@ jobs:
           git -C "$GITHUB_WORKSPACE/trusted" checkout -q --detach FETCH_HEAD
           [[ $(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD) == "$BASE_SHA" ]]
           cd /
-          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin R7_DISPOSABLE_GITHUB_ACTIONS=1 \
-            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh" \
+          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PT_DISPOSABLE_GITHUB_ACTIONS=1 \
+            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/platform-ci/qualify.sh" \
             reference "$ARCH" "$SCENARIO" "$GITHUB_WORKSPACE" "$BASE_SHA" "$HEAD_SHA"
           printf 'Reference: trusted base %s; base root step and controls passed for %s on %s.\n' \
             "$BASE_SHA" "$SCENARIO" "$ARCH" >> "$GITHUB_STEP_SUMMARY"
@@ -244,8 +244,8 @@ jobs:
             [[ $(git -C "$dir" rev-parse HEAD) == "$sha" ]]
           done
           cd /
-          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin R7_DISPOSABLE_GITHUB_ACTIONS=1 \
-            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh" \
+          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PT_DISPOSABLE_GITHUB_ACTIONS=1 \
+            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/platform-ci/qualify.sh" \
             candidate "$ARCH" "$SCENARIO" "$GITHUB_WORKSPACE" "$BASE_SHA" "$HEAD_SHA"
           printf 'Candidate: trusted base %s; candidate %s; verified %s on %s.\n' \
             "$BASE_SHA" "$HEAD_SHA" "$SCENARIO" "$ARCH" >> "$GITHUB_STEP_SUMMARY"

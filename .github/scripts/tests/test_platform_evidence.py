@@ -12,11 +12,11 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
-INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
+INFRA = Path(__file__).resolve().parents[2] / 'platform-ci'
 
 
 def module(name):
-    spec = importlib.util.spec_from_file_location('r7_test_' + name, INFRA / (name + '.py'))
+    spec = importlib.util.spec_from_file_location('pt_test_' + name, INFRA / (name + '.py'))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m

@@ -11,7 +11,7 @@ scenario=$1; name=$2; uid=$3; gid=$4
 [[ $(findmnt -no PROPAGATION /) == private ]]
 phase=61
 member=$(sed -n 's/^0:://p' /proc/self/cgroup)
-[[ $member == /system.slice/r7-accept.service ]]
+[[ $member == /system.slice/pt-accept.service ]]
 cg=/sys/fs/cgroup$member
 [[ $(stat -f -c %T "$cg") == cgroup2fs ]]
 # 0755 (umask 077 would give 0700): the unprivileged verifier lists the unit's
@@ -20,9 +20,9 @@ mkdir -m 0755 "$cg/owner"; echo $$ > "$cg/owner/cgroup.procs"
 echo '+cpu +pids +memory' > "$cg/cgroup.subtree_control"
 chown "$uid:$gid" "$cg" "$cg/cgroup.procs" "$cg/owner/cgroup.procs"
 phase=62
-mkdir -p /run/r7
-mount -t tmpfs -o "size=1g,nodev,nosuid,mode=0700,uid=$uid,gid=$gid" tmpfs /run/r7
-# Host folders (witness.py builds them below /srv/r7-tree, on the image's own
+mkdir -p /run/pt
+mount -t tmpfs -o "size=1g,nodev,nosuid,mode=0700,uid=$uid,gid=$gid" tmpfs /run/pt
+# Host folders (witness.py builds them below /srv/pt-tree, on the image's own
 # filesystem) and exact files (execute.py's project in /dev/shm); mixed has both.
 case $scenario in
  tree-ro|tree-rw|big-file|many-folders) folder=1 exact=0;;
@@ -31,12 +31,12 @@ case $scenario in
  *) exit 1;;
 esac
 if (( folder )); then
- # /srv/r7-outside is on the same filesystem and never granted.
- install -d -m 0700 -o "$uid" -g "$gid" /srv/r7-tree /srv/r7-outside
+ # /srv/pt-outside is on the same filesystem and never granted.
+ install -d -m 0700 -o "$uid" -g "$gid" /srv/pt-tree /srv/pt-outside
  if [[ $scenario == tree-ro ]]; then
   # An inner mount in the RO tree, which the view must hide.
-  install -d -m 0755 -o "$uid" -g "$gid" /srv/r7-tree/ro /srv/r7-tree/ro/mnt
-  mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/r7-tree/ro/mnt
+  install -d -m 0755 -o "$uid" -g "$gid" /srv/pt-tree/ro /srv/pt-tree/ro/mnt
+  mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/pt-tree/ro/mnt
  fi
 fi
 if (( exact )); then
@@ -57,10 +57,10 @@ exec 3>> /infra/accept.detail 4>> /infra/accept.panic
 # drop. Every other lane has no supplementary group.
 groups=--clear-groups
 if [[ $scenario == exact-ro ]]; then
-  extra=$(getent group r7extra | cut -d: -f3)
+  extra=$(getent group ptextra | cut -d: -f3)
   [[ $extra =~ ^[1-9][0-9]*$ && $extra != "$gid" ]]
   groups=--groups=$extra
 fi
 python=(/usr/bin/setpriv --reuid="$uid" --regid="$gid" "$groups" --ambient-caps=-all --inh-caps=-all /usr/bin/env -i
-        PATH=/usr/bin:/bin HOME=/run/r7 TMPDIR=/run/r7 XDG_RUNTIME_DIR=/run/r7 SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I)
+        PATH=/usr/bin:/bin HOME=/run/pt TMPDIR=/run/pt XDG_RUNTIME_DIR=/run/pt SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I)
 exec "${python[@]}" /infra/execute.py "$scenario" "$name"

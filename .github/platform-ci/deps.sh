@@ -4,7 +4,7 @@ set -euo pipefail
 phase=31
 trap 'rc=$?; if (( rc != 0 )); then exit "$phase"; fi' EXIT
 umask 022
-[[ $(id -u) != 0 && $(id -un) == r7deps ]]
+[[ $(id -u) != 0 && $(id -un) == ptdeps ]]
 [[ $# == 1 && $1 == peer ]]
 cd /deps
 phase=32

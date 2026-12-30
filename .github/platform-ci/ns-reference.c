@@ -1,5 +1,5 @@
-/* Base-owned control F for disposable R7 qualification only. The controller
- * execs it as r7accept, with no-new-privileges, at a neutral path or bound
+/* Base-owned control F for disposable platform qualification only. The controller
+ * execs it as ptaccept, with no-new-privileges, at a neutral path or bound
  * at a product path. It reads its own label, tries the backend's namespace
  * set, maps its own IDs and exits. No worker input, device use or mounts. */
 #define _GNU_SOURCE
@@ -16,7 +16,7 @@
 
 #define NEUTRAL "/infra/ns-reference"
 #define RESULT "/infra/control.result"
-#define UNIT "0::/system.slice/r7-control.service\n"
+#define UNIT "0::/system.slice/pt-control.service\n"
 /* iii-jail __managed-v1 (jail/mod.rs) and the confined VMM (confined.rs). */
 #define JAIL_NS (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS)
 #define VMM_NS (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWCGROUP)
@@ -62,7 +62,7 @@ static int groups_ok(gid_t gid) {
 
 static int identity_ok(void) {
     char group[256], status[8192];
-    struct passwd *pw = getpwnam("r7accept");
+    struct passwd *pw = getpwnam("ptaccept");
     return pw && pw->pw_uid && pw->pw_gid && getuid() == pw->pw_uid && geteuid() == getuid()
         && getgid() == pw->pw_gid && getegid() == getgid() && groups_ok(pw->pw_gid)
         && prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) == 1
@@ -151,7 +151,7 @@ static int open_result(const char *path) {
 /* Match the process result to a record from inside this fixture. */
 static int finish(int proof, int status) {
     char record[16];
-    int len = snprintf(record, sizeof(record), "R7N1:%d", status);
+    int len = snprintf(record, sizeof(record), "PTN1:%d", status);
     if (len < 0 || (size_t)len >= sizeof(record) || write(proof, record, (size_t)len) != len || close(proof)) return 55;
     return status;
 }
