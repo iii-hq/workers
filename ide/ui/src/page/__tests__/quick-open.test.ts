@@ -104,6 +104,19 @@ describe('rows', () => {
     expect(quickOpenRow('README.md', 're')).toMatchObject({ dir: '', nameOffset: 0 })
   })
 
+  it('marks a name in either spelling, and opens it as it is on the disk', () => {
+    const [composed, decomposed] = ['\u{dc}bersicht.pdf', 'U\u{308}bersicht.pdf']
+    for (const typed of [composed, decomposed, 'ubersicht.pdf']) {
+      const row = quickOpenRow(`docs/${decomposed}`, typed)
+      expect(row).toMatchObject({ rel: `docs/${decomposed}`, shown: `docs/${composed}`, name: composed, nameOffset: 5 })
+      expect(row.indices).toEqual(Array.from(composed, (_, i) => 5 + i))
+      const other = quickOpenRow('docs/a.pdf', typed)
+      expect(fuzzyMatchIndices('\u{fc}ber', 'uber.pdf')).toBeNull()
+      expect(fuzzyMatchIndices('uber', 'umbau/bericht/\u{dc}ber.pdf')).toEqual([14, 15, 16, 17])
+      expect(rankQuickOpenRows([other, row], normalizeQuickOpenQuery(typed), {}, 0)[0]).toBe(row)
+    }
+  })
+
   it('keeps files only, root-relative, deduplicated, up to the limit', () => {
     const rows = toQuickOpenRows(
       '/repo',

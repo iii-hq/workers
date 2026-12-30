@@ -116,6 +116,11 @@
   or off, author, and Commit and push. Stash applies, pops, drops and
   branches stashes; History shows the branch's first-parent log with each
   commit's files, Revert and New branch.
+- **A file is found whichever way its umlaut was saved.** macOS Finder saves `Ü`
+  as a `U` and its dots, a keyboard types one character. `coder::search` compares
+  paths and globs in one spelling now, and returns the path as it is on the disk.
+  With `fuzzy_paths`, as in Go to file, `ubersicht` finds `Übersicht` too.
+  The text inside files is still compared as it is.
 - **Generate a commit message.** `shell::scm::commit-message` writes a git
   commit message for a diff with an LLM through `llm-router`
   (`router::complete`), and `shell::scm::commit-message-config` returns the
