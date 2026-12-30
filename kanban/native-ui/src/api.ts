@@ -234,8 +234,11 @@ export interface Person {
 export interface People {
   team: boolean
   admin: boolean
+  /** Where the team knows accounts: the link for whoever has one, with no secret in it. */
+  link: string | null
   people: Person[]
-  invites: { id: string; name: string; expires_at: string }[]
+  /** `anyone`: a link that lets in whoever has it, `used` times so far; its name is empty. */
+  invites: { id: string; name: string; anyone: boolean; used: number; expires_at: string }[]
 }
 
 export type NoticeKind = 'assigned' | 'question' | 'mention' | 'reply' | 'comment'
@@ -579,6 +582,7 @@ export function peopleOf(v: unknown): People {
   return {
     team: raw.team === true,
     admin: raw.admin === true,
+    link: strOrNull(raw.team_link),
     people: each(raw.people, (p) => {
       if (typeof p.id !== 'string' || !p.id) return null
       const name = str(p.name) || p.id
@@ -595,7 +599,15 @@ export function peopleOf(v: unknown): People {
       }
     }),
     invites: each(raw.invites, (i) =>
-      typeof i.id === 'string' && i.id ? { id: i.id, name: str(i.name), expires_at: str(i.expires_at) } : null,
+      typeof i.id === 'string' && i.id
+        ? {
+            id: i.id,
+            name: str(i.name),
+            anyone: i.anyone === true,
+            used: typeof i.used === 'number' ? i.used : 0,
+            expires_at: str(i.expires_at),
+          }
+        : null,
     ),
   }
 }
@@ -926,15 +938,21 @@ export const kanban = {
   /** The team's board of this machine; null without one. */
   remote: () => call('config::info').then(remoteOf),
   people: (which?: Which) => call('member::list', {}, which).then(peopleOf),
-  /** The text to send to them: it works once. */
-  invite: async (name: string, which: Which) => {
-    const invite = str(obj(await call('member::invite', { name }, which))?.invite)
+  /**
+   * The link to send: for one person, and it works once, or without a name for whoever has it. An older worker makes
+   * only the invite in it.
+   */
+  invite: async (name: string | null, which: Which) => {
+    const made = obj(await call('member::invite', name ? { name } : {}, which))
+    const invite = str(made?.link) || str(made?.invite)
     if (!invite) throw new Error("The kanban worker didn't return the invite")
     return invite
   },
   /** A member, or an open invite by its id. */
   removeMember: (who: string, which: Which) => call('member::remove', { who }, which).then(peopleOf),
-  join: (invite: string) => call('team::join', { invite }, about, JOIN_TIMEOUT_MS),
+  /** `name` only with an invite for anybody, and empty lets the engine offer its own user's. */
+  join: (invite: string, name?: string) =>
+    call('team::join', name ? { invite, name } : { invite }, about, JOIN_TIMEOUT_MS),
   inbox: () => call('inbox::list', { limit: 50 }).then(inboxOf),
   markRead: (what: { ids: string[] } | { up_to: string }) => call('inbox::read', what),
   /**

@@ -7,6 +7,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import { getDefaultBackend } from '@/lib/backend'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { NO_PROJECT } from '@/lib/backend/projects'
@@ -261,7 +262,9 @@ export function NewChatDialog({
   }, [extActions])
 
   const attach = (next: Attachment[]) => {
-    if (next.length > 0) setAttachments((current) => [...current, ...next])
+    if (next.length > 0) {
+      setAttachments((current) => [...current, ...withOwnNames(next, current)])
+    }
     textareaRef.current?.focus()
   }
 

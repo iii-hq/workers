@@ -418,6 +418,7 @@ harness::unobserve  act
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
+iii-cloud::agents::allow  each time
 iii-cloud::alerts  read
 iii-cloud::alerts::dismiss  asks
 iii-cloud::api  asks

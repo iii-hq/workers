@@ -1438,6 +1438,9 @@
   font-size: 13px;
   line-height: 19px;
 }
+[data-iii-ui="kanban"] .kb-team-ask {
+  outline: none;
+}
 [data-iii-ui="kanban"] .kb-team-form {
   display: flex;
   flex-direction: column;

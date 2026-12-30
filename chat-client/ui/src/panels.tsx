@@ -17,13 +17,13 @@ import {
 } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Conversation, type Invite, type Person, THIS_ENGINE } from './api'
-import { ActButton, Avatar, CopyButton, SwitchRow, Tile, useWhen } from './bits'
+import { ActButton, Avatar, CopyTextButton, SwitchRow, Tile, useWhen } from './bits'
 import { AddPeople, channelName, Field, isName } from './dialogs'
-import { Group, Invites, InviteText } from './invites'
+import { Group, Invites, InviteText, TeamLink } from './invites'
 import { useChat } from './model'
 import { useScreen } from './screen'
 import { RecoveryCode } from './setup'
-import { addressForAccount, at, type TeamList } from './team'
+import { addressForAccount, at, linkTo, type TeamList, teamLink } from './team'
 
 export function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const { narrow } = useScreen()
@@ -290,11 +290,23 @@ export function Team({ onClose }: { onClose: () => void }) {
   const here = status.team?.id === THIS_ENGINE
   const active = people.filter((p) => p.active)
   const invites = here || me?.admin
+  const server = here ? null : (status.team?.id ?? null)
+  const [team, setTeam] = useState<TeamList | null>(null)
+  useEffect(() => {
+    if (invites) return
+    let stale = false
+    model.identity<TeamList>('team::get', at(server)).then(
+      (t) => !stale && setTeam(t),
+      // Only the link comes from it.
+      () => {},
+    )
+    return () => {
+      stale = true
+    }
+  }, [model, server, invites])
   return (
     <Panel onClose={onClose} title="Team">
-      {invites ? (
-        <Invites changed={active.length} model={model} server={here ? null : (status.team?.id ?? null)} />
-      ) : null}
+      {invites ? <Invites changed={active.length} model={model} server={server} /> : <TeamLink team={team} />}
       <Group title={`${active.length} ${active.length === 1 ? 'person' : 'people'}`}>
         <ul className="tc-people">
           {active.map((p) => (
@@ -303,7 +315,7 @@ export function Team({ onClose }: { onClose: () => void }) {
             </li>
           ))}
         </ul>
-        {invites ? null : <p className="tc-panel__faint">An admin of the team can invite more people.</p>}
+        {invites || teamLink(team) ? null : <p className="tc-panel__faint">An admin of the team can invite more people.</p>}
       </Group>
     </Panel>
   )
@@ -600,14 +612,11 @@ export function Machines({ onClose }: { onClose: () => void }) {
       <Group title="Add another machine">
         <p className="tc-panel__faint">
           {address
-            ? 'You are here with an account. On the other machine, sign in with the same account, paste this address in Team chat where it asks for your invite, then let that machine in from this one.'
+            ? 'You are here with an account. On the other machine, sign in with the same account and open the team link, or paste it in Team chat. Then let that machine in from this one.'
             : 'Make an invite here, paste it in Team chat on the other machine, then let that machine in from this one.'}
         </p>
         {address ? (
-          <div className="tc-address">
-            <code>{address}</code>
-            <CopyButton label="Copy address" text={address} />
-          </div>
+          <CopyTextButton label="Copy team link" text={linkTo(address)} />
         ) : invite ? (
           <InviteText
             invite={invite}

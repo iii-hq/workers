@@ -2540,7 +2540,8 @@ answers the harnesses a conversation can run in:
       "description": "Built in: any model, your functions and agents",
       "account_family": "claude-code",
       "capabilities": { "model": true, "effort": true, "profiles": true,
-                        "attachments": true, "compact": true, "stop": true,
+                        "attachments": true, "attachment_mentions": true,
+                        "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,
                         "accounts": true, "retry": true, "steer": true,
                         "background": true }
@@ -2568,8 +2569,10 @@ reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
 `effort`, `profiles`, `attachments`, `compact` (`/compact`: iii compacts its
 own transcript; another harness gets the command as its turn's message, and
-its agent compacts) and `stop`, and `switch_from`
-and `switch_to`, whether a chat can leave or enter it with `harness::switch`
+its agent compacts) and `stop`. `attachment_mentions` says its agent reads
+`@attachment(id="…")` in a message's words as the file's name: an app writes a
+file's place that way only for a harness that sets it. It has `switch_from`
+and `switch_to` too, whether a chat can leave or enter it with `harness::switch`
 (iii sets neither yet). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
