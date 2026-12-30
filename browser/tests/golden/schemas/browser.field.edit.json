@@ -256,7 +256,7 @@
             "minimum": 0.0
           },
           "kind": {
-            "description": "`text`: `value` is all that is written in it. `rich`: an editor of the page's own, or a text over 20000 characters, which has no `value`.",
+            "description": "`text`: `secret_value` is all that is written in it. `rich`: an editor of the page's own, or a text over 20000 characters, which has none.",
             "type": "string"
           },
           "label": {
@@ -304,6 +304,13 @@
             "description": "A password, or another field the page hides: only its `length` is said.",
             "type": "boolean"
           },
+          "secret_value": {
+            "description": "What is written in the field. Named so because the engine's traces keep no value with `secret` in its name. None for a `secret` or `rich` field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "selection": {
             "description": "The selection in UTF-16 units: its start and end. None for `rich`.",
             "type": [
@@ -321,13 +328,6 @@
           "site": {
             "description": "The host the field's own document comes from.",
             "type": "string"
-          },
-          "value": {
-            "description": "None for a `secret` or `rich` field.",
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       }

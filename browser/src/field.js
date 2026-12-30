@@ -532,7 +532,8 @@
       if (el.type === 'number') text = pointed(text, head + tail)
       // As much as there is room for: nothing that stands there makes any.
       const room = el.type === 'email' && el.maxLength >= 0 ? el.maxLength - (head + tail).length : Infinity
-      text = text.slice(0, Math.max(0, room))
+      // Never half of an emoji.
+      if (text.length > room) text = text.slice(0, Math.max(0, room)).replace(/[\ud800-\udbff]$/, '')
       carets.set(el, from + text.length)
       text = head + text + tail
       making = { el }

@@ -207,7 +207,7 @@ async fn a_tap_in_a_field_says_which_one_it_is() {
         json!({
             "kind": "text", "mode": "email", "action": "next", "autofill": ["email"],
             "label": "Email", "placeholder": "you@example.com", "index": 1, "count": 6,
-            "value": "", "selection": [0, 0], "length": 0, "secret": false,
+            "secret_value": "", "selection": [0, 0], "length": 0, "secret": false,
             "multiline": false, "max": null, "correct": false, "capitalize": "none",
             "by": "person",
         })
@@ -251,7 +251,7 @@ async fn what_is_written_lands_in_order_in_a_field_that_changes_it() {
     let id = &name["field"]["id"];
     assert_eq!(name["field"]["max"], 8);
     let (rev, now) = (&name["rev"], |state: &Value| {
-        state["field"]["value"].clone()
+        state["field"]["secret_value"].clone()
     });
     let state = on
         .edit(
@@ -382,7 +382,7 @@ async fn what_is_written_lands_in_order_in_a_field_that_changes_it() {
     on.tap("rich").await;
     let rich = on.field("Letter").await;
     assert_eq!(
-        (&rich["field"]["kind"], &rich["field"]["value"]),
+        (&rich["field"]["kind"], &rich["field"]["secret_value"]),
         (&json!("rich"), &Value::Null)
     );
     on.client.shutdown_async().await;
@@ -415,14 +415,14 @@ async fn a_step_among_the_letters_waits_for_those_before_it() {
         )
         .await;
     assert_eq!(card["field"]["label"], "Card", "{card}");
-    assert_eq!(card["field"]["value"], "");
+    assert_eq!(card["field"]["secret_value"], "");
     assert_eq!(card["ack"], on.ack());
     assert_eq!(card["refused"], json!({ VIEWER_ID: [4] }));
     let name = on.page("document.getElementById('name').value").await;
     assert_eq!(name, "Ana");
     let back = on.edit(&card["field"]["id"], json!([{ "step": -1 }])).await;
     assert_eq!(back["field"]["label"], "Name", "{back}");
-    assert_eq!(back["field"]["value"], "Ana");
+    assert_eq!(back["field"]["secret_value"], "Ana");
     on.client.shutdown_async().await;
 }
 
@@ -463,7 +463,7 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
             on.page(&begin).await;
             let mut state = on.get().await;
             let id = state["field"]["id"].clone();
-            assert_eq!(state["field"]["value"], "", "{state}");
+            assert_eq!(state["field"]["secret_value"], "", "{state}");
             if at_once {
                 let rev = state["rev"].clone();
                 let edits: Vec<Value> = letters
@@ -479,7 +479,7 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
                 }
             }
             assert_eq!(
-                state["field"]["value"], value,
+                state["field"]["secret_value"], value,
                 "{letters} at once {at_once}"
             );
             let there = on.page(&format!("{field}.value")).await;
@@ -493,12 +493,12 @@ async fn a_number_keeps_the_point_that_is_written_in_it() {
     let id = state["field"]["id"].clone();
     let pasted = json!([{ "rev": state["rev"], "from": 0, "to": 0, "text": "1,234.50" }]);
     let state = on.edit(&id, pasted).await;
-    assert_eq!(state["field"]["value"], "1234.50", "{state}");
+    assert_eq!(state["field"]["secret_value"], "1234.50", "{state}");
     let point = json!([{ "rev": state["rev"], "from": 0, "to": 7, "text": "7." }]);
     let state = on.edit(&id, point).await;
-    assert_eq!(state["field"]["value"], "7.", "{state}");
+    assert_eq!(state["field"]["secret_value"], "7.", "{state}");
     on.page("amount.value = '9'; true").await;
-    assert_eq!(on.get().await["field"]["value"], "9");
+    assert_eq!(on.get().await["field"]["secret_value"], "9");
     on.client.shutdown_async().await;
 }
 
@@ -559,7 +559,7 @@ async fn an_edit_lands_once_and_only_where_it_was_made() {
     }
     let state = on.get().await;
     assert_eq!(
-        (&state["field"]["value"], &state["ack"]),
+        (&state["field"]["secret_value"], &state["ack"]),
         (&json!("ab"), &json!({ VIEWER_ID: 6 }))
     );
     let gone = on
@@ -573,7 +573,7 @@ async fn an_edit_lands_once_and_only_where_it_was_made() {
         "secret_edits": [{ "n": 1, "from": 2, "to": 2, "text": "c" }] });
     let state = call(&on.client, "browser::field::edit", who).await;
     assert_eq!(state["ack"], json!({ VIEWER_ID: 7, "tablet": 1 }));
-    assert_eq!(state["field"]["value"], "abc");
+    assert_eq!(state["field"]["secret_value"], "abc");
     on.client.shutdown_async().await;
 }
 
@@ -601,7 +601,7 @@ async fn a_password_never_leaves_its_page() {
         .await;
     assert_eq!(on.page("word.value").await, "openSesame");
     assert_eq!(
-        (&state["field"]["value"], &state["field"]["length"]),
+        (&state["field"]["secret_value"], &state["field"]["length"]),
         (&Value::Null, &json!(10))
     );
     on.page("word.type = 'text', true").await;
@@ -611,7 +611,7 @@ async fn a_password_never_leaves_its_page() {
         .event("of a longer one", |event| event["field"]["length"] == 11)
         .await;
     assert_eq!(
-        (&shown["field"]["secret"], &shown["field"]["value"]),
+        (&shown["field"]["secret"], &shown["field"]["secret_value"]),
         (&json!(true), &Value::Null)
     );
 
@@ -632,7 +632,7 @@ async fn a_password_never_leaves_its_page() {
         let label = show.split('.').next().unwrap();
         let field = &on.field(label).await["field"];
         assert_eq!(
-            (&field["secret"], &field["value"], &field["length"]),
+            (&field["secret"], &field["secret_value"], &field["length"]),
             (&json!(true), &Value::Null, &json!(10)),
             "{field}"
         );
@@ -659,28 +659,37 @@ async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
     let mail = on.field("Email").await;
     let write = |field: &Value, text: &str| json!([{ "rev": field["rev"], "from": 0, "to": 0, "text": text }]);
     let state = on.edit(&mail["field"]["id"], write(&mail, "abcdef")).await;
-    assert_eq!(state["field"]["value"], "abcde");
+    assert_eq!(state["field"]["secret_value"], "abcde");
     let state = on.edit(&mail["field"]["id"], write(&state, "x")).await;
-    assert_eq!(state["field"]["value"], "abcde");
+    assert_eq!(state["field"]["secret_value"], "abcde");
+    // Room for one unit, and an emoji is two.
+    on.page("mail.value = 'abcd'; true").await;
+    let state = on.get().await;
+    let state = on
+        .edit(&mail["field"]["id"], write(&state, "\u{1f600}"))
+        .await;
+    assert_eq!(state["field"]["secret_value"], "abcd");
+    assert_eq!(on.page("mail.value").await, "abcd");
+    on.page("mail.value = 'abcde'; true").await;
     assert_eq!(on.page("mail.value").await, "abcde");
 
     on.tap("notes").await;
     let notes = on.field("Notes").await;
     let state = on.edit(&notes["field"]["id"], write(&notes, "a")).await;
-    assert_eq!(state["refused"], json!({ VIEWER_ID: [3] }), "{state}");
+    assert_eq!(state["refused"], json!({ VIEWER_ID: [4] }), "{state}");
     assert_eq!(on.page("notes.value + rich.textContent").await, "Dear all");
 
     on.tap("card").await;
     let card = on.field("Card").await;
     let state = on.edit(&card["field"]["id"], write(&card, "4")).await;
-    assert_eq!(state["refused"], json!({ VIEWER_ID: [3, 4] }), "{state}");
+    assert_eq!(state["refused"], json!({ VIEWER_ID: [4, 5] }), "{state}");
     assert_eq!(state["ack"], on.ack());
 
     let many: Vec<Value> = (0..65).map(|_| json!({ "text": "a" })).collect();
     let state = on.edit(&card["field"]["id"], json!(many)).await;
     let refused = state["refused"][VIEWER_ID].as_array().unwrap();
     // All of these; those before were told already.
-    assert_eq!((refused.len(), &refused[0]), (65, &json!(5)));
+    assert_eq!((refused.len(), &refused[0]), (65, &json!(6)));
     assert_eq!(state["ack"], on.ack());
     on.client.shutdown_async().await;
 }
@@ -760,7 +769,7 @@ async fn a_field_in_a_frame_or_a_shadow_root_is_one_like_any_other() {
                 ]),
             )
             .await;
-        assert_eq!(written["field"]["value"], label, "{written}");
+        assert_eq!(written["field"]["secret_value"], label, "{written}");
         assert_eq!(&written["field"]["id"], id);
     }
     // At the end it stays.
@@ -884,7 +893,7 @@ async fn a_field_goes_with_its_page() {
         )
         .await;
     assert_eq!(state["refused"], json!({ VIEWER_ID: [1] }));
-    assert_eq!(state["field"]["value"], "");
+    assert_eq!(state["field"]["secret_value"], "");
     // A page that draws its field anew says the new one, not that there is
     // none in between.
     on.page(
@@ -937,7 +946,7 @@ async fn a_page_nobody_watches_runs_nothing_for_its_fields() {
     sleep(Duration::from_millis(800)).await;
     assert!(on.events.try_recv().is_err(), "said to nobody");
     on.watched().await;
-    assert_eq!(on.field("Field").await["field"]["value"], "x");
+    assert_eq!(on.field("Field").await["field"]["secret_value"], "x");
     on.client.shutdown_async().await;
 }
 
@@ -990,7 +999,7 @@ async fn letters_over_the_video_are_there_before_the_next_key() {
     let written = on
         .event("all written", |event| event["ack"]["video"] == 16)
         .await;
-    assert_eq!(written["field"]["value"], "ana@acme.example");
+    assert_eq!(written["field"]["secret_value"], "ana@acme.example");
     wait_for(&on.client, &on.id, "order.includes('End')").await;
     let order = on.page("order").await;
     let order = order.as_array().unwrap();

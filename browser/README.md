@@ -1625,8 +1625,8 @@ in it. This is plumbing for the live view: an agent fills a form with
 The state is `{ session_id, rev, field, ack, refused? }`, and
 `browser::on-field-event` says it whole whenever it changes, at most once in
 50 ms. `field` is null, or `{ id, kind, mode, action, autofill, label,
-placeholder, index, count, value, selection, length, secret, multiline, max,
-correct, capitalize, rect, site, by }`: what a phone needs to open the right
+placeholder, index, count, secret_value, selection, length, secret, multiline,
+max, correct, capitalize, rect, site, by }`: what a phone needs to open the right
 keyboard, with the text and the caret. `by` says whether a `person` who
 watches, an `agent` or the `page` gave it the focus.
 
@@ -1653,9 +1653,9 @@ watches, an `agent` or the `page` gave it the focus.
   the site had shown before anybody watched is known by its `autocomplete`
   (`current-password`, `new-password`) alone.
 - **Traces.** With tracing on, the SDK keeps what functions take and answer,
-  but no value whose name has `secret` in it: hence `secret_edits`, whatever
-  the field, as a person writes passwords too. What goes over the video is
-  in no trace. The answers are: the text of a field that is no password too.
+  but no value whose name has `secret` in it: hence `secret_edits` and
+  `secret_value`, whatever the field, as a person writes messages, codes and
+  the numbers of cards too. What goes over the video is in no trace.
 - **Frames and shadow roots** count, those of other sites too (payment forms).
   A closed shadow root is known once it had the focus.
 - The script behind it runs in a world the page cannot see, and only while
