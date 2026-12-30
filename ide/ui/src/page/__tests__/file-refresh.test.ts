@@ -99,6 +99,15 @@ describe('an open file that changed on disk', () => {
     expect(cache.has('photo.png')).toBe(false)
   })
 
+  it('lets go of a picture that was renamed to another kind and written again', async () => {
+    for (const path of ['photo.bak', 'photo.mp3']) {
+      const { cache, released, refresh } = setup({ [path]: REAL }, { [path]: picture() })
+      expect(await refresh(path)).toBe(true)
+      expect(cache.has(path)).toBe(false)
+      expect(released).toEqual(['blob:old'])
+    }
+  })
+
   it('keeps what it shows when the file cannot be read just now', async () => {
     const { cache, refresh } = setup({ 'photo.png': new Error('timeout') }, { 'photo.png': picture() })
     expect(await refresh('photo.png')).toBe(false)

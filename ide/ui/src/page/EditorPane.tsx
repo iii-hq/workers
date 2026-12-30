@@ -770,7 +770,9 @@ function EditorPaneView({
         ) : entry?.file ? (
           <PreviewGuard key={absPath} path={absPath} name={relPath}>
             <BinaryPreview
-              key={entry.file.url}
+              // A picture that is written again changes in place, also in its
+              // viewer. A player or font starts over: it may have failed.
+              key={entry.file.kind === 'image' ? 'image' : entry.file.url}
               file={entry.file}
               name={relPath}
               size={entry.size}

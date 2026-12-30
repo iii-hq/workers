@@ -54,6 +54,13 @@ describe('refreshCleanEditorCacheEntry', () => {
     expect(entry.readOnly).toBe('binary')
     expect(refreshCleanEditorCacheEntry(entry, 'café', 'r3', facts(false))).toBe(false)
   })
+
+  it('takes over new permissions without a change to show', () => {
+    const entry = cacheEntry('echo hi\n', 'echo hi\n', 'r1')
+    const read = { readOnly: null, mode: 0o755, size: 8 }
+    expect(refreshCleanEditorCacheEntry(entry, 'echo hi\n', 'r1', read)).toBe(false)
+    expect(entry.mode).toBe(0o755)
+  })
 })
 
 describe('surviving a remount', () => {

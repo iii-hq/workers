@@ -36,10 +36,10 @@
   characters and a sentence in five sizes. Files up to 64 MB are shown; a
   larger or damaged one, one the browser cannot play, or a film whose sound or
   pictures are at another address, says so. A file of plain text, such as a
-  Git LFS pointer, opens in the editor whatever its name, and an open file
-  that is written again is shown again, as what it is then: a Git LFS pointer
-  that becomes its picture leaves the editor, where a save would have ruined
-  it.
+  Git LFS pointer, opens in the editor whatever its name. An open text of up to
+  8 MB, or picture, recording or font of up to 64 MB, that is written again is
+  shown again, as what it is then: a pointer that becomes its picture leaves
+  the editor, where a save would have ruined it.
 - **A file that stops the page does so only once.** When the page did not get
   through the preview of a file, it says so after the reload and waits for
   Open anyway, instead of stopping again.

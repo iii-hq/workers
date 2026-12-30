@@ -2,6 +2,7 @@ import { Markdown } from '@iii-dev/console-ui'
 import { FileWarning, Workflow } from '@iii-workers/icons'
 import type React from 'react'
 import { DelimitedPreview } from './DelimitedPreview'
+import { isMarkdownPath } from './file-kinds'
 import { ImagePreview } from './image-preview'
 import { PreviewBoundary } from './PreviewBoundary'
 import { PreviewNotice } from './PreviewNotice'
@@ -13,8 +14,7 @@ export function isRichPreviewPath(path: string): boolean {
     lower.endsWith('.html') ||
     lower.endsWith('.htm') ||
     lower.endsWith('.svg') ||
-    lower.endsWith('.md') ||
-    lower.endsWith('.markdown') ||
+    isMarkdownPath(lower) ||
     opensAsPreview(lower)
   )
 }
@@ -112,7 +112,7 @@ export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
     const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(contents)}`
     return <ImagePreview src={src} name={path} inline />
   }
-  if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+  if (isMarkdownPath(lower)) {
     return (
       <article className="shui-markdown-preview">
         <Markdown>{contents}</Markdown>

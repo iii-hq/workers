@@ -74,7 +74,8 @@ export function createFileRefresher({ host, cache, createObjectUrl, releaseUrl }
       }
       try {
         const bytes = await readBinaryFile(host, absPath, binary, { signal: reading.signal, onProgress })
-        if (bytes !== null && entry.file) {
+        // Renamed from a picture to a recording, it is shown as that.
+        if (bytes !== null && entry.file?.kind === binary.kind) {
           if (!isCurrent()) return false
           releaseUrl(refreshBinaryEntry(entry, bytes, createObjectUrl))
           return true
@@ -89,7 +90,8 @@ export function createFileRefresher({ host, cache, createObjectUrl, releaseUrl }
     try {
       const out = await coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
       const facts = readFacts(out)
-      if (facts.readOnly !== entry.readOnly) return drop()
+      // `file`: it was renamed, and its bytes are no longer shown by its name.
+      if (entry.file || facts.readOnly !== entry.readOnly) return drop()
       return isCurrent() && refreshCleanEditorCacheEntry(entry, out.content ?? '', out.revision ?? undefined, facts)
     } catch (error) {
       return isTooLargeError(errorMessage(error)) ? drop() : false

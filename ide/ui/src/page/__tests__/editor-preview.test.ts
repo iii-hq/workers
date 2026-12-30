@@ -267,6 +267,21 @@ describe('a file with a preview in the editor', () => {
     expect(table.call).toHaveBeenCalledTimes(1)
   })
 
+  it('changes a picture in place when it is written again, and starts a film over', async () => {
+    const bytes = { size: 6, offset: 0, length: 6, content: btoa('\0\0ftyp'), mtime: 1, eof: true }
+    for (const [path, stays] of [['a.png', true], ['a.mp4', false]] as const) {
+      const pane = open(path, bytes)
+      const shown = () => findElement(pane.guard()?.children, (p) => 'file' in p)
+      await vi.waitFor(() => expect(shown()).not.toBeNull())
+      const { key } = shown() ?? {}
+      const entry = pane.cache.get(path)
+      if (entry?.file) entry.file = { ...entry.file, url: 'blob:y' }
+      pane.again({ cacheEpoch: 1 })
+      expect(shown()?.props.file).toMatchObject({ url: 'blob:y' })
+      expect(shown()?.key === key).toBe(stays)
+    }
+  })
+
   it('opens the preview again for a table that is no UTF-8', async () => {
     const table = open('a.csv', { ...text('caf\ufffd\n'), is_utf8: false })
     await vi.waitFor(() => expect(table.preview()).toMatchObject({ lossy: true }))

@@ -17,11 +17,13 @@ export function refreshCleanEditorCacheEntry(
   read?: ReadFacts,
 ): boolean {
   if (entry.draft !== entry.savedContent) return false
-  if (entry.savedContent === content && (!read || entry.readOnly === read.readOnly)) return false
+  const isSame = entry.savedContent === content && (!read || entry.readOnly === read.readOnly)
+  // Also when only its permissions changed: a save writes them back.
+  Object.assign(entry, read)
+  if (isSame) return false
   entry.savedContent = content
   entry.draft = content
   entry.revision = revision ?? entry.revision
-  Object.assign(entry, read)
   return true
 }
 
