@@ -1,0 +1,254 @@
+{
+  "function_id": "browser::field::step",
+  "description": "Internal: move the focus to the next (1) or previous (-1) field of the page, through its frames, or leave the field (0). Returns the state after it. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FieldStepInput",
+    "type": "object",
+    "required": [
+      "session_id",
+      "step"
+    ],
+    "properties": {
+      "field": {
+        "description": "The `id` of the field the viewer is in. When another has the focus by now, nothing moves.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "step": {
+        "description": "`1` moves to the next field, `-1` to the previous one, `0` leaves it.",
+        "type": "integer",
+        "format": "int32"
+      },
+      "viewer_id": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FieldEvent",
+    "description": "`browser::on-field-event`, and what `browser::field::get` answers: the field of a tab that has the focus, whole.",
+    "type": "object",
+    "required": [
+      "ack",
+      "rev",
+      "session_id"
+    ],
+    "properties": {
+      "ack": {
+        "description": "For each viewer that is there, the number of the last of its edits that was taken, a refused one too.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "field": {
+        "description": "None while nothing that takes letters has the focus.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/FieldState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "refused": {
+        "description": "The numbers of the edits that came for a field that was not there any more, by viewer.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      },
+      "rev": {
+        "description": "Grows with every change. An event with a lower one is old.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "By": {
+        "description": "Who gave a field the focus.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "agent"
+            ]
+          },
+          {
+            "description": "Somebody who watches, within a second of what they did.",
+            "type": "string",
+            "enum": [
+              "person"
+            ]
+          },
+          {
+            "description": "The page itself.",
+            "type": "string",
+            "enum": [
+              "page"
+            ]
+          }
+        ]
+      },
+      "FieldState": {
+        "description": "The field that has the focus.",
+        "type": "object",
+        "required": [
+          "action",
+          "autofill",
+          "by",
+          "capitalize",
+          "correct",
+          "count",
+          "id",
+          "index",
+          "kind",
+          "label",
+          "mode",
+          "multiline",
+          "placeholder",
+          "rect",
+          "secret",
+          "site"
+        ],
+        "properties": {
+          "action": {
+            "description": "What the keyboard's own key does: `next`, `go`, `search`, `send`, `done`, or `enter` (a new line).",
+            "type": "string"
+          },
+          "autofill": {
+            "description": "The tokens of the field's `autocomplete`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "by": {
+            "$ref": "#/definitions/By"
+          },
+          "capitalize": {
+            "description": "`none`, `sentences`, `words` or `characters`.",
+            "type": "string"
+          },
+          "correct": {
+            "description": "Whether the keyboard may correct what is written.",
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "id": {
+            "description": "Names the field for `browser::field::edit`, as long as its page lives.",
+            "type": "string"
+          },
+          "index": {
+            "description": "Its place among the fields of the page, from 1, in the order of Tab.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "kind": {
+            "description": "`text`: `secret_value` is all that is written in it. `rich`: an editor of the page's own, or a text over 20000 characters, which has none.",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "length": {
+            "description": "The value's length in UTF-16 units. None for `rich`.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "max": {
+            "description": "The most characters it takes, when the page says so.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "mode": {
+            "description": "The keyboard it takes: `text`, `email`, `url`, `tel`, `number`, `decimal`, `search`, or `none` (the page draws its own).",
+            "type": "string"
+          },
+          "multiline": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "rect": {
+            "description": "Where it is in the picture of the page: x, y, width and height, in CSS px.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 4,
+            "minItems": 4
+          },
+          "secret": {
+            "description": "A password, or another field the page hides: only its `length` is said.",
+            "type": "boolean"
+          },
+          "secret_value": {
+            "description": "What is written in the field. Named so because the engine's traces keep no value with `secret` in its name. None for a `secret` or `rich` field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selection": {
+            "description": "The selection in UTF-16 units: its start and end. None for `rich`.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "site": {
+            "description": "The host the field's own document comes from.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

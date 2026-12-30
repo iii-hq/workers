@@ -145,23 +145,35 @@ export function ActButton({
   )
 }
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+function useCopy(text: string) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = async () => {
+    if (!(await copyText(text))) return
+    setCopied(true)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setCopied(false), 1_600)
+  }
+  return { copied, copy, icon: copied ? <Check size={16} /> : <Copy size={16} /> }
+}
+
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const { copied, copy, icon } = useCopy(text)
   return (
-    <IconButton
-      label={copied ? 'Copied' : label}
-      onClick={async () => {
-        if (!(await copyText(text))) return
-        setCopied(true)
-        clearTimeout(timer.current)
-        timer.current = setTimeout(() => setCopied(false), 1_600)
-      }}
-      size="sm"
-    >
-      {copied ? <Check size={16} /> : <Copy size={16} />}
+    <IconButton label={copied ? 'Copied' : label} onClick={copy} size="sm">
+      {icon}
     </IconButton>
+  )
+}
+
+/** For a text nobody reads, such as a long link. */
+export function CopyTextButton({ text, label }: { text: string; label: string }) {
+  const { copied, copy, icon } = useCopy(text)
+  return (
+    <Button onClick={copy} size="sm" variant="secondary">
+      {icon} {copied ? 'Copied' : label}
+    </Button>
   )
 }
 

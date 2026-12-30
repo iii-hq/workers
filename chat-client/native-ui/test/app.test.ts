@@ -354,6 +354,20 @@ describe('a conversation', () => {
 })
 
 describe('setting up', () => {
+  test('an invite for anybody asks for a name', async () => {
+    const w = world()
+    w.status = { ...w.status, stage: 'no_team' }
+    const { host, did } = await open(w)
+    expect(host.prop('join-name', 'visible')).toBe(false)
+    await host.type('invite', 'https://team/#idl_1')
+    await host.tick(20)
+    expect(host.prop('join-team', 'enabled')).toBe(false)
+    await host.type('join-name', ' ana ')
+    await host.press('join-team')
+    await host.tick(20)
+    expect(did('team::join')).toEqual([{ invite: 'https://team/#idl_1', name: 'ana' }])
+  })
+
   test('from an invite to the code that is shown once', async () => {
     const w = world()
     w.status = { ...w.status, stage: 'no_team' }
