@@ -341,6 +341,13 @@ A model is loaded when it is first used and leaves memory after
 the graphics card. The next sentence waits for it to load again. A page that
 asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
 
+`voice::dictation::prepare` loads it ahead of a dictation: the console calls it
+when you point at the microphone in the message box, and, in a browser you
+dictated in during the last day, when the caret is in that box. It opens no
+session and hears and downloads nothing. With a service it loads at most the model
+for the live words. While you write there the model stays: about 1 GB with
+Parakeet on the processor.
+
 | Model | Runs on | Takes | After it left | First sentence | The next ones | The first after it left |
 | --- | --- | --- | --- | --- | --- | --- |
 | Parakeet v3 | processor | 1,090 MB | 20 MB | 1.4 s | 0.08 s | 1.1 s |
@@ -1149,6 +1156,7 @@ the `openai` backend with an empty `api_key`.
 | Function | What it does |
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
+| `voice::dictation::prepare` | Loads the local model ahead of a dictation, so its first words don't wait. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
 | `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |

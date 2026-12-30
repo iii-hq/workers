@@ -43,6 +43,10 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **The first words of a dictation don't wait for the model.** The console has it
+  loaded when you point at the microphone, or when the caret is in the message box
+  of a browser you dictated in during the last day. `voice::dictation::prepare` does it for other
+  apps. A model still leaves memory after `unload_after_minutes` without use.
 - **The Voice page transcribes a phone's recordings.** It takes M4A, MP3, OGG and
   whatever else the browser can play, and turns it into WAV there. About five
   minutes go from the browser, as before. `voice::transcribe` still reads WAV only.
