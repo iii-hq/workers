@@ -150,19 +150,14 @@ async fn restart(h: &mut Harness, client: &IIIClient) {
         libc::kill(h.worker.id() as i32, libc::SIGTERM);
     }
     h.worker.wait().expect("the worker ends");
-    h.worker = Command::new(env!("CARGO_BIN_EXE_browser"))
-        .arg("--url")
-        .arg(&h.engine_ws)
-        .arg("--config")
-        .arg(h.data_dir.join("browser-seed.yaml"))
-        .env("III_COMPOSE_DIR", &h.data_dir)
-        .env("HOME", &h.data_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    h.worker = worker_cmd(&h.engine_ws, &h.data_dir, &[])
         .spawn()
         .expect("the worker starts again");
+    // Its functions come one after another. This is the last, and wants a tab.
     let by = Instant::now() + Duration::from_secs(30);
-    while let Err(error) = try_call(client, "browser::sessions::list", json!({})).await {
+    while let Err(error) = try_call(client, "browser::cookies::clear", json!({})).await
+        && !error.contains("session_id")
+    {
         assert!(Instant::now() < by, "the worker isn't back: {error}");
         sleep(Duration::from_millis(100)).await;
     }
@@ -468,6 +463,43 @@ async fn a_thumbnail_goes_on_beside_a_video() {
     let came = evaluate(&client, &watcher, "window.frames").await;
     paint(&client, &id, "#c00").await;
     wait_for(&client, &watcher, &format!("window.frames > {came}")).await;
+    client.shutdown_async().await;
+}
+
+/// To look at a thumbnail is no act: a page that a person has keeps the ones it
+/// has, and gets new ones, whoever asks.
+#[tokio::test]
+async fn a_page_that_a_person_has_keeps_its_thumbnail() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = phone(&client, &serve_html(ONE_COLOUR)).await;
+    let mut before = Cell::of(&client, &id, "before");
+    before.start().await;
+    before.sees(RED).await;
+    let person = |args: Value| {
+        let mut payload = json!({ "session_id": id, "by": "person" });
+        let args = args.as_object().expect("args").clone();
+        payload.as_object_mut().unwrap().extend(args);
+        payload
+    };
+    let take = person(json!({ "viewer_id": "phone" }));
+    call(&client, "browser::sessions::take", take).await;
+    assert_eq!(row(&client, &id).await["holder"]["kind"], "person");
+
+    let green = person(json!({ "expression": "paint('#0c0')" }));
+    call(&client, "browser::evaluate", green).await;
+    before.start().await;
+    before.sees(GREEN).await;
+    let mut after = Cell::of(&client, &id, "after");
+    after.start().await;
+    after.sees(GREEN).await;
+    let stop = json!({ "session_id": id, "viewer_id": "before" });
+    call(&client, "browser::screencast::stop", stop).await;
+    assert_eq!(before.ask(0).await["active"], false);
+    assert_eq!(row(&client, &id).await["holder"]["kind"], "person");
     client.shutdown_async().await;
 }
 

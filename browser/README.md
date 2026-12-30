@@ -1477,6 +1477,9 @@ them for it. A `browser::screencast::start` with `preview: true`, a
   to 40 KB (a phone page full of text) as it travels. All who look at a tab
   get the same one, at the widest `max_width` and the shortest `every_ms`
   among them.
+- It is a look, whoever starts it: a page that a person has (see
+  [Who has a page](#who-has-a-page)) keeps its thumbnail, which is no screen that
+  shows them the page.
 - Chromium says when a page changed, and now and then its screencast falls
   silent. One that begins without a picture is started once more, and the page
   is captured in its place: after 4 turns, 8, 16, and every 32 from then on (a
