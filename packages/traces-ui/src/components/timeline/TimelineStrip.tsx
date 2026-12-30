@@ -734,7 +734,7 @@ function Timeline({
   const pxPerMs = width > 0 ? width / windowMs : 0
 
   // The virtual clock, advanced by the rAF loop.
-  const clockRef = useRef({ viewNow: timeBase, lastWall: 0 })
+  const clockRef = useRef({ viewNow: timeBase, lastWall: 0, gliding: false })
 
   // Snapshot render-derived values for the rAF loop (which has no deps).
   const motionRef = useRef({ width: 0, pxPerMs: 0, timeBase, windowMs })
@@ -849,8 +849,9 @@ function Timeline({
     } else if (gap > 0) {
       // Frame-rate-independent exponential ease toward the target.
       // A glide starts with a frame's step, however long the view stood still.
-      const isFar = gap * m.pxPerMs > GLIDE_PX
-      const k = 1 - Math.exp(-(isFar ? Math.min(dt, 34) : dt) / CATCH_UP_TAU_MS)
+      const starts = !clock.gliding && gap * m.pxPerMs > GLIDE_PX
+      const k =
+        1 - Math.exp(-(starts ? Math.min(dt, 34) : dt) / CATCH_UP_TAU_MS)
       const next = clock.viewNow + gap * k
       clock.viewNow = desired - next < 1 ? desired : next
     }
@@ -865,7 +866,8 @@ function Timeline({
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
     }
-    return (desired - viewNow) * m.pxPerMs > GLIDE_PX
+    clock.gliding = (desired - viewNow) * m.pxPerMs > GLIDE_PX
+    return clock.gliding
   }, [lastActivity])
 
   // Measure the viewport (px-per-ms scale) before first paint.
