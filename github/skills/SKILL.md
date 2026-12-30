@@ -2,8 +2,8 @@
 name: github
 description: >-
   Operate GitHub through the gh CLI — typed github::* functions for pull
-  requests, issues, repos, Actions runs/workflows, releases, and search,
-  plus github::exec / github::api escape hatches for everything else.
+  requests, issues, repos, Actions runs/workflows, releases, search, and
+  gists, plus github::exec / github::api escape hatches for everything else.
 ---
 
 # Watch a pull request
@@ -68,9 +68,9 @@ with buttons; both enable functions keep needs_approval for agents.
 # github
 
 The github worker wraps the GitHub CLI (`gh`). Typed functions cover the
-high-traffic surface (pr, issue, repo, run, workflow, release, search);
-`github::exec` runs any other gh command verbatim, and `github::api` reaches
-any GitHub REST endpoint. Auth comes from the worker's `token` configuration
+high-traffic surface (pr, issue, repo, run, workflow, release, search,
+gist); `github::exec` runs any other gh command verbatim, and `github::api`
+reaches any GitHub REST endpoint. Auth comes from the worker's `token` configuration
 (a `secret://` or `env://` reference resolved through the secrets worker, or
 the token itself) or the host's ambient `gh auth login` state. There is no local checkout:
 every repo-scoped call takes an explicit `repo: "owner/name"`, never a host or
@@ -127,8 +127,9 @@ an address: another host is refused unless a person listed it in
 
 - Needs the gh CLI on the worker host; a missing binary errors at call time
   with code `gh_not_found` (functions still register without it).
-- Every write and both escape hatches are approval-gated by default; the
-  read-only surface is allowed (see iii-permissions.yaml).
+- A write needs approval by default, and so do both escape hatches and two reads,
+  `github::gist::list` and `github::gist::view`, since they show secret gists. The
+  other reads are allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's
   stderr); `github::exec` returns exit_code/stderr/timed_out as data instead.
 - Output is capped per stream (default 1 MiB) with `*_truncated` flags;
