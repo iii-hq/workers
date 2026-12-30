@@ -4267,6 +4267,7 @@ impl Sessions {
         session.fields.person_acted();
         let HostEvent::Edit {
             stream_id,
+            batch,
             field,
             edits,
         } = event
@@ -4286,7 +4287,7 @@ impl Sessions {
                 let host = streams.open.get(&of).map(|stream| stream.host.clone());
                 drop(streams);
                 if let Some(host) = host {
-                    let stream = serde_json::json!({ "stream_id": stream_id });
+                    let stream = serde_json::json!({ "stream_id": stream_id, "batch": batch });
                     let _ = host.call("applied", stream).await;
                 }
             });

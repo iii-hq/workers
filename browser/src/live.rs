@@ -185,6 +185,8 @@ pub enum HostEvent {
     /// What the viewer wrote in a field (`crate::field`).
     Edit {
         stream_id: String,
+        /// Says which edits are done, once they are.
+        batch: u64,
         field: String,
         edits: Value,
     },

@@ -1034,6 +1034,7 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
  * the tab holds as well stays down. Resolves once the page has it; undefined
  * when it held nothing. */
 function letGo(stream) {
+  stream.forget?.()
   const debuggee = debuggees.get(stream.tabId)
   if (debuggee?.fling?.stream === stream) debuggee.fling.stop()
   const { buttons, keys, at } = stream.held
@@ -1280,6 +1281,11 @@ function inputPump(stream) {
         }
         last = { x, y }
       },
+      /** One of the fingers left: another that lands elsewhere is as far from
+       * where it was, which nobody scrolled. */
+      fewer() {
+        count = 0
+      },
       /** The last finger left (`off`: the gesture is off). */
       leave(off, timestamp) {
         clearTimeout(rest)
@@ -1405,6 +1411,8 @@ function inputPump(stream) {
     if (hand.mouse) {
       if (!points.length || kind === 'c') {
         dropHand(stream, kind === 'e' ? 'touchEnd' : 'touchCancel', timestamp)
+      } else if (kind === 'e') {
+        hand.mouse.fewer()
       }
       return
     }
@@ -1440,6 +1448,8 @@ function inputPump(stream) {
   /** What a person writes in a field goes to the worker, which puts it in the
    * page (`field.rs`). What comes after it waits until it is there, or it
    * would be before: Enter would send a form without its last letters. */
+  let batches = 0
+  /** The newest batch, until it is there: those before it are, too. */
   let writing = 0
   let patience = 0
   let after = []
@@ -1448,15 +1458,19 @@ function inputPump(stream) {
     writing = 0
     while (after.length && !writing) take(after.shift())
   }
-  stream.applied = () => {
-    if (writing && --writing === 0) written()
+  stream.applied = (batch) => {
+    if (writing && batch === writing) written()
+  }
+  /** The viewer is gone: what still waited would hold a key for good. */
+  stream.forget = () => {
+    after = []
   }
   const write = ({ f: field, e: edits }) => {
     if (typeof field !== 'string' || !Array.isArray(edits)) return
-    writing++
+    writing = ++batches
     clearTimeout(patience)
     patience = setTimeout(written, WRITTEN_MS)
-    emit({ event: 'edit', stream_id: stream.id, field, edits })
+    emit({ event: 'edit', stream_id: stream.id, batch: writing, field, edits })
   }
   const pressed = () => emit({ event: 'pressed', stream_id: stream.id })
 
@@ -2117,7 +2131,7 @@ globalThis.iiiLive = {
   answer: answerStream,
   resize: resizeTab,
   close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
-  applied: ({ stream_id: id }) => streams.get(id)?.applied?.(),
+  applied: ({ stream_id: id, batch }) => streams.get(id)?.applied?.(batch),
   stats: streamStats,
   list: () => [...streams.values()].map((s) => ({ stream_id: s.id, target_id: s.targetId })),
 }

@@ -1648,7 +1648,9 @@ watches, an `agent` or the `page` gave it the focus.
   (`12.`, `1.0`) while the browser makes of it what it had, and takes a comma
   for its point.
 - **A password's value never leaves its page**, only its length (`secret`),
-  also once the site shows it. Nothing written is in a log or in an error.
+  also once the site shows it. Nothing written is in a log or in an error. One
+  the site had shown before anybody watched is known by its `autocomplete`
+  (`current-password`, `new-password`) alone.
 - **Frames and shadow roots** count, those of other sites too (payment forms).
   A closed shadow root is known once it had the focus.
 - The script behind it runs in a world the page cannot see, and only while

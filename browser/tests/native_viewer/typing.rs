@@ -595,6 +595,29 @@ async fn a_password_never_leaves_its_page() {
         (&shown["field"]["secret"], &shown["field"]["value"]),
         (&json!(true), &Value::Null)
     );
+
+    // Nor one that was shown before anybody was in it, by an eye that gives it
+    // the focus at once, or before anybody watched: it says what it is.
+    on.page(
+        "for (const [id, type, autocomplete] of [['pin', 'password', ''],\
+           ['again', 'text', 'section-a new-password']]) {\
+           rich.before(Object.assign(document.createElement('input'),\
+             { id, type, autocomplete, ariaLabel: id, value: 'opensesame' })) } true",
+    )
+    .await;
+    for show in [
+        "pin.type = 'text'; pin.focus(); true",
+        "again.focus(); true",
+    ] {
+        on.page(show).await;
+        let label = show.split('.').next().unwrap();
+        let field = &on.field(label).await["field"];
+        assert_eq!(
+            (&field["secret"], &field["value"], &field["length"]),
+            (&json!(true), &Value::Null, &json!(10)),
+            "{field}"
+        );
+    }
     on.client.shutdown_async().await;
 }
 
