@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
-use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, save};
+use iii_attachment_download::{
+    GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, original_or_copy, save,
+};
 use iii_attachment_names as names;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -243,6 +245,8 @@ pub(crate) fn attaches(message: &Value) -> bool {
 
 struct Attachment<'a> {
     data: Option<&'a str>,
+    /// The picture that the message carries of the stored original.
+    copy: Option<&'a str>,
     mime: Option<&'a str>,
     attachment_id: Option<&'a str>,
     name: Option<&'a str>,
@@ -286,8 +290,9 @@ impl Worker {
     }
 
     /// Saves a file attached in the Chat ([`Self::attachments_dir`]): an
-    /// inline image's own bytes, else the stored original. Answers its path,
-    /// and what session-manager says of a stored one.
+    /// inline image's own bytes, else the stored original or the message's
+    /// copy of it, as [`original_or_copy`] picks. Answers its path, and what
+    /// session-manager says of a stored one.
     async fn save_attachment(
         self: &Arc<Self>,
         id: &str,
@@ -295,19 +300,23 @@ impl Worker {
         limit: &mut Limit,
     ) -> Result<(PathBuf, Value), NotSaved> {
         let dir = self.attachments_dir(id)?;
-        let temp = dir.join(format!(".{}-{}.part", now_ms(), random_hex(8)));
+        let temp = || Ok(dir.join(format!(".{}-{}.part", now_ms(), random_hex(8))));
         let inline = a
             .data
             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
             .filter(|b| !b.is_empty());
         let mut saved = match (inline, a.attachment_id) {
-            (Some(bytes), _) => save(temp, bytes).await?,
+            (Some(bytes), _) => save(temp()?, bytes).await,
             (None, Some(attachment_id)) => {
                 let call = |payload| self.call(GET_ATTACHMENT, payload, TIMEOUT_MS);
-                download(id, attachment_id, || Ok(temp), limit, call).await?
+                download(id, attachment_id, temp, limit, call).await
             }
-            (None, None) => return Err(NotSaved::Failed("the message has no bytes of it".into())),
+            (None, None) => Err(NotSaved::Failed("the message has no bytes of it".into())),
         };
+        if let Some(copy) = a.copy {
+            saved = original_or_copy(saved, a.name, a.mime, copy, temp).await;
+        }
+        let mut saved = saved?;
         let attachment = std::mem::take(&mut saved.attachment);
         let stored = |key: &str| attachment[key].as_str().map(str::to_string);
         let mime = a.mime.map(str::to_string).or_else(|| stored("mime"));
@@ -322,6 +331,7 @@ impl Worker {
         } else {
             given
         };
+        let base = saved.name_for(&base);
         let file = dir.join(format!("{}-{}-{}", now_ms(), random_hex(2), base));
         saved.rename(&file)?;
         self.record_copy(id, &file);
@@ -377,6 +387,7 @@ impl Worker {
                 Some("image") => {
                     let a = Attachment {
                         data: b["data"].as_str(),
+                        copy: None,
                         mime: b["mime"].as_str().or(b["mime_type"].as_str()),
                         attachment_id: b["attachment_id"].as_str(),
                         name: None,
@@ -390,8 +401,15 @@ impl Worker {
                     }
                 }
                 Some("file") => {
+                    let copy = content.iter().find(|image| {
+                        image["type"] == "image"
+                            && image["data"].as_str().is_some_and(|data| !data.is_empty())
+                            && b["attachment_id"].as_str().is_some_and(|id| !id.is_empty())
+                            && image["attachment_id"] == b["attachment_id"]
+                    });
                     let a = Attachment {
                         data: None,
+                        copy: copy.and_then(|image| image["data"].as_str()),
                         mime: b["mime"].as_str(),
                         attachment_id: b["attachment_id"].as_str(),
                         name: b["name"].as_str(),
@@ -759,6 +777,7 @@ esac
                 entry_id: "e2".into(),
                 turn_id: "t1".into(),
                 text: None,
+                typed: None,
                 held: false,
             })
         });
@@ -800,6 +819,7 @@ esac
                 entry_id: "e2".into(),
                 turn_id: "t1".into(),
                 text: None,
+                typed: None,
                 held: false,
             });
             w.world().sessions.insert("s1".into(), s);
