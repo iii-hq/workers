@@ -334,11 +334,9 @@ describe('"Move to project…" in a chat’s menu', () => {
   it('offers the other projects and none, and moves at once', async () => {
     render()
     await ask('a1')
-    expect(offered().map((text) => text.split(' ').slice(0, 2).join(' '))).toEqual([
-      'ME Mobile',
-      'MC Müller-Café',
-      'No project',
-    ])
+    expect(
+      offered().map((text) => text.split(' ').slice(0, 2).join(' ')),
+    ).toEqual(['ME Mobile', 'MC Müller-Café', 'No project'])
     await choose('Mobile')
     expect(engine.calls).toEqual(['move a1 mobile'])
     expect(dialog()?.hasAttribute('data-open') ?? false).toBe(false)

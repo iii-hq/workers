@@ -65,9 +65,10 @@ export interface SidebarThreadRowProps {
   /** A sample row in the layout editor: no hover card, and it takes no files. */
   preview?: boolean
 
-  /** What the hover card adds: the model, the agent, the status in full. */
+  /** What the hover card adds: the model, the agent, the group, the status in full. */
   modelLabel?: string | null
   agentName?: string
+  groupName?: string
   statusDetail?: string
   /** The row's own buttons, shown in the time's place while it is pointed at. */
   controls?: ReactNode

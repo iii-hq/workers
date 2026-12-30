@@ -226,6 +226,16 @@ describe('ConversationRow row actions', () => {
     )
   })
 
+  it('names a group without a heading in its accessible description', () => {
+    const html = renderRow(
+      'Travel plans',
+      {},
+      { ...COMPACT_ROW_VIEW, groupName: 'Trip to Rome' },
+    )
+    expect(html).toContain('aria-description="in the group Trip to Rome"')
+    expect(renderRow('Travel plans')).not.toContain('in the group')
+  })
+
   it('is draggable only when it can be rearranged', () => {
     const reorder = {
       dragging: false,

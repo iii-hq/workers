@@ -245,6 +245,8 @@ export interface ConversationRowView {
   /** What the row names in place of a project, the harness or the model, for
    *  its description. */
   harnessName?: string
+  /** Its group, when the heading above the row does not name it. */
+  groupName?: string
   runningSubagentCount: number
   badges?: ConversationBadges
   /** The chat's model by the name the catalog gives it. */
@@ -290,7 +292,7 @@ export function rowProject(
 
 /** Where a chat stands in the list. */
 export interface ConversationRowPlace {
-  group: Pick<ConversationGroup, 'archived' | 'shelf'>
+  group: Pick<ConversationGroup, 'archived' | 'shelf' | 'chatGroup'>
   underProject: boolean
   depth: number
   runningSubagentCount: number
@@ -371,6 +373,11 @@ export function conversationRowView(
       : layout.top.some(namesModel)
         ? (modelLabel ?? harnessNameOf(conversation, providers))
         : undefined,
+    groupName:
+      conversation.chatGroup &&
+      conversation.chatGroup.id !== place.group.chatGroup?.id
+        ? conversation.chatGroup.name
+        : undefined,
     runningSubagentCount,
     badges,
     modelLabel,
@@ -436,6 +443,7 @@ export function conversationRowViews(context: ConversationRowContext) {
     const at = [
       place.group.archived,
       place.group.shelf,
+      place.group.chatGroup?.id,
       place.underProject,
       place.depth > 0,
       place.runningSubagentCount,

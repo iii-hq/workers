@@ -278,6 +278,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             providerEntryByInstanceId={props.providerEntryByInstanceId}
             modelLabel={props.modelLabel}
             agentName={props.agentName}
+            groupName={props.groupName}
             statusDetail={props.statusDetail}
             pullRequestList={props.pullRequestList}
           />

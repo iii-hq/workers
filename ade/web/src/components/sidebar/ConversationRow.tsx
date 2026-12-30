@@ -388,6 +388,7 @@ export function ConversationRow({
         pullRequestList={view.badges?.pullRequestList}
         modelLabel={view.modelLabel}
         agentName={conversation.agentProfile?.name}
+        groupName={view.groupName}
         statusDetail={
           activity === 'idle' || activity === 'inactive'
             ? undefined
@@ -432,6 +433,7 @@ export function ConversationRow({
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.groupName ? `in the group ${view.groupName}` : null,
               view.harnessName ? `on ${view.harnessName}` : null,
               view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,

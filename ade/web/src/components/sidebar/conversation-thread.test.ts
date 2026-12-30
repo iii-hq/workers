@@ -8,6 +8,7 @@ import {
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowView,
+  conversationRowViews,
   conversationThread,
   draftRowView,
   runningSubagentCounts,
@@ -208,6 +209,23 @@ describe('conversationRowView', () => {
     })
     expect(alone.harnessName).toMatch(/opus/i)
     expect(draftRowView(chat({ draft: true }), context).modelLabel).toBe('iii')
+  })
+
+  it('names the group only when its own heading is absent', () => {
+    const group = (id: string) => ({ id, name: id, position: 1, revision: 1 })
+    const trip = chat({ chatGroup: group('trip') })
+    const views = conversationRowViews(context)
+    const beneath = (heading?: string) =>
+      views(trip, {
+        ...root,
+        group: { chatGroup: heading ? group(heading) : undefined },
+      }).groupName
+    // One chat moves between sections without changing its object identity.
+    expect(beneath('trip')).toBeUndefined()
+    expect(beneath()).toBe('trip')
+    expect(beneath('work')).toBe('trip')
+    expect(beneath('trip')).toBeUndefined()
+    expect(view().groupName).toBeUndefined()
   })
 
   it('draws an unsent chat as a card with a name on it', () => {

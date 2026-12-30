@@ -229,7 +229,9 @@ describe('"N more"', () => {
     const fourth = chat('four', { needsYou: 'approval' })
     const fifth = chat('five')
     expect(said([...three, fourth])).toEqual([])
-    expect(said([...three, fourth, fifth])).toEqual([['2 moreApproval', 'Approval']])
+    expect(said([...three, fourth, fifth])).toEqual([
+      ['2 moreApproval', 'Approval'],
+    ])
     const [first, ...others] = three
     expect(
       said([{ ...first, needsYou: 'approval' }, ...others, chat('four'), fifth]),

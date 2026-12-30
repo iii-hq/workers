@@ -116,6 +116,12 @@ describe('the hover card', () => {
     expect(card()?.textContent).toContain('The limit has reset')
   })
 
+  it('names the group when the row supplies it', async () => {
+    draw({ groupName: 'Trip to Rome' })
+    await open(row())
+    expect(card()?.textContent).toContain('Trip to Rome')
+  })
+
   it('has none as a preview', async () => {
     draw({ preview: true })
     await open(row())

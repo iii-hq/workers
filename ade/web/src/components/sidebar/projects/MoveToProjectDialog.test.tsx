@@ -68,7 +68,7 @@ const box = () => dialog()?.querySelector('[role="checkbox"]')
 const choose = (id = 'new') =>
   click(
     [...(dialog()?.querySelectorAll('ul button') ?? [])].find((el) =>
-      el.textContent?.startsWith(id),
+      [...el.querySelectorAll('span')].some((span) => span.textContent === id),
     ),
   )
 const undo = () => act(async () => currentUndo()?.undo())
