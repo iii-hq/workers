@@ -111,9 +111,11 @@ browser::session-fetch  each time
 browser::session-list  each time
 browser::session-open  each time
 browser::sessions::attach  each time
+browser::sessions::give_back  each time
 browser::sessions::list  each time
 browser::sessions::start  each time
 browser::sessions::stop  each time
+browser::sessions::take  each time
 browser::snapshot  each time
 browser::stealthy-fetch  each time
 browser::stream::answer  each time
@@ -625,8 +627,10 @@ router::abort  asks
 router::chat  each time
 router::complete  each time
 router::count_tokens  asks
+router::draft  each time
 router::embed  each time
 router::embed::providers  asks
+router::kinds  read
 router::models::budget  read
 router::models::get  read
 router::models::list  read
@@ -647,6 +651,7 @@ router::route  asks
 router::speak  each time
 router::talk  each time
 router::talk::options  asks
+router::title  each time
 router::transcribe  each time
 router::transcribe_live  each time
 router::voices::list  asks

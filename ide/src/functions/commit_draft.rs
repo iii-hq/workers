@@ -1,8 +1,8 @@
-//! The commit message as a draft of the shared `writing` worker, whose one
-//! small model writes in the person's style, and the call to it.
+//! The commit message as a draft of `llm-router`, whose small model writes in
+//! the person's style, and the call to it.
 //!
-//! The `ide` brings the kind of text, `writing` the model and the style. It
-//! may be missing: then the caller asks a model itself (`scm.rs`).
+//! The `ide` brings the kind of text, the router the model and the style. An
+//! older router can't draft: then the caller asks a model itself (`scm.rs`).
 
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -14,12 +14,12 @@ use super::scm::{
 };
 use crate::config::CommitMessagesConfig;
 
-pub const DRAFT_FN_ID: &str = "writing::draft";
-/// `writing` ends by itself within 105 seconds.
+pub const DRAFT_FN_ID: &str = "router::draft";
+/// The router ends a draft by itself within 105 seconds.
 pub const DRAFT_TIMEOUT_MS: u64 = 120_000;
 const KIND: &str = "commit";
 
-/// The metadata of `shell::scm::commit-message`. `writing` finds the kind in
+/// The metadata of `shell::scm::commit-message`. The router finds the kind in
 /// the engine's list of functions, so nothing has to be registered with it.
 pub fn metadata() -> Value {
     json!({
@@ -39,12 +39,12 @@ pub(super) struct Draft {
 }
 
 pub(super) enum Failed {
-    /// No `writing` worker runs.
+    /// No `router::draft`: no router runs, or an older one.
     NoWriter,
     With(Error),
 }
 
-/// Asks `writing` for a draft.
+/// Asks the router for a draft.
 pub(super) async fn draft(router: &dyn Router, payload: Value) -> Result<Draft, Failed> {
     match router.draft(payload).await {
         Ok(answer) => Ok(Draft {
@@ -56,7 +56,7 @@ pub(super) async fn draft(router: &dyn Router, payload: Value) -> Result<Draft, 
     }
 }
 
-/// `None` when no `writing` worker runs.
+/// `None` when there is no `router::draft`.
 pub async fn write(
     cfg: &CommitMessagesConfig,
     router: &dyn Router,
@@ -78,8 +78,8 @@ pub async fn write(
 }
 
 /// The subjects go with the material, because they are the repository's words
-/// and not the person's. The change isn't cut here: `writing` keeps the start
-/// and the end of a long one.
+/// and not the person's. The change isn't cut here: the router keeps the
+/// start and the end of a long one.
 fn payload(cfg: &CommitMessagesConfig, req: &CommitMessageRequest) -> Value {
     let subjects = req.recent_subjects.as_deref().unwrap_or_default();
     let mut payload = json!({ "kind": KIND, "text": user_text(subjects, &req.changes) });
@@ -103,14 +103,14 @@ fn payload(cfg: &CommitMessagesConfig, req: &CommitMessageRequest) -> Value {
 fn explain(error: &Error) -> Error {
     let why = match error {
         Error::Remote { code, .. } => match code.as_str() {
-            "writing/no_model" => {
+            "router/no_model" => {
                 return fail(
                     CODE_NO_MODEL,
-                    "nothing can write this right now: sign in to a provider, set a model for the \
-                     writing worker, or try again later",
+                    "nothing can write this right now: sign in to a provider, check llm-router's \
+                     Writing settings, or try again later",
                 );
             }
-            "writing/bad_answer" => return no_text(),
+            "router/bad_answer" => return no_text(),
             code => code,
         },
         Error::Timeout => "it took too long",
@@ -118,7 +118,7 @@ fn explain(error: &Error) -> Error {
     };
     fail(
         CODE_ROUTER_FAILED,
-        format!("the writing worker couldn't write the text ({why}); try again"),
+        format!("llm-router couldn't write the text ({why}); try again"),
     )
 }
 

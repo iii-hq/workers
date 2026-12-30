@@ -43,6 +43,11 @@ use crate::secrets::{SecretCache, bus_fetch, spawn_unavailable_retry};
 use crate::surface;
 use crate::types::errors::invalid_request_from_serde;
 use crate::types::router::{ConfigChangedEvent, FunctionsChangedEvent, RouterAck};
+use crate::writing::draft::DraftRequest;
+use crate::writing::kinds::Registry as Kinds;
+use crate::writing::router::InProcess;
+use crate::writing::title::TitleRequest;
+use crate::writing::{make_draft, make_kinds, make_title};
 
 /// Quiet period before queued provider follow-ups (discovery after a
 /// configuration change, a credential refresh after a secret change) fire.
@@ -142,6 +147,30 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         RegisterFunction::new_async(make_abort(inflight.clone()))
             .description(surface::ABORT_DESC)
             .metadata(internal_meta()),
+    );
+    let (writer, kinds) = (
+        Arc::new(InProcess::new(pipeline.clone())),
+        Arc::new(Kinds::default()),
+    );
+    iii.register_function(
+        surface::TITLE_ID,
+        RegisterFunction::new_async(make_title(writer.clone(), config.clone()))
+            .request_format(json!(surface::schema_of::<TitleRequest>()))
+            .description(surface::TITLE_DESC)
+            .metadata(json!({ "title": "Write a title for a text" })),
+    );
+    iii.register_function(
+        surface::DRAFT_ID,
+        RegisterFunction::new_async(make_draft(writer.clone(), kinds.clone(), config.clone()))
+            .request_format(json!(surface::schema_of::<DraftRequest>()))
+            .description(surface::DRAFT_DESC)
+            .metadata(json!({ "title": "Write a draft of a text" })),
+    );
+    iii.register_function(
+        surface::KINDS_ID,
+        RegisterFunction::new_async(make_kinds(writer, kinds, config.clone()))
+            .description(surface::KINDS_DESC)
+            .metadata(json!({ "title": "List the kinds of text" })),
     );
     iii.register_function(
         surface::EMBED_ID,
