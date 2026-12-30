@@ -311,6 +311,16 @@ struct Logged {
     at: Instant,
 }
 
+/// What became of a question that was a person's to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Went {
+    Answered,
+    /// With the page that asked, or nobody answered in time.
+    Gone,
+    /// It is still there, and nobody watches any more.
+    Alone,
+}
+
 #[derive(Default)]
 struct Asking {
     /// The oldest first.
