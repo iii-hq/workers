@@ -82,13 +82,15 @@ pub const STATIC_IDS: &[&str] = &[
 
 /// Their calls carry a site's cookies and headers, or a proxy's login: nobody
 /// observes them.
-const UNOBSERVED: [&str; 6] = [
+const UNOBSERVED: [&str; 8] = [
     "browser::fetch",
     "browser::stealthy-fetch",
     "browser::dynamic-fetch",
     "browser::auto-fetch",
+    "browser::screenshot-url",
     "browser::session-open",
     "browser::session-fetch",
+    "browser::crawl",
 ];
 
 /// An op's dispatch fn pointer (named alias: clippy::type_complexity on the

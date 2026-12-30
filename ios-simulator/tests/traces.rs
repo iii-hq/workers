@@ -1,7 +1,7 @@
 //! What is typed in a simulator goes to the simulator, and nowhere else. The
 //! real binary runs against an engine in this process that keeps every frame it
-//! is sent, on every connection. It needs no Xcode: a script says there is one,
-//! and a call's input is recorded before the call looks for its simulator.
+//! is sent, on every connection. It needs no Xcode: scripts say there is one,
+//! with one simulator that is on.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -71,9 +71,9 @@ fn holds(bytes: &[u8], what: &str) -> bool {
     bytes.windows(what.len()).any(|w| w == what.as_bytes())
 }
 
-/// Whether a span of `name` ended. The SDK also tells of each span as it starts,
+/// How many spans of `name` ended. The SDK also tells of each span as it starts,
 /// with no payload yet.
-fn ended(wire: &Wire, name: &str) -> bool {
+fn ended(wire: &Wire, name: &str) -> usize {
     let each = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
     let wire = wire.lock().unwrap();
     wire.iter()
@@ -85,8 +85,20 @@ fn ended(wire: &Wire, name: &str) -> bool {
         .flat_map(|batch| each(&batch, "resourceSpans"))
         .flat_map(|resource| each(&resource, "scopeSpans"))
         .flat_map(|scope| each(&scope, "spans"))
-        .any(|span| span["name"] == name && span["endTimeUnixNano"] != "0")
+        .filter(|span| span["name"] == name && span["endTimeUnixNano"] != "0")
+        .count()
 }
+
+/// An Xcode with a simulator that is on, and a bridge to it that only starts.
+const XCRUN: &str = r#"#!/bin/sh
+case "$*" in
+  *"list devices"*)
+    echo '{"devices":{"iOS":[{"udid":"00000000-0000-4000-8000-0000000000AA","name":"iPhone","state":"Booted"}]}}' ;;
+  swiftc*)
+    printf '#!/bin/sh\necho "{\\"type\\":\\"ready\\"}"\nwhile read -r _; do :; done\n' > "$6"
+    /bin/chmod +x "$6" ;;
+esac
+"#;
 
 /// The first frame of the bus that `is` the one.
 async fn frame(wire: &Wire, what: &str, is: impl Fn(&Value) -> bool) -> Value {
@@ -123,8 +135,11 @@ async fn no_payload_goes_to_the_traces() {
 
     let home = std::env::temp_dir().join(format!("ios-simulator-traces-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
-    for tool in ["xcode-select", "xcrun"] {
-        std::fs::write(home.join(tool), "#!/bin/sh\necho /no-xcode\n").unwrap();
+    for (tool, script) in [
+        ("xcode-select", "#!/bin/sh\necho /no-xcode\n"),
+        ("xcrun", XCRUN),
+    ] {
+        std::fs::write(home.join(tool), script).unwrap();
         let runs = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(home.join(tool), runs).unwrap();
     }
@@ -143,19 +158,38 @@ async fn no_payload_goes_to_the_traces() {
         .spawn()
         .unwrap();
 
-    let function_id = "ios-simulator::type";
-    frame(&wire, function_id, |f| {
-        f["type"] == "registerfunction" && f["id"] == function_id
-    })
-    .await;
-    to_worker
-        .send(json!({ "type": "invokefunction",
-            "invocation_id": "00000000-0000-4000-8000-000000000001",
-            "function_id": function_id, "data": { "udid": "U1", "text": TYPED } }))
-        .unwrap();
-    let span = format!("execute {function_id}");
+    let on = "00000000-0000-4000-8000-0000000000AA";
+    let mut refused = Vec::new();
+    for (at, (name, data)) in [
+        ("type", json!({ "udid": "U1", "text": TYPED })),
+        // Sent wrong: the error does not repeat it.
+        ("type", json!(TYPED)),
+        ("key", json!(TYPED)),
+        ("key", json!({ "udid": on, "keys": [TYPED] })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let function_id = format!("ios-simulator::{name}");
+        frame(&wire, &function_id, |f| {
+            f["type"] == "registerfunction" && f["id"] == function_id
+        })
+        .await;
+        let id = format!("00000000-0000-4000-8000-00000000000{at}");
+        to_worker
+            .send(json!({ "type": "invokefunction", "invocation_id": id,
+                "function_id": function_id, "data": data }))
+            .unwrap();
+        let answer = frame(&wire, &function_id, |f| {
+            f["type"] == "invocationresult" && f["invocation_id"] == id
+        })
+        .await;
+        refused.push(answer["error"]["message"].as_str().unwrap().to_string());
+    }
+    let spans = ["execute ios-simulator::type", "execute ios-simulator::key"];
+    let all_ended = || spans.iter().all(|span| ended(&wire, span) >= 2);
     for _ in 0..1200 {
-        if ended(&wire, &span) {
+        if all_ended() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -164,10 +198,18 @@ async fn no_payload_goes_to_the_traces() {
     let _ = worker.wait();
     let _ = std::fs::remove_dir_all(&home);
 
+    assert!(all_ended(), "a span never came: nothing was checked");
+    // It got as far as the key itself.
+    assert!(refused[3].contains("unknown key"), "{refused:?}");
     assert!(
-        ended(&wire, &span),
-        "`{span}` never came: nothing was checked"
+        !refused.iter().any(|error| error.contains(TYPED)),
+        "{refused:?}"
     );
     let wire = wire.lock().unwrap();
     assert!(!wire.iter().any(|(_, bytes)| holds(bytes, TYPED)));
+    // Nor is any other error of these in the traces.
+    for told in ["invalid udid", "unknown key"] {
+        let mut traces = wire.iter().filter(|(path, _)| path != "/");
+        assert!(!traces.any(|(_, bytes)| holds(bytes, told)), "{told}");
+    }
 }

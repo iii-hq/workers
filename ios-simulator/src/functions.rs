@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -451,8 +452,8 @@ fn handler_err(e: String) -> Error {
 }
 
 /// What a person types or touches, and the picture of their screen: nobody
-/// observes these.
-const UNOBSERVED: [&str; 5] = [TYPE.0, KEY.0, TOUCH.0, GESTURE.0, FRAME.0];
+/// observes these, and `main` keeps their error texts out of the traces.
+pub const UNOBSERVED: [&str; 5] = [TYPE.0, KEY.0, TOUCH.0, GESTURE.0, FRAME.0];
 
 /// Register one async function whose body gets the shared `Sim`.
 fn register<Req, Resp, F, Fut>(iii: &IIIClient, sim: &Arc<Sim>, (id, desc): (&str, &str), body: F)
@@ -465,7 +466,7 @@ where
     let sim = sim.clone();
     iii.register_function(
         id,
-        RegisterFunction::new_async(move |req: Req| {
+        RegisterFunction::new_async(move |Quiet(req): Quiet<Req>| {
             let sim = sim.clone();
             async move { body(sim, req).await.map_err(handler_err) }
         })

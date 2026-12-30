@@ -107,6 +107,10 @@ async fn run() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading ios-simulator configuration")?;
+    // The variable set in `main` leaves the error texts in the traces: those of
+    // these functions go too. The engine answered, so the SDK's tracer provider
+    // is in place.
+    iii_quiet_traces::install(&functions::UNOBSERVED);
     // Without Xcode there is nothing to drive; fail at boot, not per call.
     let developer_dir = simctl::default_developer_dir()
         .await

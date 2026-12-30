@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -688,7 +689,7 @@ macro_rules! register_terminal_fn {
         let manager = $manager.clone();
         $iii.register_function(
             $id,
-            RegisterFunction::new_async(move |request: $req| {
+            RegisterFunction::new_async(move |Quiet(request): Quiet<$req>| {
                 let manager = manager.clone();
                 async move { manager.$method(request).await.map_err(Error::Handler) }
             })

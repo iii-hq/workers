@@ -525,6 +525,9 @@ version = "0.1.0"
 dependencies = [
  "iii-helpers",
  "opentelemetry_sdk",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

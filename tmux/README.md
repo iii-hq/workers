@@ -1159,7 +1159,8 @@ other call carries it, `write` carries what is typed into the terminal and
 `upload` the file being pasted. Nor can `tmux::accounts::login_start`,
 `login_code` and `credential`, whose calls hold a sign-in's link, its code or
 an account's token. No call of this worker leaves its input or its answer in
-the traces: a span says which function ran, how long it took and how it failed.
+the traces: a span says which function ran, how long it took and how it failed,
+without the error text for `write`, `upload` and those three.
 
 `tmux::terminal::upload` is how a file is pasted into a terminal. It only
 writes a file: `data` (base64, any type, at most 12 MiB decoded) goes to a new

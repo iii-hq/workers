@@ -1367,10 +1367,12 @@ agent's observer (`harness::observe`) of `browser::on-picked`,
 (`NOT_FOR_AGENTS`); any other target may observe them.
 
 These take no observers at all (`NOT_OBSERVABLE`), since their calls carry what
-is typed in a page or read from it, a site's cookies, or somebody's documents:
+is typed in a page or read from it, a site's cookies, a proxy's login, or
+somebody's documents:
 `browser::act`, `run`, `find-in-page`, `snapshot`, `elements`, `dom::read`,
 `frame`, `fetch`, `stealthy-fetch`, `dynamic-fetch`, `auto-fetch`,
-`session-open`, `session-fetch`, `render-html`, `cookies::list`,
+`screenshot-url`, `session-open`, `session-fetch`, `crawl` (`on-crawl-item`
+tells of its pages), `render-html`, `cookies::list`,
 `cookies::set`, `field::get`, `field::edit`, `field::step`, `ask::get`,
 `ask::answer` and `ask::file`. What the first seven take and answer, their
 error texts, and the events of picks and frames are not in the engine's traces

@@ -1187,6 +1187,9 @@ name = "iii-quiet-traces"
 version = "0.1.0"
 dependencies = [
  "iii-helpers",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

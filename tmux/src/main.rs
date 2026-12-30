@@ -9,7 +9,7 @@ use tmux::accounts::project::Projects;
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::{self, Monitor};
-use tmux::functions::{self, Ctx};
+use tmux::functions::{self, Ctx, accounts};
 use tmux::terminal::{self, TerminalManager};
 use tmux::{binary, configuration, install, manifest, ui};
 
@@ -32,6 +32,16 @@ struct Cli {
     #[arg(long)]
     install_tmux: bool,
 }
+
+/// What is typed or pasted in a terminal, a sign-in's link and code and an
+/// account's token: not even the error texts of these are kept in the traces.
+const UNTRACED: [&str; 5] = [
+    accounts::CREDENTIAL,
+    accounts::LOGIN_START,
+    accounts::LOGIN_CODE,
+    "tmux::terminal::write",
+    "tmux::terminal::upload",
+];
 
 async fn wait_for_shutdown_signal() -> Result<()> {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -121,6 +131,10 @@ async fn run() -> Result<()> {
         }
     }
     .into_shared();
+    // The variable set in `main` leaves the error texts in the traces: those of
+    // these functions go too. The engine answered, so the SDK's tracer provider
+    // is in place.
+    iii_quiet_traces::install(&UNTRACED);
     iii_console_ui::register_configuration_identity(&iii, "tmux", configuration::config_id());
 
     let console = ConsoleClients::default();

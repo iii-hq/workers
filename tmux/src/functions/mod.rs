@@ -108,8 +108,9 @@ pub async fn ports_list(ctx: &Ctx, _input: EmptyInput) -> Result<PortsSnapshot, 
 /// code.
 macro_rules! register_fn {
     ($iii:expr, $ctx:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, internal: $internal:literal)? $(, observable: $observable:literal)?) => {{
+        use iii_quiet_traces::Quiet;
         let ctx = $ctx.clone();
-        let registration = iii_sdk::RegisterFunction::new_async(move |input: $input| {
+        let registration = iii_sdk::RegisterFunction::new_async(move |Quiet(input): Quiet<$input>| {
             let ctx = ctx.clone();
             async move {
                 $handler(&ctx, input)

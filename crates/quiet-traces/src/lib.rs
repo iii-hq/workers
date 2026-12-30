@@ -6,8 +6,12 @@
 //! provider at each call, so a provider in front of the SDK's drops them for
 //! the listed functions only.
 //!
-//! shortcut: a list of ids beside the registrations, replace with
-//! `RegisterFunction::trace_payloads(false)` once iii-sdk is 0.28.2 or newer.
+//! [`Quiet`] is for who gets the error: one about an input that is no object
+//! does not repeat it.
+//!
+//! shortcut: a list of ids beside the registrations. From iii-sdk 0.28.2 on,
+//! `RegisterFunction::trace_payloads(false)` can do it for the payloads; the
+//! error texts still need this.
 
 use std::borrow::Cow;
 use std::time::SystemTime;
@@ -17,6 +21,9 @@ use iii_helpers::observability::opentelemetry::trace::{
     Span, SpanBuilder, SpanContext, Status, Tracer, TracerProvider,
 };
 use iii_helpers::observability::opentelemetry::{Context, InstrumentationScope, KeyValue};
+use schemars::{JsonSchema, r#gen::SchemaGenerator, schema::Schema};
+use serde::de::{Deserialize, DeserializeOwned, Deserializer, Error as _};
+use serde_json::Value;
 
 /// The events iii-sdk puts a payload or an error text in.
 const PAYLOAD_EVENTS: [&str; 3] = ["iii.invocation.input", "iii.invocation.output", "exception"];
@@ -124,12 +131,62 @@ impl Span for QuietSpan {
     }
 }
 
+/// A function's input, whose error does not repeat one that is no object: serde
+/// quotes it whole (`invalid type: string "typed", expected struct Write`). The
+/// function's schema is `T`'s.
+pub struct Quiet<T>(pub T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Quiet<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let input = Value::deserialize(deserializer)?;
+        let object = input.is_object();
+        serde_json::from_value(input)
+            .map(Quiet)
+            .map_err(|error| match object {
+                true => D::Error::custom(error),
+                false => D::Error::custom("the input must be an object"),
+            })
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Quiet<T> {
+    fn schema_name() -> String {
+        T::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        T::json_schema(generator)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 
-    /// The only test here: the tracer provider is the whole process's.
+    #[test]
+    fn an_input_that_is_no_object_is_not_repeated() {
+        #[derive(Debug, serde::Deserialize, JsonSchema)]
+        #[allow(dead_code)]
+        struct Write {
+            data: String,
+        }
+        let told = |input: Value| match serde_json::from_value::<Quiet<Write>>(input) {
+            Ok(Quiet(write)) => write.data,
+            Err(error) => error.to_string(),
+        };
+        for input in ["made-up-Passw0rd".into(), 74_317_431.into(), Value::Null] {
+            assert_eq!(told(input), "the input must be an object");
+        }
+        assert_eq!(told(serde_json::json!({})), "missing field `data`");
+        assert_eq!(told(serde_json::json!({ "data": "a" })), "a");
+        assert_eq!(
+            schemars::schema_for!(Quiet<Write>),
+            schemars::schema_for!(Write)
+        );
+    }
+
+    /// The only test of the filter: the tracer provider is the whole process's.
     #[test]
     fn a_listed_function_leaves_no_payload_and_no_error_text() {
         const TYPED: &str = "made-up-Passw0rd";

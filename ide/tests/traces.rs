@@ -124,7 +124,9 @@ impl Engine {
     /// Calls the worker as a page does; the whole answer.
     async fn call(&self, function_id: &str, mut data: Value) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
-        data["_caller_worker_id"] = json!("page");
+        if data.is_object() {
+            data["_caller_worker_id"] = json!("page");
+        }
         self.to_worker
             .send(json!({ "type": "invokefunction", "invocation_id": id,
                 "function_id": function_id, "data": data }))
@@ -251,6 +253,10 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
         ("shell::pty::write", write(json!(74_317_431))),
         ("shell::pty::open", open(json!(TYPED), Value::Null)),
         ("shell::pty::open", open(Value::Null, json!(TYPED))),
+        ("shell::pty::open", json!(TYPED)),
+        ("shell::pty::write", json!(TYPED)),
+        ("shell::pty::attach", json!(TYPED)),
+        ("shell::pty::adopt", json!(TYPED)),
     ] {
         let refused = engine.call(function_id, data).await;
         assert!(refused["error"].is_object(), "{refused}");
@@ -273,10 +279,10 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
     engine.call("shell::pty::sessions", others).await;
 
     for (name, calls) in [
-        ("open", 3),
-        ("write", 3),
-        ("attach", 1),
-        ("adopt", 1),
+        ("open", 4),
+        ("write", 4),
+        ("attach", 2),
+        ("adopt", 2),
         ("sessions", 1),
     ] {
         let span = format!("execute shell::pty::{name}");

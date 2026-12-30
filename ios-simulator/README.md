@@ -129,7 +129,8 @@ fire-and-forget, and nothing is built for a function nobody observes.
 `ios-simulator::type`, `key`, `touch`, `gesture` and `frame` take no observers
 (`NOT_OBSERVABLE`): they carry what a person types and touches, and the picture
 of their screen. No call of this worker leaves its input or its answer in the
-traces: a span says which function ran, how long it took and how it failed.
+traces: a span says which function ran, how long it took and how it failed,
+without the error text for these five. An error does not repeat what was typed.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|

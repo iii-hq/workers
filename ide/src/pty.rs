@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use iii_sdk::{CallAction, IIIClient, RegisterFunction};
@@ -736,7 +737,7 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::open",
-            RegisterFunction::new_async(move |req: OpenRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<OpenRequest>| {
                 let manager = manager.clone();
                 async move { manager.open(req).await.map_err(Error::Handler) }
             })
@@ -749,7 +750,7 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::write",
-            RegisterFunction::new_async(move |req: WriteRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<WriteRequest>| {
                 let manager = manager.clone();
                 async move { manager.write(req).await.map_err(Error::Handler) }
             })
@@ -786,7 +787,7 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::attach",
-            RegisterFunction::new_async(move |req: AttachRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AttachRequest>| {
                 let manager = manager.clone();
                 async move { manager.attach(req).await.map_err(Error::Handler) }
             })
@@ -799,7 +800,7 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::adopt",
-            RegisterFunction::new_async(move |req: AdoptRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AdoptRequest>| {
                 let manager = manager.clone();
                 async move { manager.adopt(req).await.map_err(Error::Handler) }
             })

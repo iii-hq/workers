@@ -69,9 +69,9 @@ fn holds(bytes: &[u8], what: &str) -> bool {
     bytes.windows(what.len()).any(|w| w == what.as_bytes())
 }
 
-/// Whether a span of `name` ended. The SDK also tells of each span as it starts,
+/// How many spans of `name` ended. The SDK also tells of each span as it starts,
 /// with no payload yet.
-fn ended(wire: &Wire, name: &str) -> bool {
+fn ended(wire: &Wire, name: &str) -> usize {
     let each = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
     let wire = wire.lock().unwrap();
     wire.iter()
@@ -83,7 +83,8 @@ fn ended(wire: &Wire, name: &str) -> bool {
         .flat_map(|batch| each(&batch, "resourceSpans"))
         .flat_map(|resource| each(&resource, "scopeSpans"))
         .flat_map(|scope| each(&scope, "spans"))
-        .any(|span| span["name"] == name && span["endTimeUnixNano"] != "0")
+        .filter(|span| span["name"] == name && span["endTimeUnixNano"] != "0")
+        .count()
 }
 
 /// The first frame of the bus that `is` the one.
@@ -170,6 +171,9 @@ async fn no_payload_goes_to_the_traces() {
             "terminal::upload",
             json!({ "terminal_id": "none", "access_key": "made-up-key", "name": "a", "data": 74_317_431 }),
         ),
+        ("accounts::login_code", json!(CODE)),
+        ("terminal::write", json!(CODE)),
+        ("terminal::upload", json!(CODE)),
     ] {
         let function_id = format!("tmux::{name}");
         frame(&wire, &function_id, |f| {
@@ -187,20 +191,20 @@ async fn no_payload_goes_to_the_traces() {
         refused.push(answer["error"]["message"].as_str().unwrap().to_string());
     }
 
-    for name in [
-        "accounts::login_code",
-        "terminal::write",
-        "terminal::upload",
+    for (name, calls) in [
+        ("accounts::login_code", 4),
+        ("terminal::write", 3),
+        ("terminal::upload", 2),
     ] {
         let span = format!("execute tmux::{name}");
         for _ in 0..1200 {
-            if ended(&wire, &span) {
+            if ended(&wire, &span) >= calls {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(
-            ended(&wire, &span),
+            ended(&wire, &span) >= calls,
             "`{span}` never came: nothing was checked"
         );
     }
@@ -219,7 +223,14 @@ async fn no_payload_goes_to_the_traces() {
         wire.iter()
             .any(|(path, bytes)| path != "/" && holds(bytes, what))
     };
-    for kept in [CODE, "74317431", "made-up-key"] {
+    // The last two are errors of `login_code` and `write`.
+    for kept in [
+        CODE,
+        "74317431",
+        "made-up-key",
+        "This sign-in is over",
+        "engine-stamped caller identity",
+    ] {
         assert!(!traced(kept), "{kept} is in the traces");
     }
 }
