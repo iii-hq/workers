@@ -14,7 +14,8 @@ use engine_fixture::{Engine, spawn_engine, test_init_options};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, RegisterFunction, register_worker};
 use model::{
-    ALL_AT_THEIR_LIMIT, FIRST, FIRST_AT_ITS_LIMIT, FIRST_CUT_OFF, MARKER, Model, REFUSED, SECOND,
+    ALL_AT_THEIR_LIMIT, FIRST, FIRST_AT_ITS_LIMIT, FIRST_CUT_OFF, FIRST_STALLS, MARKER, Model,
+    REFUSED, SECOND,
 };
 use serde_json::{Value, json};
 
@@ -58,7 +59,8 @@ fn built(variable: &str) -> OsString {
 
 async fn call(iii: &IIIClient, id: &str, payload: Value) -> Result<Value, Error> {
     iii.call(CallRequest {
-        timeout_ms: Some(30_000),
+        // Longer than a title takes when a model doesn't answer.
+        timeout_ms: Some(110_000),
         ..CallRequest::new(id, payload)
     })
     .await
@@ -144,6 +146,16 @@ async fn titles_and_drafts_through_the_real_router() {
         assert_eq!(written["title"], format!("Named by {SECOND}"), "{text}");
         assert_eq!(written["model"], format!("openai::{SECOND}"), "{text}");
         assert_eq!(models(&model.asked()), [FIRST, SECOND], "{text}");
+    }
+
+    // One that doesn't answer is hung up on for real, and the next one writes.
+    let written = title(&iii, FIRST_STALLS).await.unwrap();
+    assert_eq!(written["model"], format!("openai::{SECOND}"));
+    assert_eq!(models(&model.asked()), [FIRST, SECOND]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while model.hung_up() == 0 {
+        assert!(Instant::now() < deadline, "the first model still writes");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     // Nobody can write now.
