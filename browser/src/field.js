@@ -198,7 +198,8 @@
     if (isArea(el) || !isInput(el)) return 'enter'
     if (el.type === 'search' || el.getAttribute('role') === 'searchbox') return 'search'
     const form = formOf(el)
-    if (later.some((other) => !form || formOf(other) === form)) return 'next'
+    const formAround = (other) => (isFrame(other) ? other.closest('form') : formOf(other))
+    if (later.some((other) => !form || formAround(other) === form)) return 'next'
     return form ? 'go' : 'done'
   }
 
@@ -320,7 +321,8 @@
   /** Frames by number, for `step` and `element`. */
   const named = new Map()
 
-  /** What stands around `now`, looked at now and then. */
+  /** What stands around `now`, looked at now and then. A frame in a form (the
+   * card of a payment) counts as one field of it until somebody is in it. */
   let around = null
   const lookAround = (el) => {
     const time = performance.now()
@@ -330,7 +332,7 @@
     const stops = stopsWith(el)
     for (const stop of stops) {
       if (stop === el) before = fields.length
-      if (!isFrame(stop)) fields.push(stop)
+      if (!isFrame(stop) || (stop !== el && stop.closest('form'))) fields.push(stop)
     }
     around = { el, time, before, count: fields.length, later: stops.at(-1) !== el }
     if (isFrame(el)) return around
@@ -487,7 +489,11 @@
    * (the spaces of a card number) while somebody typed on in it. */
   const placeIn = (from, to, at) => {
     if (from === to) return at
-    const [a, b] = [from.toLowerCase(), to.toLowerCase()]
+    // Not where that makes another length of it, as of `İ`.
+    const [a, b] = [from, to].map((text) => {
+      const low = text.toLowerCase()
+      return low.length === text.length ? low : text
+    })
     let head = 0
     while (head < a.length && head < b.length && a[head] === b[head]) head++
     if (at <= head) return at
@@ -524,9 +530,11 @@
       const now = textOf(el)
       const [head, tail] = [now.slice(0, from), now.slice(to)]
       if (el.type === 'number') text = pointed(text, head + tail)
+      // As much as there is room for: nothing that stands there makes any.
+      const room = el.type === 'email' && el.maxLength >= 0 ? el.maxLength - (head + tail).length : Infinity
+      text = text.slice(0, Math.max(0, room))
       carets.set(el, from + text.length)
       text = head + text + tail
-      if (el.type === 'email' && el.maxLength >= 0) text = text.slice(0, el.maxLength)
       making = { el }
       el.select()
     } else {
@@ -541,7 +549,9 @@
         composed: true,
       }),
     )
-    if (goes && focused() === el) {
+    // One that the page calls off it may write by itself.
+    const taken = !goes || focused() === el
+    if (goes && taken) {
       command(text ? 'insertText' : 'delete', false, text)
       if (making) {
         const { value = el.value } = making
@@ -550,7 +560,7 @@
     }
     making = null
     key('keyup', focused())
-    return true
+    return taken
   }
 
   /** Applies a viewer's edits, in order, to the field they are for: `from`,

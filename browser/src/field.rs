@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chromiumoxide::Page;
@@ -219,9 +219,13 @@ struct Answer {
 /// page's own) and its context there.
 type DocKey = (Option<String>, i64);
 
+/// Documents are numbered on through tabs that sleep and workers that start
+/// again: an edit that comes late finds no other field by its field's id.
+static DOCS: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(now_ms().unsigned_abs()));
+
 struct Doc {
     /// Its number in the ids of its fields.
-    number: u32,
+    number: u64,
     unique: String,
     frame: String,
     seq: u64,
@@ -248,7 +252,6 @@ struct Record {
 #[derive(Default)]
 struct Inner {
     docs: HashMap<DocKey, Doc>,
-    numbers: u32,
     /// The targets of frames of other sites, by their CDP session.
     targets: HashMap<String, String>,
     attaching: HashSet<String>,
@@ -623,9 +626,8 @@ impl Fields {
         } else if inner.docs.len() >= MAX_DOCS {
             return;
         }
-        inner.numbers += 1;
         let doc = Doc {
-            number: inner.numbers,
+            number: DOCS.fetch_add(1, Ordering::Relaxed),
             unique: context["uniqueId"].as_str().unwrap_or_default().to_string(),
             frame: frame.to_string(),
             seq: 0,
@@ -973,7 +975,14 @@ impl Fields {
             inner.current = None;
         }
         inner.asked.retain(|_, at| time - *at < ASKED);
-        inner.taken.retain(|_, taken| time - taken.at < REMEMBERED);
+        let mut taken = std::mem::take(&mut inner.taken);
+        taken.retain(|viewer, taken| {
+            if inner.is_there(viewer) {
+                taken.at = time;
+            }
+            time - taken.at < REMEMBERED
+        });
+        inner.taken = taken;
         let mut ack = BTreeMap::new();
         let mut refused = BTreeMap::new();
         let there = |(viewer, _): &(&String, &Taken)| inner.is_there(viewer);
@@ -1042,11 +1051,9 @@ impl Fields {
             edits,
             done: Done::Host(applied),
         };
-        if let Err(work) = self.queue(work) {
-            // Not taken, and so sent again.
-            let (Work::Edit { done, .. } | Work::Step { done, .. }) = work;
-            done.done();
-        }
+        // Without room for it, it is sent again. The host hears nothing then,
+        // and holds what follows as for one that is late.
+        let _ = self.queue(work);
     }
 
     fn queue(&self, work: Work) -> Result<(), Work> {
@@ -1324,14 +1331,21 @@ impl Session {
         if !self.fields.watching.load(Ordering::Relaxed) {
             return;
         }
-        let nobody = {
+        let nobody = || {
             let mut inner = self.fields.lock();
             inner.asked.retain(|_, at| at.elapsed() < ASKED);
             let asks = self.fields.asks.are_on();
             !asks && inner.asked.is_empty() && inner.viewers.is_empty() && inner.streams.is_empty()
         };
-        if nobody {
-            self.fields.uninstall().await;
+        if !nobody() {
+            return;
+        }
+        self.fields.uninstall().await;
+        // Somebody came on the way, and took it for followed.
+        if !nobody()
+            && let Err(error) = self.fields.install().await
+        {
+            tracing::debug!(session_id = %self.id, %error, "the page's fields are not followed");
         }
     }
 
