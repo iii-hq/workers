@@ -5040,7 +5040,7 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
-                sessions.previews.reap();
+                sessions.previews.reap(&sessions.list_tabs());
                 let live = sessions.live_sessions();
                 let reaps = live.iter().map(|session| async {
                     session.reap_asks(&sessions.emitter).await;

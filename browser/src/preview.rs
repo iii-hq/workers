@@ -267,7 +267,14 @@ impl Previews {
     }
 
     /// Drop those whose lease lapsed, and hand again what was lost.
-    pub fn reap(&self) {
+    pub fn reap(&self, tabs: &[Arc<Tab>]) {
+        // A window whose page closed before it was a tab leaves one behind.
+        self.tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|id, thumb| {
+                Arc::strong_count(thumb) > 1 || tabs.iter().any(|tab| tab.id == *id)
+            });
         let now = Instant::now();
         for thumb in self.all() {
             thumb.pulls.resend_lost();
