@@ -35,7 +35,7 @@ import {
 } from '@iii-dev/console-ui'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
+import { useCopyFlash, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Send, SlidersHorizontal as Sliders, Square, User } from '@iii-workers/icons'
 
 type Props = PageRenderProps & { host: Host }
@@ -225,8 +225,10 @@ function LoadingRows({ rows = 3 }: { rows?: number }) {
   )
 }
 
-export function TailscalePage({ host, onRequestClose, panelSide, commands }: Props) {
-  const [section, setSection] = useState<Section>('overview')
+export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, commands }: Props) {
+  const [keptSection, setSection] = usePaneState<string>(`tailscale:${paneId || tabId}:section`, 'overview')
+  // The browser may hold a section that this version doesn't have.
+  const section = sections.find(({ id }) => id === keptSection)?.id ?? 'overview'
   const [status, setStatus] = useState<Status | null>(null)
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [busy, setBusy] = useState(false)
@@ -245,6 +247,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
+    // Not after the calls: a section loads beside them, and its error stays.
+    setError(null)
     try {
       const [nextStatus, nextConfiguration] = await Promise.all([
         call<Status>('tailscale::status'),
@@ -253,7 +257,6 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       setStatus(nextStatus)
       setConfiguration(nextConfiguration)
       setUpdatedAt(Date.now())
-      setError(null)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -468,8 +471,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   }, [call])
 
   useEffect(() => {
-    if (section === 'network' && dns === null) void loadNetwork()
-  }, [section, dns, loadNetwork])
+    // Files loads the DNS status too, so that one says nothing about this section.
+    if (section === 'network' && exitNodes === null) void loadNetwork()
+  }, [section, exitNodes, loadNetwork])
 
   const runNetcheck = useCallback(
     () =>

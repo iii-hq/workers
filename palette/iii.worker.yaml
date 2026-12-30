@@ -1,0 +1,12 @@
+iii: v1
+name: palette
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: palette
+tags: [palette, search, command-palette, quick-open, iii-app]
+description: Ranks what a command palette (⌘K) lists, the same for every app. `palette::search` puts the app's own rows with this engine's chats, workers and functions, the best match first and the kinds in a fixed order; `palette::picked` remembers what was chosen, so the last picks lead the next time.
+dependencies:
+  state: "latest"
