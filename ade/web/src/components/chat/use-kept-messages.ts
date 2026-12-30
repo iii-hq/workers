@@ -73,18 +73,23 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 }
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
-/** Whether `stored` can be `file`: the session tidies a name, and numbers one it has. */
-function isStoredAs(stored: LostFile, file: LostFile): boolean {
+/** Whether `stored` can be `file`: the session tidies a name, and numbers one it has. It
+ *  numbers the file's own name, not the one the chip got beside another of that name. */
+function isStoredAs(
+  stored: LostFile,
+  { name: shown, size, file }: LostFile & { file?: File },
+): boolean {
+  if (stored.size !== size) return false
   const plain = (name: string) => name.normalize('NFC').trim().toLowerCase()
-  const [name, had] = [plain(stored.name), plain(file.name)]
-  // As the session splits a name: `.tar.gz` and its like whole.
-  const end = /^.+?((?:\.tar)?\.[^\s./\\]{1,12})$/.exec(had)?.[1] ?? ''
-  const stem = had.slice(0, had.length - end.length)
-  const number =
-    name.startsWith(`${stem}-`) && name.endsWith(end)
-      ? name.slice(stem.length + 1, name.length - end.length)
-      : ''
-  return stored.size === file.size && (name === had || /^\d+$/.test(number))
+  const name = plain(stored.name)
+  return [shown, file?.name || shown].map(plain).some((had) => {
+    if (name === had) return true
+    // As the session splits a name: `.tar.gz` and its like whole.
+    const end = /^.+?((?:\.tar)?\.[^\s./\\]{1,12})$/.exec(had)?.[1] ?? ''
+    const stem = `${had.slice(0, had.length - end.length)}-`
+    if (!name.startsWith(stem) || !name.endsWith(end)) return false
+    return /^\d+$/.test(name.slice(stem.length, name.length - end.length))
+  })
 }
 
 /**

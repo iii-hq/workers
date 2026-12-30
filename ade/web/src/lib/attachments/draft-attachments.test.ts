@@ -5,6 +5,7 @@ import {
   createDraftAttachmentStore,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  draftFromMeta,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
@@ -113,6 +114,49 @@ describe('reconcileDraftAttachments', () => {
     expect(next?.[1]).toBe(hydrated)
     expect(reconcileDraftAttachments([hydrated], undefined)).toBeUndefined()
   })
+
+  // Prevents: a file at its old place in words another device wrote on.
+  it('takes the place a mark in the new words has', () => {
+    const hydrated = picked('local-1', { attachmentId: 'a_1', offset: 5 })
+    const moved = chip('a_1', { attachmentId: 'a_1', offset: 9 })
+    expect(reconcileDraftAttachments([hydrated], [moved])).toEqual([
+      { ...hydrated, offset: 9 },
+    ])
+  })
+})
+
+describe('draftFromMeta', () => {
+  const parked = (id: string) => ({
+    attachment_id: id,
+    session_id: 's',
+    name: `${id}.png`,
+    mime: 'image/png',
+    size: 3,
+    sha256: '',
+    created_at: 0,
+  })
+
+  it('puts a file where the words of the draft have its mark', () => {
+    const { draftText, draftAttachments } = draftFromMeta({
+      draft: 'make @attachment(id="a_1") red',
+      draft_attachments: [parked('a_1'), parked('a_2')],
+    })
+    expect(draftText).toBe('make  red')
+    expect(draftAttachments?.map((a) => [a.id, a.offset])).toEqual([
+      ['a_1', 5],
+      ['a_2', undefined],
+    ])
+  })
+
+  it('leaves a draft without marks as it is', () => {
+    expect(draftFromMeta({ draft: 'hi' })).toEqual({ draftText: 'hi' })
+    const { draftText, draftAttachments } = draftFromMeta({
+      draft: 'hi',
+      draft_attachments: [parked('a_1')],
+    })
+    expect(draftText).toBe('hi')
+    expect(draftAttachments?.[0].offset).toBeUndefined()
+  })
 })
 
 describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
@@ -198,12 +242,16 @@ describe('mergeSyncedAttachments', () => {
     const current = [picked('shot'), chip('a_2', { attachmentId: 'a_2' })]
     const file = new File(['x'], 'a_2.png', { type: 'image/png' })
     const next = mergeSyncedAttachments(current, [
-      chip('shot', { attachmentId: 'a_1' }),
+      chip('shot', { attachmentId: 'a_1', name: 'shot-2.png' }),
       chip('a_2', { attachmentId: 'a_2', file, dataUrl: 'data:thumb' }),
       picked('never-attached'),
     ])
     expect(next).toHaveLength(2)
-    expect(next[0]).toMatchObject({ id: 'shot', attachmentId: 'a_1' })
+    expect(next[0]).toMatchObject({
+      id: 'shot',
+      attachmentId: 'a_1',
+      name: 'shot-2.png',
+    })
     expect(next[0].file).toBe(current[0].file)
     expect(next[1]).toMatchObject({ id: 'a_2', file, dataUrl: 'data:thumb' })
   })

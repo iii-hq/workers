@@ -442,6 +442,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::handoff"
             | "iii-cloud::agent::send"
             | "iii-cloud::agent::answer"
+            | "iii-cloud::agents::allow"
             | "iii-cloud::disconnect"
             | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"
@@ -583,6 +584,23 @@ fn forbidden_unprefixed_step(
         return Some(
             "ending a milestone and how many agents work on a project are the person's, on the \
              board — a step doesn't say who calls, so kanban would take it for them",
+        );
+    }
+    if function_id.starts_with("kanban::team::")
+        || matches!(
+            function_id,
+            "kanban::member::invite"
+                | "kanban::member::remove"
+                | "kanban::board::rekey"
+                | "kanban::backup::create"
+                | "kanban::backup::restore"
+                | "kanban::inbox::read"
+        )
+    {
+        return Some(
+            "who shares a board, what goes to the team's, its backups and what the person has \
+             read are theirs to say — a step doesn't say who calls, so kanban would take it for \
+             them",
         );
     }
     // What the chat's box lists while the person types, as every mention.
@@ -1999,6 +2017,17 @@ mod tests {
                 ("kanban::milestone::reopen", "the person's, on the board"),
                 ("kanban::milestone::delete", "the person's, on the board"),
                 ("kanban::project::agents", "the person's, on the board"),
+                ("kanban::team::setup", "theirs to say"),
+                ("kanban::team::join", "theirs to say"),
+                ("kanban::team::leave", "theirs to say"),
+                ("kanban::team::share", "theirs to say"),
+                ("kanban::team::call", "theirs to say"),
+                ("kanban::member::invite", "theirs to say"),
+                ("kanban::member::remove", "theirs to say"),
+                ("kanban::board::rekey", "theirs to say"),
+                ("kanban::backup::create", "theirs to say"),
+                ("kanban::backup::restore", "theirs to say"),
+                ("kanban::inbox::read", "theirs to say"),
                 ("kanban::mention::get", "for the chat's box"),
                 ("kanban::mention::milestone::search", "for the chat's box"),
                 ("kanban::project::options", "a widget's form"),
@@ -2019,6 +2048,9 @@ mod tests {
                 "kanban::milestone::create",
                 "kanban::ticket::plan",
                 "kanban::ticket::criterion",
+                "kanban::ticket::claim",
+                "kanban::member::list",
+                "kanban::inbox::list",
             ] {
                 assert_eq!(forbidden_step(&format!("{prefix}{id}"), true), None, "{id}");
             }

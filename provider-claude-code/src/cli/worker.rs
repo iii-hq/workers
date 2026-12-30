@@ -489,6 +489,7 @@ impl Worker {
                 model: true,
                 effort: true,
                 attachments: true,
+                attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
                 clear: true,
@@ -1684,6 +1685,15 @@ mod tests {
         let capabilities = w.describe().await["capabilities"].clone();
         assert_eq!(capabilities["delegation"], true, "{capabilities}");
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
+    }
+
+    // Prevents: the Chat leaving a file's place out of the words for an agent
+    // that reads its name there.
+    #[tokio::test]
+    async fn describe_declares_that_a_files_token_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let capabilities = worker(dir.path()).describe().await["capabilities"].clone();
+        assert_eq!(capabilities["attachment_mentions"], true, "{capabilities}");
     }
 
     // Prevents: every Claude Code conversation refusing the Chat's /compact

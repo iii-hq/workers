@@ -6,6 +6,8 @@
 import type { Attachment } from '@/types/chat'
 
 interface Bytes {
+  /** Its own, which its chip may not have. */
+  name?: string
   bytes: ArrayBuffer
   lastModified: number
 }
@@ -26,6 +28,7 @@ export async function putWithFiles<T extends { attachments: Attachment[] }>(
           ? {
               ...rest,
               file: {
+                name: file.name,
                 bytes: await file.arrayBuffer(),
                 lastModified: file.lastModified,
               },
@@ -45,7 +48,8 @@ export function readWithFiles<T extends { attachments: Attachment[] }>(
     const { file, name, type } = stored
     if (!file || !('bytes' in file) || file instanceof Blob) return stored
     const { bytes, lastModified } = file
-    return { ...stored, file: new File([bytes], name, { type, lastModified }) }
+    const own = file.name ?? name
+    return { ...stored, file: new File([bytes], own, { type, lastModified }) }
   })
   return { ...value, attachments } as T
 }

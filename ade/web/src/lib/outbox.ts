@@ -174,7 +174,11 @@ const FIRST = 'iii-console-outbox:'
 const firstWords = {
   write(message: KeptMessage): void {
     const { attachments, ...rest } = message
-    const lostFiles = attachments.map(({ name, size }) => ({ name, size }))
+    // By the name on the person's disk: a second `image.png` is `image-2.png` here.
+    const lostFiles = attachments.map(({ file, name, size }) => ({
+      name: file?.name || name,
+      size,
+    }))
     try {
       const words = JSON.stringify({ ...rest, lostFiles })
       localStorage.setItem(`${FIRST}${message.id}`, words)

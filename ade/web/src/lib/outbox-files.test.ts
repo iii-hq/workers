@@ -8,7 +8,8 @@ const file = new File(['%PDF-1.4'], 'map.pdf', {
 })
 const map: Attachment = {
   id: 'a',
-  name: 'map.pdf',
+  // Beside another `map.pdf`.
+  name: 'map-2.pdf',
   size: 8,
   type: 'application/pdf',
   file,

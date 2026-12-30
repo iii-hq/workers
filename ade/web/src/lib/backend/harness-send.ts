@@ -204,7 +204,7 @@ export interface HarnessQueuedMessage {
   entry_id: string
   message: {
     role: string
-    content?: Array<{ type: string; text?: string }>
+    content?: Array<{ type: string; text?: string; attachment_id?: string }>
   }
   origin?: unknown
   /** How the row reached the session: `direct` is a person (or a client acting

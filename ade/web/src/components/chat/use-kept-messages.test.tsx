@@ -158,6 +158,22 @@ it('one whose files the page took with it names those the draft lacks', async ()
   expect(steps[0]).toBe('not sent: plan.pdf')
 })
 
+// A second `image.png` is `image-2.png` on its chip, and the session numbers it anew.
+it('a picture numbered here and again by the session does not come back twice', async () => {
+  const picture = {
+    ...plan,
+    name: 'image-2.png',
+    file: new File(['png'], 'image.png'),
+  }
+  left.messages = [{ ...message('preparing', [picture]), wordsSaved: true }]
+  draft = {
+    text: 'Mine',
+    attachments: [{ ...plan, id: 'stored', name: 'image-3.png' }],
+  }
+  await open()
+  expect(steps.filter((step) => step.startsWith('back'))).toEqual([])
+})
+
 it('an old draft that still has the file of a message that arrived is cleared', async () => {
   hasMessage.mockResolvedValue(true)
   const lostFiles = [{ name: 'plan.pdf', size: 3 }]
