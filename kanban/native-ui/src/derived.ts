@@ -11,7 +11,7 @@ import { opened } from './choices'
 import { matcher } from './filters'
 import { faceHue, isShown, type Names, ordered, type Scene } from './look'
 import type { Need } from './overview'
-import { known, overview, when } from './pulse'
+import { every, known, overview, when } from './pulse'
 import type { RowContext } from './rows'
 import { type Stage, stagesOf } from './stages'
 import {
@@ -24,13 +24,13 @@ import {
   meta,
   milestoneOf,
   milestones,
-  nameOf,
   projectOf,
   projects,
   releases,
   scope,
+  signed,
 } from './state'
-import { asks, byTicket, sending, waitsOf } from './waiting'
+import { asks, byTicket, forOthers, sending, waitsOf } from './waiting'
 
 /** The tickets of a column that pass the filters, worked out again only for a column that changed: null while there are none. */
 const judge = createRoot(() =>
@@ -62,6 +62,7 @@ export const passing = createRoot(() =>
 const all = createRoot(() => createMemo(() => allRows(lanes())))
 
 export const asksOf = createRoot(() => createMemo(() => byTicket(asks())))
+const others = createRoot(() => createMemo(() => forOthers(asks())))
 
 /** The columns and what they stand for: the same object until the configuration is read again. */
 const board = createRoot(() =>
@@ -113,7 +114,7 @@ const needs = createRoot(() =>
 
 /** What a page of its own says of its ticket, by its project's answer: whatever project the root shows, if there is one. */
 export const toldOf = (t: Pick<Summary, 'id' | 'project_id' | 'status' | 'met'>) => {
-  const o = known(t.project_id ?? '')
+  const o = known(t.project_id ?? every())
   const need = o?.for_you.find((n) => n.ticket.id === t.id && n.kind === 'ready')
   return {
     ready: !!need && still(need, t, board().stages.get(t.status)),
@@ -132,7 +133,7 @@ export const workOf = (id: string) => told().work.get(id)
 const waiting = createRoot(() =>
   createMemo(
     () => {
-      const asked = waitsOf(all(), asksOf())
+      const asked = waitsOf(all(), asksOf(), others())
       for (const [id, need] of needs()) if (!asked.has(id)) asked.set(id, need.at)
       return asked
     },
@@ -217,6 +218,7 @@ export const rowContext = (chosen: ReadonlySet<string> = NONE): RowContext => ({
   ...lookups(),
   match: matchContext(),
   asks: asksOf(),
+  others: others(),
   needs: needs(),
   work: told().work,
   sending: sending(),
@@ -228,7 +230,7 @@ export const rowContext = (chosen: ReadonlySet<string> = NONE): RowContext => ({
 const gone = (what: string) => (meta() ? `a ${what} that is gone` : `a ${what}`)
 
 export const names: Names = {
-  person: nameOf,
+  person: signed,
   project: (id) => projectOf(id)?.name ?? gone('project'),
   release: (id) => releases().find((r) => r.id === id)?.name ?? gone('release'),
   milestone: (id) => milestoneOf(id)?.name ?? gone('milestone'),

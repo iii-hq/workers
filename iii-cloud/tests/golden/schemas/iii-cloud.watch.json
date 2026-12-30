@@ -32,13 +32,13 @@
         "description": "Who made a deployment, when it was an agent.",
         "properties": {
           "agent": {
-            "description": "The hand-off's id.",
-            "type": "string"
+            "description": "The hand-off's id. Null: it had none, and the person lets agents deploy there.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "agent"
-        ],
         "type": "object"
       },
       "DeployCommit": {
@@ -263,7 +263,7 @@
             "type": "null"
           }
         ],
-        "description": "An agent made it, in this hand-off. Absent: a person did."
+        "description": "An agent made it. Absent: a person did."
       },
       "check_id": {
         "default": null,

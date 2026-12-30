@@ -734,6 +734,7 @@ type ChangeEvent = {
 | `iii-cloud::problem::skip` | page only | `{environment_id: uuid, code: string, skip: boolean}`: "skip for now" of a cloud warning, per environment and code, in `skipped_problems` (`Status.skipped_problems`); `skip: false` undoes it. Only `LOCAL_CONFIG_NOT_SET`; any other code is `INVALID_REQUEST`. The next check's matching plan problems get `skipped` and severity `info` | `ProblemsSkipped` |
 | `iii-cloud::config::import` | page only | `{environment_id: uuid, dry_run: boolean, expected_version?: integer}`. Reads the compose file's `engine.workers.configuration` `fs` adapter `directory` (relative to the compose file, from the person's folder, inside the repository, not a link) and its `*.yaml` entries (`id`, `name`, `description`, `value`; plain files, at most 1 MiB), as the engine's `fs` adapter does. An entry maps to the container whose config it is (its `config_name`, else `<namespace>-<key>`, else the bare key), which must be a worker of `GET …/config`; iii cloud keeps console config by container key, and `LOCAL_CONFIG_NOT_SET` goes once one container key has an entry. `value` is flattened to dotted keys (lists whole, nulls left out). Keys `GET …/config` marks not editable go to `set_elsewhere`; secret-looking keys (SECRET, TOKEN, KEY, PASSWORD, PRIVATE, CREDENTIAL in the last segment) unless the value is a `${NAME}` reference, and credential-looking values, go to `left_out`, by key only. A dry run reads only and returns the values of `fields`; an apply refuses a moved version (`CONFIG_CHANGED`) or an unapplied console draft (`CONFIG_DRAFT_PENDING`), sends `PATCH …/config/draft` with the imported fields alone, then `POST …/config/apply {expected_version}` (409 → `CONFIG_CHANGED`, 403 → `ROLE_REQUIRED`), refreshes status and returns no values | `ConfigImported` |
 | `iii-cloud::override::choose` | page only | `{environment_id: uuid, setting: string, choice: "file" \| "console"}`: the person's pick for a console override of the newest check, kept in `override_choices` per environment and setting with the hashes of its console and file values; a changed pair drops out of `Status.override_choices`. `NO_SUCH_OVERRIDE` when the newest check has no such override | `OverrideChosen` |
+| `iii-cloud::agents::allow` | page only | `{environment_id: uuid, deploy: boolean}`: the person lets any agent on this machine deploy a ready check there (`auto::deploy {check_id}`), until it is false again. On only from a screen, never for production. Kept in `agents_deploy`, `Status.agents_deploy` | `AgentsAllowed` |
 | `iii-cloud::deploy` | page, agent | `{check_id: string, pr?: number, deployment_id?: string}` | `Deploy` |
 | `iii-cloud::watch` | agent, page | `{deployment_id?: uuid}` | `Deploy` |
 | `iii-cloud::on-change` | worker only | `ChangeEvent` | `ChangeEvent` |
@@ -983,6 +984,8 @@ rules:
   - '!iii-cloud::config::import'
   # The person's pick for a console override.
   - '!iii-cloud::override::choose'
+  # Lets any agent deploy to an environment: the person's word.
+  - '!iii-cloud::agents::allow'
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
