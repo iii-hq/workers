@@ -1,4 +1,5 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { changeColorsAtOnce } from './at-once'
 
 /**
  * How the console looks on this device, beside light and dark
@@ -83,7 +84,10 @@ export function applyAppearance(prefs: AppearancePrefs): void {
     'data-chat-width',
     prefs.chatWidth === DEFAULT_APPEARANCE.chatWidth ? null : prefs.chatWidth,
   )
-  setOrRemove('data-contrast', drawnContrast(prefs.contrast))
+  const contrast = drawnContrast(prefs.contrast)
+  if (contrast !== document.documentElement.getAttribute('data-contrast')) {
+    changeColorsAtOnce(() => setOrRemove('data-contrast', contrast))
+  }
   const { style } = document.documentElement
   if (prefs.panelMs === DEFAULT_APPEARANCE.panelMs) {
     style.removeProperty('--panel-duration')
