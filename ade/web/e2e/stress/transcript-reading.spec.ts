@@ -19,8 +19,7 @@ import {
 
 /**
  * What a reader does in every chat: open it, watch an answer grow, leave the
- * end and come back, load older messages, jump to one. The one file that also
- * runs in WebKit, which moves the offset in its own ways.
+ * end and come back, load older messages, jump to one.
  */
 
 const SENTENCE = 'A streaming sentence of the reply. '

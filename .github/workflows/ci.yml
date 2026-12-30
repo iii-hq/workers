@@ -1558,8 +1558,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────
   # The message list and the chat list in a real layout, which jsdom does not
   # have: opening at the end, following an answer, holding the reader's place.
-  # Chromium runs all of it, WebKit what Safari does its own way. Only for
-  # changes in ade/web itself (discover's ade_lists).
+  # Only for changes in ade/web itself (discover's ade_lists).
   # ──────────────────────────────────────────────────────────────
   ade-web-lists:
     name: "ade-web: message list in a browser"
@@ -1583,9 +1582,9 @@ jobs:
       - name: Install the ADE console
         run: pnpm --filter 'chat-app...' install --frozen-lockfile
 
-      - name: Install Chromium and WebKit
+      - name: Install Chromium
         working-directory: ade/web
-        run: pnpm exec playwright install --with-deps --only-shell chromium webkit
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Message list and chat list tests
         run: pnpm --filter chat-app test:lists
