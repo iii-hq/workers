@@ -79,6 +79,10 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
+  something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
+  approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
+  `harness::waiting::needs-person`.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

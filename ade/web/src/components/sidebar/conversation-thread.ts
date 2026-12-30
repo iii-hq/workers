@@ -154,6 +154,7 @@ export function conversationThread(
     updatedAt: iso(conversation.updatedAt),
     hasPendingApprovals: activity === 'approval',
     hasPendingUserInput: activity === 'question',
+    hasPendingUserAction: activity === 'action',
     runningSubagentCount: options.runningSubagentCount ?? 0,
     ...runOf(activity, conversation, options.failureSeen ?? false),
   }
