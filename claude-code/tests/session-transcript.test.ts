@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
@@ -211,6 +212,25 @@ describe('live child session', () => {
       ],
       usage: { input: 5, output: 42, cache_read: 0, cache_write: 0 },
     });
+  });
+
+  // The ADE tells a turn from these, and reads the same file in its own test.
+  it('opens a turn with its prompt and names its entries as written down', async () => {
+    const file = new URL('../../harness/tests/golden/transcript-ids.json', import.meta.url);
+    const { prefix } = JSON.parse(readFileSync(file, 'utf8')).claude_code_child as { prefix: string };
+    const fake = fakeIii();
+    await run(
+      fake,
+      { prompt: 'x', session_id: 'named-1', parent_session_id: 'p-1' },
+      streamedTurn,
+    );
+    const written = fake.calls
+      .filter((c) => c.function_id === 'session::append')
+      .map((c) => c.payload as { entry_id?: string; message: { role: string } });
+    expect(written[0].message.role).toBe('user');
+    const own = written.filter((entry) => entry.message.role === 'assistant');
+    expect(own.length).toBeGreaterThan(0);
+    for (const { entry_id } of own) expect(entry_id?.startsWith(prefix)).toBe(true);
   });
 
   it('gives a streamed reply the time it was complete, and the time it began until then', async () => {

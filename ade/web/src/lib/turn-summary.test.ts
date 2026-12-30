@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import ids from '../../../../harness/tests/golden/transcript-ids.json'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import {
   assistantHeaderIds,
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
+  isSentNotice,
   turnTimes,
 } from './turn-summary'
 
@@ -359,5 +361,32 @@ describe('turnTimes', () => {
     expect(harnessTurnOf('e_t_1_1_assistant:0')).toBe('t_1')
     expect(harnessTurnOf('e_t_1_1_assistant')).toBe('t_1')
     expect(harnessTurnOf('local-uid')).toBeNull()
+  })
+
+  // The harness and claude-code write these; their tests read the same file.
+  it('reads the ids the workers have written down', () => {
+    expect(harnessTurnOf(ids.reply.entry_id)).toBe(ids.reply.turn_id)
+    const notice = (id: string): Message => ({
+      id,
+      role: 'system',
+      kind: 'notice',
+      content: 'A background task ended',
+      createdAt: 0,
+    })
+    for (const { entry_id } of ids.sent) {
+      expect(harnessTurnOf(entry_id)).toBeNull()
+      expect(isSentNotice(notice(entry_id))).toBe(true)
+    }
+    const child = `${ids.claude_code_child.prefix}0b1c`
+    const at = (createdAt: number) => createdAt * 1000
+    const times = turnTimes(
+      [
+        { id: 'p', role: 'user', content: 'Look', createdAt: at(1) },
+        { ...call('claude-code::Bash', {}, `${child}:0`), createdAt: at(2) },
+        { id: child, role: 'assistant', content: 'Done', createdAt: at(5) },
+      ],
+      { idle: true },
+    )
+    expect([...times.worked.values()]).toEqual([4000])
   })
 })

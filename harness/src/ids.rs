@@ -219,6 +219,25 @@ fn sanitize(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Prevents: an id that changes here and leaves the ADE, which reads turns
+    /// from these, with wrong times or none.
+    #[test]
+    fn the_ids_a_client_reads_are_the_written_down_ones() {
+        let shared = include_str!("../tests/golden/transcript-ids.json");
+        let shared: serde_json::Value = serde_json::from_str(shared).unwrap();
+        let reply = &shared["reply"];
+        let turn = reply["turn_id"].as_str().unwrap();
+        let step = reply["step"].as_u64().unwrap();
+        assert_eq!(assistant_entry_id(turn, step), reply["entry_id"]);
+        let [by_key, queued] = &shared["sent"].as_array().unwrap()[..] else {
+            panic!("two ways to send");
+        };
+        let key = by_key["idempotency_key"].as_str().unwrap();
+        assert_eq!(idem_user_entry_id(key), by_key["entry_id"]);
+        let id = queued["queued_id"].as_str().unwrap();
+        assert_eq!(queued_entry_id(id), queued["entry_id"]);
+    }
+
     #[test]
     fn deterministic_ids_are_stable() {
         assert_eq!(assistant_entry_id("t_1", 3), "e_t_1_3_assistant");

@@ -91,12 +91,14 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
     When over the engine I call "session::update-message" with:
       """
       { "session_id": "${S1}", "entry_id": "idem-1",
-        "content": [{ "type": "text", "text": "edited" }], "expected_revision": 0 }
+        "content": [{ "type": "text", "text": "edited" }], "expected_revision": 0,
+        "timestamp": 7 }
       """
     Then the engine response field "updated" is true
     And the engine response field "revision" is 1
     And the latest record for entry "idem-1" of session "${S1}" has "revision" = 1
     And the latest record for entry "idem-1" of session "${S1}" has "message.content.0.text" = "edited"
+    And the latest record for entry "idem-1" of session "${S1}" has "message.timestamp" = 7
 
     When over the engine I call "session::messages" with:
       """
