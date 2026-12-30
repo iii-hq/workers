@@ -295,10 +295,8 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
         .expect("functions list in time")
         .expect("functions list");
         let functions = listed["functions"].as_array().cloned().unwrap_or_default();
-        if functions
-            .iter()
-            .any(|f| f["function_id"] == "browser::cookies::set")
-        {
+        let there = |id: &&str| functions.iter().any(|f| f["function_id"] == **id);
+        if CLOSED.iter().all(there) {
             break functions;
         }
         assert!(Instant::now() < deadline, "the worker registered nothing");
