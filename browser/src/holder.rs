@@ -295,6 +295,9 @@ struct Owed {
     free: Free,
     /// See `Hold::said_by`.
     said_by: Who,
+    /// It was told, or need not be any more. It is kept for the next call of this
+    /// agent that the same hold stopped, whose answer takes longer to write.
+    settled: bool,
     at: Instant,
 }
 
@@ -395,6 +398,9 @@ pub struct Ended {
     pub since: i64,
     pub until: i64,
     pub how: How,
+    /// The key of its hold, and `Hold::said_by`.
+    hold: u64,
+    said_by: Who,
     at: Instant,
 }
 
@@ -461,8 +467,9 @@ impl Holds {
         self.holds.get(&self.pages.get(tab)?.hold?)
     }
 
-    /// The hold of a page, which begins for this page alone when there is none.
-    fn begin(&mut self, tab: &str, now: Now) -> &mut Hold {
+    /// The hold of a page, by its key, which begins for this page alone when there
+    /// is none.
+    fn begin(&mut self, tab: &str, now: Now) -> (u64, &mut Hold) {
         self.rev += 1;
         let key = match self.pages.get(tab).and_then(|page| page.hold) {
             Some(key) => key,
@@ -475,12 +482,13 @@ impl Holds {
         };
         self.page(tab).hold = Some(key);
         // Whoever has not heard yet that the last one is over hears after this.
-        let owed = self.owed.extract_if(.., |owed| owed.free.tab == tab);
-        let stopped: Vec<Stopped> = owed.map(|owed| owed.free.into()).collect();
-        self.holds.entry(key).or_insert_with(|| Hold {
+        let owed = self.settles(|owed| owed.free.tab == tab);
+        let stopped = owed.into_iter().map(Stopped::from).collect();
+        let hold = self.holds.entry(key).or_insert_with(|| Hold {
             stopped,
             ..Hold::new(now)
-        })
+        });
+        (key, hold)
     }
 
     fn new_id(&mut self, now: Now) -> String {
@@ -561,7 +569,7 @@ impl Holds {
     /// Nothing ends by itself.
     pub fn is_idle(&self) -> bool {
         self.holds.is_empty()
-            && self.owed.is_empty()
+            && self.owed.iter().all(|owed| owed.settled)
             && self.pages.values().all(|page| page.agent.is_none())
     }
 
@@ -608,7 +616,7 @@ impl Holds {
         if let Some(held) = self.held(tab) {
             return Err(held);
         }
-        self.owed.retain(|owed| owed.free.tab != tab);
+        self.settles(|owed| owed.free.tab == tab);
         self.last += 1;
         let turn = self.last;
         let page = self.page(tab);
@@ -650,18 +658,26 @@ impl Holds {
             }
             return;
         }
-        // It ended while the agent's answer was written.
-        let how = match self.ended(held).map(|ended| ended.how) {
-            Some(How::Left) => How::Left,
-            Some(How::GivenBack | How::Confirmed | How::InPage) => How::GivenBack,
-            _ => return,
+        // It ended while the agent's answer was written, and an agent that acted
+        // there since has the page.
+        if self.pages.get(tab).is_none_or(|page| page.agent.is_some()) {
+            return;
+        }
+        let Some(ended) = self.ended(held) else {
+            return;
         };
-        self.last += 1;
+        let how = match ended.how {
+            How::Left => How::Left,
+            How::GivenBack | How::Confirmed | How::InPage => How::GivenBack,
+            How::Expired | How::Replaced | How::Closed => return,
+        };
+        let key = ended.hold;
         let over = Hold {
             stopped: vec![stopped(Some(how))],
+            said_by: ended.said_by.clone(),
             ..Hold::new(now)
         };
-        self.owe(self.last, over, now);
+        self.owe(key, over, now);
     }
 
     /// `turn`: that of the act.
@@ -738,7 +754,7 @@ impl Holds {
     pub fn take(&mut self, tab: &str, viewer_id: &str, of: &Who, was: Place, now: Now) {
         let id = self.new_id(now);
         let agent = self.page(tab).agent.take().and_then(|agent| agent.who);
-        let hold = self.begin(tab, now);
+        let (_, hold) = self.begin(tab, now);
         hold.touched = now.at;
         hold.went = Some(How::Left);
         if let Some(taken) = &mut hold.taken {
@@ -784,6 +800,8 @@ impl Holds {
             since: taken.since,
             until: now.ms,
             how,
+            hold: key,
+            said_by: None,
             at: now.at,
         });
         self.settle(key, now);
@@ -823,8 +841,7 @@ impl Holds {
     /// This agent has an answer that says how it is with the page now.
     pub fn hears(&mut self, tab: &str, who: &Who) {
         let is_it = |on: &str, of: &String| on == tab && who.as_ref() == Some(of);
-        self.owed
-            .retain(|Owed { free, .. }| !is_it(&free.tab, &free.conversation));
+        self.settles(|Owed { free, .. }| is_it(&free.tab, &free.conversation));
         let key = self.pages.get(tab).and_then(|page| page.hold);
         if let Some(hold) = key.and_then(|key| self.holds.get_mut(&key)) {
             for stopped in &mut hold.stopped {
@@ -836,10 +853,22 @@ impl Holds {
         }
     }
 
+    /// Nothing more is said to these. Returns those of them that had not heard.
+    fn settles(&mut self, is_it: impl Fn(&Owed) -> bool) -> Vec<Free> {
+        let mut settled = Vec::new();
+        for owed in &mut self.owed {
+            if !owed.settled && is_it(owed) {
+                owed.settled = true;
+                settled.push(owed.free.clone());
+            }
+        }
+        settled
+    }
+
     /// This hold is over. Nobody hears when no person ever came: whoever asked
     /// would ask again, each time that its request ends by itself.
     fn owe(&mut self, key: u64, hold: Hold, now: Now) {
-        let before = self.owed.len();
+        let had = self.owed(key).is_some();
         for stopped in hold.stopped {
             let Stopped {
                 conversation,
@@ -850,11 +879,12 @@ impl Holds {
                 Some(How::Confirmed) => how,
                 _ => hold.went.or(how),
             };
-            // One for all the pages of a hold.
+            // One for all the pages of a hold, and for all calls that it stopped.
             let is_owed = |owed: &Owed| owed.hold == key && owed.free.conversation == conversation;
-            if hold.said_by.as_ref() == Some(&conversation) || self.owed.iter().any(is_owed) {
+            if self.owed.iter().any(is_owed) {
                 continue;
             }
+            let settled = hold.said_by.as_ref() == Some(&conversation);
             self.owed.extend(how.map(|how| Owed {
                 hold: key,
                 free: Free {
@@ -863,10 +893,12 @@ impl Holds {
                     how,
                 },
                 said_by: hold.said_by.clone(),
+                settled,
                 at: now.at,
             }));
         }
-        if self.owed.len() > before {
+        // Whoever tells the others of this hold tells these too.
+        if !had && self.owed(key).is_some() {
             self.untold.push(Untold::Free(key));
         }
     }
@@ -878,7 +910,8 @@ impl Holds {
     /// (`begin`).
     pub fn owed(&self, hold: u64) -> Option<Vec<Free>> {
         let of_hold = self.owed.iter().filter(|owed| owed.hold == hold);
-        let all: Vec<&Free> = of_hold.map(|owed| &owed.free).collect();
+        let all = of_hold.filter(|owed| !owed.settled).map(|owed| &owed.free);
+        let all: Vec<&Free> = all.collect();
         let waits = |free: &&Free| {
             let mut waiting = self.waiting.iter();
             waiting.any(|(tab, who)| *tab == free.tab && who.as_ref() == Some(&free.conversation))
@@ -893,10 +926,11 @@ impl Holds {
         if !self.owed(hold).is_some_and(|ready| ready.contains(free)) {
             return false;
         }
-        let is_it = |owed: &mut Owed| owed.hold == hold && owed.free == *free;
-        let Some(owed) = self.owed.extract_if(.., is_it).next() else {
+        let is_it = |owed: &&mut Owed| !owed.settled && owed.hold == hold && owed.free == *free;
+        let Some(owed) = self.owed.iter_mut().find(is_it) else {
             return false;
         };
+        owed.settled = true;
         let page = self.pages.get(&free.tab);
         let seen = page.and_then(|page| page.seen.get(&Some(conversation.to_string())));
         let knows = seen
@@ -932,7 +966,7 @@ impl Holds {
         }
         let id = self.new_id(now);
         self.page(tab).agent = None;
-        let hold = self.begin(tab, now);
+        let (key, hold) = self.begin(tab, now);
         let left = |request: &mut Request| theirs(request) && request.waiting == 0;
         let gone: Vec<Request> = hold.requests.extract_if(.., left).collect();
         hold.requests.push(Request {
@@ -950,7 +984,7 @@ impl Holds {
         hold.stopped
             .retain(|other| other.tab != tab || who.as_ref() != Some(&other.conversation));
         for request in gone {
-            self.end_request(request, How::Replaced, now);
+            self.end_request(key, request, How::Replaced, now);
         }
         self.stops(tab, who, &id, now);
         self.untold.push(Untold::Asked {
@@ -965,8 +999,10 @@ impl Holds {
         (id, true)
     }
 
-    fn end_request(&mut self, request: Request, how: How, now: Now) {
+    /// `key`: of its hold.
+    fn end_request(&mut self, key: u64, request: Request, how: How, now: Now) {
         self.rev += 1;
+        let hold = self.holds.get(&key);
         let ended = Ended {
             id: request.id,
             tab: request.tab,
@@ -975,6 +1011,8 @@ impl Holds {
             since: request.since,
             until: now.ms,
             how,
+            hold: key,
+            said_by: hold.and_then(|hold| hold.said_by.clone()),
             at: now.at,
         };
         self.untold.push(Untold::Ended(ended.clone()));
@@ -1076,7 +1114,7 @@ impl Holds {
                 of.how = Some(How::Confirmed);
             }
         }
-        self.end_request(request, how, now);
+        self.end_request(key, request, how, now);
         if by.is_none() {
             self.end_taken(key, How::GivenBack, now);
         }
@@ -1100,7 +1138,7 @@ impl Holds {
             .collect();
         hold.stopped.retain(|stopped| stopped.tab != tab);
         for request in gone {
-            self.end_request(request, How::Closed, now);
+            self.end_request(key, request, How::Closed, now);
         }
         // A window that it opened may be left: the person is there now.
         if !self.pages.values().any(|page| page.hold == Some(key)) {
@@ -1139,7 +1177,7 @@ impl Holds {
                 past(taken.shown, AWAY) || past(still, STILL)
             });
             for request in gone {
-                self.end_request(request, How::Expired, now);
+                self.end_request(key, request, How::Expired, now);
             }
             if left {
                 self.end_taken(key, How::Left, now);

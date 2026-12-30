@@ -641,7 +641,7 @@ fn an_agent_that_a_person_stopped_hears_once_that_the_page_is_free() {
     holds.acts("b1", &who("a"), clock.0).unwrap();
     take(&mut holds, clock.0);
     holds.give_back("b1", clock.0);
-    assert!(hear(&mut holds).is_empty() && holds.owed.is_empty());
+    assert!(hear(&mut holds).is_empty() && holds.is_idle());
 
     for (ends, how) in [
         (0, How::GivenBack),
@@ -704,7 +704,7 @@ fn an_agent_that_asked_hears_how_it_went_if_a_person_ever_came() {
     ask(&mut holds, "a", "Sign in", clock.0);
     holds.did("b1", Deed::Automatic, clock.0);
     holds.pass(&nobody(), clock.goes(600));
-    assert!(!holds.is_held("b1") && holds.owed.is_empty());
+    assert!(!holds.is_held("b1") && holds.owed.iter().all(|owed| owed.settled));
     assert!(hears(&mut holds).is_empty());
     // They came to it, and went without a word.
     ask(&mut holds, "a", "Sign in", clock.0);
@@ -883,6 +883,72 @@ fn a_refusal_that_was_written_as_the_hold_ended_is_told_of_too() {
     holds.stops("b1", &who("a"), &id, clock.0);
     holds.stops("b1", &who("a"), "h9", clock.0);
     assert!(hear(&mut holds).is_empty());
+}
+
+// Prevents: an agent that hears late that it was refused is sent to a page where
+// another one is at work by then.
+#[test]
+fn a_late_refusal_is_not_told_of_once_another_agent_acts_there() {
+    let (mut holds, clock) = (Holds::default(), Clock::new());
+    holds.take("b1", "phone", &None, at("In"), clock.0);
+    let held = holds.acts("b1", &who("a"), clock.0).unwrap_err();
+    holds.give_back("b1", clock.0);
+    let begun = holds.acts("b1", &who("b"), clock.0).unwrap();
+    holds.acted("b1", begun.turn, clock.0);
+    holds.stops("b1", &who("a"), &held.id, clock.0);
+    assert!(hear(&mut holds).is_empty());
+}
+
+// Prevents: of two calls that one hold stopped, the one whose answer takes longer
+// is told of on its own.
+#[test]
+fn a_conversation_hears_once_of_a_hold_however_late_its_refusals_are_written() {
+    let (mut holds, clock) = (Holds::default(), Clock::new());
+    let takes = |holds: &mut Holds| {
+        holds.take("b1", "phone", &None, at("In"), clock.0);
+        holds.acts("b1", &who("a"), clock.0).unwrap_err().id
+    };
+    let late = |holds: &mut Holds, tab: &str, agent: &str, id: &str| {
+        holds.stops(tab, &who(agent), id, clock.0);
+        hear(holds)
+    };
+    let id = takes(&mut holds);
+    holds.window("b2", "b1", false, clock.0);
+    holds.stops("b1", &who("a"), &id, clock.0);
+    holds.give_back("b1", clock.0);
+    // The first is still to be told, by whoever tells it already.
+    let heard = hear(&mut holds);
+    let all = [free("a", "b1", How::GivenBack)];
+    assert_eq!((heard.len(), &heard[0].1[..]), (1, &all[..]));
+    let hold = heard[0].0;
+    assert!(late(&mut holds, "b1", "a", &id).is_empty());
+    assert_eq!(holds.owed(hold).unwrap(), all);
+    // Another one that it stopped is told along with it.
+    assert!(late(&mut holds, "b2", "b", &id).is_empty());
+    assert_eq!(holds.owed(hold).unwrap().len(), 2);
+    // Told, and for each of its pages.
+    assert!(holds.tells(hold, &all[0], "a"));
+    for tab in ["b1", "b2"] {
+        assert!(late(&mut holds, tab, "a", &id).is_empty(), "{tab}");
+    }
+    assert!(holds.tells(hold, &free("b", "b2", How::GivenBack), "b"));
+    assert!(holds.owed(hold).is_none() && holds.is_idle());
+
+    // One that heard by another call of its own.
+    let id = takes(&mut holds);
+    holds.stops("b1", &who("a"), &id, clock.0);
+    holds.give_back("b1", clock.0);
+    assert_eq!(hear(&mut holds).len(), 1);
+    holds.hears("b1", &who("a"));
+    assert!(late(&mut holds, "b1", "a", &id).is_empty());
+    // And one that said itself that it is done.
+    holds.ask("b1", &who("b"), "Sign in", "Done", at("In"), clock.0);
+    let id = holds.acts("b1", &who("a"), clock.0).unwrap_err().id;
+    holds.confirm(Some(&id), None, Some(&who("a")), How::Confirmed, clock.0);
+    let (hold, others) = hear(&mut holds).remove(0);
+    assert_eq!(others, [free("b", "b1", How::Confirmed)]);
+    assert!(late(&mut holds, "b1", "a", &id).is_empty());
+    assert_eq!(holds.owed(hold).unwrap(), others);
 }
 
 #[test]

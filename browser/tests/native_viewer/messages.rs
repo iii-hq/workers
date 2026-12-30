@@ -346,6 +346,10 @@ async fn a_page_comes_back_whatever_the_harness_says() {
     shop.give_back().await;
     talk.message().await;
     talk.is_quiet().await;
+    // Nor when the worker looks again for those whom it still has to tell. Before the
+    // agent acts, which would hide it: it knows by its own act.
+    call(&shop.client, "browser::on-turn-over", json!({})).await;
+    talk.is_quiet().await;
     let bought = agent.clicks("Buy").await;
     assert_eq!(bought["ok"], true, "{bought}");
 }

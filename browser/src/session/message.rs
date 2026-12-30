@@ -11,6 +11,8 @@ use iii_sdk::{CallRequest, ObserverHandle, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::Sessions;
 use crate::caller::MAX_PARENTS;
@@ -92,6 +94,33 @@ async fn turn_of<F: Future<Output = Result<Value, Error>>>(
     Ok(Turn::Stopped)
 }
 
+/// When the harness is asked again about those who have not heard yet.
+struct Again {
+    changed: watch::Receiver<()>,
+    turns: watch::Receiver<()>,
+    /// If nobody says until then that a turn is over.
+    at: Instant,
+}
+
+impl Again {
+    fn new(changed: &watch::Sender<()>, turns: &watch::Sender<()>) -> Self {
+        Self {
+            changed: changed.subscribe(),
+            turns: turns.subscribe(),
+            at: Instant::now() + AGAIN,
+        }
+    }
+
+    /// False: something changed, of these or of others, and `at` stays.
+    async fn is_due(&mut self) -> bool {
+        tokio::select! {
+            _ = self.changed.changed() => false,
+            _ = self.turns.changed() => true,
+            () = tokio::time::sleep_until(self.at) => true,
+        }
+    }
+}
+
 /// The conversations whose rest is listened for.
 struct Rests<'a> {
     sessions: &'a Sessions,
@@ -145,8 +174,8 @@ impl Sessions {
         let sessions = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(GRACE).await;
-            let mut changed = sessions.holding.changed.subscribe();
-            let mut turns = sessions.holding.turns.subscribe();
+            let holding = &sessions.holding;
+            let mut again = Again::new(&holding.changed, &holding.turns);
             let mut rests = Rests {
                 sessions: &sessions,
                 observers: Vec::new(),
@@ -155,17 +184,16 @@ impl Sessions {
             while let Some(free) = sessions.read_holds(|holds| holds.owed(hold)) {
                 // Another tab's change is no reason to ask the harness again.
                 if free != seen {
-                    turns.borrow_and_update();
+                    again.turns.borrow_and_update();
                     for free in &free {
                         sessions.write_to(hold, free, &mut rests).await;
                     }
+                    again.at = Instant::now() + AGAIN;
                     seen = free;
                     continue;
                 }
-                tokio::select! {
-                    _ = changed.changed() => {}
-                    _ = turns.changed() => seen.clear(),
-                    () = tokio::time::sleep(AGAIN) => seen.clear(),
+                if again.is_due().await {
+                    seen.clear();
                 }
             }
             rests.end().await;
@@ -301,5 +329,31 @@ mod tests {
             assert_eq!(said(conversation).await.unwrap(), turn, "{conversation}");
         }
         assert!(said("away").await.is_err());
+    }
+
+    // Prevents: a turn whose end was missed is never asked about again, as people
+    // take other pages and give them back.
+    #[tokio::test(start_paused = true)]
+    async fn the_harness_is_asked_again_in_time_whatever_changes_meanwhile() {
+        let (changed, turns) = (watch::Sender::new(()), watch::Sender::new(()));
+        let mut again = Again::new(&changed, &turns);
+        let began = Instant::now();
+        let others = async {
+            loop {
+                tokio::time::sleep(AGAIN * 2 / 3).await;
+                changed.send_replace(());
+            }
+        };
+        let due = async { while !again.is_due().await {} };
+        tokio::select! {
+            () = due => {}
+            () = others => {}
+            () = tokio::time::sleep(AGAIN * 10) => panic!("never"),
+        }
+        assert_eq!(began.elapsed(), AGAIN);
+        // At once when a turn is over.
+        again.at = Instant::now() + AGAIN;
+        turns.send_replace(());
+        assert!(again.is_due().await && began.elapsed() == AGAIN);
     }
 }
