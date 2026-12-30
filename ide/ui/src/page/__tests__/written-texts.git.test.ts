@@ -17,7 +17,7 @@ interface Output {
 }
 const { execFileSync, spawnSync }: {
   execFileSync(command: string, args: string[], options: Options): unknown
-  spawnSync(command: string, args: string[], options: Options & { encoding: 'utf8' }): Output
+  spawnSync(command: string, args: string[], options: Options & { encoding: 'utf8'; input?: string }): Output
 } = await import('node:child_process' as string)
 const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync }: {
   mkdirSync(path: string, options: { recursive: true }): void
@@ -44,10 +44,11 @@ let sent: string
 
 const host = {
   iii: {
-    call: async (id: string, payload: { args: string[]; cwd: string; text: string }) => {
+    call: async (id: string, payload: { args: string[]; cwd: string; stdin?: string; text: string }) => {
       if (id === 'coder::info') return { base_paths: bases, non_accessible_globs: globs }
       if (id === 'shell::exec') {
-        const out = spawnSync('git', payload.args, { cwd: payload.cwd, encoding: 'utf8', env: CLEAN })
+        const { args, cwd, stdin: input } = payload
+        const out = spawnSync('git', args, { cwd, input, encoding: 'utf8', env: CLEAN })
         return { exit_code: out.status, stdout: out.stdout, stderr: out.stderr, timed_out: false }
       }
       sent = payload.text
