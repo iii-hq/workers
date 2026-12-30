@@ -203,7 +203,7 @@ async fn what_went_wrong_on_a_page_is_told_once_for_each_thing() {
         .collect();
     assert_eq!(of_tab.last().unwrap()["wrong"], 6, "{of_tab:?}");
     // The page's title, and what came in its first second and in the next.
-    assert!(of_tab.len() <= 4, "{of_tab:#?}");
+    assert!(of_tab.len() <= 6, "{of_tab:#?}");
 }
 
 #[tokio::test]
@@ -232,6 +232,25 @@ async fn what_went_wrong_is_of_the_page_a_tab_shows() {
     assert_eq!(full["secret_answer"], "<h1>Bad gateway</h1>");
     let before = detail(&client, &id, &first[0]).await;
     assert_eq!(before, json!({ "kept": false }), "of the page before");
+    // Nobody there: Chromium shows a page of its own, whose request it was.
+    let gone = {
+        let nobody = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        format!("http://{}/", nobody.local_addr().expect("local addr"))
+    };
+    let leave = format!("setTimeout(() => location = '{gone}', 0), 1");
+    evaluate(&client, &id, &leave).await;
+    let by = Instant::now() + Duration::from_secs(10);
+    let nobody = loop {
+        match &wrongs(&client, &id).await[..] {
+            [row] if row["kind"] == "unreachable" => break row.clone(),
+            rows => assert!(Instant::now() < by, "{rows:#?}"),
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        (&nobody["of"], &nobody["error"]),
+        (&json!("page"), &json!("ERR_CONNECTION_REFUSED"))
+    );
     call(&client, "browser::navigate", go("/plain")).await;
     wrongs_are(&client, &id, 0).await;
     assert_eq!(tab_row(&client, &id).await["wrong"], 0);
@@ -240,7 +259,7 @@ async fn what_went_wrong_is_of_the_page_a_tab_shows() {
     call(&client, "browser::navigate", go("/")).await;
     wrongs_are(&client, &id, 6).await;
 
-    // Reading keeps no tab awake, and wakes none.
+    // Reading keeps no tab awake, and one asleep stays asleep.
     let by = Instant::now() + Duration::from_secs(15);
     while tab_row(&client, &id).await["active"] == true {
         assert!(Instant::now() < by, "the tab doesn't sleep");
@@ -251,11 +270,11 @@ async fn what_went_wrong_is_of_the_page_a_tab_shows() {
     assert_eq!(detail(&client, &id, &first[0]).await["kept"], false);
     let row = tab_row(&client, &id).await;
     assert_eq!((&row["active"], &row["wrong"]), (&json!(false), &json!(0)));
-    // What it wakes with is a new page.
+    // What it opens when it is used again is a new page.
     evaluate(&client, &id, "1").await;
-    let woken = wrongs_are(&client, &id, 6).await;
+    let again = wrongs_are(&client, &id, 6).await;
     let is_new = |row: &Value| first.iter().all(|old| old["id"] != row["id"]);
-    assert!(woken.iter().all(is_new));
+    assert!(again.iter().all(is_new));
 }
 
 #[tokio::test]

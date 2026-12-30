@@ -1930,8 +1930,8 @@ absent.
 
 - **Of the page shown.** A new document begins the list again, with its own
   failed request in it; a step inside a single-page app doesn't. So does a tab
-  that wakes, which opens its page anew: while it sleeps `wrong` is 0 and the
-  list empty. A page that Chromium kept and brings back (**Back**) has the rows
+  that comes back from sleep, which opens its page anew: while it sleeps `wrong`
+  is 0 and the list empty. A page that Chromium kept and brings back (**Back**) has the rows
   it had.
 - **Left out**: what the page cancelled, what a rule of the operator's blocked,
   a missing `favicon.ico`, the icon this worker asks for, the console line in
@@ -1949,7 +1949,7 @@ absent.
   turns the text around it), an address with its query, an answer and a stack go
   out under names with `secret`, which the SDK leaves out of the engine's traces;
   none is in the log, and neither function can be observed.
-- Neither function wakes a tab or keeps one awake.
+- A tab asleep stays asleep, whoever asks, and reading keeps no tab awake.
 
 ## Element picking
 

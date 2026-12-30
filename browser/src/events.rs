@@ -360,8 +360,7 @@ pub struct SessionStoppedEvent {
 /// live page's title changed (`active: true`; reported by an in-page title
 /// watcher the page cannot see), its `holder` did, or how many things are wrong
 /// on it (what goes wrong within a second comes in one event). The tab strip
-/// re-reads
-/// `browser::sessions::list` on this; URL moves arrive as
+/// re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
