@@ -154,8 +154,13 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
-    "rbac-proxy/": ("identity",),
-    "secrets/": ("identity",),
+    # chat-client's run those, identity and chat-server.
+    "rbac-proxy/": ("identity", "chat-client"),
+    "secrets/": ("identity", "chat-client"),
+    "identity/Cargo.toml": ("chat-client",),
+    "identity/src/": ("chat-client",),
+    "chat-server/Cargo.toml": ("chat-client",),
+    "chat-server/src/": ("chat-client",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
@@ -216,8 +221,17 @@ TRACES_UI_PATHS = {"biome.json"}
 # builds every example with the SDK's buildNativeUi): biome, typecheck, tests
 # and the site's build. It runs when either package, the SDK they build on,
 # the root biome config they extend, the root pnpm workspace or this CI
-# changes. A worker's own native app (<worker>/native-ui) doesn't reach them.
-NATIVE_UI_DOCS_PREFIXES = ("packages/native-ui-web/", "packages/native-ui-docs/", "packages/native-ui/")
+# changes. The site's workers page runs the native apps of a few workers over
+# the made-up data of their tests (packages/native-ui-docs/showcase/workers has
+# a file for each), so those reach it too; the other workers' don't.
+NATIVE_UI_DOCS_WORKERS = ("cron", "github", "kanban", "memory", "queue", "sentinel", "state", "system")
+NATIVE_UI_DOCS_PREFIXES = (
+    "packages/native-ui-web/",
+    "packages/native-ui-docs/",
+    "packages/native-ui/",
+    "kanban/tests/fixtures/",
+    *(f"{worker}/native-ui/" for worker in NATIVE_UI_DOCS_WORKERS),
+)
 NATIVE_UI_DOCS_PATHS = {"biome.json"}
 
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and

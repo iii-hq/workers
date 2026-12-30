@@ -386,11 +386,12 @@ pub struct SkillsConfig {
     pub filter_unregistered: bool,
 
     /// When `true` (default), the worker runs a boot-time reconcile to
-    /// auto-download skills for `compose::status` workers that are missing
-    /// from the global skills folder, and runs it again whenever a worker
-    /// connects (it observes `engine::on-workers-changed`). In a project
-    /// Compose runs it also installs the base kit (`iii/base`) by itself,
-    /// once, unless the project removed it.
+    /// auto-download skills for `compose::status` workers installed from the
+    /// registry (not `path://` ones) that are missing from the global skills
+    /// folder, and runs it again whenever a worker connects (it observes
+    /// `engine::on-workers-changed`). In a project Compose runs it also
+    /// installs the base kit (`iii/base`) by itself, once, unless the project
+    /// removed it.
     #[serde(default = "default_auto_download")]
     pub auto_download: bool,
 
