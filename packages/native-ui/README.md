@@ -1557,6 +1557,9 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **It lives while it is seen.** At most four are live in a conversation; the
   others are their last picture, and the VM stops 30 s after the last one left
   the screen. Keep nothing in it that isn't in the calls or in `iii.storage`.
+  The picture stays in the conversation: a text that a person asked to see for a
+  moment, an e-mail address behind a button, has other words for it there,
+  `<Text text={address} still="Hidden" />`.
 - **The declarations** go in `ready.messages`, and the build writes them next
   to the bundle (`dist/native.messages.json`) for the worker's descriptor
   (`NativeUi::messages`). A worker may have messages and no page anybody opens:
