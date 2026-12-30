@@ -13,6 +13,10 @@
 //! The person's yes comes from their own app to [`answer`], never as the word of
 //! the worker that asked for the call: that one is refused there. The call is
 //! judged again as it runs, so a `deny` written meanwhile wins over the yes.
+//!
+//! What is observed for a conversation outside its turns is [`feed`]'s.
+
+pub mod feed;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,6 +31,7 @@ use super::function_call::outside_scope;
 use super::harnesses::{III, session_harness};
 use super::observe::{self, CallerModel, Verdict};
 use crate::ask_store::RelayCaller;
+use crate::bindings::SourceSpec;
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -48,7 +53,7 @@ widget the agent wrote), by the rules of the agent's own calls. `outcome` says w
 reads it with `harness::outside::asked` and answers with `harness::outside::answer`, and the same call goes \
 again with `yes: <ask_id>`.";
 pub const JUDGE_DESC: &str = "Internal: what the rules of a conversation say of a call made while no turn makes \
-it, or of observing a function (`observe: true`), without making it or asking anybody.";
+it, or of its agent's own harness::observe of a function (`observe: true`), without making it or asking anybody.";
 pub const ASKED_DESC: &str = "Internal: the call that waits for the person's yes, as their app shows it: \
 the function and what it is given, by the harness's own word.";
 pub const ANSWER_DESC: &str = "Internal: the person's answer, from their own app, to a call `harness::outside::call` \
@@ -131,11 +136,15 @@ impl CallResponse {
 pub struct JudgeRequest {
     pub session_id: String,
     pub function_id: String,
+    /// What the call is given, or the `args` of what is observed.
     #[serde(default)]
     pub arguments: Value,
     /// Judge observing the function, not calling it.
     #[serde(default)]
     pub observe: bool,
+    /// The filters of what is observed.
+    #[serde(default)]
+    pub filters: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -337,7 +346,27 @@ async fn judged(
             format!("{function_id} is for the agent to call, in a turn."),
         ));
     }
-    let ruled = limits::outside_turn(deps, record, function_id, namespace, arguments).await;
+    ruled(deps, record, function_id, namespace, arguments, true).await
+}
+
+/// What the lists, the limits and the gate say of a call, as [`judged`] answers.
+async fn ruled(
+    deps: &Deps,
+    record: &TurnRecord,
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+    from_outside: bool,
+) -> Result<bool, No> {
+    let ruled = limits::outside_turn(
+        deps,
+        record,
+        function_id,
+        namespace,
+        arguments,
+        from_outside,
+    )
+    .await;
     let runs = match ruled {
         OutsideTurn::Refused(reason) => return Err(No::new("not_allowed", reason)),
         OutsideTurn::Runs => true,
@@ -355,6 +384,60 @@ async fn judged(
             tracing::warn!(function_id, error = %problem, "the approval gate could not be asked; the call is refused");
             Err(No::new("gate_away", problem))
         }
+    }
+}
+
+/// An observation, as the agent's own `harness::observe` would say it.
+fn observation(function_id: &str, args: &Value, filters: &Value) -> Value {
+    let mut said = json!({ "function_id": function_id });
+    for (field, value) in [("args", args), ("filters", filters)] {
+        if !value.is_null() {
+            said[field] = value.clone();
+        }
+    }
+    said
+}
+
+/// Whether the conversation observes what `said` says by itself (`true`) or the
+/// person has to allow it: judged as its agent's own `harness::observe` is in a
+/// turn, by the rules of that call and by what an observer may read. With it, the
+/// source to observe.
+async fn observing(
+    deps: &Deps,
+    record: &TurnRecord,
+    said: &Value,
+) -> Result<(bool, SourceSpec), No> {
+    let refused = |why: String| No::new("not_allowed", why);
+    let request = serde_json::from_value(said.clone()).map_err(|e| refused(e.to_string()))?;
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let source = observe::source_of(deps, &policy, &request).await;
+    let source = source.map_err(|e| refused(e.to_string()))?;
+    let namespace = crate::clients::engine::resolve_namespace(observe::OBSERVE_ID, None);
+    let runs = ruled(deps, record, observe::OBSERVE_ID, &namespace, said, false).await?;
+    Ok((runs, source))
+}
+
+/// What the hooks beside the gate make of a call: what it is given then, or why
+/// it doesn't run.
+async fn hooked(
+    deps: &Deps,
+    record: &TurnRecord,
+    call_id: &str,
+    function_id: &str,
+    namespace: &str,
+    given: &Value,
+) -> Result<Value, No> {
+    let hooks = &deps.hooks;
+    let outcome = hooks
+        .run_pre_call_beside_gate(record, call_id, function_id, namespace, given)
+        .await;
+    match outcome {
+        PreCallOutcome::Continue { arguments, .. } => Ok(arguments),
+        PreCallOutcome::Deny(reason) => Err(No::new("not_allowed", reason)),
+        PreCallOutcome::Hold { held_by, .. } => Err(No::new(
+            "not_allowed",
+            format!("{held_by} holds this call, which only a turn can wait for."),
+        )),
     }
 }
 
@@ -382,10 +465,8 @@ pub async fn judge(deps: &Deps, req: JudgeRequest) -> Result<JudgeResponse, Harn
     let judged = match record_of(deps, &req.session_id).await? {
         Err(no) => Err(no),
         Ok(record) if req.observe => {
-            let policy = CompiledPolicy::from(record.options.functions.as_ref());
-            observe::may_observe(&policy, None, function_id)
-                .map(|()| true)
-                .map_err(|refused| No::new("not_allowed", refused.to_string()))
+            let said = observation(function_id, &req.arguments, &req.filters);
+            observing(deps, &record, &said).await.map(|(runs, _)| runs)
         }
         Ok(record) => judged(deps, &record, function_id, &namespace, &req.arguments).await,
     };
@@ -464,25 +545,16 @@ async fn made(
         }));
     }
     let call_id = crate::ids::new_call_id();
-    let hooks = &deps.hooks;
-    let hooked = hooks
-        .run_pre_call_beside_gate(&record, &call_id, function_id, &namespace, &given)
-        .await;
-    let arguments = match hooked {
-        PreCallOutcome::Continue { arguments, .. } => scope.stamp(function_id, arguments),
-        PreCallOutcome::Deny(reason) => return Ok(Err(No::new("not_allowed", reason))),
-        PreCallOutcome::Hold { held_by, .. } => {
-            return Ok(Err(No::new(
-                "not_allowed",
-                format!("{held_by} holds this call, which only a turn can wait for."),
-            )));
-        }
+    let arguments = match hooked(deps, &record, &call_id, function_id, &namespace, &given).await {
+        Ok(arguments) => scope.stamp(function_id, arguments),
+        Err(no) => return Ok(Err(no)),
     };
-    // What a hook made of it is judged as what it is now.
+    // What a hook made of it is judged as what it is now, and the person's yes was
+    // for what they were shown.
     if arguments != given {
         match judged(deps, &record, function_id, &namespace, &arguments).await {
-            Ok(runs) if runs || said_yes => {}
-            Ok(_) => {
+            Ok(true) => {}
+            Ok(false) => {
                 return Ok(Err(No::new(
                     "would_ask",
                     format!(
@@ -509,7 +581,8 @@ async fn made(
     ))
     .await;
     let duration_ms = started.elapsed().as_millis() as u64;
-    let hooked = hooks
+    let hooked = deps
+        .hooks
         .run_post_call_beside_gate(&record, &call_id, function_id, &namespace, &arguments, raw)
         .await;
     let result = match hooked {

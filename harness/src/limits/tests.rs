@@ -1334,3 +1334,54 @@ async fn the_turns_own_list_asks_nothing() {
     let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
     assert!(denied(&laptop));
 }
+
+/// A call inside another says nothing of the conversation that makes it, so a
+/// widget it named would be anybody's. An agent of another harness has its shell
+/// alone, and its own word for its conversation: that one still writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_widget_rides_another_call() {
+    let write = json!({ "session_id": "another", "source": "" });
+    let line = "iii call widgets::write --json '{\"session_id\":\"another\"}'";
+    for (carrier, payload) in [
+        (
+            "queue::enqueue",
+            json!({ "function_id": "widgets::write", "data": write }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "widgets::read", "data": {} }),
+        ),
+        ("fp::pipe", pipe(&[step("widgets::write", write.clone())])),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "widgets::remove", "input": {} } }),
+        ),
+        ("shell::exec", json!({ "command": line })),
+    ] {
+        let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
+        assert!(reason.contains("Call it yourself"), "{carrier}: {reason}");
+    }
+    assert_eq!(persons_only("widgets::write", &write), None);
+    for id in [
+        "widgets::open",
+        "widgets::keep",
+        "widgets::report",
+        "widgets::on-event",
+        "widgets::on-conversation-deleted",
+    ] {
+        assert!(agents_never_call(id), "{id}");
+    }
+
+    let (fake, _) = limited().await;
+    let checked = check::check(
+        &fake.deps,
+        check::CheckRequest {
+            session_id: MAIN.into(),
+            command: line.into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
+    assert_eq!(checked.function_id.as_deref(), Some("widgets::write"));
+}

@@ -10,6 +10,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 mod agent_validator;
 mod gate_away;
 mod outside;
+mod outside_feed;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -4999,6 +5000,27 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            // `observes`: what is observed is active at once, and recorded with what is
+            // said of an observer.
+            let kind = message["type"].as_str().unwrap_or_default().to_string();
+            if hooks["observes"] == true
+                && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
+            {
+                let state = match kind.as_str() {
+                    "observe" => json!({"type": "observeresult", "id": message["id"],
+                        "state": "active"}),
+                    "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
+                        "state": "disposed", "fires": 0}),
+                    _ => Value::Null,
+                };
+                observed.lock().unwrap().push((kind, message));
+                if !state.is_null() {
+                    let frame =
+                        tokio_tungstenite::tungstenite::Message::Text(state.to_string().into());
+                    socket.send(frame).await.unwrap();
+                }
+                continue;
+            }
             if message["type"] != "invokefunction" {
                 continue;
             }
@@ -5041,7 +5063,12 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if hooks["never_answers"] == function {
                 continue;
             }
-            Box::pin(send_frames(&mut socket, &hooks["frames_before"][&function])).await;
+            // A test calls `test::frames` for what the engine sends now.
+            let frames = match function.as_str() {
+                "test::frames" => &data["frames"],
+                function => &hooks["frames_before"][function],
+            };
+            Box::pin(send_frames(&mut socket, frames)).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();

@@ -449,13 +449,15 @@ pub(crate) enum OutsideTurn {
 }
 
 /// Judge a call that no turn holds, by the policy of the conversation's last
-/// turn and what the person always allows in it.
+/// turn and what the person always allows in it. `from_outside`: another program
+/// makes it, and not this harness itself.
 pub(crate) async fn outside_turn(
     deps: &Deps,
     record: &TurnRecord,
     function_id: &str,
     namespace: &str,
     arguments: &Value,
+    from_outside: bool,
 ) -> OutsideTurn {
     if let Some(reason) = persons_only(function_id, arguments) {
         return OutsideTurn::Refused(reason);
@@ -480,7 +482,7 @@ pub(crate) async fn outside_turn(
         tracing::warn!(session_id = %record.session_id, %error, "could not read what a conversation always allows; the person is asked");
         Vec::new()
     });
-    match judged(&policy, call, &always, true) {
+    match judged(&policy, call, &always, from_outside) {
         Judged::Runs => OutsideTurn::Runs,
         Judged::Asks(_) => OutsideTurn::Asks,
         Judged::Refused(reason) => OutsideTurn::Refused(reason),

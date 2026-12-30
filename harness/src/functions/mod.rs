@@ -764,6 +764,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             outside::answer(&d, r, caller).await
         },
     );
+    outside::feed::register(deps);
 
     // A conversation's limits (chat-harnesses Part 9).
     {

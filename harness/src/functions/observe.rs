@@ -638,6 +638,16 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        // The person's app draws, keeps and reports a widget with these, by its
+        // id alone; the last two take what the engine tells `widgets`.
+        || matches!(
+            function_id,
+            "widgets::open"
+                | "widgets::keep"
+                | "widgets::report"
+                | "widgets::on-event"
+                | "widgets::on-conversation-deleted"
+        )
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
@@ -1242,12 +1252,7 @@ async fn handle(
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
         observer_id: None,
-        source: Some(SourceSpec {
-            function_id: req.function_id.clone(),
-            namespace: host.namespace.clone(),
-            args: (!req.args.is_null()).then(|| req.args.clone()),
-            filters: (!req.filters.is_null()).then(|| req.filters.clone()),
-        }),
+        source: Some(source_at(&req, host.namespace.clone())),
         owner: OwnerScope {
             session_id: session_id.to_string(),
             root_session_id: None,
@@ -2269,7 +2274,7 @@ impl SourceHost {
 /// session's and descendants': what no agent may call (credential and private
 /// state accessors), no agent observes, and an agent observes only what its
 /// policy allows.
-pub(crate) fn may_observe(
+fn may_observe(
     policy: &CompiledPolicy,
     namespace: Option<&str>,
     function_id: &str,
@@ -2286,6 +2291,30 @@ pub(crate) fn may_observe(
         )));
     }
     authorize_source(policy, namespace, function_id)
+}
+
+/// Where a conversation with `policy` observes the source of `req`, by the same
+/// rules, or why it doesn't.
+pub(crate) async fn source_of(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    req: &ObserveRequest,
+) -> Result<SourceSpec, HarnessError> {
+    validate_object("args", &req.args)?;
+    validate_object("filters", &req.filters)?;
+    may_observe(policy, explicit_namespace(req), &req.function_id)?;
+    let host = resolve_source_namespace(deps, req).await;
+    authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    Ok(source_at(req, host.namespace))
+}
+
+fn source_at(req: &ObserveRequest, namespace: Option<String>) -> SourceSpec {
+    SourceSpec {
+        function_id: req.function_id.clone(),
+        namespace,
+        args: (!req.args.is_null()).then(|| req.args.clone()),
+        filters: (!req.filters.is_null()).then(|| req.filters.clone()),
+    }
 }
 
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
@@ -3398,8 +3427,15 @@ pub(crate) mod tests {
         crate::functions::outside::JUDGE_ID,
         crate::functions::outside::ASKED_ID,
         crate::functions::outside::ANSWER_ID,
+        crate::functions::outside::feed::FEED_ID,
+        crate::functions::outside::feed::ON_EVENT_ID,
         "widget::call",
         "widget::feed",
+        "widgets::open",
+        "widgets::keep",
+        "widgets::report",
+        "widgets::on-event",
+        "widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",

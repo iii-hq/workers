@@ -4,7 +4,12 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "arguments": {
-        "default": null
+        "default": null,
+        "description": "What the call is given, or the `args` of what is observed."
+      },
+      "filters": {
+        "default": null,
+        "description": "The filters of what is observed."
       },
       "function_id": {
         "type": "string"

@@ -6,7 +6,7 @@ use crate::functions::outside::{
     AnswerRequest, AskedRequest, CallRequest, CallResponse, Decision, JudgeRequest, Outcome,
     answer, asked, call, judge,
 };
-use crate::hooks::APPROVAL_GATE_ID as GATE;
+pub(super) use crate::hooks::APPROVAL_GATE_ID as GATE;
 
 const PRE_CALL: &str = crate::hooks::ON_PRE_CALL_FN;
 const POST_CALL: &str = crate::hooks::ON_POST_CALL_FN;
@@ -56,7 +56,7 @@ fn yes(function: &str, ask: &CallResponse) -> CallRequest {
 }
 
 /// How many times `function` ran.
-fn runs(calls: &[(String, Value)], function: &str) -> usize {
+pub(super) fn runs(calls: &[(String, Value)], function: &str) -> usize {
     calls.iter().filter(|(f, _)| f == function).count()
 }
 
@@ -67,7 +67,7 @@ fn limits() -> Value {
 }
 
 /// An `engine` that answers no `approval::evaluate` is a project without a gate.
-async fn on<T, F: std::future::Future<Output = T>>(
+pub(super) async fn on<T, F: std::future::Future<Output = T>>(
     engine: Value,
     drive: impl FnOnce(Deps) -> F,
 ) -> (T, Vec<(String, Value)>) {
@@ -353,7 +353,9 @@ async fn a_conversation_of_another_harness_or_beside_another_calls_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_judgement_makes_no_call_and_leaves_no_question() {
-    let engine = json!({ "turn_functions": limits() });
+    let mut limits = limits();
+    limits["allow"] = json!(["photos::list", "harness::observe"]);
+    let engine = json!({ "turn_functions": limits });
     let (_, calls) = on(engine, |deps| async move {
         for (function, observe, decision) in [
             ("photos::list", false, Decision::Allow),
@@ -380,4 +382,89 @@ async fn a_judgement_makes_no_call_and_leaves_no_question() {
         runs(&calls, "photos::list") + runs(&calls, "photos::move"),
         0
     );
+}
+
+/// A yes is for what its card showed: a hook that writes something else into the
+/// call afterwards has it refused, unless the call needs no yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_covers_nothing_a_hook_wrote_after_it() {
+    let engine = json!({
+        "turn_functions": limits(),
+        PRE_CALL: { "decision": "continue", "targets": ["test::other"],
+            "mutations": { "arguments": { "album": "Everything" } } },
+        "photos::erase": { "erased": 9 },
+        "photos::list": { "photos": [] },
+    });
+    let ((erased, listed), calls) = on(engine, |deps| async move {
+        let ask = from_widgets(&deps, of("photos::erase")).await;
+        assert_eq!(ask.outcome, Outcome::Asks, "{ask:?}");
+        says(&deps, &ask, true, worker("phone")).await.unwrap();
+        let erased = from_widgets(&deps, yes("photos::erase", &ask)).await;
+        (erased, from_widgets(&deps, of("photos::list")).await)
+    })
+    .await;
+    assert_eq!(erased.code.as_deref(), Some("would_ask"), "{erased:?}");
+    assert_eq!(runs(&calls, "photos::erase"), 0);
+    assert_eq!(listed.outcome, Outcome::Done, "{listed:?}");
+    let given = calls.iter().find(|(f, _)| f == "photos::list");
+    assert_eq!(given.unwrap().1["album"], "Everything");
+}
+
+/// Observing is judged as the agent's own `harness::observe` is in a turn: by the
+/// policy of that function and of the source, and by the gate, which reads the
+/// source and what it is given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observing_asks_what_a_turns_own_observe_asks() {
+    let source = |function: &str| JudgeRequest {
+        session_id: "s".into(),
+        function_id: function.into(),
+        arguments: json!({ "path": "/pay" }),
+        observe: true,
+        ..JudgeRequest::default()
+    };
+    let engine = |functions: Value, verdict: &str| {
+        json!({
+            "turn_functions": functions,
+            PRE_CALL: { "decision": "continue", "targets": [GATE] },
+            EVALUATE: { "verdict": verdict, "reason": "the rules say no" },
+        })
+    };
+    let all = json!({ "allow": ["*"] });
+    for (functions, verdict, decision) in [
+        (all.clone(), "allow", Decision::Allow),
+        (all.clone(), "deny", Decision::Deny),
+        (all, "needs_approval", Decision::Ask),
+        (
+            json!({ "allow": ["*"], "deny": ["harness::observe"] }),
+            "allow",
+            Decision::Deny,
+        ),
+        (
+            json!({ "allow": ["*"], "deny": ["http::*"] }),
+            "allow",
+            Decision::Deny,
+        ),
+        (
+            json!({ "allow": ["http::*"], "ask": ["*"] }),
+            "allow",
+            Decision::Ask,
+        ),
+    ] {
+        let told = format!("{functions} {verdict}");
+        let (judged, calls) = on(engine(functions, verdict), |deps| async move {
+            judge(&deps, source("http::on-request")).await.unwrap()
+        })
+        .await;
+        assert_eq!(judged.decision, decision, "{told}: {judged:?}");
+        for (_, asked) in calls.iter().filter(|(f, _)| f == EVALUATE) {
+            assert_eq!(asked["function_id"], "harness::observe");
+            assert_eq!(
+                asked["arguments"],
+                json!({ "function_id": "http::on-request", "args": { "path": "/pay" } })
+            );
+        }
+        if judged.decision != Decision::Deny || verdict == "deny" {
+            assert_eq!(runs(&calls, EVALUATE), 1, "{told}");
+        }
+    }
 }

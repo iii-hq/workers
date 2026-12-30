@@ -1854,7 +1854,7 @@ in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
 | Function (internal; never an agent's) | Request | Response |
 |---|---|---|
 | `harness::outside::call` | `{ session_id, by, function_id, arguments, may_ask?, yes? }` | `{ outcome, value?, code?, message?, ask_id?, expires_ms?, duration_ms? }` |
-| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs |
+| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe?, filters? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs. With `observe` it says what the agent's own `harness::observe` of `function_id` would be told, `arguments` and `filters` being the source's |
 | `harness::outside::asked` | `{ ask_id }` | `{ waiting, session_id?, by?, expires_ms?, card? }`: `card` is the permission object of a card, as in the conversation |
 | `harness::outside::answer` | `{ ask_id, allow }` | `{ kept }`, or `not_the_person` |
 
@@ -1876,10 +1876,28 @@ harness (`asked`), shows it, and gives the answer to the harness (`answer`). The
 that asked for the call, a connection the engine doesn't name and an observer are refused
 there. The same call then goes again with `yes: <ask_id>`: it is good once, for the same
 conversation, `by`, function and arguments. The call is judged again as it runs, so a
-`deny` written meanwhile wins.
+`deny` written meanwhile wins, and what a hook makes of the arguments after the yes runs
+only if it would without one.
 
 Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
 never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
+What such a worker observes for the conversation, the harness observes in its place. It
+observes `harness::outside::feed` (private) with `{ session_id, by, function_id, args?,
+filters? }`, and gets `{ event }` for each event of `function_id`:
+
+- It is judged as the agent's own `harness::observe` is in a turn: what an observer may
+  read, the lists, the limits, the gate with the source and its args, and the hooks.
+  Nobody is asked: `would_ask` refuses it.
+- Every call the harness makes, for any conversation, is one of the source's too. What
+  another conversation was answered isn't passed on, by the rule that holds for what
+  agents observe: only the calls of this conversation and of its sub-agents are, and those
+  that aren't the harness's.
+- An event that comes more than 3 seconds after the rules were asked asks them again.
+  When they say no now, or the conversation is gone, the observer ends in `error` with the
+  code. While the gate doesn't answer nothing is passed on, and the observer stays.
+- An event over 64 KiB is dropped, and so is one more than 64 that wait. A source that
+  waits for its observers' answer gets a yes at once, whatever comes of the event.
 
 ## Side chats
 

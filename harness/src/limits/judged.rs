@@ -168,8 +168,8 @@ fn at_depth(
     }
 }
 
-/// [`persons_own`], of `call` and of what [`inside`] reads of it, and what no
-/// agent calls among that. What can't be read is for the policy ([`judged`]),
+/// [`persons_own`], of `call` and of what [`inside`] reads of it, and among that
+/// what no agent calls and what has to say whose it is. What can't be read is for the policy ([`judged`]),
 /// or for approval-gate. `in_folder`: the call carries the conversation's
 /// folder, without which none writes files.
 pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
@@ -194,6 +194,13 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         let id = &inner.function_id;
         if agents_never_call(id) {
             return Some(never(id));
+        }
+        // It would be anybody's: fp and code-runner refuse it too.
+        if function_of("widgets::", id).is_some() {
+            return Some(format!(
+                "{id} was not called: a call inside another doesn't say which conversation \
+                 makes it. Call it yourself."
+            ));
         }
         let landing = inner.landing.as_deref();
         if writes_state(id) && landing.is_some_and(|landing| hides(id, landing)) {
