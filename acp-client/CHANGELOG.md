@@ -29,6 +29,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in.
+- **Agents link the chats they name.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
@@ -250,6 +253,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **A Codex chat follows your trust in its folder.** Codex uses a folder's own
+  settings (`.codex`) once you trust the folder there. A chat now looks that
+  answer up and gives it to the adapter: in a folder you have not trusted, Codex
+  works without those settings and without the folder's `AGENTS.md`, and the chat
+  says so once when you have not decided yet. The probe, the sign-in, the session
+  list and the copy of a session's earlier messages do the same. Trusted folders,
+  and folders without a `.codex`, are as before. Through `npx` the adapter is now
+  `@agentclientprotocol/codex-acp@2.18.0` (it was 2.13.0), so a conversation on it
+  starts a new agent session with its next message, which gets the earlier
+  messages as text. With an older adapter installed, no session opens in a folder
+  that has a `.codex` and that you have not trusted, and the chat says how to
+  update it.
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are

@@ -66,6 +66,9 @@ const GRAPH_EVENTS_FN = 'iii::github-ui::graph-called'
 const MAX_COMMITS = 300
 /** Unit separator between `git log` format fields (matches %x1f). */
 const US = '\u001f'
+/** Marks a git read for `shell::exec`, which then runs git and no program the
+ *  repository's settings name (ide/README.md, "Git reads"). */
+const GIT_READ = '--no-optional-locks'
 
 /* geometry (px) — row height doubles as the touch target, so narrow rows
  * grow; the SVG gutter shares the same numbers to stay row-aligned */
@@ -184,6 +187,7 @@ function refLabels(refs: string[]): RefLabel[] {
 const logRequest = {
   command: 'git',
   args: [
+    GIT_READ,
     'log',
     '--all',
     '--format=%H%x1f%P%x1f%D%x1f%an%x1f%ct%x1f%s',
@@ -582,7 +586,7 @@ function CommitDetail({
     host.iii
       .call<ExecResponse>('shell::exec', {
         command: 'git',
-        args: ['show', '--stat', '--patch', '--no-color', hash],
+        args: [GIT_READ, 'show', '--stat', '--patch', '--no-color', hash],
       })
       .then((res) => {
         if (cancelled) return
