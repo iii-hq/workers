@@ -21,6 +21,7 @@ describe('buildMessageInput', () => {
         ['<skill id="a">A</skill>'],
         [],
         [],
+        false,
         harness,
       )
       if (typeof message === 'string') throw new Error('no blocks')
