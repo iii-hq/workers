@@ -3823,7 +3823,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
-                                    session.navigate(&url).await.map_err(handler_err)?;
+                                    // It ends with the load, which a page
+                                    // that asks meanwhile holds up.
+                                    tokio::select! {
+                                        there = session.navigate(&url) => {
+                                            there.map_err(handler_err)?;
+                                        }
+                                        () = stays() => stayed = true,
+                                    }
                                     true
                                 }
                                 None => false,
@@ -3838,7 +3845,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 let wait = Duration::from_millis(sx.config.load().default_timeout_ms);
-                match (moved, committed.as_mut()) {
+                match (moved && !stayed, committed.as_mut()) {
                     // A back/forward-cache restore commits the page without a
                     // load event, so `wait_for_navigation` would sit out its
                     // whole timeout: wait for the top frame's commit and a

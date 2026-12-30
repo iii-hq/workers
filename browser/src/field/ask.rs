@@ -722,8 +722,9 @@ fn place(from: &Path, root: &Path, name: &Path) -> std::io::Result<PathBuf> {
 }
 
 impl Came {
-    /// Take a piece. One that came already is not written twice, and the first
-    /// one begins its file again.
+    /// Take a piece. One that came already is not written twice, the first one
+    /// of a file begins that file again, and the first of all the whole choice:
+    /// nothing is left of one that failed halfway.
     fn take(
         &mut self,
         dir: &Path,
@@ -733,6 +734,11 @@ impl Came {
     ) -> Result<(), String> {
         use std::io::Write;
 
+        if (piece.n, piece.at) == (0, 0) {
+            for n in std::mem::take(&mut self.files).into_keys() {
+                let _ = std::fs::remove_file(dir.join(format!("{n}.part")));
+            }
+        }
         let others: u64 = self
             .files
             .iter()
@@ -1593,6 +1599,11 @@ impl Session {
             false => PathBuf::from(file_name(&piece.name)),
         };
         let mut came = came.lock_owned().await;
+        // It may be over since: then its files are gone, and this one with them.
+        let stands = |open: &Open| open.ask.id == id && !open.answering;
+        if !self.asks().lock().open.iter().any(stands) {
+            return Ok(false);
+        }
         let dir = match &came.dir {
             Some(dir) => dir.clone(),
             None => {
@@ -1759,7 +1770,7 @@ mod tests {
             dir: Some(dir.clone()),
             files: BTreeMap::new(),
         };
-        let mut take = |n: u32, size: u64, at: u64, data: &str| {
+        let take = |came: &mut Came, n: u32, size: u64, at: u64, data: &str| {
             let piece = Piece {
                 n,
                 name: String::new(),
@@ -1772,22 +1783,41 @@ mod tests {
             let taken = came.take(&dir, &piece, name, data.as_bytes());
             taken.map(|()| came.files[&n].got)
         };
-        assert!(take(0, 9, 3, "def").is_err(), "it has no beginning");
-        assert_eq!(take(0, 9, 0, "xyz"), Ok(3));
+        assert!(
+            take(&mut came, 0, 9, 3, "def").is_err(),
+            "it has no beginning"
+        );
+        assert_eq!(take(&mut came, 0, 9, 0, "xyz"), Ok(3));
         // The person took another file.
-        assert_eq!(take(0, 6, 0, "abc"), Ok(3));
-        assert!(take(0, 9, 3, "def").is_err(), "its size changed");
-        assert!(take(0, 6, 4, "ef").unwrap_err().ends_with("at 3"));
-        assert_eq!(take(0, 6, 3, "def"), Ok(6));
-        assert_eq!(take(0, 6, 3, "def"), Ok(6));
-        assert_eq!(take(1, 0, 0, ""), Ok(0));
-        assert!(take(2, MAX_BYTES, 0, "a").is_err());
-        assert_eq!(take(2, 2, 0, "a"), Ok(1));
+        assert_eq!(take(&mut came, 0, 6, 0, "abc"), Ok(3));
+        assert!(take(&mut came, 0, 9, 3, "def").is_err(), "its size changed");
+        assert!(
+            take(&mut came, 0, 6, 4, "ef")
+                .unwrap_err()
+                .ends_with("at 3")
+        );
+        assert_eq!(take(&mut came, 0, 6, 3, "def"), Ok(6));
+        assert_eq!(take(&mut came, 0, 6, 3, "def"), Ok(6));
+        assert_eq!(take(&mut came, 1, 0, 0, ""), Ok(0));
+        assert!(take(&mut came, 2, MAX_BYTES, 0, "a").is_err());
+        assert_eq!(take(&mut came, 2, 2, 0, "a"), Ok(1));
         assert!(came.settle(true).unwrap_err().contains("file 2"));
         came.files.remove(&2);
         assert_eq!(came.settle(true).unwrap(), [dir.join("folder/in")]);
         let whole = std::fs::read(dir.join("folder/in/0.txt")).unwrap();
         assert_eq!(whole, b"abcdef");
+        came.clear();
+        assert!(!dir.exists());
+
+        // One stopped halfway, and the person chose again: fewer.
+        std::fs::create_dir_all(&dir).unwrap();
+        came.dir = Some(dir.clone());
+        assert_eq!(take(&mut came, 0, 1, 0, "a"), Ok(1));
+        assert_eq!(take(&mut came, 1, MAX_BYTES - 1, 0, "b"), Ok(1));
+        assert_eq!(take(&mut came, 0, 2, 0, "c"), Ok(1));
+        assert_eq!(take(&mut came, 0, 2, 1, "d"), Ok(2));
+        assert!(!dir.join("1.part").exists());
+        assert_eq!(came.settle(false).unwrap().len(), 1);
         came.clear();
         assert!(!dir.exists());
     }
@@ -1909,6 +1939,9 @@ mod tests {
         ));
         assert!(fits(AskKind::List, json!({ "ok": true, "picked": [1] })));
         assert!(!fits(AskKind::Date, json!({ "ok": true })));
+        assert!(!fits(AskKind::Prompt, json!({ "ok": true })));
+        assert!(fits(AskKind::Prompt, json!({ "ok": false })));
+        assert!(fits(AskKind::Prompt, json!({ "ok": true, "value": "" })));
         assert!(fits(AskKind::Date, json!({ "ok": true, "value": "" })));
         let several = says(json!({ "ok": true, "picked": [] }));
         assert!(several.fits(AskKind::List, true).is_ok());

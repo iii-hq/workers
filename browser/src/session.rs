@@ -1779,6 +1779,14 @@ impl Session {
             .upload_dirs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Its folders are deleted once, under this lock.
+        if self.ended.load(Ordering::Relaxed) {
+            return Err("the tab is closed".to_string());
+        }
+        if upload_dirs.len() >= UPLOAD_DIRS_CAP {
+            // Those of questions that came to nothing are deleted already.
+            upload_dirs.retain(|dir| dir.exists());
+        }
         if upload_dirs.len() >= UPLOAD_DIRS_CAP {
             remove_oldest_upload_dir(&mut upload_dirs, &in_use)?;
         }
