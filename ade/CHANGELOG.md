@@ -195,6 +195,9 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
+  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
+  name contains what was typed; in ordinary prose it closes and Enter sends, as before.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.

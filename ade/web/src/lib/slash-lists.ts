@@ -272,7 +272,10 @@ export async function findListedWorkerCommand(
     const { entries, failed } = listOf(`harness:${agent}`)
     // What it had before a failed read is still the agent's; what it didn't
     // have can be by now.
-    return takenNames(page, failed && !has(entries ?? [], word) ? null : entries)
+    return takenNames(
+      page,
+      failed && !has(entries ?? [], word) ? null : entries,
+    )
   }
   const find = () =>
     findWorkerCommand(
@@ -342,7 +345,10 @@ export function useSlashEntries({
     const commands = (other ? (own.entries ?? []) : []).filter(
       (entry) => entry.command !== USAGE_LIMITS_COMMAND,
     )
-    const taken = takenNames(page, !other ? [] : own.failed ? null : own.entries)
+    const taken = takenNames(
+      page,
+      !other ? [] : own.failed ? null : own.entries,
+    )
     const all = workers.entries ?? []
     const brought = all.map(
       (command): SlashCommand => ({
