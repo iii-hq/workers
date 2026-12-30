@@ -9,8 +9,8 @@
 //! outside any chat. The second comes from the agent of a second chat, which
 //! the probe starts after the first turn and whose model calls
 //! `harness::send`. Read back, only the second has a `sender`: that chat, with
-//! its title. Both turns see plain user messages: the name is on the entry,
-//! never in what the model reads.
+//! its title. The model reads one line before that message that says which chat
+//! wrote it; the entry holds the message as it was sent.
 
 use serde_json::{Value, json};
 
@@ -24,6 +24,9 @@ const SEND: &str = "harness::send";
 const FROM_OUTSIDE: &str = "Keep a list of the things that are still open before the release.";
 const FIRST_REPLY: &str = "the list is empty so far";
 const FROM_AGENT: &str = "Add the changelog to the list, it is still missing.";
+/// What the harness puts before the agent's message in the request.
+const NOTE: &str =
+    "[Sent by the agent in chat {{run_id}}-caller, titled \"Release check\", not by the user.]";
 const SECOND_REPLY: &str = "the changelog is on the list";
 
 const CALLER_TITLE: &str = "Release check";
@@ -112,7 +115,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("told the other chat", 10, 2)),
     )
-    // The run's chat again: the agent's message is a plain user message.
+    // The run's chat again: the agent's message opens with who wrote it.
     .generation(
         Generation::new(4)
             .expect(
@@ -122,7 +125,10 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_exact([
                         Message::user(FROM_OUTSIDE),
                         Message::assistant_text(FIRST_REPLY, &model, 12, 4),
-                        Message::user(FROM_AGENT),
+                        json!({ "role": "user", "content": [
+                            { "type": "text", "text": NOTE },
+                            { "type": "text", "text": FROM_AGENT }
+                        ] }),
                     ])
                     .without_tools(),
             )
