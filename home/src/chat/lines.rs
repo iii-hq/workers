@@ -6,7 +6,7 @@
 //! one that is not here asks. The fourth is patterns, as what it holds back is
 //! better asked about once too often.
 
-use iii_read_functions::READ;
+use iii_read_functions::{READ, READ_AND_MORE};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -412,6 +412,7 @@ pub fn policy(may: &Lines, rev: u64) -> Value {
     let exact = [
         (may.arrange, &ARRANGE[..]),
         (may.read, READ),
+        (may.read, READ_AND_MORE),
         (may.act, ACT),
     ];
     for (may, functions) in exact {
@@ -496,7 +497,8 @@ mod tests {
 
     #[test]
     fn a_function_is_in_one_line() {
-        let exact: Vec<_> = ARRANGE.iter().chain(READ).chain(ACT).collect();
+        let reads = READ.iter().chain(READ_AND_MORE);
+        let exact: Vec<_> = ARRANGE.iter().chain(reads).chain(ACT).collect();
         for (at, id) in exact.iter().enumerate() {
             assert!(!id.contains('*') && id.contains("::"), "{id}");
             assert!(!exact[..at].contains(id), "{id} twice");
@@ -661,7 +663,7 @@ mod tests {
             () if one(DENIED) => "never",
             () if one(EACH_TIME) => "each time",
             () if one(&ARRANGE) => "arrange",
-            () if one(READ) => "read",
+            () if one(READ) || one(READ_AND_MORE) => "read",
             () if one(ACT) => "act",
             () => "asks",
         }
@@ -720,7 +722,8 @@ mod tests {
             .unwrap();
         let rules = rules.lines().filter_map(|line| line.strip_prefix("  - "));
         let rules: Vec<_> = rules.map(|rule| rule.trim().trim_matches('\'')).collect();
-        for id in ARRANGE.iter().chain(READ).chain(ACT) {
+        let reads = READ.iter().chain(READ_AND_MORE);
+        for id in ARRANGE.iter().chain(reads).chain(ACT) {
             let about = |rule: &&&str| covers(rule.trim_start_matches('!'), id);
             let first = rules.iter().find(about);
             assert!(first.is_none_or(|rule| !rule.starts_with('!')), "{id}");

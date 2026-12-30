@@ -399,6 +399,7 @@ harness::on-session-tree-deletion  asks
 harness::outside::answer  asks
 harness::outside::asked  asks
 harness::outside::call  asks
+harness::outside::feed  asks
 harness::outside::judge  asks
 harness::projects::assign  never
 harness::projects::create  never
