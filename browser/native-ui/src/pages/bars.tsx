@@ -126,6 +126,14 @@ function AddressBar(props: BarsProps) {
         when={tab.editing()}
         fallback={
           <>
+            <Show when={!small && props.onTabs}>
+              <IconButton
+                testTag="tabs-count"
+                icon="panel-left-open"
+                label="Show the tabs"
+                onPress={() => props.onTabs?.()}
+              />
+            </Show>
             <HistoryButton
               tab={tab}
               action="back"
@@ -173,28 +181,16 @@ function AddressBar(props: BarsProps) {
                 onPress={() => props.onMenu?.(more)}
               />
             </Show>
-            <Show when={props.onTabs}>
-              <Show
-                when={small}
-                fallback={
-                  <IconButton
-                    testTag="tabs-count"
-                    icon="panel-left-open"
-                    label="Show the tabs"
-                    onPress={() => props.onTabs?.()}
-                  />
-                }
+            <Show when={small && props.onTabs}>
+              <Button
+                testTag="tabs-count"
+                kind="outline"
+                small
+                a11yLabel={tabs() === 1 ? '1 tab' : `${tabs()} tabs`}
+                onPress={() => props.onTabs?.()}
               >
-                <Button
-                  testTag="tabs-count"
-                  kind="outline"
-                  small
-                  a11yLabel={tabs() === 1 ? '1 tab' : `${tabs()} tabs`}
-                  onPress={() => props.onTabs?.()}
-                >
-                  {String(tabs())}
-                </Button>
-              </Show>
+                {String(tabs())}
+              </Button>
             </Show>
           </>
         }

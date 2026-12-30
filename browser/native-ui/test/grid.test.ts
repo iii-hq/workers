@@ -365,6 +365,9 @@ describe('a wide window', () => {
     expect(exists(host, 'dock')).toBe(false)
     expect(exists(host, 'tabs-count')).toBe(false)
     await host.press('hide-tabs')
+    // On the side the tabs open from.
+    const bar = (host.find('address-bar').slots?.children ?? []).map((n) => n.props?.testTag)
+    expect(bar.slice(0, 2)).toEqual(['tabs-count', 'back'])
     await host.press('tabs-count')
     expect(exists(host, 'tabs-panel')).toBe(true)
   })
