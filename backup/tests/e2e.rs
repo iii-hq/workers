@@ -1,7 +1,7 @@
 //! A whole backup and recovery with nothing replaced: a released engine with
-//! its `configuration` and Compose, the `secrets`, `cron`, `state`, `storage`
-//! and `queue` workers of this repository, and restic. Only the external secret
-//! store is this test's own, because no worker here provides one.
+//! its `configuration`, the `secrets`, `cron`, `state`, `storage` and `queue`
+//! workers of this repository, and restic. Only the external secret store is
+//! this test's own, because no worker here provides one.
 //!
 //! It needs the absolute paths `III_ENGINE_BIN`, `III_SECRETS_BIN`,
 //! `III_CRON_BIN`, `III_STATE_BIN`, `III_STORAGE_BIN`, `III_QUEUE_BIN` and
@@ -134,23 +134,16 @@ impl World {
         })
     }
 
-    /// The worker as Compose starts it, for the project that `file` declares.
-    fn backup_of(&self, file: &Path) -> Process {
+    fn backup(&self) -> Process {
         self.start(
             "backup",
-            self.command(env!("CARGO_BIN_EXE_backup"), "project")
-                .env("III_COMPOSE_FILE", file)
-                .env("III_COMPOSE_NAMESPACE", "daemon"),
+            &mut self.command(env!("CARGO_BIN_EXE_backup"), "project"),
         )
-    }
-
-    fn backup(&self) -> Process {
-        self.backup_of(&self.path("project/worker-compose.yaml"))
     }
 
     fn logs(&self) -> String {
         [
-            "engine", "compose", "secrets", "cron", "state", "storage", "queue", "backup",
+            "engine", "secrets", "cron", "state", "storage", "queue", "backup",
         ]
         .map(|name| {
             let text = fs::read_to_string(self.path(&format!("{name}.log")));
@@ -268,17 +261,7 @@ impl Drop for Logs {
 async fn recovery(world: Arc<World>) {
     let _logs = Logs(world.clone());
     let project = world.path("project");
-    // Compose lists these workers. The test starts them itself.
-    let declare = |file: &Path, names: &[&str]| {
-        let list = names.iter().map(|name| {
-            format!("  {name}:\n    worker: path://.\n    scripts:\n      run: \"true\"\n")
-        });
-        let text = format!("containers:\n{}", list.collect::<String>());
-        fs::write(file, text).unwrap();
-    };
-    declare(&project.join("worker-compose.yaml"), &["backup", "state"]);
-    let with_storage = world.path("engine/worker-compose.yaml");
-    declare(&with_storage, &["backup", "storage"]);
+    fs::write(project.join("worker-compose.yaml"), "containers: {}\n").unwrap();
     let live = Connection::open(project.join("data/app.db")).unwrap();
     live.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (41);")
         .unwrap();
@@ -307,40 +290,22 @@ async fn recovery(world: Arc<World>) {
         &mut world.command(binary("III_SECRETS_BIN"), "project"),
     );
     until(&iii, "secrets::list", |_| true).await;
-    let mut compose = world.command(binary("III_ENGINE_BIN"), "project");
-    compose.args(["compose", "--namespace", "daemon"]);
-    let _compose = world.start("compose", &mut compose);
 
-    // `storage` does not run yet. That is fine if Compose says that the project
-    // has none, and until Compose answers nobody can say.
+    // `storage` does not run yet. That is fine only if the host says that the
+    // project has none.
     let worker = world.backup();
-    until(&iii, "backup::status", |_| true).await;
-    let begin = Instant::now();
-    loop {
-        let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
-        if refused.code() == Some("EXTERNAL_STORE_REQUIRED") {
-            break;
-        }
-        assert_eq!(refused.code(), Some("STORAGE_NOT_RUNNING"), "{refused}");
-        assert!(begin.elapsed() < Duration::from_secs(60), "no Compose");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    worker.terminate();
-
-    // Not if Compose lists one.
-    let ask = CallRequest {
-        function_id: "compose::status".into(),
-        payload: json!({"file":&with_storage}),
-        action: None,
-        timeout_ms: Some(30_000),
-    };
-    let listed = iii.call(ask.namespace("daemon")).await.unwrap();
-    assert_eq!(listed["containers"][1]["container"], "storage");
-    let worker = world.backup_of(&with_storage);
     until(&iii, "backup::status", |_| true).await;
     let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
     assert_eq!(refused.code(), Some("STORAGE_NOT_RUNNING"), "{refused}");
     worker.terminate();
+    let mut without = world.command(env!("CARGO_BIN_EXE_backup"), "project");
+    without.env("BACKUP_OMIT_STORES", json!(["storage"]).to_string());
+    let worker = world.start("backup", &mut without);
+    until(&iii, "backup::status", |_| true).await;
+    let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
+    assert_eq!(refused.code(), Some("EXTERNAL_STORE_REQUIRED"), "{refused}");
+    worker.terminate();
+
     let [state, storage, queue] = world.data_workers(&project);
     until(&iii, "state::list_groups", |_| true).await;
     until(&iii, "queue::topics", |_| true).await;
