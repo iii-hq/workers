@@ -11,6 +11,7 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
 import { type DownloadOptions, downloadFile } from './download-file'
 import type { FileMentionRef } from './file-mention-token'
+import { lastChangeOf } from './last-change'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage, getWorkerPagesOff, WORKER_PAGES_OFF } from './ui-slots'
 
@@ -32,6 +33,11 @@ export interface FileLinkPlace {
 
 /** What the menu of a file link does besides opening the file. */
 export interface FileLinkActions {
+  /** Opens what this chat changed in the file last. Null when it didn't. */
+  findDiff: (
+    ref: FileMentionRef,
+    messageId?: string,
+  ) => Promise<(() => void) | null>
   /** Throws when the reference names no file, or its folder isn't known. */
   locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
   /** Saves the file on the computer the browser runs on. */
@@ -162,12 +168,15 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
 
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
+  chatId,
   workingDir,
   enabled,
   messages,
   historyComplete = false,
   children,
 }: {
+  /** The chat the links are in. */
+  chatId?: string
   workingDir: string | null
   enabled: boolean
   messages?: readonly Message[]
@@ -240,6 +249,17 @@ export function ChatFileNavigation({
       return { path, relative: relativePath(path, directory.path) }
     }
     return {
+      findDiff: async (ref, messageId) => {
+        if (!enabled || chatId === undefined || !getExtPage('ide')) return null
+        const { path } = locate(ref, messageId)
+        const turn = await lastChangeOf(path, chatId)
+        if (!turn) return null
+        return () =>
+          requestPanelOpen({
+            pageId: 'ide',
+            context: { type: 'file', path, turn: { ...turn } },
+          })
+      },
       locate,
       download: async (ref, messageId, options) => {
         if (!enabled)
@@ -262,7 +282,7 @@ export function ChatFileNavigation({
         await downloadFile(path, options)
       },
     }
-  }, [enabled, directoryOf, confirm])
+  }, [chatId, enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
       <FileLinkActionsContext.Provider value={actions}>
@@ -287,6 +307,7 @@ export function useFileLinkActions() {
   return useMemo(
     () =>
       actions && {
+        findDiff: (ref: FileMentionRef) => actions.findDiff(ref, messageId),
         locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
         download: (ref: FileMentionRef, options?: DownloadOptions) =>
           actions.download(ref, messageId, options),

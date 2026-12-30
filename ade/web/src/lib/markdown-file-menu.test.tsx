@@ -9,11 +9,13 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
-const { downloadFile, copyTextToClipboard } = vi.hoisted(() => ({
+const { downloadFile, copyTextToClipboard, lastChangeOf } = vi.hoisted(() => ({
+  lastChangeOf: vi.fn<(path: string, chat: string) => Promise<unknown>>(),
   downloadFile:
     vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
   copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
 }))
+vi.mock('./last-change', () => ({ lastChangeOf }))
 vi.mock('./download-file', () => ({ downloadFile }))
 vi.mock('./clipboard', () => ({ copyTextToClipboard }))
 
@@ -38,6 +40,7 @@ beforeEach(() => {
   )
   resetPanelContextForTests()
   opened.mockReset()
+  lastChangeOf.mockReset().mockResolvedValue(null)
   downloadFile.mockReset().mockResolvedValue()
   copyTextToClipboard.mockReset().mockResolvedValue(true)
   removePage = registerExtPage({
@@ -64,7 +67,7 @@ afterEach(async () => {
 async function reply(markdown: string) {
   await act(() =>
     root.render(
-      <ChatFileNavigation workingDir="/work" enabled>
+      <ChatFileNavigation chatId="chat" workingDir="/work" enabled>
         <Markdown>{markdown}</Markdown>
       </ChatFileNavigation>,
     ),
@@ -135,6 +138,29 @@ describe('the menu of a file link', () => {
     const button = await reply('![Senders](/home/me/out/senders.png)')
     await rightClick(button)
     expect(labels()).toEqual(['Download', 'Copy full path'])
+  })
+
+  it('opens what the chat changed in the file, if it did', async () => {
+    const turn = { sessionId: 'chat', turnId: 't7' }
+    lastChangeOf.mockResolvedValue(turn)
+    const button = await reply('See [the app](src/app.ts:12).')
+    await rightClick(button)
+    expect(lastChangeOf).toHaveBeenCalledWith('/work/src/app.ts', 'chat')
+    await choose('Open diff')
+    expect(opened).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageId: 'ide',
+        context: { type: 'file', path: '/work/src/app.ts', turn },
+      }),
+    )
+  })
+
+  it('does not wait long to know', async () => {
+    lastChangeOf.mockReturnValue(new Promise(() => {}))
+    const button = await reply('See [the app](src/app.ts).')
+    await rightClick(button)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
+    expect(labels()[0]).toBe('Download')
   })
 
   it('copies the path with its line', async () => {

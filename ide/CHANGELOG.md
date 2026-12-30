@@ -21,6 +21,8 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **A file link in a chat can open what the chat changed in the file** (`turn` in the page's panel
+  context): the last turn's diff of it, instead of the file.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

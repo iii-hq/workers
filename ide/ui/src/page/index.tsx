@@ -1949,6 +1949,16 @@ export function ShellExplorerPage({
         }
       }
       const path = contextFilePath(context, home?.path)
+      // The turn's own change, where this page has that chat's turns.
+      const changed =
+        context.turn?.sessionId === conversationId && path !== null && root !== null ? relativeToRoot(path, root) : null
+      if (context.turn && changed) {
+        uncoverEditor()
+        openDiffTab(changed, { type: 'turn', turnId: context.turn.turnId }, true)
+        setHomelessPath(null)
+        appliedContextRef.current = panelContext.id
+        return
+      }
       if (path === null) dropPendingOpen()
       else if (!openContextFile(path, context.line, context.endLine, context.column)) return
       setHomelessPath(path === null ? (context.homePath ?? null) : null)
