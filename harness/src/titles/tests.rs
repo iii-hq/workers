@@ -189,7 +189,13 @@ impl Data {
                 self.state.insert((scope, key), p["value"].clone());
                 json!({ "ok": true })
             }
-            "session::get" => json!({ "meta": self.meta }),
+            "session::get" => {
+                let other = |chat: &&Value| {
+                    chat["session_id"] == p["session_id"] && p["session_id"] != "s_main"
+                };
+                let meta = self.sessions.iter().find(other).unwrap_or(&self.meta);
+                json!({ "meta": meta })
+            }
             "session::messages" => json!({ "messages": self.messages }),
             "session::patch-meta"
                 if p["expected_title"].is_string() && p["expected_title"] != self.meta["title"] =>
@@ -405,6 +411,36 @@ async fn a_conversation_is_named_once_from_its_first_message() {
         assert_eq!(fake.calls_to("writing::title").len(), 1);
         assert!(fake.calls_to("router::complete").is_empty());
     }
+}
+
+/// Prevents: a chat called "Continue the chat", because the model that names it
+/// sees only the id of the one it goes on with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_goes_on_with_another_is_named_with_that_name_in_sight() {
+    let fake = Fake::new(untitled()).await;
+    let chat = |id: &str, title: &str, metadata: Value| {
+        let mut chat = untitled();
+        chat["session_id"] = json!(id);
+        chat["title"] = json!(title);
+        chat["metadata"] = metadata;
+        chat
+    };
+    let said = r#"Go on with @session(id="s_dark"), not with @session(id="s_new") or @session(id="s_main")."#;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.sessions = vec![
+            chat("s_dark", "Dark \"mode\" by the system", json!({})),
+            // Only its opening words: they say nothing yet.
+            chat("s_new", "Hello there", json!({ "title_by": "client" })),
+        ];
+        data.messages = vec![user("e_u1", said)];
+    }
+    assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
+    let asked = r#"Go on with the chat "Dark \"mode\" by the system", not with @session(id="s_new") or @session(id="s_main")."#;
+    assert_eq!(
+        fake.calls_to("writing::title"),
+        [json!({ "kind": "chat", "text": asked })]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
