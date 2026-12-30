@@ -113,6 +113,9 @@ pub struct SessionRow {
     /// an agent that says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_total: Option<f64>,
+    /// The folder whose own Codex settings the conversation was told stay out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// The last message a turn started with.
