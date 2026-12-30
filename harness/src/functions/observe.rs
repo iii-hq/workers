@@ -648,6 +648,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // The key that ties another harness's agent to its chat.
+            "harness::chat-key::",
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
@@ -3360,6 +3362,9 @@ pub(crate) mod tests {
         "state::claim-namespace",
         "engine::observers::dispose",
         "harness::child-report",
+        crate::chat_key::REGISTER_ID,
+        crate::chat_key::REVOKE_ID,
+        crate::chat_key::CHECK_ID,
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
