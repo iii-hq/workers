@@ -6,7 +6,7 @@
  */
 
 import { batch, createList, createSignal, createStore, iii, reconcile, untrack, unwrap } from '@iii-dev/native-ui'
-import { displayUrl, isBlank, NOT_WEB, tabTitle, webUrl } from './address'
+import { displayUrl, isBlank, isFault, NOT_WEB, tabTitle, webUrl } from './address'
 import {
   browser,
   EVENT,
@@ -634,7 +634,8 @@ export function openTab(id: string): OpenTab {
   tab = {
     id,
     url,
-    setUrl,
+    // The page that didn't load keeps the address it was asked for.
+    setUrl: ((next: string) => (isFault(next) ? url() : setUrl(next))) as Setter<string>,
     title,
     setTitle,
     loading,

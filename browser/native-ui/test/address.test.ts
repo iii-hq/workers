@@ -30,7 +30,7 @@ describe('reading a URL', () => {
     expect(displayUrl('https://example.com/')).toBe('example.com/')
     expect(displayUrl('http://localhost:3000/x?y=1')).toBe('localhost:3000/x?y=1')
     expect(displayUrl('about:blank')).toBe('')
-    expect(displayUrl('chrome-error://chromewebdata/')).toBe('chrome-error://chromewebdata/')
+    expect(displayUrl('chrome-error://chromewebdata/')).toBe('')
   })
 
   it('takes the host without credentials, lower case', () => {

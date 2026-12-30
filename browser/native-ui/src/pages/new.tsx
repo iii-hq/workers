@@ -24,7 +24,7 @@ import {
 } from '@iii-dev/native-ui'
 import { displayUrl, isBlank, tabTitle, typedAs, webUrl } from '../address'
 import { browser, type Visit } from '../api'
-import { draft, openAt, sessions, setDraft, since, starting } from '../state'
+import { desk, draft, openAt, sessions, setDraft, since, starting } from '../state'
 import { goes } from './bars'
 
 /** Tabs whose visits are read, those used last first, and the places shown: as many as fit over a keyboard. */
@@ -80,64 +80,74 @@ export function NewTab() {
   const open = (url: string) => void openAt(url, incognito())
   const go = (value: string) => goes(value, open)
 
+  const Places = () => (
+    <Show when={shown().length > 0}>
+      <Text testTag="places-label" role="small" tone="muted" padding={[12, 16, 4, 16]} text="Where you were" />
+      <For each={shown()}>
+        {(place) => (
+          <ListRow
+            testTag="place"
+            title={place.title}
+            subtitle={displayUrl(place.url)}
+            subtitleMono
+            icon="globe"
+            enabled={online() && !starting()}
+            onPress={() => open(place.url)}
+          />
+        )}
+      </For>
+    </Show>
+  )
+  const Go = () => (
+    <Show when={typed()}>
+      {(t: () => NonNullable<ReturnType<typeof typed>>) => (
+        <Show when={t().kind !== 'refused'}>
+          <ListRow
+            testTag="go"
+            title={t().kind === 'search' ? 'Search the web' : 'Go to this address'}
+            subtitle={text().trim()}
+            icon={t().kind === 'search' ? 'search' : 'arrow-right'}
+            enabled={online() && !starting()}
+            onPress={() => go(text())}
+          />
+        </Show>
+      )}
+    </Show>
+  )
+  const Bar = () => (
+    <Row testTag="new-tab-bar" gap={4} padding={[8, 8]}>
+      <IconButton
+        testTag="incognito"
+        icon="eye-off"
+        size={44}
+        active={incognito()}
+        label={incognito() ? 'Incognito, on' : 'Incognito, off'}
+        onPress={() => setDraft({ incognito: !incognito() })}
+      />
+      <TextField
+        testTag="new-tab-field"
+        weight={1}
+        value={text()}
+        onChange={setText}
+        onSubmit={go}
+        placeholder={incognito() ? 'Incognito: nothing is kept' : 'Address or search'}
+        keyboard="search"
+        imeAction="go"
+        autocorrect={false}
+        autofocus
+      />
+      <Show when={!starting()} fallback={<Spinner testTag="starting" size={20} padding={12} />}>
+        <IconButton testTag="new-tab-cancel" icon="x" label="Cancel" size={44} onPress={() => setDraft(null)} />
+      </Show>
+    </Row>
+  )
+
+  // The field is where the bar of a page is: over it on a computer, else near the thumb. What it finds is next to it.
   const body = (
     <Column testTag="new-tab-screen" weight={1}>
+      {desk() ? [<Bar />, <Go />, <Places />] : null}
       <Spacer weight={1} />
-      <Show when={shown().length > 0}>
-        <Text testTag="places-label" role="small" tone="muted" padding={[12, 16, 4, 16]} text="Where you were" />
-        <For each={shown()}>
-          {(place) => (
-            <ListRow
-              testTag="place"
-              title={place.title}
-              subtitle={displayUrl(place.url)}
-              subtitleMono
-              icon="globe"
-              enabled={online() && !starting()}
-              onPress={() => open(place.url)}
-            />
-          )}
-        </For>
-      </Show>
-      <Show when={typed()}>
-        {(t: () => NonNullable<ReturnType<typeof typed>>) => (
-          <Show when={t().kind !== 'refused'}>
-            <ListRow
-              testTag="go"
-              title={t().kind === 'search' ? 'Search the web' : 'Go to this address'}
-              subtitle={text().trim()}
-              icon={t().kind === 'search' ? 'search' : 'arrow-right'}
-              enabled={online() && !starting()}
-              onPress={() => go(text())}
-            />
-          </Show>
-        )}
-      </Show>
-      <Row testTag="new-tab-bar" gap={4} padding={[8, 8]}>
-        <IconButton
-          testTag="incognito"
-          icon="eye-off"
-          size={44}
-          active={incognito()}
-          label={incognito() ? 'Incognito, on' : 'Incognito, off'}
-          onPress={() => setDraft({ incognito: !incognito() })}
-        />
-        <TextField
-          testTag="new-tab-field"
-          weight={1}
-          value={text()}
-          onChange={setText}
-          onSubmit={go}
-          placeholder={incognito() ? 'Incognito: nothing is kept' : 'Address or search'}
-          keyboard="search"
-          imeAction="go"
-          autocorrect={false}
-          autofocus
-        />
-        <Show when={!starting()} fallback={<Spinner testTag="starting" size={20} padding={12} />}>
-          <IconButton testTag="new-tab-cancel" icon="x" label="Cancel" size={44} onPress={() => setDraft(null)} />
-        </Show>
-      </Row>
+      {desk() ? null : [<Places />, <Go />, <Bar />]}
     </Column>
   )
   return since(8) ? (

@@ -369,6 +369,20 @@ describe('a wide window', () => {
     expect(exists(host, 'tabs-panel')).toBe(true)
   })
 
+  it('a computer has the field of a new tab where a page’s bar is, over what it finds', async () => {
+    const order = (host: TestHost) =>
+      (host.find('new-tab-screen').slots?.children ?? []).map((n) => n.props?.testTag ?? n.type)
+    for (const [platform, wanted] of [
+      ['macos', ['new-tab-bar', 'go', 'Spacer']],
+      ['android', ['Spacer', 'go', 'new-tab-bar']],
+    ] as const) {
+      const { host } = await wide(platform)
+      await host.press('new-tab')
+      await host.type('new-tab-field', 'desk lamp')
+      expect(order(host)).toEqual(wanted)
+    }
+  })
+
   it('a new tab takes the page’s place, and Cancel gives it back', async () => {
     const { host } = await wide('android')
     await host.press('open:s1')

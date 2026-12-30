@@ -299,6 +299,23 @@ describe('the states', () => {
     expect(exists(host, 'last-picture')).toBe(false)
   })
 
+  it('a page that didn’t load keeps the address it was asked for, and its picture says so', async () => {
+    const { host, fake } = await opened()
+    const fault = 'chrome-error://chromewebdata/'
+    fake.overrides['browser::navigate'] = () => ({ ok: false, url: fault, error: 'net::ERR_NAME_NOT_RESOLVED' })
+    fake.tabs[0].url = fault
+    await host.press('address')
+    await host.type('address-field', 'shop.acme.exmaple')
+    await host.submit('address-field')
+    await updated(host, { url: fault, title: 'shop.acme.exmaple' })
+    await host.emitObserved('browser::on-navigated', { session_id: 's1', url: fault })
+    await host.tick(200)
+    expect(title(host)).toBe("Couldn't load shop.acme.exmaple")
+    expect(props(host, 'address').text).toBe('shop.acme.exmaple')
+    await host.press('tabs-count')
+    expect(props(host, 'who:s1').text).toBe("Didn't load")
+  })
+
   it('without a connection the page stays, with how old it is; what needs one is off', async () => {
     const { host } = await opened([{ ...SHOP, holder: agent() }])
     await host.tick(2000)

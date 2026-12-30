@@ -77,10 +77,10 @@ export function typedAs(draft: unknown): Typed | null {
 /** What the app says when it refuses an address. */
 export const NOT_WEB = 'Only web addresses open here'
 
-/** The URL as the pill and the rows show it: http(s) without its scheme; '' for a blank tab. */
+/** The URL as the pill and the rows show it: http(s) without its scheme; '' for a blank tab and for a fault. */
 export function displayUrl(url: string): string {
   const u = stripControls(url).trim()
-  if (!u || u === BLANK) return ''
+  if (!u || u === BLANK || isFault(u)) return ''
   return u.replace(/^https?:\/\//i, '')
 }
 
@@ -96,6 +96,11 @@ export function isWebUrl(url: string): boolean {
 export function isBlank(url: string): boolean {
   const u = stripControls(url).trim()
   return !u || u === BLANK
+}
+
+/** Chromium's own page in the place of one that didn't load: no address of anybody's. */
+export function isFault(url: string): boolean {
+  return /^chrome-error:/i.test(stripControls(url).trim())
 }
 
 /** A tab's name: its title (without controls), else its host, else "New tab". */

@@ -34,7 +34,7 @@ import {
   Text,
   Tiles,
 } from '@iii-dev/native-ui'
-import { displayUrl, hostOf, isBlank, tabTitle } from '../address'
+import { displayUrl, hostOf, isBlank, isFault, tabTitle } from '../address'
 import { PREVIEW_WIRE } from '../api'
 import { readable } from '../format'
 import {
@@ -231,7 +231,7 @@ function Who(props: { id: string }) {
     if (asleep()) return 'Asleep'
     if (h) return h.kind === 'person' ? 'You have it' : nameOf(h)
     const url = s()?.url ?? ''
-    return hostOf(url) || displayUrl(url)
+    return isFault(url) ? "Didn't load" : hostOf(url) || displayUrl(url)
   }
   return (
     <Row gap={6}>
