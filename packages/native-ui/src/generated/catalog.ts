@@ -1390,6 +1390,7 @@ export const TYPES = {
     props: {
       text: [16, T_STRING],
       left: [17, T_JSON],
+      calls: [18, T_INT],
     },
     events: 0,
     slots: { body: [0, true] },

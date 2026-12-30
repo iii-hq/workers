@@ -1098,6 +1098,8 @@ export interface MessageProps extends CommonProps {
   text?: Prop<string>
   /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
   left?: Prop<JsonValue>
+  /** How many of params.calls all of this is of: a host that gave it more keeps the rows of those until they are counted here (message.rows). null: every one it was given. */
+  calls?: Prop<number>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element

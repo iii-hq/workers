@@ -14,7 +14,7 @@
   ],
   "fromVm": [
     "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"messages\":[{\"id\":\"ticket\",\"of\":[\"demo::move\"],\"when\":\"done\",\"catalog\":10}]}]]",
-    "[[1,8,43],[2,8,16,\"ACME-23 Gift cards at checkout\"],[1,1,1],[1,2,8],[2,2,18,\"ACME-23\"],[2,2,2,2],[2,2,3,\"head\"],[1,3,20],[2,3,16,\"Follow\"],[2,3,20,true],[3,2,0,0,3],[3,1,0,0,2],[1,4,9],[2,4,16,[\"To do\",\"In progress\",\"Done\"]],[2,4,17,0],[2,4,2,32],[2,4,3,\"places\"],[1,5,10],[2,5,16,\"Gift cards at checkout\"],[3,4,0,0,5],[1,6,10],[2,6,16,\"Mira is on it\"],[2,6,17,3],[2,6,24,\"Somebody is on it\"],[3,4,0,1,6],[3,1,0,1,4],[1,7,91],[2,7,16,\"1 of 3 checks passed\"],[2,7,17,[{\"label\":\"Build\"},{\"label\":\"Lint\",\"state\":\"active\"},{\"label\":\"Preview\",\"state\":\"pending\"}]],[2,7,3,\"crew\"],[3,1,0,2,7],[3,8,0,0,1],[7,1,8]]",
+    "[[1,8,43],[2,8,16,\"ACME-23 Gift cards at checkout\"],[2,8,18,1],[1,1,1],[1,2,8],[2,2,18,\"ACME-23\"],[2,2,2,2],[2,2,3,\"head\"],[1,3,20],[2,3,16,\"Follow\"],[2,3,20,true],[3,2,0,0,3],[3,1,0,0,2],[1,4,9],[2,4,16,[\"To do\",\"In progress\",\"Done\"]],[2,4,17,0],[2,4,2,32],[2,4,3,\"places\"],[1,5,10],[2,5,16,\"Gift cards at checkout\"],[3,4,0,0,5],[1,6,10],[2,6,16,\"Mira is on it\"],[2,6,17,3],[2,6,24,\"Somebody is on it\"],[3,4,0,1,6],[3,1,0,1,4],[1,7,91],[2,7,16,\"1 of 3 checks passed\"],[2,7,17,[{\"label\":\"Build\"},{\"label\":\"Lint\",\"state\":\"active\"},{\"label\":\"Preview\",\"state\":\"pending\"}]],[2,7,3,\"crew\"],[3,1,0,2,7],[3,8,0,0,1],[7,1,8]]",
     "[[20,1,31,{\"url\":\"iii://demo/ACME-23\"}]]",
     "[[20,2,1,{\"fn\":\"demo::move\",\"payload\":{\"key\":\"ACME-23\",\"status\":\"done\"}}]]",
     "[[2,4,17,2],[2,6,16,\"Finished\"],[2,7,16,\"All 3 checks passed\"],[2,7,17,[{\"label\":\"Build\"},{\"label\":\"Lint\",\"state\":\"done\"},{\"label\":\"Preview\",\"state\":\"done\"}]]]"
@@ -25,7 +25,8 @@
       "type": "Message",
       "id": 8,
       "props": {
-        "text": "ACME-23 Gift cards at checkout"
+        "text": "ACME-23 Gift cards at checkout",
+        "calls": 1
       },
       "slots": {
         "body": [
