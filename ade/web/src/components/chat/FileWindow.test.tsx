@@ -56,9 +56,20 @@ function IdePage({
       <button
         type="button"
         data-home=""
-        onClick={() => reportShown?.({ type: 'file', path: '/home/ada/n/a.md' })}
+        onClick={() =>
+          reportShown?.({ type: 'file', path: '/home/ada/n/a.md' })
+        }
       >
         File in the home folder
+      </button>
+      <button
+        type="button"
+        data-same-end=""
+        onClick={() =>
+          reportShown?.({ type: 'file', path: '/home/ada/old/n/a.md' })
+        }
+      >
+        One that ends alike
       </button>
     </div>
   )
@@ -201,6 +212,12 @@ describe('a file link in a chat', () => {
     expect(name()).toBe('~/n/a.md')
     await click(fileWindow()?.querySelector<HTMLElement>('[data-home]'))
     expect(name()).toBe('~/n/a.md')
+    // Another file whose path ends like that is another file.
+    const press = (mark: string) =>
+      click(fileWindow()?.querySelector<HTMLElement>(`[${mark}]`))
+    await press('data-same-end')
+    expect(name()).toBe('/home/ada/old/n/a.md')
+    await press('data-home')
     await click(button(fileWindow(), 'Open in panel'))
     expect(beside()).toBe('/repo/~/n/a.md:12')
   })

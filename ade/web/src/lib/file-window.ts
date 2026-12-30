@@ -26,8 +26,26 @@ export interface FileWindow extends FileLinkOrigin {
   file: PanelContextEvent
   /** What the page last said it shows; null = it hasn't since the link. */
   shows: JsonValue | null
+  /** Where the linked file is, once the page has said it: of `~/` only its
+   *  worker knows. */
+  linked: string | null
   /** The chat is no longer on screen: the window should close. */
   chatLeft: boolean
+}
+
+/** The paths in what a page is opened with, or says it shows. */
+export function pathsOf(context: JsonValue): {
+  path?: string
+  homePath?: string
+} {
+  const { path, homePath } =
+    context !== null && typeof context === 'object' && !Array.isArray(context)
+      ? context
+      : {}
+  return {
+    ...(typeof path === 'string' ? { path } : {}),
+    ...(typeof homePath === 'string' ? { homePath } : {}),
+  }
 }
 
 let nextEventId = 1
@@ -51,13 +69,21 @@ export function openFileWindow(
     paneId: current?.paneId ?? `window:${crypto.randomUUID()}`,
     file: { id: nextEventId++, pageId, context: context ?? null },
     shows: null,
+    linked: null,
     chatLeft: false,
   })
 }
 
 /** The page in the window says what it shows now. */
 export function reportFileWindow(shows: JsonValue): void {
-  if (current !== null) set({ ...current, shows })
+  if (current === null) return
+  // The first one that can be it: the page opens the linked file first.
+  const { homePath } = pathsOf(current.file.context)
+  const { path } = pathsOf(shows)
+  const linked =
+    current.linked ??
+    (homePath !== undefined && path?.endsWith(homePath.slice(1)) ? path : null)
+  set({ ...current, shows, linked })
 }
 
 export function closeFileWindow(): void {

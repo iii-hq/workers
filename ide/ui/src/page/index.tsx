@@ -2930,7 +2930,7 @@ export function ShellExplorerPage({
                 </span>
               </Panel>
             ) : null}
-            {noDiffOf !== null ? (
+            {noDiffOf !== null && root !== null && activeFilePath !== null && joinPath(root, activeFilePath) === noDiffOf ? (
               <Panel className="shui-review-notice" role="status">
                 <span className="shui-review-notice-icon" aria-hidden="true">
                   <FileDiff />

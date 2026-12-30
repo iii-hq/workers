@@ -2,6 +2,7 @@
  * The last turn of a chat that changed a file, from the history the IDE's
  * worker keeps of what a chat's turns changed.
  */
+import { withHome } from './download-file'
 import { getIiiClient } from './iii-client'
 
 interface TurnsWire {
@@ -19,10 +20,8 @@ export interface ChangedIn {
   path: string
 }
 
-/** `~/a.ts` fits the file of that name in any home folder: only the worker
-    knows which it is, and a chat hardly changes the same one in two. */
-const fits = (path: string, changed: string) =>
-  path.startsWith('~/') ? changed.endsWith(path.slice(1)) : changed === path
+/** `./` says nothing about the place, and a tool call may have written it. */
+const plain = (path: string) => path.replace(/\/(?:\.\/)+/g, '/')
 
 /** `path` is absolute, or in the home folder (`~/`). Null when none did, or nobody can say. */
 export async function lastChangeOf(
@@ -31,13 +30,15 @@ export async function lastChangeOf(
 ): Promise<ChangedIn | null> {
   try {
     const client = await getIiiClient()
+    // Rejects where the home folder isn't known: then nobody can say.
+    const wanted = plain(await withHome(client, path))
     const { turns = [] } = await client.call<TurnsWire>('shell::turns::list', {
       session_id: sessionId,
     })
     let last: { started_at: number; turnId: string; path: string } | undefined
     for (const turn of turns) {
       if (last && last.started_at > turn.started_at) continue
-      const file = turn.files?.find((file) => fits(path, file.path))
+      const file = turn.files?.find((file) => plain(file.path) === wanted)
       if (file)
         last = {
           started_at: turn.started_at,

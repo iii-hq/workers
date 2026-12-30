@@ -11,6 +11,7 @@ import {
 import {
   closeFileWindow,
   type FileWindow,
+  pathsOf,
   reportFileWindow,
   useFileWindow,
 } from '@/lib/file-window'
@@ -25,38 +26,18 @@ import type { JsonValue } from '@/types/injectable-ui'
 /** A double click on the link has its second click on the backdrop. */
 const DOUBLE_CLICK_MS = 500
 
-function filePath(context: JsonValue): { path: string; homePath?: string } {
-  const { path, homePath } =
-    context !== null && typeof context === 'object' && !Array.isArray(context)
-      ? context
-      : {}
-  return {
-    path: typeof path === 'string' ? path : 'File',
-    ...(typeof homePath === 'string' ? { homePath } : {}),
-  }
-}
-
-/** Whether the page shows the file of the link. Of one in the home folder only
- *  its worker knows the whole path. */
-function isLinked(shows: JsonValue, link: JsonValue): boolean {
-  const { path } = filePath(shows)
-  const { path: linked, homePath } = filePath(link)
-  return homePath === undefined
-    ? path === linked
-    : path.endsWith(homePath.slice(1))
-}
-
 /** The context that opens what the window shows; the link's own, which has the
  *  line, while that is still the linked file. */
-function contextOnScreen({ file, shows }: FileWindow): JsonValue {
-  return shows !== null && !isLinked(shows, file.context)
+function contextOnScreen({ file, shows, linked }: FileWindow): JsonValue {
+  return shows !== null &&
+    pathsOf(shows).path !== (linked ?? pathsOf(file.context).path)
     ? shows
     : file.context
 }
 
 /** What the window is called. */
 function nameOnScreen(window: FileWindow): string {
-  const { path, homePath } = filePath(contextOnScreen(window))
+  const { path = 'File', homePath } = pathsOf(contextOnScreen(window))
   return homePath ?? path
 }
 
