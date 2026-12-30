@@ -43,9 +43,10 @@ use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
+use crate::field::By;
 use crate::functions::frame::ViewerLease;
-use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
+use crate::holder::{Deed, Kept, Now};
 use crate::html_render::Renderer;
 use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
@@ -54,6 +55,7 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
+pub mod holds;
 mod windows;
 
 use windows::{Context, Windows};
@@ -643,6 +645,9 @@ pub struct Tab {
     pub proxy: Option<TabProxy>,
     /// Of a window that a site opened: where it came from.
     pub window: Option<Window>,
+    /// The conversation it was opened for (`crate::caller`), a window that of the
+    /// tab that opened it. It says whose page it is, and is no permission.
+    pub conversation_id: Option<String>,
 }
 
 /// How a download ended that this tab has not heard the beginning of.
@@ -685,6 +690,11 @@ struct TabRecord {
     nav: NavStack,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
+    /// What a person has of it (`crate::holder`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<Kept>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -722,6 +732,7 @@ impl Tab {
             downloads_dir,
             proxy: request.proxy.clone(),
             window: None,
+            conversation_id: request.conversation_id.clone(),
         }
     }
 
@@ -948,7 +959,7 @@ impl Tab {
         }
     }
 
-    fn record(&self) -> TabRecord {
+    fn record(&self, kept: Option<Kept>) -> TabRecord {
         TabRecord {
             id: self.id.clone(),
             url: self.url(),
@@ -964,6 +975,8 @@ impl Tab {
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
             window: self.window.clone(),
+            conversation_id: self.conversation_id.clone(),
+            kept,
         }
     }
 }
@@ -2397,6 +2410,7 @@ impl Session {
             self.ended.store(true, Ordering::Relaxed);
             tasks.drain(..).for_each(|task| task.abort());
         }
+        self.asks().end();
         for dir in self
             .upload_dirs
             .lock()
@@ -2445,18 +2459,6 @@ impl Session {
     }
 }
 
-/// A paused handoff waiting for confirmation: the sender resolves the
-/// `browser::handoff` call that parked on it. `session_id` lets a confirm
-/// addressed to a session find its pending handoff, and `waiting` is what a
-/// viewer shows of it.
-pub struct PendingHandoff {
-    pub session_id: String,
-    pub waiting: WaitingHandoff,
-    /// Registration order.
-    seq: u64,
-    pub confirm: tokio::sync::oneshot::Sender<()>,
-}
-
 /// A per-tab proxy is set on a CDP browser context, which only Chromium
 /// takes; refuse it on any other engine.
 pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
@@ -2481,6 +2483,10 @@ pub struct OpenRequest {
     pub ttl_ms: Option<u64>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
+    /// See `Tab::conversation_id`.
+    pub conversation_id: Option<String>,
+    /// An agent opens it: the page is its own from the start.
+    pub by_agent: bool,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
@@ -2503,15 +2509,15 @@ pub struct Sessions {
     /// exclusive: a tab in this set cannot be adopted again until its
     /// session stops.
     adopted_targets: Mutex<std::collections::HashSet<String>>,
-    /// Handoffs currently paused, keyed by handoff id. A confirm removes and
-    /// fires the sender; the parked `browser::handoff` handler then returns.
-    pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
-    handoff_counter: AtomicU64,
+    /// Who has each page.
+    holding: holds::Holding,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
     /// The recordings kept under `data_dir`.
     pub recordings: Arc<Library>,
+    /// Kept while `tabs.json` is written.
+    saving: Mutex<()>,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2534,8 +2540,8 @@ impl Sessions {
             browser: tokio::sync::Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
-            pending_handoffs: Mutex::new(HashMap::new()),
-            handoff_counter: AtomicU64::new(0),
+            holding: holds::Holding::default(),
+            saving: Mutex::new(()),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
@@ -2547,14 +2553,16 @@ impl Sessions {
             sessions.arm_expiry(&tab);
         }
         sessions.spawn_viewer_reaper();
+        sessions.spawn_holds_keeper();
         sessions.recordings.spawn_keeper();
         sessions
     }
 
     /// Start the tab's `ttl_ms` timer: it sleeps until the tab's own
     /// expiry and closes it then (an already-expired restored tab closes
-    /// at once). Nothing to do for a tab without a lifetime, or outside a
-    /// runtime (unit tests that only build the registry).
+    /// at once), or once the person who has it is done (`Holds::stays`).
+    /// Nothing to do for a tab without a lifetime, or outside a runtime
+    /// (unit tests that only build the registry).
     fn arm_expiry(self: &Arc<Self>, tab: &Arc<Tab>) {
         let Some(ttl_ms) = tab.ttl_ms else {
             return;
@@ -2569,14 +2577,13 @@ impl Sessions {
         let id = tab.id.clone();
         let timer = runtime.spawn(async move {
             tokio::time::sleep_until(at).await;
-            let Some(sessions) = sessions.upgrade() else {
-                return;
-            };
-            tracing::info!(session_id = %id, "closing expired tab");
-            // On its own task: closing the tab aborts this timer.
-            tokio::spawn(async move {
-                sessions.stop(&id, "expired").await;
-            });
+            while let Some(sessions) = Self::when_it_may_expire(&sessions, &id).await {
+                tracing::info!(session_id = %id, "closing expired tab");
+                let id = id.clone();
+                // On its own task: closing the tab aborts this timer. It goes on
+                // when a person took the page just now.
+                let _ = tokio::spawn(async move { sessions.stop(&id, "expired").await }).await;
+            }
         });
         if let Some(previous) = tab
             .expiry
@@ -2649,6 +2656,9 @@ impl Sessions {
             {
                 max_slot = max_slot.max(slot);
             }
+            if let Some(kept) = record.kept {
+                self.restore_hold(&record.id, kept);
+            }
             tabs.push(Arc::new(Tab {
                 id: record.id,
                 incognito: false,
@@ -2678,6 +2688,7 @@ impl Sessions {
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
                 window: record.window,
+                conversation_id: record.conversation_id,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2685,14 +2696,17 @@ impl Sessions {
     }
 
     /// Write the regular tabs to `tabs.json` (atomically: temp file + rename).
-    pub fn persist(&self) {
+    /// False when it can't be written.
+    pub fn persist(&self) -> bool {
+        // The newest is written last.
+        let _saving = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let store = TabStore {
             next_slot: self.counter.load(Ordering::Relaxed),
             tabs: self
                 .list_tabs()
                 .iter()
                 .filter(|tab| tab.persists())
-                .map(|tab| tab.record())
+                .map(|tab| tab.record(self.kept(tab)))
                 .collect(),
         };
         let path = self.store_path();
@@ -2702,9 +2716,10 @@ impl Sessions {
                 std::fs::write(&tmp, serde_json::to_vec_pretty(&store).unwrap_or_default())
             })
             .and_then(|_| std::fs::rename(&tmp, &path));
-        if let Err(e) = result {
+        if let Err(e) = &result {
             tracing::warn!(path = %path.display(), error = %e, "saving tabs failed");
         }
+        result.is_ok()
     }
 
     pub fn tab(&self, id: &str) -> Option<Arc<Tab>> {
@@ -2796,6 +2811,10 @@ impl Sessions {
                 return Err(error);
             }
         };
+        // Told once its page is there: before, it would look asleep.
+        if request.by_agent {
+            self.tab_opened_by(&id, &request.conversation_id);
+        }
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
@@ -2962,7 +2981,7 @@ impl Sessions {
         let context = context_id.map(Context::new);
         let opened = self.make_live(tab, &shared, page, context, restores);
         let (session, turn) = opened.await?;
-        self.emit_updated(tab, true).await;
+        self.emit_updated(tab).await;
         Ok((session, Some(turn)))
     }
 
@@ -3322,9 +3341,9 @@ impl Sessions {
                 continue;
             }
             if session.tab.persists() {
-                self.emit_updated(&session.tab, false).await;
+                self.emit_updated(&session.tab).await;
             } else {
-                self.remove_tab(&session.id);
+                self.remove_tab(&session.id, "crashed");
                 drop(session.tab.start.lock().await);
                 self.emit_stopped(&session.id, "crashed").await;
             }
@@ -3407,16 +3426,19 @@ impl Sessions {
         }
     }
 
-    async fn emit_updated(&self, tab: &Tab, active: bool) {
+    async fn emit_updated(&self, tab: &Tab) {
+        let _in_order = self.holding.telling.lock().await;
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
                 &tab.id,
                 &SessionUpdatedEvent {
                     session_id: tab.id.clone(),
-                    active,
+                    // As of now: its turn may have been long in coming.
+                    active: self.get(&tab.id).is_some(),
                     url: tab.url(),
                     title: tab.title(),
+                    holder: self.holder(&tab.id),
                     timestamp: now_ms(),
                 },
             )
@@ -3437,10 +3459,20 @@ impl Sessions {
             .await;
     }
 
-    fn remove_tab(&self, id: &str) -> Option<Arc<Tab>> {
-        let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
-        let index = tabs.iter().position(|t| t.id == id)?;
-        let tab = tabs.remove(index);
+    /// Take a tab off the list, and end what a person had of it: whoever waits
+    /// for them is told so. Its time alone (`expired`) does not close one that a
+    /// person took just now, or gave back.
+    fn remove_tab(&self, id: &str, reason: &str) -> Option<Arc<Tab>> {
+        let tab = {
+            let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+            let index = tabs.iter().position(|t| t.id == id)?;
+            let stays = || self.holds().stays(id, Now::read());
+            if reason == "expired" && stays().is_none_or(|stays| !stays.is_zero()) {
+                return None;
+            }
+            tabs.remove(index)
+        };
+        self.tab_gone(id);
         if let Some(expiry) = tab.expiry.lock().unwrap_or_else(|p| p.into_inner()).take() {
             expiry.abort();
         }
@@ -3471,7 +3503,7 @@ impl Sessions {
             .remove(id);
         session.shutdown().await;
         self.window_left(&session.tab);
-        self.emit_updated(&session.tab, false).await;
+        self.emit_updated(&session.tab).await;
         if close_browser {
             self.shutdown_browser_soon().await;
         }
@@ -3488,6 +3520,7 @@ impl Sessions {
         url: Option<String>,
         adopt_url_substring: Option<String>,
         read_only: bool,
+        conversation_id: Option<String>,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
         if self.live_count() as u64 >= cfg.max_sessions {
@@ -3569,6 +3602,7 @@ impl Sessions {
             downloads_dir: None,
             proxy: None,
             window: None,
+            conversation_id,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3774,21 +3808,16 @@ impl Sessions {
     }
 
     async fn stop_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) -> bool {
-        let session = self
-            .live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
-        let tab = self.remove_tab(id);
+        let (session, tab) = {
+            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            let tab = self.remove_tab(id, reason);
+            if tab.is_none() && reason == "expired" {
+                return false;
+            }
+            (live.remove(id), tab)
+        };
         if let Some(session) = &session {
             self.release_adopted_page(session);
-            // Drop any handoff parked on this session so its call unblocks
-            // (its receiver errors) instead of waiting for the full timeout
-            // against a dead page.
-            self.pending_handoffs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, h| h.session_id != id);
             session.shutdown().await;
         }
         let Some(tab) = tab else {
@@ -3806,90 +3835,6 @@ impl Sessions {
             self.shutdown_browser_soon().await;
         }
         true
-    }
-
-    /// Register a paused handoff and return what a viewer shows of it plus
-    /// the receiver the caller awaits. A confirm addressed to the same
-    /// session (or its id) fires the sender.
-    pub fn register_handoff(
-        &self,
-        session_id: &str,
-        instructions: &str,
-        confirm_label: &str,
-    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
-        let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        let timestamp = now_ms();
-        let waiting = WaitingHandoff {
-            // The time keeps a restarted worker from giving an id again: an
-            // answer to the earlier request must not count for this one.
-            handoff_id: format!("h{timestamp}-{seq}"),
-            instructions: instructions.to_string(),
-            confirm_label: confirm_label.to_string(),
-            timestamp,
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                waiting.handoff_id.clone(),
-                PendingHandoff {
-                    session_id: session_id.to_string(),
-                    waiting: waiting.clone(),
-                    seq,
-                    confirm: tx,
-                },
-            );
-        (waiting, rx)
-    }
-
-    /// The handoffs a session waits on, oldest first.
-    pub fn waiting_handoffs(&self, session_id: &str) -> Vec<WaitingHandoff> {
-        let pending = self
-            .pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut of_session: Vec<_> = pending
-            .values()
-            .filter(|h| h.session_id == session_id)
-            .collect();
-        of_session.sort_by_key(|h| h.seq);
-        of_session.into_iter().map(|h| h.waiting.clone()).collect()
-    }
-
-    /// Drop a pending handoff without confirming (timeout or session stop).
-    pub fn drop_handoff(&self, handoff_id: &str) {
-        self.pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(handoff_id);
-    }
-
-    /// Confirm a paused handoff: by exact id, or the oldest pending handoff
-    /// of a session. Returns the resolved handoff id, or None when nothing
-    /// matched (already confirmed, timed out, or wrong session).
-    pub fn confirm_handoff(
-        &self,
-        handoff_id: Option<&str>,
-        session_id: Option<&str>,
-    ) -> Option<String> {
-        let mut pending = self
-            .pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let key = match (handoff_id, session_id) {
-            (Some(id), _) => pending.contains_key(id).then(|| id.to_string()),
-            (None, Some(sid)) => pending
-                .iter()
-                .filter(|(_, h)| h.session_id == sid)
-                .min_by_key(|(_, h)| h.seq)
-                .map(|(k, _)| k.clone()),
-            (None, None) => None,
-        }?;
-        let handoff = pending.remove(&key)?;
-        // A closed receiver: the parked call is gone, and nobody hears it.
-        handoff.confirm.send(()).ok()?;
-        Some(key)
     }
 
     /// Hold the screencast on for a recording, whoever else watches, and
@@ -4525,15 +4470,21 @@ impl Sessions {
     /// other event back.
     fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
         use crate::live::HostEvent;
-        let (HostEvent::Pressed { stream_id } | HostEvent::Edit { stream_id, .. }) = &event else {
-            return Some(event);
+        let (deed, stream_id) = match &event {
+            HostEvent::Pressed { stream_id, what } => (what.deed(), stream_id),
+            HostEvent::Edit { stream_id, .. } => (Deed::Typed, stream_id),
+            _ => return Some(event),
         };
         let of = |session: Arc<Session>| {
             let viewer = session.fields.viewer_of(stream_id)?;
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
-        session.fields.person_acted();
+        self.person_did(&session.id, deed);
+        // Nothing in the page is for a wheel.
+        if deed != Deed::Scrolled {
+            session.fields.acted(By::Person);
+        }
         let HostEvent::Edit {
             stream_id,
             batch,
@@ -5167,10 +5118,16 @@ impl Sessions {
 
     /// The browser's "Clear browsing data" for everything: close every live
     /// page, quit Chromium, and delete the profile and downloads on disk.
-    /// Tabs stay (asleep) and reopen into a clean profile. Returns how many
-    /// tabs were live.
-    pub async fn clear_browser_data(self: &Arc<Self>) -> Result<usize, String> {
+    /// Tabs stay (asleep) and reopen into a clean profile, but for private
+    /// ones, which close. Returns how many tabs were live. `may`: whether it
+    /// still may, asked once nothing else is under way.
+    pub async fn clear_browser_data(
+        self: &Arc<Self>,
+        may: impl Future<Output = Result<(), String>>,
+    ) -> Result<usize, String> {
         let _guard = self.activate_lock.lock().await;
+        // Asked here: a browser that starts may have had the lock for long.
+        may.await?;
         let live = self.live_sessions();
         let count = live.len();
         for session in live {
@@ -5842,7 +5799,7 @@ async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &st
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab).await;
 }
 
 /// A handler error that means the CDP socket itself is gone (closed, reset,
@@ -5860,7 +5817,7 @@ async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &s
     if session.tab.persists() {
         sessions.persist();
     }
-    sessions.emit_updated(&session.tab, true).await;
+    sessions.emit_updated(&session.tab).await;
 }
 
 /// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)
@@ -7373,6 +7330,7 @@ mod tests {
             downloads_dir: None,
             proxy: None,
             window: None,
+            conversation_id: None,
         }
     }
 
@@ -7479,6 +7437,9 @@ mod tests {
 
     #[test]
     fn tab_store_round_trips_regular_tabs() {
+        let mut holds = crate::holder::Holds::default();
+        let (who, place) = (Some("s_1".to_string()), crate::holder::Place::default());
+        holds.take("b7", "phone", &who, place, crate::holder::Now::read());
         let record = TabRecord {
             id: "b7".to_string(),
             url: "https://a.test/".to_string(),
@@ -7498,6 +7459,8 @@ mod tests {
                 pending: None,
             },
             window: None,
+            conversation_id: Some("s_1".to_string()),
+            kept: holds.kept("b7"),
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -7510,6 +7473,18 @@ mod tests {
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
+        assert_eq!(back.tabs[0].conversation_id.as_deref(), Some("s_1"));
+        let kept = back.tabs[0].kept.clone().expect("what a person has");
+        let mut again = crate::holder::Holds::default();
+        again.restore("b7", kept);
+        assert_eq!(again.held("b7"), holds.held("b7"));
+
+        // A tab of a worker that knew of neither, and one that nobody has.
+        let old = r#"{"id":"b3","url":"https://a.test/","title":"A","created_ms":1}"#;
+        let old: TabRecord = serde_json::from_str(old).unwrap();
+        assert!(old.conversation_id.is_none() && old.kept.is_none());
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("conversation_id").is_none() && json.get("kept").is_none());
     }
 }
 

@@ -772,6 +772,13 @@ fn forbidden_unprefixed_step(
                 | "browser::stream::answer"
                 | "browser::stream::renew"
                 | "browser::stream::stop"
+                // The hands of the person who watches.
+                | "browser::sessions::take"
+                | "browser::sessions::give_back"
+                | "browser::field::get"
+                | "browser::field::edit"
+                | "browser::field::step"
+                | "browser::ask::file"
                 | "computer::screencast::start"
                 | "computer::screencast::stop"
                 | "computer::frame"
@@ -2262,6 +2269,9 @@ pub(crate) mod tests {
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
+            ("browser::sessions::give_back", "console UI"),
+            ("browser::field::edit", "console UI"),
+            ("browser::ask::file", "console UI"),
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
