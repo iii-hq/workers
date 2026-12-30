@@ -40,6 +40,8 @@ export interface ModelPickerContentProps {
     instanceId: ProviderInstanceId,
     model: string,
   ) => string | null
+  /** The one of all models at once, which stands under the list already. */
+  reasonForAll?: string | null
   onRequestClose?: () => void
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void

@@ -494,7 +494,7 @@ describe('on a phone, in a look that has a list by provider', () => {
     expect(headings()).toEqual([])
   })
 
-  it('leads there by Enter as well, and picks nothing for it', async () => {
+  it('picks no model for an Enter on that button', async () => {
     const onConfigureProvider = vi.fn()
     await open({
       model: 'b::2',

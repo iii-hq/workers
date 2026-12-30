@@ -9,6 +9,7 @@ import {
   type ComponentProps,
   type ReactNode,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -92,7 +93,12 @@ export function ProviderModelPicker({
   const isCoarsePointer = useMediaQuery('(pointer: coarse)')
   const { look } = useChosenLook()
   // Another style, or a phone that was turned, draws it in another frame.
-  const memory = useRef<PickerMemory | null>(null)
+  // Each opening has its own, also one by a command.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these two are the opening
+  const memory = useMemo(
+    () => ({ current: null as PickerMemory | null }),
+    [visit, openedAt],
+  )
   const isSheet = look.sheet !== undefined
   const wasSheet = useRef(isSheet)
 
@@ -138,7 +144,6 @@ export function ProviderModelPicker({
     if (next) {
       setAnchor(steadyAnchor(triggerRef))
       setVisit((count) => count + 1)
-      memory.current = null
     }
     onOpenChange?.(next)
     if (open === undefined) setUncontrolledOpen(next)

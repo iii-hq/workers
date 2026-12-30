@@ -113,6 +113,7 @@ export function ModelListRow(
             modelId={model.slug}
             modelLabel={model.name}
             providerId={model.maker ?? providerForModel(model.slug)}
+            providerIconSvg={model.providerIcon}
             providerLabel={model.subProvider ?? model.entry.displayName}
             className="size-4"
           />

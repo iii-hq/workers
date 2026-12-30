@@ -455,7 +455,8 @@ export function usePicker(
     if (!byProvider || !model.provider) return null
     const { visibleModels } = rows
     const before = visibleModels[visibleModels.indexOf(model) - 1]
-    if (before && providerIdOf(before) === providerIdOf(model)) return null
+    if (before?.provider && providerIdOf(before) === providerIdOf(model))
+      return null
     const id = providerIdOf(model)
     const { onConfigureProvider } = props
     return {
@@ -589,6 +590,7 @@ export function usePicker(
       startsAtChosen: !isSearching,
     },
     rowOf,
+    reasonForAll: props.reasonForAll ?? null,
     notices: {
       setupEntries,
       onOpenProviderSetup,

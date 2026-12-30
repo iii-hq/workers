@@ -433,6 +433,23 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       expect(search().value).toBe('')
     })
 
+    it('starts afresh, whatever was typed or looked at before it was closed', async () => {
+      await render({ openRequest: 0 })
+      await act(async () => trigger().click())
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set?.call(search(), 'opus')
+        search().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(rows()).toEqual([OPUS.id])
+      await act(async () => trigger().click())
+      await render({ openRequest: 1 })
+      expect(search().value).toBe('')
+      expect(rows()).toHaveLength(OPTIONS.length)
+    })
+
     it('opens only the one of two pickers that is seen', async () => {
       vi.mocked(Element.prototype.getClientRects).mockImplementation(function (
         this: Element,

@@ -476,6 +476,7 @@ export function usePickerBridge(
           ? providerReason(listOf(entry).providers, slug)
           : null
       },
+      reasonForAll: lockedReason ?? (switching ? CHECKING : null),
       onInstanceModelChange: pick,
       ...(choice || canConfigure
         ? {

@@ -90,7 +90,9 @@ function Heading({ id, name, iconSvg, onConfigure }: ProviderHeading) {
   )
 }
 
-function ModelRow(props: ModelRowProps & { index: number }) {
+function ModelRow(
+  props: ModelRowProps & { index: number; reasonForAll: string | null },
+) {
   const { model } = props
   const name = getDisplayModelName(model)
   return (
@@ -115,7 +117,7 @@ function ModelRow(props: ModelRowProps & { index: number }) {
           providerIconSvg={model.providerIcon}
           providerLabel={model.provider ?? model.entry.displayName}
         />
-        <span className="min-w-0 truncate">
+        <span className="max-w-full min-w-0 shrink-0 truncate">
           {name}
           <span className="sr-only">, {model.entry.displayName}</span>
         </span>
@@ -131,7 +133,7 @@ function ModelRow(props: ModelRowProps & { index: number }) {
         {model.isUnavailable ? (
           <span className="shrink-0 text-warn">Unavailable</span>
         ) : null}
-        {props.disabledReason ? (
+        {props.disabledReason && props.disabledReason !== props.reasonForAll ? (
           <span className="ml-auto min-w-0 truncate text-sm">
             {props.disabledReason}
           </span>
@@ -179,7 +181,11 @@ function Columns({ picker }: { picker: Picker }) {
         renderItem={(key, index) => {
           const row = picker.rowOf(key)
           return row?.kind === 'model' ? (
-            <ModelRow {...row} index={index} />
+            <ModelRow
+              {...row}
+              index={index}
+              reasonForAll={picker.reasonForAll}
+            />
           ) : (
             <Row row={row} index={index} isSearching={picker.isSearching} />
           )
