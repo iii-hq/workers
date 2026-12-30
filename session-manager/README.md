@@ -196,6 +196,27 @@ removes the `unset` metadata keys as `patch-meta` does (a switch removes
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 
+The same write records the harness it replaces in `earlier_harnesses`, so a
+chat list can show a handoff without reading the transcript: `[{ harness,
+message_count }]`, each harness once, in the order they last ran the session
+(oldest first), at most 8 (the oldest is dropped). `message_count` is the
+session's when it left that harness, which is how the next move knows
+whether the current one ran: with no message added since, it is not
+recorded, so neither picking another harness for an empty chat nor passing
+through one is a handoff. A session without a recorded harness records what
+it read as (`metadata.agent`, then `iii`). A session that came back to a
+harness has the current one in the list too; leave it out when you show the
+earlier ones. `session::list`, `session::get`, `session::on-created` and
+`session::on-meta-updated` carry the field, and archiving keeps it. It is
+absent when nothing was recorded, which includes every move made before the
+field existed.
+
+`fork` keeps the harnesses that ran within the messages it copies, as far as
+these counts tell. They can name a harness that never ran in the fork, or miss
+one that did, in two cases: a harness ran more than once, because only its last
+run is stored, or the session has branches, because the counts cover all of
+them and a fork copies one path.
+
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
@@ -330,11 +351,11 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
@@ -506,13 +527,14 @@ the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
-`session::search` keeps for per-session text; past it the least recently
-searched sessions are dropped and rebuilt from their transcripts on the next
-search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. A
-lowered cap applies on the next search. On a
-925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
-64 MB and 1.3-1.6 s at 16 MB.
+`session::search` keeps per session: its list of words, and the text of its
+user and assistant messages, compressed. Past the cap the texts of the
+sessions that changed longest ago are dropped. Their lists of words stay, so a
+search reads only those of them again that hold every word it looks for; whole
+sessions are dropped last. A lowered cap applies on the next search. On a
+1,263-session data dir (111 MB of text) warm searches of every session took
+1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
+after a start reads the transcripts, four at a time.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
