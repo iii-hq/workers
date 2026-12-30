@@ -38,6 +38,8 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: true,
     account_family: None,
+    env: &[],
+    shared_name: false,
     asks_in: &["workspace-write", "read-only"],
     app_server: Some(acp_client::route::Direct::Codex("real-codex")),
 }];
