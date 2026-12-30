@@ -217,11 +217,23 @@ impl Store {
             .map_err(broken)
     }
 
-    /// A machine of the chat came in by this place on the team.
+    /// A machine of the chat came in by this place on the team. Not one that said that it goes: it is heard for a
+    /// moment more.
     pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO doors VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO doors SELECT ?1, ?2, ?3
+             WHERE NOT EXISTS (SELECT 1 FROM leaves WHERE person = ?1 AND machine = ?3)",
             [person, door, machine],
+        )
+        .map(drop)
+    }
+
+    /// The same for a machine that is let in, by the place it asked from.
+    pub fn note_door_asked(&self, person: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors SELECT person, door, machine FROM asks
+             WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
+            [person, machine],
         )
         .map(drop)
     }

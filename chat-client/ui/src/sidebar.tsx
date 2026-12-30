@@ -148,7 +148,8 @@ export function Sidebar({
   const machines = useChat(model, (s) => s.machines)
   const mine = useChat(model, (s) => s.mine)
   useDrafts(conversations.map((c) => c.id))
-  const cameIn = machines.filter((m) => m.new)
+  // Only a machine that is in can take another one out.
+  const cameIn = outside ? [] : machines.filter((m) => m.new)
   const [query, setQuery] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const { channels, others, archived, directs } = listed(conversations, selected)

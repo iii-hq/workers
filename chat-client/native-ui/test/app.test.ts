@@ -526,6 +526,15 @@ describe('coming in without an invite', () => {
     expect(host.findAll('sign-in')).toHaveLength(0)
   })
 
+  test('a look that fails is not told as no team', async () => {
+    const w = outside()
+    w.failing['team::find'] = 'iii cloud took too long to answer.'
+    const { host } = await open(w)
+    expect(host.prop('no-team-found', 'text')).toContain('could not be looked up')
+    expect(host.find('look-again')).toBeTruthy()
+    expect(host.find('invite')).toBeTruthy()
+  })
+
   test('an invite can be pasted all the same', async () => {
     const w = outside()
     w.found = { teams: [team], opened: 0, sign_in: false }
@@ -573,6 +582,35 @@ describe('a machine that waits to be let in', () => {
     expect(host.find('read-only')).toBeTruthy()
     expect(host.findAll('not-in')).toHaveLength(0)
     expect(host.findAll('message')).toHaveLength(0)
+  })
+
+  test('offers nothing that only a machine that is in can do', async () => {
+    const w = waits()
+    w.machines = w.machines.map((m) => ({ ...m, new: true }))
+    const offered: string[][] = []
+    const actionMenu = (menu: { actions: { label: string }[] }) => {
+      offered.push(menu.actions.map((a) => a.label))
+      return null
+    }
+    const { host, did } = await open(w, { actionMenu })
+    expect(host.findAll('came-in')).toHaveLength(0)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    for (const key of ['b', 'c']) await host.itemPress('messages', key, { type: 'IconButton' })
+    await host.tick(20)
+    expect(offered).toHaveLength(2)
+    for (const label of ['React', 'Edit', 'Delete']) expect(offered.flat()).not.toContain(label)
+    expect(offered.flat()).toContain('Copy text')
+    expect(did('message::react')).toHaveLength(0)
+  })
+
+  test('can leave, when it is not theirs', async () => {
+    const { host, did } = await open(waits())
+    await host.press('let-in')
+    await host.tick(20)
+    await host.press('leave-team')
+    await host.tick(20)
+    expect(did('team::leave')).toHaveLength(1)
   })
 
   test('is let in from there with the recovery code, and the page goes when it is', async () => {

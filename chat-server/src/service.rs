@@ -19,6 +19,7 @@ use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, KEY_DOMAIN, KeyBatch, Kind, Op,
 };
 use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
+use iii_chat_protocol::keys::MachineKind;
 use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -161,7 +162,7 @@ impl Service {
         inner.not_refused(me, caller.door.as_deref())?;
         match function_id {
             api::PERSON_GET => return inner.person_get(me, args(payload)?),
-            api::PERSON_CREATE => return inner.person_create(me, args(payload)?),
+            api::PERSON_CREATE => return inner.person_create(caller, args(payload)?),
             api::MACHINE_ASK => {
                 return inner.machine_ask(me, caller.door.as_deref(), args(payload)?, now);
             }
@@ -265,14 +266,15 @@ impl Inner {
         let Some(door) = &caller.door else {
             return Ok(false);
         };
-        if self.chain(&caller.name).is_none() {
-            return Ok(false);
-        }
-        let before = self.store.came_by(&caller.name, door)?;
-        Ok(
-            (before.is_empty() || before.iter().any(|m| self.in_use(&caller.name, m)))
-                && !self.store.is_refused(&caller.name, door)?,
-        )
+        Ok(self.chain(&caller.name).is_some()
+            && !self.taken_out(&caller.name, door)?
+            && !self.store.is_refused(&caller.name, door)?)
+    }
+
+    /// Whether the machines that came in by this place on the team are all out of the chat again.
+    fn taken_out(&self, person: &str, door: &str) -> Res<bool> {
+        let before = self.store.came_by(person, door)?;
+        Ok(!before.is_empty() && !before.iter().any(|m| self.in_use(person, m)))
     }
 
     fn open_talk(&self, id: &str) -> Res<()> {
@@ -352,7 +354,9 @@ impl Inner {
         Ok(())
     }
 
-    fn person_create(&mut self, me: &str, create: PersonCreate) -> Outcome {
+    fn person_create(&mut self, caller: &Caller, create: PersonCreate) -> Outcome {
+        let me = caller.name.as_str();
+        let door = caller.door.as_deref();
         let chain = Chain::read(me, &create.links)?;
         if chain.len != 2 || !chain.machines.iter().any(|m| m.confirmed) {
             return Err(ChatError::invalid(
@@ -364,6 +368,15 @@ impl Inner {
             return Err(ChatError::new(
                 "ALREADY_IN_CHAT",
                 "You are in the chat already, from another machine.",
+            ));
+        }
+        // Or whoever holds a lost machine would put the person out of their own chat.
+        if let Some(door) = door
+            && self.taken_out(me, door)?
+        {
+            return Err(ChatError::new(
+                "MACHINE_REMOVED",
+                "This machine was taken out of your chat, so it cannot start over in your name. Let it in from another machine of yours, or use your recovery code.",
             ));
         }
         if self
@@ -389,6 +402,9 @@ impl Inner {
             }
             // Who starts over asked to be let in before, and does not need it any more.
             for machine in chain.machines.iter().map(|m| &m.machine) {
+                if let Some(door) = door.filter(|_| machine.kind == MachineKind::Machine) {
+                    store.note_door(me, door, &machine.id)?;
+                }
                 store.drop_ask(me, &machine.id)?;
             }
             Ok(())
@@ -437,6 +453,8 @@ impl Inner {
                 store.add_box(me, index - 1, sealed)?;
             }
             for machine in chain.machines.iter().map(|m| &m.machine) {
+                // It may be taken out again before it says that it is in.
+                store.note_door_asked(me, &machine.id)?;
                 store.drop_ask(me, &machine.id)?;
             }
             Ok(())

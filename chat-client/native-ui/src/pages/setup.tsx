@@ -144,6 +144,7 @@ function Invite(props: { hint: string }) {
 function FindTeam() {
   const [found, setFound] = createSignal<Found | null>(null)
   const [looking, setLooking] = createSignal(false)
+  const [failed, setFailed] = createSignal(false)
   const [invited, setInvited] = createSignal(false)
   const { busy, run } = useBusy()
   const look = async () => {
@@ -151,7 +152,9 @@ function FindTeam() {
     setLooking(true)
     try {
       setFound(await call<Found>('team::find', {}, 90_000))
+      setFailed(false)
     } catch {
+      setFailed(true)
       // An invite leads there, too.
       setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
     }
@@ -224,8 +227,9 @@ function FindTeam() {
       </Show>
       <Show when={nothing() && !looking()}>
         <Text testTag="no-team-found" tone="muted">
-          No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it,
-          or send you an invite.
+          {failed()
+            ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'
+            : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}
         </Text>
       </Show>
       <Show when={(nothing() || found()?.sign_in) && !looking()}>
@@ -291,6 +295,14 @@ function NewMachine() {
         With neither of them you can start over, without your old private messages, in Team chat in the ADE of this
         machine.
       </Text>
+      <Button
+        testTag="leave-team"
+        kind="ghost"
+        enabled={!busy()}
+        onPress={() => void run(() => call('team::leave', {}, 60_000))}
+      >
+        This is not me, leave
+      </Button>
     </Step>
   )
 }
@@ -371,7 +383,7 @@ export function Setup() {
         <Step
           icon="shield-off"
           title="This machine was turned away"
-          words={`On another machine of @${status()?.me?.name ?? status()?.team?.name ?? ''} somebody pressed “Not mine”. This one cannot open that person's chat, nor start over in their name. If that was a mistake, leave here, and join again with a new invite made on the other machine.`}
+          words={`On another machine of @${status()?.me?.name ?? status()?.team?.name ?? ''} somebody pressed “Not mine”. This one cannot open that person's chat, nor start over in their name. If that was a mistake, leave here and join again. If you came with an account, sign out of it on this machine and sign in again first. If you came with an invite, make a new one on the other machine.`}
         >
           <Button
             testTag="leave-team"

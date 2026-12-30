@@ -63,6 +63,8 @@ const KEYS_LAST_SECS: u64 = 3600;
 const KEYS_REST_SECS: u64 = 30;
 /// The identity worker waits 15 seconds for an answer.
 const KEYS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one team has to say its computers, so that it keeps nobody from the others.
+const TEAM_WAIT: Duration = Duration::from_secs(5);
 /// More than iii cloud ever puts in one.
 const MAX_TOKEN: usize = 8 << 10;
 
@@ -222,7 +224,11 @@ impl Provider {
         let teams = me["teams"].as_array().into_iter().flatten();
         let asks = teams.filter_map(|team| team["id"].as_str()).map(|team| {
             let ask = Req::get(format!("/teams/{team}/computers"));
-            async move { self.ctx.call(&ask).await }
+            async move {
+                let late = || CloudError::new("CLOUD_ERROR", "iii cloud took too long to answer.");
+                let answer = tokio::time::timeout(TEAM_WAIT, self.ctx.call(&ask)).await;
+                answer.unwrap_or_else(|_| Err(late()))
+            }
         });
         let mut servers = Vec::new();
         let mut failed = None;

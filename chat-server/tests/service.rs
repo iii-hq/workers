@@ -905,3 +905,138 @@ fn a_machine_that_was_taken_out_reads_nothing_with_other_keys() {
     // It is this place, not the person.
     assert!(looks(&at("new", None)));
 }
+
+/// Ana's laptop, which lets a phone in and takes it out again.
+struct Laptop {
+    world: World,
+    phone: MachineKeys,
+}
+
+impl Laptop {
+    fn new() -> Self {
+        let world = World::new();
+        let phone = MachineKeys::generate();
+        let it = Self { world, phone };
+        let machine = it.phone.machine("Phone", MachineKind::Machine);
+        let ask = api::Ask {
+            person: "ana".into(),
+            machine,
+            at: NOW,
+        };
+        let ask = Signed::make(&it.phone, api::ASK_DOMAIN, &ask).unwrap();
+        it.at_phone(None, api::MACHINE_ASK, json!({ "ask": ask }))
+            .unwrap();
+        it
+    }
+
+    /// From the phone's place on the team.
+    fn at_phone(
+        &self,
+        machine: Option<String>,
+        call: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let caller = Self::phone_with(machine);
+        let done = self.world.service.call(&caller, call, payload, NOW);
+        done.map(|(answer, _)| answer).map_err(|e| e.code)
+    }
+
+    fn phone_with(machine: Option<String>) -> Caller {
+        Caller {
+            name: "ana".into(),
+            machine,
+            door: Some("phone".into()),
+        }
+    }
+
+    fn looks(&self) -> Result<(), String> {
+        self.at_phone(None, api::STATE, json!({})).map(drop)
+    }
+
+    fn extend(&mut self, link: Signed, secret: Option<SealKeys>) {
+        let ana = self.world.people.get_mut("ana").unwrap();
+        ana.chain.push(&link).unwrap();
+        if let Some(secret) = secret {
+            ana.secret = secret;
+        }
+        let (chain, epoch) = (&ana.chain, ana.chain.key().epoch);
+        let boxes: Vec<_> = chain
+            .actives()
+            .map(|m| chain.box_for(epoch, &ana.secret, m).unwrap())
+            .collect();
+        let extend = json!({ "links": [link], "boxes": boxes });
+        self.world.call("ana", api::PERSON_EXTEND, extend).unwrap();
+    }
+
+    fn let_in(&mut self) {
+        let ana = &self.world.people["ana"];
+        let machine = self.phone.machine("Phone", MachineKind::Machine);
+        let add = LinkBody::Add { machine };
+        let link = ana.chain.link(&ana.keys, NOW, add).unwrap();
+        self.extend(link, None);
+    }
+
+    fn take_out(&mut self) {
+        let ana = &self.world.people["ana"];
+        let next = SealKeys::generate();
+        let body = LinkBody::Remove {
+            machine_id: self.phone.id(),
+            person_key: PersonKey {
+                epoch: ana.chain.key().epoch + 1,
+                public: next.public(),
+            },
+        };
+        let link = ana.chain.link(&ana.keys, NOW, body).unwrap();
+        self.extend(link, Some(next));
+    }
+}
+
+#[test]
+fn a_machine_that_was_taken_out_does_not_start_over_in_the_persons_name() {
+    let mut laptop = Laptop::new();
+    assert_eq!(laptop.looks(), Ok(()));
+    laptop.let_in();
+    // It was off, and never said that it is in.
+    laptop.take_out();
+    assert_eq!(laptop.looks().unwrap_err(), "MACHINE_NOT_IN_USE");
+
+    let head = laptop.world.people["ana"].chain.head.clone();
+    let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
+    let again = MachineKeys::generate();
+    let (links, _, _, boxes) = create("ana", Some(&head), &again, "Phone", &recovery, NOW).unwrap();
+    let over = json!({ "links": links, "boxes": boxes, "start_over": true });
+    let refused = laptop.at_phone(None, api::PERSON_CREATE, over.clone());
+    assert_eq!(refused.unwrap_err(), "MACHINE_REMOVED");
+    assert!(laptop.world.call("ana", api::STATE, json!({})).is_ok());
+    // From another place it may be the person, who lost every machine and the code.
+    laptop
+        .world
+        .from("ana", None, api::PERSON_CREATE, over)
+        .unwrap();
+}
+
+#[test]
+fn a_machine_that_left_by_itself_is_as_good_as_new() {
+    let mut laptop = Laptop::new();
+    laptop.let_in();
+    let inside = Laptop::phone_with(Some(laptop.phone.id()));
+    laptop.world.service.came_in(&inside).unwrap();
+    let leave = api::Leave {
+        person: "ana".into(),
+        genesis: laptop.world.people["ana"].chain.genesis.clone(),
+        machine: laptop.phone.id(),
+        at: NOW,
+    };
+    let leave = Signed::make(&laptop.phone, api::LEAVE_DOMAIN, &leave).unwrap();
+    laptop
+        .at_phone(
+            inside.machine.clone(),
+            api::MACHINE_LEAVE,
+            json!({ "leave": leave }),
+        )
+        .unwrap();
+    // The hello of every few seconds, before its connection ends.
+    laptop.world.service.came_in(&inside).unwrap();
+    laptop.take_out();
+    assert_eq!(laptop.looks(), Ok(()));
+}

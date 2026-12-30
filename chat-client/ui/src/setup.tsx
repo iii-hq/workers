@@ -204,8 +204,9 @@ export function Setup({
             This one cannot open that person's chat, nor start over in their name.
           </p>
           <p>
-            If that was a mistake, leave here, make a new invite on the other machine under Your machines, and paste it
-            here.
+            If that was a mistake, leave here and join again. If you came with an account, sign out of it on this
+            machine and sign in again first. If you came with an invite, make a new one on the other machine, under Your
+            machines.
           </p>
           <ActButton onAct={() => run('leave', () => model.call('team::leave'))} variant="primary">
             Leave the team on this machine
@@ -401,6 +402,7 @@ export function JoinByLink({
 function useFound(model: ChatModel, visible: boolean) {
   const [found, setFound] = useState<Found | null>(null)
   const [looking, setLooking] = useState(true)
+  const [failed, setFailed] = useState(false)
   const busy = useRef(false)
   const look = useCallback(async () => {
     if (busy.current) return
@@ -408,9 +410,11 @@ function useFound(model: ChatModel, visible: boolean) {
     setLooking(true)
     try {
       setFound(await model.call<Found>('team::find'))
+      setFailed(false)
     } catch {
       // An invite leads there, too.
       setFound((before) => before ?? { teams: [], opened: 0, sign_in: false })
+      setFailed(true)
     } finally {
       busy.current = false
       setLooking(false)
@@ -423,11 +427,11 @@ function useFound(model: ChatModel, visible: boolean) {
     window.addEventListener('focus', look)
     return () => window.removeEventListener('focus', look)
   }, [visible, look])
-  return { found, looking, look }
+  return { found, looking, failed, look }
 }
 
 function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean; onSignIn: () => void }) {
-  const { found, looking, look } = useFound(model, visible)
+  const { found, looking, failed, look } = useFound(model, visible)
   const [invited, setInvited] = useState(false)
   const { busy, run, problem } = useRun()
   const teams = found?.teams ?? []
@@ -487,8 +491,9 @@ function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean
       ) : null}
       {nothing && !looking ? (
         <p className="tc-panel__faint">
-          No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it,
-          or send you an invite.{' '}
+          {failed
+            ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'
+            : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}{' '}
           <button className="tc-link" onClick={() => void look()} type="button">
             Look again
           </button>

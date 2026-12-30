@@ -10,6 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
 
 use iii_chat_protocol::api::{
     APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
@@ -112,6 +113,8 @@ const READY: &str = "ready";
 
 /// A request to come in ends after an hour; it is made again before that.
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
+/// How long a machine that waits reads the open channels before it shows its code: mostly they are there at once.
+const LOOK_FIRST: Duration = Duration::from_secs(2);
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -271,7 +274,19 @@ impl Session {
                 if now_ms() - asked > ASK_AGAIN_MS {
                     self.ask_to_come_in().await?;
                 }
-                self.look_in().await?;
+                let mut look = std::pin::pin!(self.look_in());
+                let looked = match tokio::time::timeout(LOOK_FIRST, look.as_mut()).await {
+                    Ok(looked) => looked,
+                    // There is much to read. The person can let this machine in meanwhile.
+                    Err(_) => {
+                        self.set_stage(stage);
+                        look.await
+                    }
+                };
+                if looked.is_err() {
+                    self.set_stage(stage);
+                }
+                looked?;
             }
             Stage::Removed => self.core().store.wipe(None)?,
             Stage::Ready => {
@@ -688,8 +703,10 @@ impl Session {
         for round in 0..3 {
             let get = {
                 let core = self.core();
+                // Let in a moment ago, it may know this version by a look from outside, which had no keys.
+                let looked = inside && core.locked.is_some();
                 StateGet {
-                    known: core.version.filter(|_| round == 0),
+                    known: core.version.filter(|_| round == 0 && !looked),
                     keys_after: core.keys_after,
                 }
             };

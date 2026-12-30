@@ -162,7 +162,8 @@ function Conversations() {
     else if (key === LOCKED) void iii.nav.push('let-in')
     else setOpen(key)
   }
-  const cameIn = () => machines().filter((m) => m.new)
+  // Only a machine that is in can take another one out.
+  const cameIn = () => (outside() ? [] : machines().filter((m) => m.new))
   const Notices = () => (
     <Column gap={8} padding={[8, 12, 0, 12]}>
       <Show when={outside()}>

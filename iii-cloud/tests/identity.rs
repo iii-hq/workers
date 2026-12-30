@@ -238,7 +238,7 @@ async fn the_computers_a_person_may_open_are_of_all_their_teams() {
         })
     };
     let user = json!({ "id": "u-1", "email": "cleo@example.com" });
-    let teams = [team("t-1"), team("t-2"), team("t-3")];
+    let teams = [team("t-1"), team("t-2"), team("t-3"), team("t-4")];
     get("/me", ok(json!({ "user": user, "teams": teams }))).await;
     let first = [
         computer("team-box", "running", true),
@@ -251,6 +251,12 @@ async fn the_computers_a_person_may_open_are_of_all_their_teams() {
     get("/teams/t-2/computers", down).await;
     let third = [computer("other-box", "running", true)];
     get("/teams/t-3/computers", ok(json!({ "computers": third }))).await;
+    let slow = ok(json!({ "computers": [computer("slow-box", "running", true)] }));
+    get(
+        "/teams/t-4/computers",
+        slow.set_delay(Duration::from_secs(20)),
+    )
+    .await;
 
     let h = signed_in(&cloud).await;
     let found = Provider::new(h.ctx.clone()).servers().await.unwrap();

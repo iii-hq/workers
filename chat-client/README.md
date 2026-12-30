@@ -28,6 +28,9 @@ may open it, the team is listed: press **Join**. Otherwise paste the invite that
 an admin gave you. Save the recovery code it shows: with your machines lost, it
 is the only way back to your private messages.
 
+A computer says itself whether you are on its team, and one that says so opens
+without a question. Accept a shared computer only from people you know.
+
 To bring others, press **+** and **Invite people** in the iii app, which hands
 over how to come in, or copy the **team link** under **Team** in the ADE. It is
 one for everybody, with the team's address and no secret, on a team that takes
@@ -59,11 +62,16 @@ machine under **Your machines**, in the ADE, and pastes it in Team chat there.
 Until you let the new machine in, it shows the open channels, which the whole
 team can read, and how many private conversations wait. Nothing can be written
 from it. It shows a code; the one you are on shows the same code and lets it in,
-with your earlier private messages. The recovery code does that, too. You remove
-a machine under **Your machines**, and a removed one deletes its copy the next
-time it connects, and reads nothing when it comes back, until it is let in. A
-machine that leaves the team by itself is taken off your list by your next
-machine that connects.
+with your earlier private messages. The recovery code does that, too. A machine
+that leaves the team by itself is taken off your list by your next machine that
+connects.
+
+You remove a machine under **Your machines**. It deletes its copy the next time
+it connects, and when it comes back it reads nothing until it is let in, nor can
+it start over in your name. This goes by its place on the team: with a new sign-in
+to your account, or a new invite, it is a new machine again and reads the open
+channels. If you lost a machine, end its sign-in to your account as well. On a
+team with invites, have an admin remove you, and come back with a new invite.
 
 Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
