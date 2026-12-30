@@ -373,6 +373,12 @@ impl Sessions {
             sessions.windows.0.send_modify(|coming| {
                 coming.remove(&target);
             });
+            // It held off their idle timers (`is_needed`).
+            for session in sessions.live_sessions() {
+                if session.has_target(&target) || session.has_target(&window.opener) {
+                    session.tab.rearm_idle();
+                }
+            }
         });
     }
 
@@ -652,6 +658,7 @@ impl Sessions {
         };
         if was_live {
             session.shutdown().await;
+            self.window_left(&session.tab);
             self.shutdown_browser_soon().await;
         }
     }

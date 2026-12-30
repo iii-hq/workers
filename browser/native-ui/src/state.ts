@@ -89,10 +89,12 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
 }
 
 /**
- * A tab just opened, kept in the list until a read that began after it says
- * whether it is there: its stop may have been heard before its start.
+ * The tabs just opened, each kept in the list until a read that began after it
+ * says whether it is there: its stop may have been heard before its start.
  */
-let held: SessionInfo | null = null
+const held = new Map<string, SessionInfo>()
+/** Why a tab is closed that only left the list: it is not, if a later one has it. */
+const MISSING = 'missing'
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
 let reading = false
@@ -139,10 +141,10 @@ export async function refresh(): Promise<void> {
   reading = true
   try {
     const news = handoffNews
-    const known = held
+    const known = [...held.values()]
     const list = await browser.list()
     const current = news === handoffNews
-    if (held === known) held = null
+    for (const tab of known) if (held.get(tab.session_id) === tab) held.delete(tab.session_id)
     applyList(list, current)
     if (!current) readAgain = true
     setListError(null)
@@ -168,22 +170,20 @@ export function refreshSoon(ms = 150): void {
 }
 
 function applyList(fresh: SessionInfo[], handoffsCurrent: boolean): void {
-  let list = fresh
-  const opened = held
-  if (opened) {
-    if (list.some((s) => s.session_id === opened.session_id)) held = null
-    else list = [...list, opened]
-  }
+  for (const s of fresh) held.delete(s.session_id)
+  const list = [...fresh, ...held.values()]
   const ids = new Set(list.map((s) => s.session_id))
   for (const id of [...closing]) if (!ids.has(id)) closing.delete(id)
-  // The open tab left the list without the event (missed while hidden): it was closed.
+  // The open tab left the list without the event (missed while hidden): it was
+  // closed, nobody knows why, or a read that was slow does not know it yet.
   const sel = selected()
   const gone = sel && !ids.has(sel) ? openTabs.get(sel) : undefined
   const back = gone ? sessionOf(gone.id)?.opener : undefined
-  if (gone && !gone.closed()) markClosed(gone, 'closed')
+  if (gone && !gone.closed()) markClosed(gone, MISSING)
   for (const s of list) {
     const tab = openTabs.get(s.session_id)
     if (!tab) continue
+    if (tab.closed() === MISSING) tab.setClosed(null)
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
     // A handoff requested before this app looked, or over since.
@@ -244,7 +244,7 @@ export async function newTab(incognito = false): Promise<void> {
       read_only: started.read_only === true,
       active: true,
     }
-    held = info
+    held.set(info.session_id, info)
     setSessions((list) => (list.some((s) => s.session_id === info.session_id) ? list : [...list, info]))
     // A blank tab has nothing loaded with the old user agent.
     seen.add(info.session_id)
@@ -270,7 +270,7 @@ export async function closeTab(id: string): Promise<void> {
   }
   closing.add(id)
   reloadAfterLoad.delete(id)
-  if (held?.session_id === id) held = null
+  held.delete(id)
   setSessions((list) => list.filter((s) => s.session_id !== id))
   try {
     await browser.stop(id)
@@ -291,7 +291,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
     started(payload as SessionStarted)
   } else if (fn === EVENT.sessionStopped) {
     const reason = (payload as SessionStopped).reason
-    stopped(id, typeof reason === 'string' && reason ? reason : 'closed')
+    stopped(id, typeof reason === 'string' && reason ? reason : 'unknown')
   } else if (tab && !tab.closed()) {
     if (fn === EVENT.sessionUpdated) updated(tab, payload as SessionUpdated)
     else if (fn === EVENT.navigated) navigated(tab, (payload as Navigated).url)
@@ -314,7 +314,7 @@ function started(p: SessionStarted): void {
     active: true,
     opener: from.session_id,
   }
-  held = info
+  held.set(info.session_id, info)
   setSessions((list) => {
     if (list.some((s) => s.session_id === info.session_id)) return list
     let at = list.indexOf(from) + 1
@@ -339,7 +339,7 @@ function started(p: SessionStarted): void {
 function stopped(id: string, reason: string): void {
   const back = selected() === id ? openerOf(id) : undefined
   reloadAfterLoad.delete(id)
-  if (held?.session_id === id) held = null
+  held.delete(id)
   setSessions((list) => (list.some((s) => s.session_id === id) ? list.filter((s) => s.session_id !== id) : list))
   const tab = openTabs.get(id)
   if (tab && !closing.has(id) && !tab.closed()) markClosed(tab, reason)

@@ -442,6 +442,39 @@ async fn the_tab_that_opened_a_window_stays_awake_for_it() {
     on.client.shutdown_async().await;
 }
 
+/// Once a window came, or came to nothing, nobody looks at it or at the tab
+/// that opened it, and both sleep in their time.
+#[tokio::test]
+async fn a_window_on_its_way_keeps_no_tab_awake_after() {
+    let Some(h) = boot("  inactive_after_ms: 2500\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 4_000).await;
+    on.opens("", 0).await;
+    on.starts().await;
+    let sleep_all = async |on: &Opening, tabs: usize| {
+        let start = Instant::now();
+        loop {
+            let list = on.list().await;
+            assert_eq!(list.len(), tabs, "{list:?}");
+            if list.iter().all(|tab| tab["active"] == false) {
+                return start.elapsed();
+            }
+            let waited = start.elapsed() < Duration::from_secs(12);
+            assert!(waited, "awake: {list:?}");
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // One after the other.
+    sleep_all(&on, 2).await;
+    // A file, which its site gives after the time that the tab has.
+    on.opens("file", 0).await;
+    let took = sleep_all(&on, 2).await;
+    assert!(took > Duration::from_secs(3), "{took:?}");
+    on.client.shutdown_async().await;
+}
+
 /// A window of an incognito tab is as private, shares its cookies, and keeps
 /// them when that tab closes first.
 #[tokio::test]

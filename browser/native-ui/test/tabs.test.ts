@@ -297,6 +297,42 @@ describe('live', () => {
     expect(host.find('screen').props?.session).toBe('w1')
     expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 'w1', 't2', 'header:incognito', 't3'])
   })
+  it('keeps every window that opened since a read began', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    let answer = (_: unknown) => {}
+    fake.overrides['browser::sessions::list'] = () => new Promise((done) => (answer = done))
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    const first = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    const second = { session_id: 'w2', url: 'https://bank.example/', opener: 'w1' }
+    await host.emitObserved('browser::on-session-started', { ...first, by: 'person' })
+    await host.emitObserved('browser::on-session-started', { ...second, by: 'person' })
+    // The next read is slow too.
+    answer({ sessions: [...fake.tabs] })
+    await host.tick(0)
+    const keys = rows(host).map((r) => r.key)
+    expect(keys).toContain('w1')
+    expect(keys).toContain('w2')
+    // The end of the second leads back to the first.
+    await host.emitObserved('browser::on-session-stopped', { session_id: 'w2', reason: 'closed' })
+    expect(host.find('screen').props?.session).toBe('w1')
+  })
+  it('says no reason for a tab that only left the list, and shows it again when it is back', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    const [tab] = fake.tabs.splice(0, 1)
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    expect(host.find('tab-closed').props?.title).toBe('This tab was closed')
+    fake.tabs.unshift(tab)
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    expect(host.findAll({ testTag: 'tab-closed' })).toHaveLength(0)
+    // One that the worker says has ended stays so.
+    await host.emitObserved('browser::on-session-stopped', { session_id: 't1', reason: 'closed' })
+    expect(host.find('tab-closed').props?.title).toBe('This tab was closed (by its page)')
+  })
 
   it('stops listening while hidden and reads again when visible', async () => {
     const { host, fake } = await start({ tabs: TABS })
