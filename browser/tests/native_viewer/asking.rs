@@ -551,6 +551,57 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
         on.nothing().await;
         assert_eq!(on.page("late.value").await, value, "{ask}");
     }
+    // One of them went: which of the two is left, nobody can tell.
+    on.page(&draw).await;
+    on.tap("late").await;
+    let ask = on.ask("list").await;
+    on.page("late.innerHTML = late.innerHTML.replace('<option value=\"c1\">Other</option>', ''), late.selectedIndex = 0, true")
+        .await;
+    let picked = ask["options"][2]["i"].clone();
+    assert!(
+        !on.answer(&ask, json!({ "ok": true, "picked": [picked] }))
+            .await
+    );
+    on.nothing().await;
+    assert_eq!(on.page("late.value").await, "Any");
+
+    // One beyond what is offered, chosen: its own place counts, not the one it
+    // has among the others offered.
+    on.page("late.innerHTML = '<option>Same'.repeat(5002), late.selectedIndex = 5001, true")
+        .await;
+    on.tap("late").await;
+    let ask = on.ask("list").await;
+    assert_eq!(ask["options"].as_array().unwrap().len(), 5_000);
+    on.page("late.innerHTML = '<option>Same'.repeat(5002), true")
+        .await;
+    let picked = ask["options"][4_999]["i"].clone();
+    assert!(
+        on.answer(&ask, json!({ "ok": true, "picked": [picked] }))
+            .await
+    );
+    on.nothing().await;
+    assert_eq!(on.page("late.selectedIndex").await, 5_001);
+
+    // A hidden one keeps its state, whoever has its words.
+    let draw =
+        "toppings.innerHTML = '<option>Olives<option hidden selected>Olives<option>Salt', true";
+    on.page(draw).await;
+    on.tap("toppings").await;
+    let ask = on.ask("list").await;
+    assert_eq!(ask["options"].as_array().unwrap().len(), 2, "{ask}");
+    on.page(draw).await;
+    let picked = ask["options"][1]["i"].clone();
+    assert!(
+        on.answer(&ask, json!({ "ok": true, "picked": [picked] }))
+            .await
+    );
+    on.nothing().await;
+    let chosen = "[...toppings.options].map((one) => one.selected)";
+    assert_eq!(on.page(chosen).await, json!([false, true, true]));
+    on.page(
+        "toppings.innerHTML = '<option>Cheese<option>Olives<option>Onion', log.splice(0), true",
+    )
+    .await;
     on.page("late.innerHTML = '<option>None<option>Red<option selected>Green', true")
         .await;
 
