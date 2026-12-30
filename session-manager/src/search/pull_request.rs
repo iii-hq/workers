@@ -18,7 +18,10 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::{DocMatch, Query, SearchDoc, Tier, mark, match_doc};
+use super::{
+    DocMatch, DocMessage, Query, SearchDoc, Tier, Vocabulary, mark, match_doc, match_messages,
+    needs_texts,
+};
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
 /// The function whose result names the pull request a chat created.
@@ -88,6 +91,12 @@ impl Reference {
                     || holds(&text, &format!("pull request {number}"), in_word)
             }
         }
+    }
+
+    /// Whether a chat with these words can write this reference out.
+    fn may_be_in(&self, vocabulary: &Vocabulary) -> bool {
+        let number = self.number.to_string();
+        vocabulary.iter().any(|word| opens_with(word, &number))
     }
 
     pub(super) fn parse(query: &str) -> Option<Self> {
@@ -187,6 +196,20 @@ fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
     })
 }
 
+/// The ids of the calls in `content` that create a pull request, also through
+/// a function that calls another one it is given.
+pub(super) fn create_calls(content: &[ContentBlock]) -> Vec<String> {
+    let calls = content.iter().filter_map(|block| match block {
+        ContentBlock::FunctionCall {
+            id,
+            function_id,
+            arguments,
+        } => (function_id == CREATE_FN || arguments.as_str().contains(CREATE_FN)).then_some(id),
+        _ => None,
+    });
+    calls.cloned().collect()
+}
+
 /// How a transcript names one pull request.
 #[derive(Debug, Clone, Copy, Default)]
 struct Naming {
@@ -278,25 +301,47 @@ fn pull_requests_of<'a>(
         })
 }
 
+/// The pull request of a chat that `reference` names. `#12` can name one of
+/// several repositories' pull requests: the one this chat created, else the
+/// one it linked last.
+fn named<'a>(
+    reference: &Reference,
+    meta: &'a SessionMeta,
+    doc: &'a SearchDoc,
+) -> Option<(&'a PullRequest, PullRequestSource, Option<usize>)> {
+    pull_requests_of(meta, doc)
+        .filter(|(pr, ..)| reference.names(pr))
+        .max_by_key(|(_, source, said)| (*source == PullRequestSource::Created, *said))
+}
+
+/// Whether [`match_session`] reads the texts of `doc`: for a pull request only
+/// to show the message that links it, or to look where its number is written.
+pub fn session_needs_texts(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> bool {
+    let Some(reference) = &query.reference else {
+        return needs_texts(query, &meta.title, doc);
+    };
+    match named(reference, meta, doc) {
+        Some((_, _, said)) => said.is_some(),
+        None => reference.may_be_in(&doc.vocabulary),
+    }
+}
+
 /// Match one session: by its pull requests when the query names one, else by
 /// its words ([`match_doc`]).
 pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Option<DocMatch> {
     let Some(reference) = &query.reference else {
         return match_doc(query, &meta.title, doc);
     };
-    // `#12` can name one of several repositories' pull requests: the one this
-    // chat created, else the one it linked last.
-    let found = pull_requests_of(meta, doc)
-        .filter(|(pr, ..)| reference.names(pr))
-        .max_by_key(|(_, source, said)| (*source == PullRequestSource::Created, *said));
-    let Some((pr, source, said)) = found else {
+    let Some((pr, source, said)) = named(reference, meta, doc) else {
         return match_written_out(reference, query, &meta.title, doc);
     };
     let number = pr.number.to_string();
     let snippet = said.and_then(|index| {
         let message = &doc.messages[index];
-        let (_, anchor) = links_in(&message.text).find(|(linked, _)| linked == pr)?;
-        Some(message.snippet(anchor, |word| opens_with(word, &number)))
+        let texts = doc.unpack();
+        let text = texts.get(message.text.clone())?;
+        let (_, anchor) = links_in(text).find(|(linked, _)| linked == pr)?;
+        Some(message.snippet(text, anchor, |word| opens_with(word, &number)))
     });
     Some(DocMatch {
         tier: match source {
@@ -330,20 +375,27 @@ fn match_written_out(
         ""
     };
     // Most chats lack the number: the vocabulary says so without a read.
-    let number = reference.number.to_string();
-    let messages = if doc.vocabulary.iter().any(|word| opens_with(word, &number)) {
-        doc.messages
-            .iter()
-            .filter(|message| reference.written_in(&message.text))
-            .cloned()
-            .collect()
+    let texts = if reference.may_be_in(&doc.vocabulary) {
+        doc.unpack()
     } else {
-        Vec::new()
+        String::new()
     };
+    let messages: Vec<&DocMessage> = doc
+        .messages
+        .iter()
+        .filter(|message| {
+            texts
+                .get(message.text.clone())
+                .is_some_and(|text| reference.written_in(text))
+        })
+        .collect();
     if title.is_empty() && messages.is_empty() {
         return None;
     }
-    match_doc(query, title, &SearchDoc::of(messages))
+    let vocabulary = Vocabulary::of(messages.iter().map(|m| &texts[m.text.clone()]));
+    match_messages(query, title, &vocabulary, &messages, || {
+        texts.as_str().into()
+    })
 }
 
 /// Whether `word` is `number`, or the number with text of another script run

@@ -1,0 +1,93 @@
+{
+  "function_id": "iii::background::stop",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "title": "StopRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its shell worker restarted or is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Via": {
+        "description": "How the stop went out.",
+        "oneOf": [
+          {
+            "description": "The command's process group was signalled.",
+            "enum": [
+              "signal"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A stop asked before is still on its way, the command runs in a sandbox until its timeout, or it had already ended and the item ends now.",
+            "enum": [
+              "pending"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "state": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/State"
+          }
+        ],
+        "description": "Always `stopping`."
+      },
+      "via": {
+        "$ref": "#/definitions/Via"
+      }
+    },
+    "required": [
+      "id",
+      "state",
+      "via"
+    ],
+    "title": "StopAnswer",
+    "type": "object"
+  }
+}
