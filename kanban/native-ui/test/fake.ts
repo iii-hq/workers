@@ -98,6 +98,7 @@ export class FakeKanban {
   /** Who is on this board (`member::list`); none = only oneself. */
   people: Payload[] = []
   invites: Payload[] = []
+  teamLink: string | null = null
   notices: Payload[] = []
   /** The host that delivers `kanban::on-change` calls, when set (`emit`). */
   host: TestHost | null = null
@@ -970,7 +971,7 @@ export class FakeKanban {
       case 'agent::list':
         return { source: 'directory', agents: this.agents }
       case 'member::list':
-        return { team: this.people.length > 0, admin: true, url: null, people: this.people, invites: this.invites }
+        return { team: this.people.length > 0, admin: true, url: null, team_link: this.teamLink, people: this.people, invites: this.invites }
       case 'member::invite':
         if (!p.name) {
           this.invites.push({ id: 'link', name: '', anyone: true, used: 0, admin: false, expires_at: '2027-01-03T00:00:00Z' })

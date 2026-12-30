@@ -252,7 +252,15 @@ export type Invite = {
 export type MadeInvite = { name: string; invite: string; link?: string | null; existing: boolean }
 
 /** 'kanban::member::list': who works on a board. `team` false: only you. */
-export type People = { team: boolean; people: Person[]; admin: boolean; url: string | null; invites: Invite[] }
+export type People = {
+  team: boolean
+  people: Person[]
+  admin: boolean
+  url: string | null
+  /** Where the team knows accounts: the link for whoever has one. No secret in it. */
+  team_link?: string | null
+  invites: Invite[]
+}
 
 export type NoticeKind = 'assigned' | 'question' | 'mention' | 'reply' | 'comment'
 

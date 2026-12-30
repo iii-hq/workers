@@ -375,6 +375,21 @@ describe('the team page', () => {
     expect(host.findAll('invite-link')).toHaveLength(0)
   })
 
+  it('hands on the link for accounts, where the team knows them', async () => {
+    const without = await teamPage(onTeam())
+    expect(shown(without.host, 'team-link')).toBe(false)
+    const fake = onTeam()
+    const link = 'http://localhost:3113/#/worker/kanban/kanban-board?context=%7B%7D'
+    const team = fake.team as FakeKanban
+    team.teamLink = link
+    const { host, answers } = await teamPage(fake)
+    answers.menus.push('Copy')
+    await host.press('team-link')
+    await host.settle()
+    expect(host.clipboard).toEqual([link])
+    expect(callsOf(host, 'member::invite')).toEqual([])
+  })
+
   it('joins with that link under the name one types', async () => {
     const fake = sample()
     const { host } = await teamPage(fake)

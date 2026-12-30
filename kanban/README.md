@@ -368,8 +368,11 @@ choose **Team…** in its menu and paste the link. Or:
 iii call kanban::team::join invite='https://team.example.com/#…' name=ana
 ```
 
-Where an `identity-<provider>` worker vouches for the accounts of the team, the
-address alone is enough. Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
+Where the team knows accounts, such as those of iii cloud, its **team link** has
+no secret in it and asks for no name: sign in here with your account, and it
+lets you in if that server does.
+
+Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
 team's off this machine and keeps you on the team, so `kanban::team::join
 server=team.example.com` opens it again with no invite.
 
@@ -389,6 +392,10 @@ iii call kanban::member::invite name=ana        # for one person; admin=true: ma
 your team reads it: whoever has it can join, under a new name, for a week or
 until you turn it off there. Removing somebody turns it off too, since they may
 still have it.
+
+Where the `provider` of `identity` vouches for accounts, **Team…** also has the
+**team link**, for everybody on the team to pass on. An address of iii cloud
+lets in accounts only, so invites need a door of their own there, below.
 
 An invite with a name works once. With the name of somebody on the team it lets
 its reader in as them, on one more machine; the answer then has

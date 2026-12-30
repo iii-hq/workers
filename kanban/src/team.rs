@@ -777,6 +777,9 @@ pub struct People {
     pub admin: bool,
     /// The address of the team board, for whoever may invite.
     pub url: Option<String>,
+    /// Where the team knows accounts: the link for everybody who has one, with no secret in it. Opened on the computer
+    /// where their iii runs, it asks them to join.
+    pub team_link: Option<String>,
     /// Open invites, for whoever may invite.
     pub invites: Vec<OpenInvite>,
 }
@@ -824,6 +827,11 @@ pub async fn people(ctx: Arc<Ctx>, _: Empty) -> Result<People, Error> {
         people: std::iter::once(host).chain(others).collect(),
         admin,
         url: team.url.clone().filter(|_| admin),
+        team_link: team
+            .url
+            .as_deref()
+            .filter(|_| shared && team.accounts.is_some())
+            .map(console_link),
         invites: team
             .invites
             .iter()
@@ -905,17 +913,26 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
 /// The console's address for "open Kanban and ask to join with this" (ui/src/team/boards.tsx reads `join`), where it
 /// is by default. The page of the `identity` worker makes the same one.
 fn console_link(invite: &str) -> String {
-    let context: String = json!({ "join": invite })
-        .to_string()
-        .bytes()
-        .map(|byte| match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(byte).to_string()
-            }
-            byte => format!("%{byte:02X}"),
-        })
-        .collect();
+    let context = json!({ "join": invite }).to_string();
+    let context = percent_encoding::utf8_percent_encode(&context, NOT_IN_A_LINK);
     format!("http://localhost:3113/#/worker/kanban/kanban-board?context={context}")
+}
+
+const NOT_IN_A_LINK: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// What such a link asks to join, pasted where a click does not lead here, as in the iii app.
+pub fn in_console_link(text: &str) -> Option<String> {
+    let (page, context) = text.trim().split_once("?context=")?;
+    if !page.starts_with("http") {
+        return None;
+    }
+    let context = percent_encoding::percent_decode_str(context.split('&').next()?);
+    let context: Value = serde_json::from_str(&context.decode_utf8().ok()?).ok()?;
+    context["join"].as_str().map(|join| join.trim().to_string())
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -933,6 +950,36 @@ pub async fn remove(ctx: Arc<Ctx>, input: RemoveInput) -> Result<People, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_pasted_says_what_a_click_on_it_does() {
+        for invite in [
+            "wss://team.example.com/_iii/ws",
+            "ws://10.0.0.4:49200#idl_1",
+        ] {
+            let link = console_link(invite);
+            assert!(
+                !link
+                    .split_once("?context=")
+                    .unwrap()
+                    .1
+                    .contains(['#', ':', '/', '"'])
+            );
+            assert_eq!(
+                in_console_link(&format!(" {link}\n")).as_deref(),
+                Some(invite)
+            );
+        }
+        for other in [
+            "wss://team.example.com#idi_1",
+            "https://team.example.com/#idl_1",
+            "wss://x/?context=%7B%22join%22%3A%22wss%3A%2F%2Fy%22%7D",
+            "http://localhost:3113/#/worker/kanban/kanban-board?context=%7B%22ticket%22%3A1%7D",
+            "http://localhost:3113/#/worker/kanban/kanban-board?context=x",
+        ] {
+            assert_eq!(in_console_link(other), None, "{other}");
+        }
+    }
 
     fn team() -> Roster {
         serde_json::from_value(json!({

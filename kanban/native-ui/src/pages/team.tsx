@@ -47,7 +47,7 @@ export function TeamPage() {
   const [name, setName] = createSignal('')
   const [busy, setBusy] = createSignal(false)
   /** The link for everybody: whoever joins with it says who they are. */
-  const asksName = () => invite().includes('#idl_')
+  const asksName = () => /(#|%23)idl_/.test(invite())
 
   let asked = 0
   /** The people of the board on screen or, when only oneself is on that one, of the team's. */
@@ -109,22 +109,42 @@ export function TeamPage() {
   const send = async (name: string | null, of: Which) => {
     const text = await kanban.invite(name, of)
     await read()
-    const how = await iii.ui.actionMenu(null, {
-      title: name ? `Invite for ${name}` : 'Invite link',
-      subtitle: name
+    const how = await handOver(
+      text,
+      name ? `Invite for ${name}` : 'Invite link',
+      name
         ? `Send it privately: whoever opens it first is ${name}. It works once and is not shown again.`
         : 'Whoever has it can join, for a week: post it only where your team reads. It is not shown again.',
+    )
+    if (how === 0) return
+    // Dismissed too: it is not shown again, and the clipboard is where it can still be found.
+    await iii.clipboard.writeText(text)
+    toast(name ? `Copied the invite for ${name}` : 'Copied the invite link')
+  }
+
+  /** Shares it, or answers what else was picked: 1 is to copy it. */
+  const handOver = async (text: string, title: string, subtitle: string) => {
+    const how = await iii.ui.actionMenu(null, {
+      title,
+      subtitle,
       actions: [
         { label: 'Share', icon: 'share-2' },
         { label: 'Copy', icon: 'copy' },
       ],
     })
     if (how === 0) await iii.share({ text, title: 'Kanban invite' })
-    else {
-      // Dismissed too: it is not shown again, and the clipboard is where it can still be found.
-      await iii.clipboard.writeText(text)
-      toast(name ? `Copied the invite for ${name}` : 'Copied the invite link')
-    }
+    return how
+  }
+
+  const giveLink = async (link: string) => {
+    const how = await handOver(
+      link,
+      'Team link',
+      'For everybody who has an account on that server. It has no secret in it. In this app it is pasted under Team.',
+    )
+    if (how !== 1) return
+    await iii.clipboard.writeText(link)
+    toast('Copied the team link')
   }
 
   const inviteSomebody = async (of: Which) => {
@@ -276,6 +296,15 @@ export function TeamPage() {
                   <Text role="strong" weight={1}>
                     People
                   </Text>
+                  <Button
+                    testTag="team-link"
+                    small
+                    icon="link"
+                    visible={Boolean(p().list.link)}
+                    onPress={() => void giveLink(p().list.link ?? '')}
+                  >
+                    Team link
+                  </Button>
                   <Button
                     testTag="invite-somebody"
                     small

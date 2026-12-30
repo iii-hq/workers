@@ -7,7 +7,7 @@ import {
   ShadcnDialogTitle,
 } from '@iii-dev/console-ui'
 import type { FormEvent } from 'react'
-import { api, type RemoteInfo } from '../shared'
+import { api, hasCode, type RemoteInfo } from '../shared'
 import { asksName, Failed, TeamNameField, useAction, useTeamName } from './team-dialog'
 
 /** `host[:port]` of an invite: what its team is known by here. */
@@ -40,6 +40,8 @@ export function JoinDialog({
 }) {
   const { iii } = host
   const named = asksName(invite)
+  /** Only an address: they come with an account. */
+  const byAccount = !invite.includes('#')
   const { name, setName } = useTeamName(iii, named)
   const action = useAction(done)
   const server = serverOf(invite)
@@ -61,7 +63,7 @@ export function JoinDialog({
         <ShadcnDialogDescription className="kb-team-part__text">
           {here
             ? `Its board is the one on ${remote.host}.`
-            : `The invite is from ${server || 'an unknown address'}. Join if you know who sent it: the team sees what you write on its board. The board of this machine stays yours, next to it.`}
+            : `The ${byAccount ? 'link is to' : 'invite is from'} ${server || 'an unknown address'}.${byAccount ? ' You come in with your own account.' : ''} Join if you know who sent it: the team sees what you write on its board. The board of this machine stays yours, next to it.`}
         </ShadcnDialogDescription>
         {other ? (
           <p className="kb-team-part__text">
@@ -69,6 +71,16 @@ export function JoinDialog({
           </p>
         ) : null}
         <Failed action={action} />
+        {hasCode(action.error, 'SIGN_IN_REQUIRED') && host.panels ? (
+          <ShadcnButton
+            onClick={() => host.panels?.open({ pageId: 'iii-cloud' })}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Sign in to iii cloud
+          </ShadcnButton>
+        ) : null}
         <form
           className="kb-team-form"
           onSubmit={(event: FormEvent) => {

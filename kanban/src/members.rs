@@ -211,6 +211,9 @@ pub struct Roster {
     /// The address the others reach this engine at.
     #[serde(default)]
     pub url: Option<String>,
+    /// Whose accounts come in by that address without an invite.
+    #[serde(default)]
+    pub accounts: Option<String>,
     #[serde(default)]
     pub members: Vec<Member>,
     #[serde(default)]

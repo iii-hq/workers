@@ -113,7 +113,7 @@ function Part({ title, text, children }: { title: string; text?: ReactNode; chil
 }
 
 /** Whether whoever joins with this says their own name: the link for everybody, not an invite made for one person. */
-export const asksName = (invite: string) => /#idl_/.test(invite)
+export const asksName = (invite: string) => /(#|%23)idl_/.test(invite)
 
 /** What the team will call you, for a link that does not say. This computer's user until you type. */
 export function useTeamName(iii: ExtensionIii, wanted: boolean) {
@@ -397,10 +397,12 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
 }
 
 /** What to send, once an invite is made. */
-function Made({ made }: { made: MadeInvite & { surprise?: boolean } }) {
+const WHERE_IT_OPENS =
+  'It opens iii at localhost:3113 on the reader’s computer. In the iii app, or with iii somewhere else, they paste it in Kanban, under Team.'
+
+/** `accounts`: the team also takes people by their account. */
+function Made({ made, accounts }: { made: MadeInvite & { surprise?: boolean }; accounts: boolean }) {
   const { name, invite, link, surprise } = made
-  // Without a page of the team's own the link goes straight to the reader's console, which the iii app cannot open.
-  const here = !link || link.startsWith('http://')
   return (
     <div className="kb-team-made" role="status">
       <p className="kb-team-part__text">
@@ -415,17 +417,14 @@ function Made({ made }: { made: MadeInvite & { surprise?: boolean } }) {
           another name.
         </p>
       ) : null}
-      {link ? <CopyLine label="Copy the link" text={link} wrap /> : null}
-      {here ? (
-        <>
-          {link ? (
-            <p className="kb-team-part__text">
-              The link opens iii at localhost:3113 on the reader’s computer. In the iii app, or anywhere else, they paste
-              this in Kanban, under Team:
-            </p>
-          ) : null}
-          <CopyLine label="Copy the invite" text={invite} wrap />
-        </>
+      <CopyLine label="Copy the link" text={link || invite} wrap />
+      {/* With a page of the team's own, that says it. */}
+      {link?.startsWith('https://') ? null : <p className="kb-team-part__text">{WHERE_IT_OPENS}</p>}
+      {accounts && !link?.startsWith('https://') ? (
+        <p className="kb-team-part__text">
+          An address of iii cloud turns invites away: it lets in accounts only. Give the server an{' '}
+          <code>invite_door</code> in the settings of its identity worker first.
+        </p>
       ) : null}
     </div>
   )
@@ -449,23 +448,55 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
       setName('')
       setAdmin(false)
     })
+  const accounts = Boolean(people.team_link)
+  const byAccount = people.team_link ? (
+    <Part
+      text={`One link for everybody who has an account on that server, with no secret in it: they open it, press Join and are on this board. ${WHERE_IT_OPENS}`}
+      title="Team link"
+    >
+      <CopyLine label="Copy the team link" text={people.team_link} wrap />
+    </Part>
+  ) : null
   if (!people.admin) {
-    return you ? (
-      <Part text="It works once, for a week, and the other machine is you on this team." title="Your machines">
-        <ShadcnButton disabled={action.busy} onClick={() => invite(you.name)} size="sm" type="button" variant="outline">
-          Invite another machine of yours
-        </ShadcnButton>
-        {made ? <Made made={made} /> : null}
-      </Part>
-    ) : null
+    return (
+      <>
+        {byAccount}
+        {you ? (
+          <Part text="It works once, for a week, and the other machine is you on this team." title="Your machines">
+            <ShadcnButton
+              disabled={action.busy}
+              onClick={() => invite(you.name)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Invite another machine of yours
+            </ShadcnButton>
+            {made ? <Made accounts={accounts} made={made} /> : null}
+          </Part>
+        ) : null}
+      </>
+    )
   }
   return (
+    <>
+    {byAccount}
     <Part
-      text="One link for everybody: they open it, press Join and are on this board and in everything else the team shares on that engine, such as its chat. It works for a week, or until you turn it off."
+      text={
+        accounts
+          ? 'For people without such an account: whoever has the link can join, for a week or until you turn it off.'
+          : 'One link for everybody: they open it, press Join and are on this board and in everything else the team shares on that engine, such as its chat. It works for a week, or until you turn it off.'
+      }
       title="Invite"
     >
       <div className="kb-team-foot">
-        <ShadcnButton disabled={action.busy} onClick={() => invite()} size="sm" type="button">
+        <ShadcnButton
+          disabled={action.busy}
+          onClick={() => invite()}
+          size="sm"
+          type="button"
+          variant={accounts ? 'outline' : 'default'}
+        >
           Create an invite link
         </ShadcnButton>
         <ShadcnButton
@@ -516,8 +547,9 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
           </ShadcnButton>
         </form>
       ) : null}
-      {made ? <Made made={made} /> : null}
+      {made ? <Made accounts={accounts} made={made} /> : null}
     </Part>
+    </>
   )
 }
 

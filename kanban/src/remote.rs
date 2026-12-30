@@ -763,8 +763,8 @@ const ALREADY_JOINED: &str = "ALREADY_JOINED";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JoinInput {
-    /// The invite as it was sent, a link or an address: up to `#` and a code. On a team that knows your account, its
-    /// address alone.
+    /// The invite as it was sent, a link or an address up to `#` and a code. On a team that knows your account, its
+    /// link or its address alone.
     #[serde(default)]
     pub invite: Option<String>,
     /// What the team will call you, for an invite for anybody: one word, which signs what you write and never changes.
@@ -780,7 +780,8 @@ pub struct JoinInput {
 /// board next to the local one.
 pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> {
     let (invite, server) = (
-        board::trimmed(input.invite.as_deref()),
+        board::trimmed(input.invite.as_deref())
+            .map(|text| team::in_console_link(&text).unwrap_or(text)),
         board::trimmed(input.server.as_deref()),
     );
     if let Some(link) = ctx.remote.link() {

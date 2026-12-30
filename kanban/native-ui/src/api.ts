@@ -234,6 +234,8 @@ export interface Person {
 export interface People {
   team: boolean
   admin: boolean
+  /** Where the team knows accounts: the link for whoever has one, with no secret in it. */
+  link: string | null
   people: Person[]
   /** `anyone`: a link that lets in whoever has it, `used` times so far; its name is empty. */
   invites: { id: string; name: string; anyone: boolean; used: number; expires_at: string }[]
@@ -580,6 +582,7 @@ export function peopleOf(v: unknown): People {
   return {
     team: raw.team === true,
     admin: raw.admin === true,
+    link: strOrNull(raw.team_link),
     people: each(raw.people, (p) => {
       if (typeof p.id !== 'string' || !p.id) return null
       const name = str(p.name) || p.id
@@ -936,13 +939,12 @@ export const kanban = {
   remote: () => call('config::info').then(remoteOf),
   people: (which?: Which) => call('member::list', {}, which).then(peopleOf),
   /**
-   * The text to send: for one person, and it works once, or without a name for whoever has it. Its page when the team
-   * has one; a link to the reader's own console (`http://localhost…`) is for that computer only, so not that one.
+   * The link to send: for one person, and it works once, or without a name for whoever has it. An older worker makes
+   * only the invite in it.
    */
   invite: async (name: string | null, which: Which) => {
     const made = obj(await call('member::invite', name ? { name } : {}, which))
-    const link = str(made?.link)
-    const invite = link.startsWith('https://') ? link : str(made?.invite)
+    const invite = str(made?.link) || str(made?.invite)
     if (!invite) throw new Error("The kanban worker didn't return the invite")
     return invite
   },

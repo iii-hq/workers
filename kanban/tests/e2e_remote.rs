@@ -261,7 +261,11 @@ impl Identity {
                     })
                     .collect();
                 let (host, url) = team.host.clone().unzip();
-                Ok(json!({ "team": host.is_some(), "host": host, "url": url, "members": members }))
+                Ok(json!({
+                    "team": host.is_some(), "host": host, "url": url, "members": members,
+                    // Of the accounts that `join` knows.
+                    "accounts": "acme",
+                }))
             },
             false,
         );
@@ -703,10 +707,19 @@ async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
     );
     assert!(context.ends_with(&format!("%23{}%22%7D", invite.split_once('#').unwrap().1)));
 
-    let join = json!({ "invite": invite, "name": "eva" });
+    // Pasted, for the app opens no such link.
+    let join = json!({ "invite": link, "name": "eva" });
     ana.call("kanban::team::join", join.clone()).await;
     ana.connected().await;
     assert_eq!(ana.info().await["remote"]["user"], "eva");
+    // For who has an account there is a link with no secret, which a member passes on too.
+    for (of, board) in [(&server, "local"), (&ana, "team")] {
+        let people = of
+            .call("kanban::member::list", json!({ "board": board }))
+            .await;
+        let link = people["team_link"].as_str().unwrap();
+        assert!(link.starts_with(console) && !link.contains("%23"), "{link}");
+    }
     // The link again: the board is open, or was closed here.
     let again = ana.call("kanban::team::join", join).await;
     assert_eq!(again["user"], "eva");
