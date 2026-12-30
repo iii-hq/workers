@@ -16,6 +16,7 @@ import { coderReadFiles, joinPath, workspaceValidate } from './coder'
 import { READ_ONLY } from './git'
 import { git, gitAttribute, run, settleFiltered } from './git-actions'
 import { basename } from './paths'
+import { type PushTarget, pushArgs, pushTargetIn, upstreamOf } from './push'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
 // under the worker's cap (max_timeout_ms, 120 s). Move them to
@@ -807,29 +808,6 @@ export async function renameBranch(host: Host, list: WorktreeList, from: string,
   return branch
 }
 
-export interface Upstream {
-  remote: string
-  /** The branch's ref on the remote, `refs/heads/…`. */
-  ref: string
-  /** Its remote-tracking name, `origin/main`. */
-  name: string
-}
-
-async function upstreamOf(host: Host, cwd: string, branch: string): Promise<Upstream | null> {
-  const out = await run(
-    host,
-    cwd,
-    [
-      'for-each-ref',
-      '--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:short)',
-      `refs/heads/${branch}`,
-    ],
-    'git for-each-ref',
-  )
-  const [remote = '', ref = '', name = ''] = out.stdout.trim().split('\0')
-  return remote !== '' && ref !== '' ? { remote, ref, name } : null
-}
-
 /** Asks for no credentials: a remote that needs them fails at once
     instead of waiting on a prompt nobody sees. */
 async function network(host: Host, cwd: string, args: string[], operation: string): Promise<void> {
@@ -867,27 +845,11 @@ export async function updateBranch(host: Host, list: WorktreeList, branch: strin
   throw new Error(`${branch} and ${up.name} diverged: merge or rebase it in its worktree`)
 }
 
-export interface PushTarget extends Upstream {
-  /** The branch has no upstream yet: the push sets this one. */
-  setUpstream: boolean
-  /** Commits the remote lacks, when its side is known. */
-  ahead: number | null
-}
-
-/** Where `branch` pushes: its upstream, else the same name on `origin`
-    (or the only remote), which then becomes its upstream. */
+/** Where `branch` pushes. */
 export async function pushTarget(host: Host, list: WorktreeList, branch: string): Promise<PushTarget> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  const up = await upstreamOf(host, cwd, branch)
-  if (up !== null) {
-    const count = await git(host, cwd, ['rev-list', '--count', `refs/remotes/${up.name}..refs/heads/${branch}`])
-    return { ...up, setUpstream: false, ahead: count.exit_code === 0 ? Number(count.stdout.trim()) : null }
-  }
-  const remotes = (await run(host, cwd, ['remote'], 'git remote')).stdout.split('\n').filter((line) => line !== '')
-  const remote = remotes.includes('origin') ? 'origin' : remotes[0]
-  if (remote === undefined) throw new Error('this repository has no remote to push to')
-  return { remote, ref: `refs/heads/${branch}`, name: `${remote}/${branch}`, setUpstream: true, ahead: null }
+  return pushTargetIn(host, cwd, branch)
 }
 
 /** `git push` of `branch` to `target`, never forced: a remote that moved
@@ -895,12 +857,7 @@ export async function pushTarget(host: Host, list: WorktreeList, branch: string)
 export async function pushBranch(host: Host, list: WorktreeList, branch: string, target: PushTarget): Promise<void> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  await network(
-    host,
-    cwd,
-    ['push', ...(target.setUpstream ? ['--set-upstream'] : []), target.remote, `refs/heads/${branch}:${target.ref}`],
-    'git push',
-  )
+  await network(host, cwd, pushArgs(branch, target), 'git push')
 }
 
 /** `git worktree prune`: drops git's entries for worktrees whose folder is

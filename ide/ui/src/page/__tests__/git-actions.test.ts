@@ -8,7 +8,6 @@ import {
   gitFileAtRef,
   gitIgnore,
   gitLocalPatch,
-  gitPush,
   gitRestoreFrom,
   gitStashApply,
   gitStashClear,
@@ -24,6 +23,7 @@ import {
   withIgnored,
 } from '../git-actions'
 import { logArgs } from '../git-log-window'
+import { gitPush } from '../push'
 
 function reply(
   overrides: Partial<{ exit_code: number | null; stdout: string; stderr: string; stdout_truncated: boolean }> = {},
@@ -271,25 +271,6 @@ describe('gitDiscard keepAdded', () => {
     const results = await gitDiscard(host, '/r', [{ path: 'n.ts', status: 'added', staged: true }], { keepAdded: true })
     expect(results).toEqual([{ path: 'n.ts', error: null }])
     expect(calls).toEqual([expect.objectContaining({ args: ['restore', '--staged', '--', ':(literal)n.ts'] })])
-  })
-})
-
-describe('gitPush', () => {
-  it('sets an upstream on origin when the branch has none', async () => {
-    const { host, calls } = hostWith(
-      reply({ exit_code: 128, stderr: 'fatal: The current branch feat has no upstream branch.' }),
-      reply(),
-    )
-    await gitPush(host, '/r')
-    expect(calls.map((call) => (call as { args: string[] }).args)).toEqual([
-      ['push'],
-      ['push', '--set-upstream', 'origin', 'HEAD'],
-    ])
-  })
-
-  it('reports any other push failure', async () => {
-    const { host } = hostWith(reply({ exit_code: 1, stderr: 'rejected: non-fast-forward' }))
-    await expect(gitPush(host, '/r')).rejects.toThrow('non-fast-forward')
   })
 })
 
