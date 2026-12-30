@@ -650,22 +650,11 @@ impl Cache {
         self.evict_over_budget(session_id);
     }
 
-    /// Whether a session's file, `end` bytes long, is mostly superseded
-    /// lines. An entry line outweighs its `commit` line, so a file just
-    /// trimmed never is.
-    fn worth_trimming(&self, session_id: &str, end: u64) -> bool {
-        if self.trimming
-            || self.retired.load(Ordering::SeqCst)
-            || self.trim_after.get(session_id).is_some_and(|at| end < *at)
-        {
-            return false;
-        }
-        let Some(slot) = self.slots.get(session_id) else {
-            return false;
-        };
-        let live = slot.session.line_bytes + slot.session.meta_bytes;
-        let dead = end.saturating_sub(live);
-        !slot.session.unread_lines && dead >= self.trim_min_dead && dead > live
+    /// Whether a trim of a session's file, `len` bytes long, may start.
+    fn may_trim(&self, session_id: &str, len: u64) -> bool {
+        !self.trimming
+            && !self.retired.load(Ordering::SeqCst)
+            && self.trim_after.get(session_id).is_none_or(|at| len >= *at)
     }
 
     /// Account for a rewrite: entries (and a meta) no longer held stop
@@ -774,9 +763,9 @@ fn lock_cache(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
     cache.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// A session file being rewritten without its superseded lines, on the
-/// blocking pool. `session` is the index of the file up to `end`; what is
-/// appended after that is copied as it is.
+/// A session file being rewritten without its superseded lines, by the timer
+/// (see [`FsStore::trim_files`]). `session` is the index of the file up to
+/// `end`; what is appended after that is copied as it is.
 ///
 /// Whenever the process stops, the session's name leads to a complete file:
 /// before the rename the old one, which a trim only reads, and after it the
@@ -1646,7 +1635,6 @@ impl FsStore {
             }
             if cache.evictions(session_id) == evictions {
                 cache.insert(session_id, replayed);
-                self.trim_if_worth(&mut cache, session_id);
                 return Ok(cache);
             }
         }
@@ -1749,33 +1737,121 @@ impl FsStore {
         session.unread_lines |= loc.offset != session.next_line;
         session.apply(record, loc);
         cache.wrote(session_id);
-        self.trim_if_worth(cache, session_id);
     }
 
-    /// Start a [`Trim`] of a session just read or written when its file is
-    /// worth it. A chat nobody writes to again, a finished sub-agent's say, is
-    /// trimmed the next time it is read whole, by a search at the latest.
-    fn trim_if_worth(&self, cache: &mut Cache, session_id: &str) {
-        let end = cache.session(session_id).next_line;
-        if !cache.worth_trimming(session_id, end) {
-            return;
+    /// Look at every session file of the folder and trim, one after the
+    /// other, those that are mostly superseded lines (see [`Trim`]). Only
+    /// [`trim_timer`](crate::trim_timer) calls it, on the blocking pool: no
+    /// read or write of a session starts a trim. It stops early once the store
+    /// is retired.
+    ///
+    /// `seen` holds the length each large file had at the last look. A file is
+    /// read again only when that changed, which is enough: lines are only ever
+    /// appended, so a file gains no superseded ones without growing, and one
+    /// written anew, by a delete or a trim, starts without any. Should it come
+    /// back to the very same length, its next line changes that.
+    pub fn trim_files(&self, seen: &mut HashMap<PathBuf, u64>) -> Result<(), StoreError> {
+        let (retired, min_dead) = {
+            let cache = self.lock();
+            (cache.retired.clone(), cache.trim_min_dead)
+        };
+        let before = std::mem::take(seen);
+        let err = |e| StoreError(format!("read data_dir {}: {e}", self.dir.display()));
+        for dent in std::fs::read_dir(&self.dir).map_err(err)? {
+            if retired.load(Ordering::SeqCst) {
+                break;
+            }
+            let path = dent.map_err(err)?.path();
+            let name = path.file_name().and_then(std::ffi::OsStr::to_str);
+            let Some(stem) = name.and_then(|name| name.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            // Without a length it was deleted since it was listed.
+            let Ok(len) = std::fs::metadata(&path).map(|file| file.len()) else {
+                continue;
+            };
+            if len < min_dead {
+                continue;
+            }
+            if before.get(&path) != Some(&len) {
+                let Some(session_id) = decode_session_id(stem) else {
+                    continue;
+                };
+                let settled = self.trim_if_worth(&session_id, len).unwrap_or_else(|e| {
+                    tracing::warn!(session_id, error = %e, "could not look for superseded lines");
+                    true
+                });
+                if !settled || retired.load(Ordering::SeqCst) {
+                    continue;
+                }
+            }
+            seen.insert(path, len);
         }
-        cache.trimming = true;
+        Ok(())
+    }
+
+    /// Trim the file of a session, `len` bytes long, when it holds enough
+    /// superseded lines, and more of them than live ones. An entry line
+    /// outweighs its `commit` line, so a file just trimmed never does.
+    /// `false` when the next look must ask again though the length is the
+    /// same, as when the cached index lacks lines of the file.
+    fn trim_if_worth(&self, session_id: &str, len: u64) -> Result<bool, StoreError> {
         let path = self.file_path(session_id);
+        let mut cache = self.lock();
+        if !cache.may_trim(session_id, len) {
+            return Ok(false);
+        }
+        let min_dead = cache.trim_min_dead;
+        let worth = |session: &LoadedSession| {
+            let live = session.line_bytes + session.meta_bytes;
+            let dead = session.next_line.saturating_sub(live);
+            !session.unread_lines && dead >= min_dead && dead > live
+        };
+        // Noted before the file is read: a rewrite after this drops the trim.
+        let rewrites = cache.rewrites(session_id);
+        let (session, whole) = if let Some(slot) = cache.slots.get(session_id) {
+            let session = &slot.session;
+            // Else another process wrote lines: a replay has to find them.
+            let whole = !session.unread_lines && session.next_line >= len;
+            ((whole && worth(session)).then(|| session.clone()), whole)
+        } else {
+            let retired = cache.retired.clone();
+            drop(cache);
+            // Not put in the cache, where it could push out sessions in use.
+            let Some(mut replay) = Replay::of_file(&path, session_id)? else {
+                return Ok(false);
+            };
+            while replay.step()? {
+                if retired.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+            }
+            #[cfg(test)]
+            if let Some(hook) = &self.after_replay {
+                hook(session_id);
+            }
+            cache = self.lock();
+            (Some(replay.loaded).filter(worth), true)
+        };
+        let Some(session) = session.filter(|_| cache.may_trim(session_id, len)) else {
+            return Ok(whole);
+        };
+        cache.trimming = true;
         let trim = Trim {
             session_id: session_id.to_string(),
             tmp: path.with_extension("jsonl.trim"),
             path,
-            end,
-            rewrites: cache.rewrites(session_id),
-            session: cache.session(session_id).clone(),
+            end: session.next_line,
+            rewrites,
+            session,
             retired: cache.retired.clone(),
             own: None,
             #[cfg(test)]
             before_swap: self.before_trim_swap.clone(),
         };
-        let cache = std::sync::Arc::downgrade(&self.cache);
-        tokio::task::spawn_blocking(move || trim.run(&cache));
+        drop(cache);
+        trim.run(&std::sync::Arc::downgrade(&self.cache));
+        Ok(true)
     }
 
     async fn mutate_snapshot(
@@ -4759,9 +4835,8 @@ mod tests {
         );
     }
 
-    /// Twenty more revisions of `e_1`. The next append then trims the file.
+    /// Twenty more revisions of `e_1`. The next look then trims the file.
     async fn supersede(store: &FsStore, session_id: &str) {
-        store.lock().trim_min_dead = TRIM_MIN_DEAD;
         for revision in 1..=20 {
             let text = "r".repeat(1_000);
             store
@@ -4801,6 +4876,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the trim did not finish");
+    }
+
+    /// One look of the timer at the folder.
+    fn look(store: &FsStore) {
+        store.trim_files(&mut HashMap::new()).unwrap();
+    }
+
+    /// The same on a thread of its own, for a look that is held.
+    fn look_aside(store: &FsStore) -> std::thread::JoinHandle<()> {
+        let mut same = FsStore::new(store.dir()).unwrap();
+        same.cache = store.cache.clone();
+        same.after_replay = store.after_replay.clone();
+        same.before_trim_swap = store.before_trim_swap.clone();
+        std::thread::spawn(move || look(&same))
     }
 
     #[derive(Debug, PartialEq)]
@@ -4880,7 +4969,7 @@ mod tests {
         let size = std::fs::metadata(&path).unwrap().len();
 
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
 
         assert_eq!(store.lock().rewrites("s_1"), 1);
         assert_eq!(readable(&store).await, before);
@@ -4929,10 +5018,23 @@ mod tests {
         assert_eq!(replays.load(Ordering::SeqCst), ids.len());
     }
 
-    // Prevents: a finished sub-agent's file, which nobody writes to again,
-    // keeping its superseded lines for good.
+    /// A store that has only just opened the folder, with the floor of these
+    /// tests, and the ids of the files a look reads.
+    fn reopened(dir: &Path) -> (FsStore, std::sync::Arc<Mutex<Vec<String>>>) {
+        let mut store = FsStore::new(dir).unwrap();
+        store.lock().trim_min_dead = 5_000;
+        let replays = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = replays.clone();
+        store.after_replay = Some(std::sync::Arc::new(move |id: &str| {
+            seen.lock().unwrap().push(id.to_string());
+        }));
+        (store, replays)
+    }
+
+    // Prevents: a finished sub-agent's file, which nobody writes to or opens
+    // again, keeping its superseded lines for good.
     #[tokio::test]
-    async fn a_mostly_dead_file_is_trimmed_when_it_is_only_read() {
+    async fn a_mostly_dead_file_nobody_opens_is_trimmed() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsStore::new(dir.path()).unwrap();
         bloat(&store).await;
@@ -4940,18 +5042,267 @@ mod tests {
         let before = readable(&store).await;
         let size = std::fs::metadata(&path).unwrap().len();
 
-        let restarted = FsStore::new(dir.path()).unwrap();
-        restarted.lock().trim_min_dead = 5_000;
-        restarted.list_metas().await.unwrap();
-        assert!(!restarted.lock().trimming, "a listing reads no transcript");
-        assert_eq!(readable(&restarted).await, before);
-        trim_finished(&restarted).await;
+        let (restarted, _) = reopened(dir.path());
+        look(&restarted);
 
         assert_eq!(restarted.lock().rewrites("s_1"), 1);
-        assert_eq!(readable(&restarted).await, before);
+        assert!(restarted.lock().slots.is_empty(), "a look caches nothing");
         assert!(std::fs::metadata(&path).unwrap().len() * 3 < size);
+        assert_eq!(readable(&restarted).await, before);
         let fresh = FsStore::new(dir.path()).unwrap();
         assert_eq!(readable(&fresh).await, before);
+    }
+
+    // Prevents: a read of a chat writing to the folder, or an append doing
+    // more than its line.
+    #[tokio::test]
+    async fn reads_write_nothing_and_an_append_only_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        bloat(&FsStore::new(dir.path()).unwrap()).await;
+        let files = || {
+            let mut files: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|dent| dent.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| {
+                    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+                    (std::fs::read(&path).unwrap(), written, path)
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let before = files();
+        assert_eq!(before.len(), 1);
+
+        let (store, _) = reopened(dir.path());
+        for _ in 0..2 {
+            store.list_metas().await.unwrap();
+            readable(&store).await;
+            store.get_entry("s_1", "e_1").await.unwrap().unwrap();
+        }
+        // Long enough for a write on another thread.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(files(), before);
+
+        touch(&store).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let after = files();
+        assert_eq!(after.len(), 1);
+        let line = after[0].0.strip_prefix(&before[0].0[..]).unwrap();
+        assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
+    }
+
+    // Prevents: a look reading every large chat again, for as long as the
+    // worker runs, or missing one that grew.
+    #[tokio::test]
+    async fn a_look_reads_a_file_again_only_when_its_length_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = FsStore::new(dir.path()).unwrap();
+        // Large, small, and large but in the cache of the store that looks.
+        for (id, text) in [("s_big", "b"), ("s_small", "s"), ("s_open", "o")] {
+            writer.put_meta(&meta(id, "live")).await.unwrap();
+            let text = text.repeat(if id == "s_small" { 10 } else { 10_000 });
+            for name in ["e_0", "e_1"] {
+                let entry = entry(name, None, &text, 0);
+                writer.put_entry(id, &entry).await.unwrap();
+            }
+        }
+        let (store, replays) = reopened(dir.path());
+        store.list_entries("s_open").await.unwrap();
+        replays.lock().unwrap().clear();
+        let read = |seen: &mut HashMap<PathBuf, u64>| {
+            store.trim_files(seen).unwrap();
+            std::mem::take(&mut *replays.lock().unwrap())
+        };
+
+        let mut seen = HashMap::new();
+        assert_eq!(read(&mut seen), ["s_big"]);
+        assert_eq!(seen.len(), 2);
+        assert!(read(&mut seen).is_empty(), "nothing changed");
+        assert_eq!(seen.len(), 2);
+
+        supersede(&writer, "s_big").await;
+        assert_eq!(read(&mut seen), ["s_big"]);
+        assert_eq!(store.lock().rewrites("s_big"), 1);
+        // The new file is another one: it is read once.
+        assert_eq!(read(&mut seen), ["s_big"]);
+        assert!(read(&mut seen).is_empty(), "nothing changed since the trim");
+
+        std::fs::remove_file(store.file_path("s_big")).unwrap();
+        assert!(read(&mut seen).is_empty());
+        assert_eq!(seen.len(), 1, "a deleted file is forgotten");
+        assert_eq!(store.lock().rewrites("s_open"), 0);
+    }
+
+    // Prevents: a file whose cached index lacks a line of another store being
+    // passed over for good once nobody writes to it.
+    #[tokio::test]
+    async fn a_file_is_looked_at_again_once_its_whole_index_is_known() {
+        for written_since in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let other = FsStore::new(dir.path()).unwrap();
+            bloat(&other).await;
+            let (store, _) = reopened(dir.path());
+            store.list_entries("s_1").await.unwrap();
+            let late = entry("e_late", None, "late", 0);
+            other.put_entry("s_1", &late).await.unwrap();
+            if written_since {
+                touch(&store).await;
+            }
+
+            let mut seen = HashMap::new();
+            store.trim_files(&mut seen).unwrap();
+            assert_eq!(store.lock().rewrites("s_1"), 0);
+            store.set_index_cache_bytes(0);
+            store.trim_files(&mut seen).unwrap();
+            assert_eq!(store.lock().rewrites("s_1"), 1);
+            assert!(store.get_entry("s_1", "e_late").await.unwrap().is_some());
+        }
+    }
+
+    // Prevents: one chat that cannot be read keeping all others from a trim.
+    #[tokio::test]
+    async fn an_unreadable_file_does_not_end_the_look() {
+        let dir = tempfile::tempdir().unwrap();
+        bloat(&FsStore::new(dir.path()).unwrap()).await;
+        let (store, _) = reopened(dir.path());
+        // Folders: nobody can read one as a file. More than one, as a listing
+        // has no order.
+        for name in ["a.jsonl", "z.jsonl", "%ZZ.jsonl"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+        }
+        store.lock().trim_min_dead = 1;
+        look(&store);
+        assert_eq!(store.lock().rewrites("s_1"), 1);
+    }
+
+    // Prevents: a stop of the worker, or a change of folder, waiting for all
+    // that a look still has to read.
+    #[tokio::test]
+    async fn a_look_ends_when_its_store_is_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = FsStore::new(dir.path()).unwrap();
+        bloat(&writer).await;
+        std::fs::copy(writer.file_path("s_1"), writer.file_path("s_2")).unwrap();
+        let (mut store, _) = reopened(dir.path());
+        let replays = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let retired = store.lock().retired.clone();
+        store.after_replay = Some(std::sync::Arc::new({
+            let replays = replays.clone();
+            move |_: &str| {
+                replays.fetch_add(1, Ordering::SeqCst);
+                retired.store(true, Ordering::SeqCst);
+            }
+        }));
+
+        let mut seen = HashMap::new();
+        store.trim_files(&mut seen).unwrap();
+        assert_eq!(replays.load(Ordering::SeqCst), 1, "the other file was read");
+        for id in ["s_1", "s_2"] {
+            assert_eq!(store.lock().rewrites(id), 0);
+        }
+        // The folder can come back into use: neither file counts as looked at.
+        assert!(seen.is_empty());
+    }
+
+    // Prevents: a file that changed while a look read it being replaced by
+    // what the look had read.
+    #[tokio::test]
+    async fn a_change_while_a_look_reads_the_file_is_kept() {
+        for deleted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            bloat(&FsStore::new(dir.path()).unwrap()).await;
+            let (mut store, _) = reopened(dir.path());
+            let (hook, replayed, go_on) = park(|_| true);
+            store.after_replay = Some(hook);
+            let looking = look_aside(&store);
+            replayed.recv_timeout(PATIENCE).unwrap();
+
+            // On the same cache, without the hook.
+            let mut same = FsStore::new(dir.path()).unwrap();
+            same.cache = store.cache.clone();
+            if deleted {
+                same.delete_active_leaf("s_1").await.unwrap();
+                same.delete_entries("s_1").await.unwrap();
+            }
+            let new = entry("e_new", None, &"n".repeat(50_000), 0);
+            same.put_entry("s_1", &new).await.unwrap();
+            let changed = readable(&same).await;
+            let rewrites = same.lock().rewrites("s_1");
+            go_on.send(()).unwrap();
+            looking.join().unwrap();
+
+            let trims = same.lock().rewrites("s_1") - rewrites;
+            assert_eq!(trims, u64::from(!deleted));
+            assert!(same.lock().trim_after.is_empty(), "no failed trim");
+            assert_eq!(readable(&same).await, changed);
+            let fresh = FsStore::new(dir.path()).unwrap();
+            assert_eq!(readable(&fresh).await, changed);
+            let tmp = same.file_path("s_1").with_extension("jsonl.trim");
+            assert!(!tmp.exists());
+        }
+    }
+
+    // Prevents: a stop waiting for the rest of one very large file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_stops_in_the_middle_of_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = reopened(dir.path());
+        store.lock().trim_min_dead = 0;
+        // A pipe is a file whose end does not come while a writer has it open.
+        let path = store.file_path("s_1");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let looking = look_aside(&store);
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        pipe.write_all(b"\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!looking.is_finished());
+
+        store.retire();
+        // Wakes the reader where it waits for a line; it may be gone already.
+        let _ = pipe.write_all(b"\n");
+        for _ in 0..6_000 {
+            if looking.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(looking.is_finished(), "the look reads on");
+        drop(pipe);
+    }
+
+    // Prevents: a second look at the folder beside one that takes longer than
+    // the time between two.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_timer_waits_for_a_look_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        bloat(&FsStore::new(dir.path()).unwrap()).await;
+        let state = crate::configuration::tests::fs_state(dir.path());
+        let (mut store, _) = reopened(dir.path());
+        let (hook, replayed, go_on) = park(|_| true);
+        store.after_replay = Some(hook);
+        let store = std::sync::Arc::new(store);
+        state.runtime.write().await.fs_store = Some(store.clone());
+
+        let between = Duration::from_millis(1);
+        let timer = tokio::spawn(crate::trim_timer::look_every(state, between, between));
+        replayed.recv_timeout(PATIENCE).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(replayed.try_recv().is_err(), "a second look began");
+
+        go_on.send(()).unwrap();
+        for _ in 0..6_000 {
+            if store.lock().rewrites("s_1") == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(store.lock().rewrites("s_1"), 1);
+        timer.abort();
     }
 
     // Prevents: a line written while a trim runs being lost, or having to
@@ -4963,6 +5314,7 @@ mod tests {
         let (parked, release) = park_trim(&mut store);
         bloat(&store).await;
         touch(&store).await;
+        look_aside(&store);
         parked.recv_timeout(PATIENCE).unwrap();
 
         store
@@ -5016,9 +5368,9 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
 
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
 
         assert_eq!(trims.load(Ordering::SeqCst), 1);
         assert_eq!(store.lock().rewrites("s_1"), 0);
@@ -5046,7 +5398,7 @@ mod tests {
         bloat(&store).await;
         let before = readable(&store).await;
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         assert_eq!(readable(&store).await, before);
 
@@ -5069,6 +5421,7 @@ mod tests {
         let (parked, release) = park_trim(&mut store);
         bloat(&store).await;
         touch(&store).await;
+        look_aside(&store);
         parked.recv_timeout(PATIENCE).unwrap();
 
         // The service's delete order.
@@ -5113,6 +5466,7 @@ mod tests {
         bloat(&store).await;
         let before = readable(&store).await;
         touch(&store).await;
+        look_aside(&store);
         parked.recv_timeout(PATIENCE).unwrap();
 
         store.lock().budget = 0;
@@ -5146,14 +5500,16 @@ mod tests {
         let path = store.file_path("s_1");
         let bytes = std::fs::read(&path).unwrap();
         touch(&store).await;
+        look_aside(&store);
         parked.recv_timeout(PATIENCE).unwrap();
 
         store.retire();
         release.send(()).unwrap();
         trim_finished(&store).await;
         touch(&store).await;
+        look(&store);
 
-        assert!(!store.lock().trimming, "a retired store started a trim");
+        assert!(parked.try_recv().is_err(), "a retired store started a trim");
         assert_eq!(store.lock().rewrites("s_1"), 0);
         assert!(std::fs::read(&path).unwrap().starts_with(&bytes));
         assert!(!path.with_extension("jsonl.trim").exists());
@@ -5171,12 +5527,14 @@ mod tests {
         bloat(&first).await;
         let before = readable(&first).await;
         touch(&first).await;
+        look_aside(&first);
         first_parked.recv_timeout(PATIENCE).unwrap();
 
         let mut second = FsStore::new(dir.path()).unwrap();
         let (second_parked, release_second) = park_trim(&mut second);
         second.lock().trim_min_dead = 5_000;
         touch(&second).await;
+        look_aside(&second);
         second_parked.recv_timeout(PATIENCE).unwrap();
 
         // With `s_1` cached, the second store's line would stop it earlier.
@@ -5249,13 +5607,14 @@ mod tests {
             .unwrap();
         supersede(&store, "s_1").await;
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 0);
 
         // A new replay reads that line, so a trim starts; now one arrives
         // before its swap.
         store.set_index_cache_bytes(0);
         touch(&store).await;
+        look_aside(&store);
         parked.recv_timeout(PATIENCE).unwrap();
         old.put_entry("s_1", &entry("e_later", None, "later", 0))
             .await
@@ -5267,7 +5626,7 @@ mod tests {
         // Read again, the file is trimmed with both lines in it.
         store.set_index_cache_bytes(1);
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         let fresh = FsStore::new(dir.path()).unwrap();
         for id in ["e_late", "e_later"] {
@@ -5289,6 +5648,7 @@ mod tests {
             let (parked, release) = park_trim(&mut store);
             bloat(&store).await;
             touch(&store).await;
+            look_aside(&store);
             parked.recv_timeout(PATIENCE).unwrap();
             if !cached {
                 store.set_index_cache_bytes(0);
@@ -5341,7 +5701,7 @@ mod tests {
 
         // The next store moves every line, and the old one still finds them.
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         assert_eq!(readable(&old).await, before);
 
@@ -5389,7 +5749,7 @@ mod tests {
         let before = access();
 
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         assert_eq!(access(), before);
     }
@@ -5501,7 +5861,7 @@ mod tests {
         let before = readable(&store).await;
 
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         assert!(!tmp.exists());
         let fresh = FsStore::new(dir.path()).unwrap();
@@ -5531,7 +5891,7 @@ mod tests {
             .put_entry("s_1", &entry("e_1", None, "last", 21))
             .await
             .unwrap();
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
 
         let fresh = FsStore::new(dir.path()).unwrap();
@@ -5550,19 +5910,19 @@ mod tests {
         bloat(&store).await;
         store.lock().trim_min_dead = TRIM_MIN_DEAD;
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 0);
 
         // Just trimmed: what the new file holds besides entries and meta is
         // no reason for another trim.
         store.lock().trim_min_dead = 5_000;
         touch(&store).await;
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_1"), 1);
         store.lock().trim_min_dead = 1;
         for _ in 0..2 {
             touch(&store).await;
-            trim_finished(&store).await;
+            look(&store);
         }
         assert_eq!(store.lock().rewrites("s_1"), 1);
 
@@ -5574,7 +5934,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        trim_finished(&store).await;
+        look(&store);
         assert_eq!(store.lock().rewrites("s_live"), 0);
     }
 
@@ -5612,7 +5972,7 @@ mod tests {
                 .put_entry(session_id, &entry("e_1", None, "last", 21))
                 .await
                 .unwrap();
-            trim_finished(&store).await;
+            look(&store);
         }
 
         let text = |id: &str| std::fs::read_to_string(store.file_path(id)).unwrap();
@@ -5653,7 +6013,7 @@ mod tests {
                     .put_entry("s_1", &entry("e_1", None, "last", 21))
                     .await
                     .unwrap();
-                trim_finished(&store).await;
+                look(&store);
                 assert_eq!(store.lock().rewrites("s_1"), trims);
                 let text = std::fs::read_to_string(store.file_path("s_1")).unwrap();
                 let kept = serde_json::json!({ "type": "meta", "meta": newer["meta"] });

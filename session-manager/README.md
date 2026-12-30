@@ -442,7 +442,10 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`fs`** (default) — one append-only JSONL file per session under
   `data_dir` (`<encoded_session_id>.jsonl`): typed `meta` / `entry` /
   `leaf` records, replayed last-wins on startup, file removed on
-  session delete. This is the durable, single-instance setup. An append
+  session delete. This is the durable, single-instance setup. Every 5
+  minutes the worker looks for files that hold 16 MiB or more of
+  superseded records, and more of them than live ones, and rewrites
+  each with the live ones alone. An append
   is one `append` record (entry, leaf and metadata together) with a
   `commit` marker per committed entry; a build from before these record
   types skips them as malformed lines, so **do not roll back to an older
