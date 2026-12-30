@@ -109,6 +109,19 @@ describe('the pane split control', () => {
     expect(closeOthers).toHaveBeenCalled()
   })
 
+  it('expands the panel, and offers the way back while it is', async () => {
+    const toggleFull = vi.fn()
+    await renderHeader(actions({ toggleFull }))
+    await openMenu()
+    await act(async () => item('Expand panel')?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(1)
+    await renderHeader(actions({ toggleFull, full: true }))
+    await openMenu()
+    expect(item('Expand panel')).toBeUndefined()
+    await act(async () => item('Show all panels')?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(2)
+  })
+
   it('holds still while a pane is moving', async () => {
     await renderHeader(actions({ busy: true }))
     await openMenu()

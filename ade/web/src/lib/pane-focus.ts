@@ -8,6 +8,7 @@
  */
 
 import { useLayoutEffect, useRef } from 'react'
+import { bringBack } from '@/lib/full-pane'
 
 let requested: string | null = null
 let pending: AbortController | undefined
@@ -77,6 +78,7 @@ export function focusPane(root: HTMLElement, restore = false): void {
   const available = () =>
     document.activeElement === document.body || document.activeElement === root
   if (restore && !available()) return
+  bringBack(root)
   const ready = target()
   if (ready) {
     ready.focus({ preventScroll: true })

@@ -13,6 +13,11 @@ export interface PaneActions {
   split(side: 'left' | 'right', screen?: TabScreen): void
   /** Close every other pane of the tab. Absent while this pane is alone. */
   closeOthers?(): void
+  /** Fill the tab with this pane, or bring the others back. Absent while
+   *  this pane is alone. */
+  toggleFull?(): void
+  /** This pane fills the tab, the others are open behind it. */
+  full?: boolean
   /** Screens the tab already shows: they cannot be opened beside again. */
   openScreens: readonly TabScreen[]
   /** Whose panel this is, and the way to change it. Absent where no chat is
