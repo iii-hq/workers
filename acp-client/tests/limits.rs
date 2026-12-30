@@ -31,6 +31,8 @@ const fn codex(protocol: u8) -> Builtin {
         moves_sessions: false,
         account_family: None,
         before: Before::NONE,
+        env: &[],
+        shared_name: false,
         asks_in: &["workspace-write", "read-only"],
     }
 }
@@ -486,6 +488,31 @@ async fn limits_hold_in_a_chat_on_full() {
         }
         assert_eq!(lab.ends("t1").await, "completed");
         assert_eq!(lab.modes(), ["workspace-write"]);
+    }
+}
+
+// Prevents: a yes that holds for more than one command.
+#[tokio::test]
+async fn access_for_a_whole_turn_is_not_offered() {
+    let access = json!({
+        "toolCall": {"toolCallId": "t1", "title": "Additional sandbox permissions", "kind": "other",
+                     "rawInput": {"permissions": {"network": {"enabled": true}}, "cwd": "/work"}},
+        "options": [
+            {"optionId": "turn", "name": "Yes, grant these permissions for this turn", "kind": "allow_once"},
+            {"optionId": "session", "name": "Yes, grant these permissions for this session", "kind": "allow_always"},
+            {"optionId": "no", "name": "No, continue without permissions", "kind": "reject_once"},
+        ],
+    });
+    for table in [V1, V2] {
+        for (limited, outcome) in [(true, "no"), (false, "turn")] {
+            let lab = lab(table, vec![access.clone()], fast_run()).await;
+            lab.turn("t1", limited).await;
+            assert_eq!(lab.got(1).await, outcome, "{limited}");
+            assert_eq!(lab.ends("t1").await, "completed");
+            assert!(lab.calls("harness::ask::open").is_empty());
+            let told = "Held may not have “Additional sandbox permissions (folder: /work)” here. In this conversation a yes holds for one command.";
+            assert_eq!(lab.transcript().contains(told), limited);
+        }
     }
 }
 

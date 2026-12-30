@@ -39,7 +39,22 @@ pub(crate) struct Habits {
     /// It keeps the steps of a conversation in a database of its own, which
     /// says more about a prompt's end than its answer does ([`Watch`]).
     keeps_steps: bool,
+    /// Its modes from the strictest on, where a client can't give it one for a
+    /// chat alone. Then a chat's mode only says which it may be in.
+    keeps_mode: &'static [&'static str],
+    /// The variable that gives one process its mode, and the modes it takes.
+    /// The agent saves nothing of it.
+    start_mode: Option<(&'static str, &'static [&'static str])>,
     pub(crate) modes: Modes,
+}
+
+/// The mode a process of an agent was started in, and with which variable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Begun {
+    pub(crate) variable: &'static str,
+    pub(crate) mode: &'static str,
+    /// The chat's permission mode gave it, and nobody picked it.
+    pub(crate) by_chat: bool,
 }
 
 /// What makes an agent without such a mode ask, from its start on.
@@ -98,6 +113,8 @@ const NONE: Habits = Habits {
     ends_with_a_stop: false,
     asks_at_start: None,
     keeps_steps: false,
+    keeps_mode: &[],
+    start_mode: None,
     modes: CODEX,
 };
 
@@ -112,9 +129,12 @@ const ANTIGRAVITY: Habits = Habits {
 /// fx before 0.0.14, told by its `code`, needs its mode written in each
 /// session. Later ones have `auto`, and save each mode a client writes as the
 /// person's own for every new session, their terminal's included: those get
-/// only what the person picks.
+/// theirs with the start of the process, and none in a session.
 const FX: Habits = Habits {
     writes: &[OptionKind::Mode],
+    // In `auto` it reviews its own calls, in `full-access` nobody does.
+    keeps_mode: &["ask", "auto"],
+    start_mode: Some(("FX_PERMISSION_MODE", &["ask", "auto", "full-access"])),
     // `code` has fx review its own calls.
     modes: Modes {
         steps: &["ask", "code"],
@@ -226,6 +246,59 @@ impl Habits {
             true => Some(Watch::begin(entry, session, grace, since).await),
             false => None,
         }
+    }
+
+    /// The variable that gives the agent its mode at the start, for an entry
+    /// that doesn't set it itself, which is the person's word.
+    pub(crate) fn mode_variable(&self, entry: &AgentEntry) -> Option<&'static str> {
+        let (variable, _) = self.start_mode?;
+        (!entry.env.contains_key(variable)).then_some(variable)
+    }
+
+    /// That variable, whatever the entry says: for a mode somebody picked.
+    pub(crate) fn start_variable(&self) -> Option<&'static str> {
+        self.start_mode.map(|(variable, _)| variable)
+    }
+
+    /// `mode` as the variable takes it.
+    pub(crate) fn mode_at_start(&self, mode: &str) -> Option<&'static str> {
+        let (_, modes) = self.start_mode?;
+        modes.iter().find(|known| **known == mode).copied()
+    }
+
+    /// The mode a chat on `chat` starts the agent in, whose new sessions start
+    /// in `saved` by themselves. On Auto it is the agent's own, unless that is
+    /// known to ask less.
+    pub(crate) fn chat_starts_in(
+        &self,
+        chat: Option<ChatMode>,
+        saved: Option<&str>,
+    ) -> Option<&'static str> {
+        self.start_mode?;
+        match chat? {
+            ChatMode::Manual => self.keeps_mode.first().copied(),
+            ChatMode::Auto => {
+                let less = saved.is_some() && !self.asks_enough(ChatMode::Auto, saved);
+                self.keeps_mode.last().copied().filter(|_| less)
+            }
+            ChatMode::Full => None,
+        }
+    }
+
+    pub(crate) fn keeps_its_mode(&self) -> bool {
+        !self.keeps_mode.is_empty()
+    }
+
+    /// Whether an agent that keeps its own mode asks at least as much in `mode`
+    /// as a chat on `chat` shows. One it doesn't name counts as asking less.
+    pub(crate) fn asks_enough(&self, chat: ChatMode, mode: Option<&str>) -> bool {
+        let most = match chat {
+            ChatMode::Manual => 1,
+            ChatMode::Auto => 2,
+            ChatMode::Full => return true,
+        };
+        let mut known = self.keeps_mode.iter().take(most);
+        mode.is_some_and(|mode| known.any(|known| *known == mode))
     }
 
     /// The agent's own sentence about a model it can't use.

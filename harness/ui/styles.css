@@ -1041,6 +1041,7 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
 }
 /* The "Choose one." line with the Skip toggle at its end. */
 [data-iii-ui="harness"] .harness-ui-ask-row {
@@ -1061,6 +1062,10 @@
    person can still see what they passed on and take it back. */
 [data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-options {
   opacity: 0.45;
+}
+/* The console dims a disabled box itself: once is enough. */
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-choice {
+  opacity: 1;
 }
 [data-iii-ui="harness"] .harness-ui-ask-options {
   display: flex;

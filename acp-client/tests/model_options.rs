@@ -507,3 +507,55 @@ async fn an_autopilot_behind_another_program_is_kept_from_messages_too() {
         assert!(sets(&s).iter().all(|(_, value)| *value != on));
     }
 }
+
+/// An agent that offers several providers, such as Goose: each brings models
+/// of its own, and it goes to the new one's default.
+fn two_providers() -> Value {
+    let list = |provider: &str, model: &str, models: &[&str]| {
+        json!([
+            select("provider", "provider", provider, &["north", "south"]),
+            select("model", "model", model, models),
+        ])
+    };
+    let session = json!({"sessionId": "fake-1", "configOptions": list("north", "n1", &["n1"])});
+    let south =
+        |model: &str| json!({"result": {"configOptions": list("south", model, &["s1", "s2"])}});
+    let says =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}});
+    json!({"answers": {"session/new": {"result": session},
+        "session/set_config_option": [south("s1"), south("s2")]},
+        "prompts": [{"updates": [says]}]})
+}
+
+// Prevents: a chat that runs the new provider's default model and not the
+// picked one, or fails because the old provider doesn't have it.
+#[tokio::test]
+async fn the_provider_is_set_before_the_model_it_brings() {
+    let want = [
+        (json!("provider"), json!("south")),
+        (json!("model"), json!("s2")),
+    ];
+    // Picked in the chat's options, and with the message itself.
+    for with_message in [false, true] {
+        let s = boot(two_providers(), json!({}), fast_run()).await;
+        let mut turn = json!({"model": "s2"});
+        match with_message {
+            true => turn["model_options"] = json!([{"id": "provider", "value": "south"}]),
+            false => set(&s, "provider", json!("south")).await,
+        }
+        let report = run(&s, "t1", turn.clone()).await;
+        assert_eq!(report["status"], "completed", "{report}");
+        assert_eq!(sets(&s), want, "{with_message}");
+        // The next message with the same picks sets nothing.
+        assert_eq!(run(&s, "t2", turn).await["status"], "completed");
+        assert_eq!(sets(&s), want, "{with_message}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_picks_no_provider_leaves_it_alone() {
+    let s = boot(two_providers(), json!({}), fast_run()).await;
+    let report = run(&s, "t1", json!({"model": "n1"})).await;
+    assert_eq!(report["status"], "completed", "{report}");
+    assert!(sets(&s).is_empty(), "{:?}", sets(&s));
+}

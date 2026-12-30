@@ -1,8 +1,8 @@
 name: ACP agents E2E
 
-# The real OpenCode and pi in chats on Manual and Full, with a made-up model:
+# The real OpenCode, pi and fx in chats on Manual and Full, with a made-up model:
 # no account and no LLM tokens. acp-client relies on what these programs do
-# with the rules and the extension it gives them, and they change without us.
+# with the rules, the extension and the mode it gives them, and they change without us.
 # Each Monday also with their newest versions, so a red run can mean that a
 # release of theirs no longer asks.
 on:
@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   real:
-    name: Real OpenCode and pi (${{ matrix.versions }})
+    name: Real OpenCode, pi and fx (${{ matrix.versions }})
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 45

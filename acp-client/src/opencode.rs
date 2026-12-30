@@ -106,7 +106,7 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Res
             "this version is too old for it, 1.{OLDEST} or a later one isn't"
         ));
     }
-    let mut env = process::env_of(spec);
+    let mut env = process::env_of(spec).0;
     // The version is from when it last ran: it may be another by now.
     let told = generation(version).is_some_and(|(major, _)| major >= 2);
     let (second, agents) = match list(spec, &env, told).await {
