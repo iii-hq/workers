@@ -5,9 +5,92 @@
  * source in the Markdown.
  */
 
-import { CATALOG_VERSIONS, catalog } from './catalog'
+import { CATALOG_VERSIONS, catalog, GROUPS, slugOf } from './catalog'
+import { DASHBOARDS, type Dashboard, SECTIONS } from './dashboards'
+import { LOOK } from './look'
+import { WORKERS } from './workers'
 
 const versions = CATALOG_VERSIONS.map((v) => `| ${v.version} | ${v.title} | ${v.added} |`).join('\n')
+
+export const HOME_MD = `native-ui is how a worker of iii draws its own screens. The worker ships one small script; the iii app draws it with native parts on the phone, the tablet and the computer, and this site draws it in the browser.
+
+- [Getting started](/start): what it is, and the first screen.
+- [Components](/catalog): the ${catalog.types.length} parts, each with a page of its own.
+- [Dashboards](/dashboards): ${DASHBOARDS.length} whole screens, with their source.
+- [Workers](/workers): the screens our own workers ship, running.
+- [Playground](/playground): ask for a screen, and an agent builds it in the browser.
+- [The iii API](/api): calls, observers, navigation, dialogs, storage.
+
+## Components
+
+${GROUPS.map((g) => `- **${g.title}** (${LOOK[g.id]?.verb.toLowerCase() ?? ''}): ${g.types.map((t) => `[${t}](/${slugOf(t)})`).join(', ')}`).join('\n')}
+
+## Dashboards
+
+${DASHBOARDS.map((d) => `- [${d.name}](/dashboards/${d.id}): ${d.line}`).join('\n')}
+
+## Workers
+
+${WORKERS.map((w) => `- **${w.name}**: ${w.about}`).join('\n')}
+`
+
+export const DASHBOARDS_MD = `${DASHBOARDS.length} whole screens, each in one file. The numbers are made up; the layout, the colours and what a press does are what to take from them.
+
+${SECTIONS.map(
+  (s) =>
+    `## ${s.title}\n\n${s.line}\n\n${DASHBOARDS.filter((d) => d.section === s.id)
+      .map((d) => `- [${d.name}](/dashboards/${d.id}): ${d.line} ${d.look}`)
+      .join('\n')}`,
+).join('\n\n')}
+`
+
+export const dashboardMd = (d: Dashboard): string => `${d.line} ${d.look}
+
+\`\`\`example
+dash-${d.id}
+\`\`\`
+`
+
+export const WORKERS_MD = `The page runs the native-ui app each of these workers ships, built from the worker's own folder, over the made-up data its tests use. Nothing is recorded: a press calls the worker's functions, and the page lists each call and event as it goes by.
+
+| Worker | What it does | Its app |
+| --- | --- | --- |
+${WORKERS.map((w) => `| ${w.name} | ${w.about} | \`${w.id}/native-ui/src/app.tsx\` |`).join('\n')}
+`
+
+export const PLAYGROUND_MD = `Say what you want to see and an agent builds it: it reads the catalogue, writes the app, compiles it, runs it and fixes what broke, until the screen is up. All of it happens in the browser tab.
+
+## Where your key goes
+
+The playground asks for a key of Anthropic, OpenAI or DeepSeek. The page keeps it in memory and sends it to that provider only, straight from the browser: this site has no server that takes it, and the page's content policy blocks a request to any other address, ours included. It is gone when the tab closes or reloads.
+
+A key in a browser is still a key to look after. Make one for this alone, in a workspace or a project of its own, with a small budget and a short life, and delete it when you are done. An Anthropic organization with zero data retention can't be called from a browser.
+
+Without a key, the page plays a run whose model side was written in advance, mistakes included. The rest (the loop, the compiler, the app) happens for real. There are four, and each ends on an app that is also here as an example:
+
+\`\`\`example
+play-bakery
+\`\`\`
+
+\`\`\`example
+play-tour
+\`\`\`
+
+\`\`\`example
+play-aquarium
+\`\`\`
+
+\`\`\`example
+play-chess
+\`\`\`
+
+## What runs in the tab
+
+- **The loop.** A port to TypeScript of the turn loop of iii's harness: the model's turn, its tool calls, their results, the waits between retries, the limits and Stop. The harness itself is a Rust worker on an iii engine, and it doesn't run in a browser.
+- **The compiler.** The same Babel transform \`buildNativeUi\` uses, in a Web Worker.
+- **The check.** The app runs once in QuickJS, compiled to WebAssembly: the kind of VM a phone runs it in. What it throws goes back to the model.
+- **The screen.** The web port of the app's components, as on every page of this site.
+`
 
 export const OVERVIEW_MD = `native-ui is how a worker draws its own screens in the iii app. The worker ships a small **TSX** bundle; the app runs it in a sandboxed VM on the device (one VM per worker, no network, no \`eval\`) and draws what it describes with its own native components: Jetpack Compose on Android, SwiftUI on iPhone, iPad and the Mac. The script decides **what** appears; the app decides **how and when**: layout, virtualized lists, gestures, text editing, and the phone, tablet and desktop arrangements.
 
