@@ -22,6 +22,7 @@ fn ended(how: How) -> Ended {
         account: Some("work".into()),
         can_carry_on: true,
         asked_by_send: false,
+        parent: None,
         why: None,
         worked: false,
         known_since: None,
@@ -328,7 +329,14 @@ fn the_stored_record_reads_back_and_the_shown_one_keeps_its_own_counsel() {
     assert_eq!(shown["by"], "setting");
     assert_eq!(shown["trying"], "harness");
     assert_eq!(shown["window"], json!("five_hour"));
-    for internal in ["refused", "person_said_no", "asked_meanwhile", "picked"] {
+    for internal in [
+        "refused",
+        "person_said_no",
+        "asked_meanwhile",
+        "picked",
+        "to_tell",
+        "told",
+    ] {
         assert!(shown.get(internal).is_none(), "{internal}");
     }
 }
@@ -620,4 +628,79 @@ fn the_rule_moves_a_wait_and_an_undone_switch_gives_it_back() {
         end_wait(&mut ended, state);
         assert!(!can_move(&ended));
     }
+}
+
+/// `how`, for a turn of a sub-agent of `above`.
+fn of_child(how: How) -> Ended {
+    Ended {
+        parent: Some("above".into()),
+        ..ended(how)
+    }
+}
+
+// Prevents: a parent started for a limit that is as good as over, or one left waiting for
+// hours without a word.
+#[test]
+fn a_parent_hears_of_a_wait_of_more_than_five_minutes() {
+    let hit = |ahead: i64| next(None, &of_child(at_limit(Some(NOW + ahead))), true, NOW).unwrap();
+    assert_eq!(to_tell(&hit(TELL_FROM_MS), NOW), None);
+    let long = hit(TELL_FROM_MS + 1);
+    assert_eq!(to_tell(&long, NOW), Some("above"));
+    assert_eq!(to_tell(&long, NOW + 1), None, "by now it is nearly over");
+    let tried = tried_by(long, Trier::Person);
+    assert_eq!(to_tell(&tried, NOW), None, "it runs");
+
+    // Without a time: not for the tries after 2 and 5 minutes, but for the one after 15.
+    let mut wait = next(None, &of_child(at_limit(None)), true, NOW).unwrap();
+    for told in [None, None, Some("above")] {
+        assert_eq!(to_tell(&wait, NOW), told, "{:?}", wait.shown.step);
+        let tried = tried_by(wait, Trier::Harness);
+        wait = next(Some(&tried), &of_child(at_limit(None)), true, NOW).unwrap();
+    }
+    assert_eq!(wait.shown.state, WaitState::GaveUp);
+    assert_eq!(to_tell(&wait, NOW), None);
+
+    // One that does not wait has failed, and its report says that. Nor has a chat
+    // that nobody started as a sub-agent anyone to tell.
+    let far = at_limit(Some(NOW + HOUR));
+    let off = next(None, &of_child(far.clone()), false, NOW).unwrap();
+    assert_eq!(to_tell(&off, NOW), None);
+    let own = next(None, &ended(far), true, NOW).unwrap();
+    assert_eq!(to_tell(&own, NOW), None);
+}
+
+// Prevents: a parent told again at each refused try, or not of the next limit.
+#[test]
+fn a_parent_hears_once_for_each_limit() {
+    let far = |hours: i64| of_child(at_limit(Some(NOW + hours * HOUR)));
+    let mut wait = next(None, &far(1), true, NOW).unwrap();
+    heard(&mut wait, true);
+    assert_eq!(to_tell(&wait, NOW), None);
+    let tried = tried_by(wait, Trier::Harness);
+    let later = next(Some(&tried), &far(9), true, NOW).unwrap();
+    assert_eq!(later.shown.due_at_ms, Some(NOW + 9 * HOUR));
+    assert_eq!(to_tell(&later, NOW), None, "the same limit, for longer");
+    // A new message in the chat is no new limit either.
+    let mut news = far(9);
+    news.asked_by_send = true;
+    let sent = next(Some(&later), &news, true, NOW).unwrap();
+    assert_eq!(sent.shown.by, AskedBy::Send);
+    assert_eq!(to_tell(&sent, NOW), None);
+
+    let mut worked = far(9);
+    worked.worked = true;
+    let anew = next(Some(&later), &worked, true, NOW).unwrap();
+    assert_eq!(to_tell(&anew, NOW), Some("above"), "after real work");
+    let mut other = far(9);
+    other.model = Some("another".into());
+    let other = next(Some(&later), &other, true, NOW).unwrap();
+    assert_eq!(to_tell(&other, NOW), Some("above"), "another limit");
+
+    // Dropped, it is looked at again once the limit is met again.
+    let mut dropped = next(None, &far(1), true, NOW).unwrap();
+    heard(&mut dropped, false);
+    assert_eq!(to_tell(&dropped, NOW), None);
+    let tried = tried_by(dropped, Trier::Harness);
+    let again = next(Some(&tried), &far(9), true, NOW).unwrap();
+    assert_eq!(to_tell(&again, NOW), Some("above"));
 }

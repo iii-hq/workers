@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::decide::{self, LOOK_AGAIN_MS};
-use super::{AskedBy, Trier, Wait, WaitState, account, control, store, turns};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, store, tell, turns};
 use crate::accounts::{RetryRequest, retry_locked};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -198,7 +198,7 @@ async fn sleep_until(changed: &Notify, next: Option<i64>, now: impl Fn() -> i64)
 /// Look at every chat that is due, the one that has waited longest first, and
 /// answer when the next one is. `later` holds back, by session id, those that
 /// could not start.
-async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
+pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
     let now = AgentMessage::now_ms();
     let waits = match store::all(deps).await {
         Ok(waits) => waits,
@@ -240,7 +240,8 @@ async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> 
     }
     let holds = !later.is_empty();
     deps.limit_waits.holds.store(holds, Ordering::SeqCst);
-    next
+    let again = Box::pin(tell::parents(deps, &waits)).await;
+    next.into_iter().chain(again).min()
 }
 
 async fn look(deps: &Deps, session_id: &str) -> Look {
@@ -306,7 +307,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
             }
         }
     }
-    if waits_on_person(deps, session_id).await? || archived(deps, session_id, metadata).await? {
+    if waits_on_person(deps, session_id).await? || shelved(deps, &wait, metadata).await? {
         return Ok(Look::Later);
     }
     start(deps, session_id).await
@@ -355,8 +356,25 @@ async fn waits_on_person(deps: &Deps, session_id: &str) -> Result<bool, HarnessE
         || crate::ask_store::open_count(deps, session_id).await? > 0)
 }
 
+/// Whether the archive holds the chat back: its own, or that of a conversation above it.
+/// A sub-agent that a person told to carry on itself goes by its own alone.
+async fn shelved(
+    deps: &Deps,
+    wait: &Wait,
+    metadata: Map<String, Value>,
+) -> Result<bool, HarnessError> {
+    if metadata.contains_key("spawned_by") && wait.shown.by == AskedBy::Person {
+        return Ok(is_archived(&metadata));
+    }
+    archived(deps, &wait.shown.session_id, metadata).await
+}
+
+fn is_archived(metadata: &Map<String, Value>) -> bool {
+    metadata.get("archived_at").is_some_and(Value::is_number)
+}
+
 /// Archived, itself or with a conversation above it, as session-manager counts it.
-async fn archived(
+pub(super) async fn archived(
     deps: &Deps,
     session_id: &str,
     mut metadata: Map<String, Value>,
@@ -364,7 +382,7 @@ async fn archived(
     let session = deps.session().await;
     let mut seen = HashSet::from([session_id.to_string()]);
     loop {
-        if metadata.get("archived_at").is_some_and(Value::is_number) {
+        if is_archived(&metadata) {
             return Ok(true);
         }
         let above = ["parent_session_id", crate::side_chat::SIDE_CHAT_OF]

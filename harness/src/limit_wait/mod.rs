@@ -9,6 +9,7 @@
 //!   store: every rule is tested there.
 //! - [`turns`] hears from every turn that starts or ends.
 //! - [`run`](mod@run) starts what is due, as `harness::retry` does.
+//! - [`tell`] says so to the conversation that started the chat as a sub-agent.
 //! - [`control`] is what a person does about a wait.
 //! - [`check`](mod@check) says whether a chat could run now.
 //!
@@ -22,6 +23,7 @@ mod control;
 mod decide;
 mod run;
 mod store;
+mod tell;
 mod turns;
 
 use std::collections::HashSet;
@@ -210,6 +212,13 @@ struct Wait {
     /// The rule moved it to [`Wait::picked`], and it hasn't started there yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<Moved>,
+    /// The conversation that started the chat as a sub-agent, as long as it is
+    /// still to hear that the chat waits ([`tell`]).
+    #[serde(default)]
+    to_tell: Option<String>,
+    /// The one that has heard of this limit: it hears of it once.
+    #[serde(default)]
+    told: Option<String>,
 }
 
 /// How a chat waited before the person's rule moved it ([`decide::move_to`]).
@@ -279,6 +288,8 @@ struct Ended {
     can_carry_on: bool,
     /// The send of the message it answers asked for it (`options.carry_on`).
     asked_by_send: bool,
+    /// The conversation that started the chat as a sub-agent.
+    parent: Option<String>,
     /// What it said of its failure, which an agent also writes into its answer.
     why: Option<String>,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).

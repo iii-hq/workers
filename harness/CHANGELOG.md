@@ -57,7 +57,10 @@
   `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
   `harness::usage-limits::on-changed` says every change. `harness::status` carries
   `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
-  hears of the failure only when the sub-agent no longer waits. A side chat that
+  hears of the failure only when the sub-agent no longer waits; of a wait of more
+  than five minutes it is told once, unless it would run into the same limit. A
+  sub-agent doesn't start by itself while its parent is archived, unless a person
+  told that sub-agent to carry on. A side chat that
   consults another harness's conversation only says when the limit is back.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
