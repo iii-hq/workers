@@ -14,6 +14,8 @@ import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { joinCompatibleLists } from '@/lib/composer-editor/list-normalization'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 
+type ListPaste = JSONContent & { wholeTasks?: boolean }
+
 /**
  * Several lines pasted at the start of a list item continue its list: a pasted list of the same
  * kind gives its items, and plain lines become one item each. Single lines stay inline edits.
@@ -22,7 +24,7 @@ export function listToPaste(
   blocks: JSONContent[],
   list: ProseMirrorNode,
   item: ProseMirrorNode,
-): JSONContent | undefined {
+): ListPaste | undefined {
   const lineItem = (paragraph: JSONContent, index: number): JSONContent => ({
     type: item.type.name,
     attrs:
@@ -46,6 +48,9 @@ export function listToPaste(
       ...lists.flatMap((block) => moveListItems(block, indent).content ?? []),
       ...lines.map((line, index) => lineItem(line, index + 1)),
     ]
+    if (list.type.name === 'taskList' && lines.length > 0) {
+      return { type: list.type.name, content: items, wholeTasks: true }
+    }
   } else if (blocks.every((block) => block.type === 'paragraph')) {
     items = blocks.map(lineItem)
   } else {
@@ -98,13 +103,18 @@ function moveListItems(
 }
 
 /** Replace the selection, at the start of a list item, with a list from `listToPaste`. */
-export function pasteList(tr: Transaction, pastedList: JSONContent): void {
+export function pasteList(tr: Transaction, pastedList: ListPaste): void {
   const { $from, $to } = tr.selection
   const joinsText = $to.parentOffset < $to.parent.content.size
   const listPos = $from.before(-2)
   const index = $from.index(-2)
   const marker = String($from.node(-1).attrs.marker ?? '-')
   const pasted = tr.doc.type.schema.nodeFromJSON(pastedList)
+  if (pastedList.wholeTasks && tr.selection.empty && $from.index(-1) === 0) {
+    // The final newline ends the pasted tasks. Leave the original item and its checkmark intact.
+    tr.insert($from.before(-1), pasted.content.content.slice(0, -1))
+    return
+  }
   // Open edges join the first item to the caret's item and the last to the rest of it.
   tr.replaceSelection(Slice.maxOpen(Fragment.from(pasted)))
   if (pasted.type.name === 'orderedList') {
