@@ -15,6 +15,8 @@
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **The line you read stays where it is** when the pane changes its width, a picture above it
   arrives or older messages load. New text is followed again once you come back down to the end.
+- **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
+  it, click to go there, arrows for the next and the one before. The lines in view are brighter.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -76,6 +78,7 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- Alt+Page Up and Alt+Page Down go to the previous and the next turn of a chat, also while you type.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after

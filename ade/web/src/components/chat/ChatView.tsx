@@ -338,6 +338,7 @@ import {
   skillSelectionForSend,
   turnEstablishedFrom,
 } from './system-prompt-selection'
+import type { StepToTurn } from './TranscriptMinimap'
 import { deriveTurnVisualState } from './turn-visual-state'
 import {
   type AwaitingQuestion,
@@ -612,6 +613,7 @@ export function ChatView({
   const composerId = useId()
   const viewRef = useRef<HTMLElement>(null)
   const stepRef = useRef<StepToMessage>(null)
+  const turnStepRef = useRef<StepToTurn>(null)
   const followEndRef = useRef<() => void>(null)
   // What the person sends here is where they want to be from then on.
   const [sentHere, setSentHere] = useState(0)
@@ -4556,6 +4558,29 @@ export function ChatView({
         keywords: ['up', 'read', 'inspect'],
         run: () => stepRef.current?.(-1),
       },
+      // A long chat is read turn by turn. While typing too: the message box
+      // has the keyboard most of the time.
+      {
+        id: 'previous-turn',
+        title: 'Previous turn',
+        detail: 'Go to the turn before the one in view',
+        keywords: ['up', 'read', 'question', 'jump'],
+        shortcut: 'Alt+PageUp',
+        firesWhileTyping: true,
+        // A side chat has no line map to go by.
+        enabled: () => turnStepRef.current !== null,
+        run: () => turnStepRef.current?.(-1),
+      },
+      {
+        id: 'next-turn',
+        title: 'Next turn',
+        detail: 'Go to the turn after the one in view',
+        keywords: ['down', 'read', 'question', 'jump'],
+        shortcut: 'Alt+PageDown',
+        firesWhileTyping: true,
+        enabled: () => turnStepRef.current !== null,
+        run: () => turnStepRef.current?.(1),
+      },
       {
         id: 'latest',
         title: 'Scroll to latest message',
@@ -5188,6 +5213,7 @@ export function ChatView({
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
                           stepRef={stepRef}
+                          turnStepRef={turnStepRef}
                           followEndRef={followEndRef}
                           messages={shownMessages}
                           header={
@@ -5228,6 +5254,7 @@ export function ChatView({
                                 : (phaseDetail ?? waitingFallback)
                           }
                           density={density}
+                          sideChat={side !== undefined}
                           onResolveApproval={resolveApproval}
                           onAlwaysAllow={handleAlwaysAllow}
                           onResolveFilesystemAccess={handleFilesystemResolve}

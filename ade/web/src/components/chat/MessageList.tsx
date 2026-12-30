@@ -107,6 +107,7 @@ import {
   useTailReturn,
 } from './reader-scroll'
 import { createRowHeights } from './row-heights'
+import { type StepToTurn, TranscriptMinimap } from './TranscriptMinimap'
 import {
   isAtTail,
   nextTailScrollTop,
@@ -142,6 +143,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { type RowLanding, useJumpToRow } from './use-jump-to-row'
 import { type StepToMessage, useMessageSteps } from './use-message-steps'
 import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
@@ -171,6 +173,8 @@ interface MessageListProps {
   /** User message that began the active turn; keeps elapsed time across gaps. */
   turnKey?: string
   density?: 'route' | 'dock'
+  /** A chat beside another one: no line map. */
+  sideChat?: boolean
   /** Rendered at the top of the transcript scroller, above the messages, so
  it scrolls away with them instead of unmounting. When given it replaces
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
@@ -272,6 +276,7 @@ interface MessageListProps {
   onShowObservers?: () => void
   /** Moves the focus to the next or previous message, mounted or not. */
   stepRef?: Ref<StepToMessage>
+  turnStepRef?: Ref<StepToTurn>
   /** To the end, and follow it: what a person sends has to be seen. Called
    *  right before the message is added, which then lands as in any chat. */
   followEndRef?: Ref<() => void>
@@ -591,6 +596,8 @@ export function MessageList({
   turnVisualPhase = 'idle',
   turnKey,
   density = 'route',
+  sideChat = false,
+  turnStepRef,
   header,
   startedBy,
   onResolveApproval,
@@ -936,6 +943,7 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const landingRef = useRef<RowLanding | null>(null)
   const correctedRef = useRef(false)
   /** The list has just been put in its place with the drawn rows as they are
    *  now. Without this, one that changed right before would be reported after
@@ -964,7 +972,7 @@ export function MessageList({
     delta,
     instance,
   ) => {
-    if (tailStateRef.current !== 'paused') return false
+    if (tailStateRef.current !== 'paused' || landingRef.current) return false
     if (correctedRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
@@ -1540,6 +1548,20 @@ export function MessageList({
     cancelTailAnimation()
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
+
+  const jumpAway = useCallback(() => {
+    leavePlace()
+    pauseTailFollow()
+  }, [leavePlace, pauseTailFollow])
+  const jumpToRow = useJumpToRow({
+    landingRef,
+    containerRef,
+    virtualizer,
+    reducedMotionRef,
+    writeScrollTop,
+    glideTo,
+    pauseTailFollow: jumpAway,
+  })
 
   /** Up, by wheel, finger or key, unless something inside scrolls instead. */
   const pauseByReader = useCallback(
@@ -2170,6 +2192,8 @@ export function MessageList({
         onKeyDown={(event) => {
           if (event.defaultPrevented) return
           if (actsInField(event.target, event.key)) return
+          // With Alt, Page Up and Page Down go from turn to turn.
+          if (event.altKey && event.key.startsWith('Page')) return
           // The keys the browser scrolls a focused list up with.
           if (
             event.key === 'ArrowUp' ||
@@ -2204,6 +2228,16 @@ export function MessageList({
         onTouchEnd={clearTouchPosition}
         onTouchCancel={clearTouchPosition}
       >
+        {windowed && !opening && !sideChat ? (
+          <TranscriptMinimap
+            stepRef={turnStepRef}
+            containerRef={containerRef}
+            contentRef={contentRef}
+            virtualizer={virtualizer}
+            rows={flatRows}
+            onJump={jumpToRow}
+          />
+        ) : null}
         <div
           ref={contentRef}
           className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"

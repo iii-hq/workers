@@ -45,6 +45,7 @@ timings, so it has no budgets.
 | --- | --- |
 | `transcript-reading.spec.ts` | opening, following, "latest", older messages, a jump: in Chromium and in WebKit |
 | `transcript-place.spec.ts` | a chat opens where it was left, and the line being read stays: both browsers |
+| `transcript-map.spec.ts` | the line map: its jumps, its arrows, what is in view: both browsers |
 | `transcript-scroll.spec.ts` | no empty view and no jump while rows are measured |
 | `transcript-window.spec.ts` | which rows are mounted |
 | `transcript-batches.spec.ts` | when a batch of calls folds |
