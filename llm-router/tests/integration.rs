@@ -2351,10 +2351,19 @@ async fn invalid_settings_for_texts_stop_the_texts_alone() {
             .await
             .expect("valid settings are saved");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while let Err(error) = call(&router, "router::kinds", json!({})).await {
-            assert!(Instant::now() < deadline, "{setting}: {error}");
+        // `router::kinds` reads `writing` alone, and `small` the other one.
+        let recovered = async || {
+            call(&router, "router::kinds", json!({})).await?;
+            call(&router, "router::complete", small.clone()).await
+        };
+        let completed = loop {
+            match recovered().await {
+                Ok(completed) => break completed,
+                Err(error) => assert!(Instant::now() < deadline, "{setting}: {error}"),
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        };
+        assert_eq!(completed["model"], "live-1", "{setting}: {completed}");
 
         provider.iii.shutdown();
         router.shutdown();

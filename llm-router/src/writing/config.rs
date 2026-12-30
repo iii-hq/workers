@@ -1,5 +1,6 @@
 //! The `writing` block of the router's entry, read live on every call.
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use schemars::JsonSchema;
 use schemars::r#gen::{SchemaGenerator, SchemaSettings};
@@ -55,8 +56,8 @@ pub struct KindSettings {
     pub template: Option<String>,
     /// The longest text, in characters. `router::title` never goes over 60.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub max_chars: Option<usize>,
+    // Not `usize`: the read at boot has no schema to refuse a zero.
+    pub max_chars: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -102,7 +103,7 @@ impl Rules {
         put(&mut self.instructions, kind.instructions.as_deref());
         put(&mut self.template, kind.template.as_deref());
         self.thinking = kind.thinking.unwrap_or(self.thinking);
-        self.max_chars = kind.max_chars.filter(|max| *max > 0).or(self.max_chars);
+        self.max_chars = kind.max_chars.map(NonZeroUsize::get).or(self.max_chars);
     }
 }
 

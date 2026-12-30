@@ -285,7 +285,7 @@ export function GenerateOptions({
               'default',
               stored === null,
               'Default',
-              'Router’s small model',
+              'Router’s small model, else the chat’s',
               () => void save({ model: null }),
             )
           : null}

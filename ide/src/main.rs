@@ -707,8 +707,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: the live `commit_messages` settings behind the Commit panel's \
                  Generate button. Returns { model: string|null, thinking: string, instructions: \
-                 string }; `model` is null when unset: the router's small model then writes \
-                 the message.",
+                 string }; `model` is null when unset: `router::draft` then writes the message, \
+                 with the model of the router's `writing` settings or else its small model.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );

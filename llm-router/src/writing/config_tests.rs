@@ -77,7 +77,7 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
                 "thinking": "high",
                 "kinds": { "commit": { "template": "T", "max_chars": 72 } },
             },
-            "repo:o/n": { "style": " ", "kinds": { "commit": { "model": "a::repo", "max_chars": 0 } } },
+            "repo:o/n": { "style": " ", "kinds": { "commit": { "model": "a::repo" } } },
         },
     }))
     .unwrap();
@@ -106,6 +106,23 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
     let other = config.rules("email", &scope);
     assert_eq!(other.model.as_deref(), Some("a::project"));
     assert_eq!(other.template, None);
+}
+
+/// Prevents a limit the schema refuses from counting as "no limit" after the
+/// read at boot, which has no schema.
+#[test]
+fn a_limit_of_zero_is_refused_by_name() {
+    let zero = json!({ "title": { "max_chars": 0 } });
+    for (block, field) in [
+        (json!({ "kinds": zero }), "writing.kinds"),
+        (
+            json!({ "scopes": { "repo:o/n": { "kinds": zero } } }),
+            "writing.scopes",
+        ),
+    ] {
+        let error = WritingConfig::from_json(&block).unwrap_err();
+        assert!(error.starts_with(field), "{error}");
+    }
 }
 
 #[test]
