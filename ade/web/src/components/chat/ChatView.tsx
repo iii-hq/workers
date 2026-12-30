@@ -287,13 +287,13 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import { ChatPageButtons } from './ChatPageButtons'
 import {
   Composer,
   type ComposerSubmitPayload,
   composerControlNodes,
   type HeldDropReason,
 } from './Composer'
-import { ChatPageButtons } from './ChatPageButtons'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,

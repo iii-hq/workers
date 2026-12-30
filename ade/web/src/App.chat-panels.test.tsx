@@ -59,7 +59,9 @@ vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
 // As the real strip does, a tab carries its page's id.
 vi.mock('@/components/workspace/PaneTabStrip', () => ({
   PaneTabStrip: ({ tabs }: { tabs: readonly { id: string }[] }) =>
-    tabs.map(({ id }) => <div key={id} role="tab" data-pane-tab-id={id} />),
+    tabs.map(({ id }) => (
+      <div key={id} role="tab" tabIndex={-1} data-pane-tab-id={id} />
+    )),
 }))
 vi.mock('@/components/workspace/pane-controls', () => ({
   PanelDragHandle: () => null,

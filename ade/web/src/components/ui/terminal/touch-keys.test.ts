@@ -99,7 +99,7 @@ describe('the keys in the xterm fallback', () => {
     core.dispose()
   })
 
-  it('Ctrl and a letter reach the program, also without the key\'s place', async () => {
+  it("Ctrl and a letter reach the program, also without the key's place", async () => {
     const core = await engine()
     for (const code of ['KeyC', '']) {
       const press = new KeyboardEvent('keydown', {
