@@ -555,6 +555,7 @@ fn build_client(
     hostname: &str,
     address: SocketAddr,
     opts: &HttpOptions,
+    direct: bool,
 ) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
         // Manual redirects: every hop is re-validated (see module docs).
@@ -576,6 +577,11 @@ fn build_client(
         }
         None => {
             b = b.resolve(hostname, address);
+            // A proxy from the environment looks the name up again, and what
+            // it finds is on no list of ours.
+            if direct {
+                b = b.no_proxy();
+            }
         }
     }
     b.build().map_err(|e| e.to_string())
@@ -746,6 +752,7 @@ async fn attempt(
             &target.hostname,
             SocketAddr::new(resolved.address, resolved.port),
             opts,
+            !policy.hosts.is_empty(),
         )?;
 
         let request_method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
@@ -911,6 +918,11 @@ pub async fn fetch_page(
     policy: &SsrfPolicy,
 ) -> Result<PageData, String> {
     if opts.mode == HttpMode::Compat {
+        // The configuration refuses this pair; a session opened before the
+        // list was set still gets here.
+        if !policy.hosts.is_empty() {
+            return Err("blocked_hosts is set and compat mode does not ask it; close and reopen the session".to_string());
+        }
         #[cfg(feature = "scrapling-compat")]
         {
             if let Some(session) = opts.compat_session.clone() {
@@ -1358,6 +1370,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         };
         let page = fetch_page(&serve_once("text/html", body.clone()), &opts, &policy)
             .await
@@ -1392,6 +1405,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         };
         let pdf = b"%PDF-1.5\n\x80\x81 q3 body\n".to_vec();
         let page = fetch_page(&serve_once("application/pdf", pdf.clone()), &opts, &policy)
@@ -1557,6 +1571,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1607,6 +1622,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1642,6 +1658,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1666,6 +1683,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: false,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1681,6 +1699,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1696,6 +1715,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1709,11 +1729,15 @@ mod tests {
             "got: {check_err}"
         );
 
-        let build_err =
-            match build_client("example.com", SocketAddr::from(([1, 1, 1, 1], 443)), &opts) {
-                Ok(_) => panic!("invalid proxy unexpectedly built a client"),
-                Err(error) => error,
-            };
+        let build_err = match build_client(
+            "example.com",
+            SocketAddr::from(([1, 1, 1, 1], 443)),
+            &opts,
+            false,
+        ) {
+            Ok(_) => panic!("invalid proxy unexpectedly built a client"),
+            Err(error) => error,
+        };
         assert!(
             !build_err.contains("user:pass"),
             "credentials leaked: {build_err}"
@@ -1728,7 +1752,8 @@ mod tests {
             check_proxy(
                 &opts,
                 &SsrfPolicy {
-                    allow_loopback: false
+                    allow_loopback: false,
+                    ..SsrfPolicy::default()
                 }
             )
             .await
@@ -1743,7 +1768,8 @@ mod tests {
             check_proxy(
                 &opts,
                 &SsrfPolicy {
-                    allow_loopback: false
+                    allow_loopback: false,
+                    ..SsrfPolicy::default()
                 }
             )
             .await
@@ -1756,6 +1782,7 @@ mod tests {
         let opts = HttpOptions::from_payload(&json!({"retries": 3, "retry_delay": 0})).unwrap();
         let policy = SsrfPolicy {
             allow_loopback: false,
+            ..SsrfPolicy::default()
         };
         let err = fetch_page("http://169.254.169.254/latest/meta-data/", &opts, &policy)
             .await
@@ -1778,6 +1805,7 @@ mod tests {
             &options,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1812,6 +1840,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await
@@ -1846,6 +1875,7 @@ mod tests {
             &opts,
             &SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             },
         )
         .await

@@ -210,6 +210,8 @@ describe('BrowserConfigEditor schema parity', () => {
       'allow_cookie_import',
       'allow_attach',
       'allowed_proxies',
+      'blocked_hosts',
+      'allowed_hosts',
       'scrapling',
     ]) {
       expect(html).toContain(`data-field="${field}`)
@@ -250,6 +252,20 @@ describe('BrowserConfigEditor schema parity', () => {
       />,
     )
     expect(listed).toContain('value="socks5://127.0.0.1:1080, http://127.0.0.1:8080"')
+  })
+
+  it('edits the blocked hosts and their exceptions as lists', () => {
+    const html = renderToStaticMarkup(
+      <BrowserConfigEditor
+        selection="access"
+        value={{ ...value, blocked_hosts: ['10.*', '*:3113'], allowed_hosts: ['auth.internal.example:443'] }}
+        errors={new Map()}
+        onChange={() => {}}
+      />,
+    )
+    const field = (name: string) => html.match(new RegExp(`<input[^>]*data-field="${name}"[^>]*>`))?.[0] ?? ''
+    expect(field('blocked_hosts')).toContain('value="10.*, *:3113"')
+    expect(field('allowed_hosts')).toContain('value="auth.internal.example:443"')
   })
 
   it('offers the live view frame density with its range, half steps, default and help', () => {
