@@ -368,9 +368,9 @@ describe('the preview', () => {
   it('draws the sidebar’s own rows, laid out as the layout is stored', async () => {
     const dialog = await openEditor()
     expect(samples(dialog)).toHaveLength(7)
-    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopWorking/)
+    expect(samples(dialog)[0].textContent).toMatch(/^ASacme-shopWorking/)
     await press('ArrowDown', chip('time'))
-    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopAdd dynamic/)
+    expect(samples(dialog)[0].textContent).toMatch(/^ASacme-shopAdd dynamic/)
   })
 
   it('leaves no line blank, as the list does', async () => {

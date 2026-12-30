@@ -295,7 +295,7 @@ describe('the chat list’s row forms', () => {
 
   it('follows the layout this browser keeps, in the open list too', () => {
     render({ grouping: 'recent' })
-    expect(row('Webhooks').textContent).toMatch(/^acme-webWorking/)
+    expect(row('Webhooks').textContent).toMatch(/^AWacme-webWorking/)
     act(() =>
       saveSidebarRowLayout(
         moveSidebarRowToken(
@@ -306,7 +306,7 @@ describe('the chat list’s row forms', () => {
         ),
       ),
     )
-    expect(row('Webhooks').textContent).toMatch(/^Working/)
+    expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
   })
 

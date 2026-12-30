@@ -64,13 +64,15 @@ export const PREVIEW_HARNESSES: readonly SidebarProviderEntry[] = [
   { id: 'acp-gemini', name: 'Gemini CLI' },
 ]
 
-/** The samples' projects, for a row that looks its project up. */
+/** The samples' projects, for a row that looks its project up. Their icons are
+ *  given, so that nothing looks for one in a folder that isn't there. */
 export const PREVIEW_PROJECTS: readonly [ChatProject, ChatProject] = [
   {
     id: 'preview-project-shop',
     name: 'acme-shop',
     color: 'blue',
     folders: ['/preview/acme-shop'],
+    icon: { kind: 'letters', text: 'AS' },
     created_at_ms: 0,
     updated_at_ms: 0,
   },
@@ -79,6 +81,7 @@ export const PREVIEW_PROJECTS: readonly [ChatProject, ChatProject] = [
     name: 'website',
     color: 'green',
     folders: ['/preview/website'],
+    icon: { kind: 'letters', text: 'WE' },
     created_at_ms: 0,
     updated_at_ms: 0,
   },
