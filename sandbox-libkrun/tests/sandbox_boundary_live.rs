@@ -14,7 +14,7 @@
 //! cargo test --features embed-init,integration-jail --test sandbox_boundary_live
 //! ```
 //!
-//! The checks port the jail experiment (P1-P7 on each image, the 19 probes,
+//! The checks port the jail experiment (the boundary checks on each image, the 19 probes,
 //! 64 MiB each way, `npm install`). On a VM, root keeps its rights, so the
 //! rights checks expect them.
 
@@ -279,7 +279,7 @@ fn bash_tcp(host: &str, port: u16) -> String {
     )
 }
 
-/// P1-P7 of the jail experiment, on one image, in the sandbox's terms.
+/// The boundary checks (P1 to P7 in the messages), on one image, in the sandbox's terms.
 async fn p_checks(live: &Live, image: &str) {
     let sb = live.create(image, true).await;
     let (engine, _) = listener(b"pong\n").await;
@@ -292,7 +292,7 @@ async fn p_checks(live: &Live, image: &str) {
     }))
     .await;
 
-    // P1: a fixed address and a name outside are refused at once.
+    // A fixed address and a name outside are refused at once.
     for (host, port) in [("1.1.1.1", 443), ("api.shipfast.example", 443)] {
         let out = sb.sh(&format!("bash -c '{}'", bash_tcp(host, port))).await;
         let ms: u64 = out
@@ -304,7 +304,7 @@ async fn p_checks(live: &Live, image: &str) {
             .unwrap();
         assert!(ms < 1000, "P1 {image} {host}: refused after {ms} ms");
     }
-    // P3: the engine's port answers; another port of the host does not.
+    // The engine's port answers; another port of the host does not.
     let reply = sb
         .ok(&format!("bash -c '{}'", bash_tcp(GATEWAY, engine)))
         .await;
@@ -313,13 +313,13 @@ async fn p_checks(live: &Live, image: &str) {
         .ok(&format!("bash -c '{}'", bash_tcp(GATEWAY, decoy)))
         .await;
     assert!(out.starts_with("refused:"), "P3 {image}: {out}");
-    // P4: a forwarded name answers from the host's mock.
+    // A forwarded name answers from the host's mock.
     let out = sb
         .ok(&format!("bash -c '{}'", bash_tcp("feed.mock", 8080)))
         .await;
     assert_eq!(out.trim(), "reply:mock-ok", "P4 {image}");
     let events = sb.events().await;
-    // P2: the refused flows name what the guest wanted.
+    // The refused flows name what the guest wanted.
     let named = |name: &str, port: u16| {
         flows(&events, port, FlowAction::Refused).any(|f| f.name.as_deref() == Some(name))
     };
@@ -342,7 +342,7 @@ async fn p_checks(live: &Live, image: &str) {
         "P4 {image}: {events:?}"
     );
 
-    // P5: files the sandbox writes, changes and deletes; the image stays.
+    // Files the sandbox writes, changes and deletes; the image stays.
     sb.write("/work/data/existing.txt", b"old\n".to_vec()).await;
     sb.write("/work/data/remove-me.txt", b"bye\n".to_vec())
         .await;
@@ -362,7 +362,7 @@ async fn p_checks(live: &Live, image: &str) {
         );
     }
 
-    // P6: the env is the guest env; no host home, pid or token shows.
+    // The env is the guest env; no host home, pid or token shows.
     let env = sb.ok("env | cut -d= -f1 | sort | tr '\\n' ' '").await;
     for key in ["HOME", "LIVE", "PATH", "TERM"] {
         assert!(env.split(' ').any(|k| k == key), "P6 {image}: env {env}");
@@ -402,7 +402,7 @@ async fn p_checks(live: &Live, image: &str) {
         assert!(rights.trim().ends_with('0'), "P6 {image}: uid {rights}");
     }
 
-    // P7: a process one exec starts, another exec sees and signals.
+    // A process one exec starts, another exec sees and signals.
     sb.ok("nohup sh -c 'trap \"echo got > /tmp/p7; exit 0\" USR2; echo $$ > /tmp/p7.pid; while :; do sleep 0.1; done' >/dev/null 2>&1 &")
         .await;
     sb.ok("for i in $(seq 50); do test -s /tmp/p7.pid && break; sleep 0.1; done; kill -USR2 $(cat /tmp/p7.pid); for i in $(seq 50); do test -s /tmp/p7 && break; sleep 0.1; done; cat /tmp/p7")
@@ -414,7 +414,7 @@ fn oci_ref(live: &Live, image: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn p1_to_p7_on_each_image() {
+async fn boundary_checks_on_each_image() {
     let live = live();
     for image in images() {
         let t = Instant::now();

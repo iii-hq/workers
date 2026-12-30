@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub(in crate::worker_vm) const SEALS: &str = ".sealed-write-claims-v1";
 pub(in crate::worker_vm) const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
-/// R7 soak S1: beside a writer's record, the record of its adapter (written
+/// Beside a writer's record, the record of its adapter (written
 /// before it), and of the process its build spawned. Their own files, so an
 /// adapter of an earlier release still reads the writer's record.
 const OWNER: &str = ".active-build-owner-";
@@ -68,7 +68,7 @@ pub(super) struct Record {
     // An ordinary writer must keep its preexisting authorization on hosts where overlap
     // cannot be proved. Unknown is an exclusion for seals, never an empty set of writes.
     scopes: Option<Vec<Witness>>,
-    /// Rev 3.6: a live run's writable folder roots. Never on a writer.
+    /// A live run's writable folder roots. Never on a writer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roots: Vec<index::FolderRoot>,
 }
@@ -84,7 +84,7 @@ impl Record {
             roots: vec![],
         }
     }
-    /// A sealed generation's writable folder roots (Rev 3.6).
+    /// A sealed generation's writable folder roots.
     pub(super) fn with_roots(mut self, roots: Vec<index::FolderRoot>) -> Self {
         self.roots = roots;
         self
@@ -161,12 +161,12 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
     Ok((m, data))
 }
 
-/// `read_record`, with an error that names the entry (review L3).
+/// `read_record`, with an error that names the entry.
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     read_record(base, path).map_err(|e| match e {
         SandboxError::FsIo(m) => SandboxError::FsIo(match path.strip_prefix(base) {
             Ok(name) => format!("{m}: `{}` in the adapter state folder", name.display()),
-            // Review L7: never a host path.
+            // Never a host path.
             Err(_) => format!("{m}: an entry of the adapter state folder"),
         }),
         e => e,
@@ -241,17 +241,17 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     Ok(records)
 }
 
-/// The record of the adapter of a build writer (R7 soak S1).
+/// The record of the adapter of a build writer.
 fn owner_name(generation: Uuid) -> String {
     format!("{OWNER}{generation}")
 }
 
-/// The record of the process a build writer spawned (R7 soak S1).
+/// The record of the process a build writer spawned.
 fn child_name(generation: Uuid) -> String {
     format!("{CHILD}{generation}")
 }
 
-/// Why the record of a build writer is kept (R7 soak S1).
+/// Why the record of a build writer is kept.
 enum Why {
     /// The adapter that holds it runs.
     Owner(u32),
@@ -342,7 +342,7 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Under the base lock (R7 soak S1): removes the record of each build writer
+/// Under the base lock: removes the record of each build writer
 /// whose build is over (`kept`). Only the writer's `Marker` removed one, so a
 /// `kill -9` of its adapter left it. Then removes each adapter or process
 /// record (`OWNER`, `CHILD`) whose writer's record is gone. A record of a
@@ -424,7 +424,7 @@ pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, Sandbo
 }
 
 /// Spawns the process of the build that `marker` writes for (its build VM or
-/// jail), recorded beside the writer's record (R7 soak S1): an empty record
+/// jail), recorded beside the writer's record: an empty record
 /// before the spawn, its identity after it (`ended::Helper`). A later adapter
 /// releases the writer's record only once that process is gone too. The
 /// record goes when the process is reaped (`wait_build_child`).
@@ -436,7 +436,7 @@ pub(in crate::worker_vm) fn spawn_build_child(
     // unread): no later adapter releases it, so its process is not
     // recorded either.
     let mut spawn = || {
-        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // No daemon spawn between a sealed descriptor's
         // creation and its FD_CLOEXEC.
         #[cfg(target_os = "macos")]
         let _fds = crate::sealed::platform::fd_lock();
@@ -464,7 +464,7 @@ pub(in crate::worker_vm) fn spawn_build_child(
     }
 }
 
-/// This adapter, for the record beside a writer's (R7 soak S1). `None`
+/// This adapter, for the record beside a writer's. `None`
 /// where it cannot be read: no later adapter can release that writer's
 /// record.
 fn owner() -> Option<Identity> {
@@ -476,7 +476,7 @@ fn owner() -> Option<Identity> {
 }
 
 /// Writes `data` to a new file at `path` (it must not exist) that appears
-/// whole (R7 soak S1): on Linux an unnamed file (`O_TMPFILE`) in its folder,
+/// whole: on Linux an unnamed file (`O_TMPFILE`) in its folder,
 /// written and synced, then linked at `path`. A kill before the link leaves
 /// no file. Where no unnamed file can be made or linked (another OS, a file
 /// system without them, no `/proc`), the file is made at `path`, then
@@ -567,14 +567,14 @@ fn publish_unnamed(path: &Path, data: &[u8]) -> io::Result<Option<File>> {
 pub(in crate::worker_vm) struct Marker {
     base: PathBuf,
     /// Its own open of the state folder `lock_build_dirs` proved, for the
-    /// release lock (review L4, L7): no path walk, so no host rule and no
+    /// release lock: no path walk, so no host rule and no
     /// link. `None` where the folder cannot be locked.
     dir: Option<File>,
     path: PathBuf,
     file: File,
     data: Vec<u8>,
     generation: Uuid,
-    /// R7 soak S1: a writer whose adapter is recorded beside it.
+    /// A writer whose adapter is recorded beside it.
     owned: bool,
     unlink: AtomicBool,
     // Prevent inode reuse while preparing or waiting for the exact spawned child.
@@ -620,7 +620,7 @@ impl Marker {
             data = serde_json::to_vec(&record)
                 .map_err(|_| state_fault("invalid writer generation"))?;
         }
-        // R7 soak S1: a writer's adapter is recorded before its record
+        // A writer's adapter is recorded before its record
         // appears, beside it. One left by a failure here is removed by a
         // later sealed start.
         let owned = match (!sealed).then(owner).flatten() {
@@ -673,7 +673,7 @@ impl Marker {
         self.unlink.store(false, Ordering::Release);
     }
     pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
-        // Review L6: the flock wait leaves the runtime worker (`blocking`), in
+        // The flock wait leaves the runtime worker (`blocking`), in
         // async callers and in `Drop` alike.
         let lock = crate::worker_vm::blocking(|| match &self.dir {
             Some(dir) => lock_dir(crate::worker_vm::state_dir::reopen(dir).map_err(state_io)?),
@@ -686,7 +686,7 @@ impl Marker {
         // Unlink is the commit. A lost unlink after storage failure leaves an exclusion;
         // it is never safe to retry removal by name after returning from this transaction.
         std::fs::remove_file(&self.path).map_err(state_io)?;
-        // R7 soak S1: the records beside a writer's, once its removal is
+        // The records beside a writer's, once its removal is
         // durable (a later sealed start removes one left here).
         if self.path.parent() == Some(self.base.as_path()) && sync_dir(&self.base).is_ok() {
             for name in [child_name(self.generation), owner_name(self.generation)] {
@@ -725,7 +725,7 @@ impl Drop for ChildWrite {
             self.marker.unlink.store(false, Ordering::Release);
             return;
         }
-        // R7 soak S1: reaped, so its record (`spawn_build_child`) goes; the
+        // Reaped, so its record (`spawn_build_child`) goes; the
         // writer's record stays for the rest of the build. One left here
         // names a process that is gone.
         let child = self.marker.base.join(child_name(self.marker.generation));

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The boot owner on macOS (P36, P37): a clean spawn of this build
+//! The boot owner on macOS: a clean spawn of this build
 //! (`platform::spawn_clean`), as the folder proxy and the VMM. It starts
 //! suspended and runs only when its cdhash equals the daemon's, so another
 //! file at the adapter's path never gets the run's grants. Only the listed
@@ -226,7 +226,7 @@ mod tests {
         std::process::exit(0);
     }
 
-    /// M1: the boot owner gets fds 0 to 5 as planned and nothing else of
+    /// The boot owner gets fds 0 to 5 as planned and nothing else of
     /// the daemon, not even a descriptor this process leaves inheritable,
     /// and only the listed variables.
     #[tokio::test]

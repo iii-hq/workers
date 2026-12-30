@@ -153,7 +153,7 @@ pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
 /// level. A folder that this user cannot read, enter or write (a jail's
 /// overlay leaves a mode-000 work folder, and its upper can hold read-only
 /// folders) gets mode 0700 first, through a descriptor of that folder, never
-/// by its path (review M3).
+/// by its path.
 ///
 /// No recursion, so a guest's deep nest cannot overflow the stack, and one
 /// folder descriptor open at a time: a folder emptied is removed from its

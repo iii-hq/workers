@@ -304,7 +304,7 @@ pub(crate) enum Error {
     Startup(#[from] StartupFailure),
     #[error("sealed event journal incomplete")]
     Journal,
-    /// P42 (macOS): the memory watchdog ended the run after its release. The
+    /// The memory watchdog ended the run after its release. The
     /// boot owner sends it as its typed end record ([`Next::MemoryOver`]),
     /// then exits [`MEMORY_OVER_EXIT`].
     #[error(transparent)]
@@ -364,7 +364,7 @@ enum Frame {
         next: u64,
     },
     /// The boot owner's typed end record of a run that the memory watchdog
-    /// ended (P42, macOS): in place of `Ended`, after the last page.
+    /// ended (macOS): in place of `Ended`, after the last page.
     MemoryOver {
         run: SealRun,
         next: u64,

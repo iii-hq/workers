@@ -128,7 +128,7 @@ async fn run(
         let run = (&plan.run)
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
-        // P42 (macOS, no cgroup): the memory watchdog on the VMM, from the
+        // The memory watchdog on the VMM, from the
         // start. Over the limit, the run ends (`supervise_limited`): before
         // the release with no end record, after it with a typed end record.
         // The VMM is killed, and this process exits 1 with the `MemoryOver`

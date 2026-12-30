@@ -911,7 +911,7 @@ jobs:
       - name: Door root step (ephemeral key)
         run: bash ../.github/scripts/door_ci.sh install target/x86_64-unknown-linux-musl/release --dev-key
 
-      # F25: the installed door runs no arbitrary binary, only signed payloads.
+      # The installed door runs no arbitrary binary, only signed payloads.
       - name: Door regression on a host that restricts user namespaces
         run: |
           python3 -I ../.github/scripts/door_regression.py --launcher target/x86_64-unknown-linux-musl/release/iii-jail \
@@ -962,11 +962,11 @@ jobs:
       # later 0.2.x from shipping a shape the contract has moved past. It runs
       # last so a drift (or a contract not on main yet) never hides the VM results.
       # A PR to feat/effects, or to a feat/fx-* branch cut from it, compares
-      # with iii's feat/effects, where the contract of iii fx lands first
+      # with iii's 0.29.0, where the contract of iii fx lands first
       # (branch-only; removed before main).
       - name: Contract drift check
         env:
-          CONTRACT_REF: ${{ (github.base_ref == 'feat/effects' || startsWith(github.base_ref, 'feat/fx-')) && 'feat/effects' || 'main' }}
+          CONTRACT_REF: ${{ (github.base_ref == 'feat/effects' || startsWith(github.base_ref, 'feat/fx-')) && '0.29.0' || 'main' }}
         run: |
           set -euo pipefail
           for f in sandbox_error_codes.json wire_examples.json operation_schemas.json; do
@@ -977,7 +977,7 @@ jobs:
           # (crates/iii-compose/src/vm_call.rs) from src/cli/source_watcher.rs.
           # Branch-only like CONTRACT_REF: iii main has no copy yet. Remove
           # this `if` with the CONTRACT_REF switch before main.
-          if [ "$CONTRACT_REF" = feat/effects ]; then
+          if [ "$CONTRACT_REF" != main ]; then
             names() { # the quoted names of the Rust array const $1 in stdin, comments dropped
               awk -v c="$1" '$0 ~ "const " c "[: ]" { on = 1 }
                 on { rest = $0; out = ""
@@ -1061,7 +1061,7 @@ jobs:
       - name: Door root step (ephemeral key)
         run: bash ../.github/scripts/door_ci.sh install target/aarch64-unknown-linux-musl/release --dev-key
 
-      # F25: the installed door runs no arbitrary binary, only signed payloads
+      # The installed door runs no arbitrary binary, only signed payloads
       # (among them the launcher's probe, which failed above).
       - name: Door regression on a host that restricts user namespaces
         run: |

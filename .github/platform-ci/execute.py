@@ -111,19 +111,19 @@ def main(scenario, case, *, mark, facts=None):
     placement = None
     trees = None
     if scenario in EXACT:
-        label = tempfile.mkdtemp(prefix='r7-', dir='/dev/shm')
+        label = tempfile.mkdtemp(prefix='pt-', dir='/dev/shm')
         fd = os.open(label, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         m = os.fstat(fd)
         # Not on the filesystem of the manager's state (HOME, TMPDIR).
         if (m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700 or
                 m.st_dev == os.stat(env['TMPDIR']).st_dev):
             raise Check('ineligible disposable exact project')
-        env.update(R7_EXACT_PROJECT_FD=str(fd), R7_EXACT_PROJECT_ROOT=label)
+        env.update(PT_EXACT_PROJECT_FD=str(fd), PT_EXACT_PROJECT_ROOT=label)
         placement = (label, fd)
     try:
         if scenario in FOLDER_LANES:
             # The host folders exist before the harness starts: it needs
-            # R7_TREE (R7_OUTSIDE, R7_BIG_FILE_SHA256) to start the run.
+            # PT_TREE (PT_OUTSIDE, PT_BIG_FILE_SHA256) to start the run.
             trees = Trees(scenario, os.uname().machine)
             env.update(trees.env)
         until = time.monotonic() + deadline(scenario)
@@ -138,7 +138,7 @@ def main(scenario, case, *, mark, facts=None):
 def run(scenario, case, env, fd, placement, trees, until, *, mark, facts, verify):
     observer, subject = socket.socketpair()
     with observer, subject:
-        env['R7_EVIDENCE_FD'] = str(subject.fileno())
+        env['PT_EVIDENCE_FD'] = str(subject.fileno())
         fds = (subject.fileno(),) if fd is None else (subject.fileno(), fd)
         proc = subprocess.Popen(['/infra/harness', '--ignored', '--exact', case, '--test-threads', '1'],
                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

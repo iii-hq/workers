@@ -8,8 +8,8 @@
 #![allow(dead_code)]
 
 //! Test homes seeded as the adapter makes them, under any umask: the image
-//! cache and `~/.iii/lib` take strict modes (Rev 3.6f), and `~/.iii` and the
-//! folders above it the 3.6d rule.
+//! cache and `~/.iii/lib` take strict modes, and `~/.iii` and the
+//! folders above it the folder rule.
 
 use std::fs::{DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

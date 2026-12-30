@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent A. Host and process identity for reclaim (P47, P48) and the
-//! memory watchdog's sample (P42).
+//! Host and process identity for reclaim and the
+//! memory watchdog's sample.
 
 use super::super::{HostId, ProcId, ProcState};
 use std::ffi::CStr;

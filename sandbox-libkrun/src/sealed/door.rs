@@ -1,5 +1,5 @@
-//! The adapter's side of the signed door (root step v2, design sections 5,
-//! 12): readiness for `adapter::info` and the start, the payload images, the
+//! The adapter's side of the signed door (root step v2): readiness for
+//! `adapter::info` and the start, the payload images, the
 //! signature candidates, and the one shared "exec through the door".
 //!
 //! ```text
@@ -7,7 +7,7 @@
 //!   │ yes
 //!   ├─ DOOR_BYTES empty ──────────────────────> NoDoorInBuild
 //!   │  (write <folder>/iii-door and <folder>/iii-jail from the embedded bytes)
-//!   ├─ v1 copies present ─────────────────────> V1Leftovers (refuse while present, review M5)
+//!   ├─ v1 copies present ─────────────────────> V1Leftovers (refuse while present)
 //!   ├─ vm.memfd_noexec = 2 ───────────────────> MemfdNoexec
 //!   ├─ pin_installed(): check_root_path ──────> Absent | UnsafeInstall
 //!   ├─ `<door> --abi`: abi 1, rev >= MIN_DOOR_REV, epoch-min >= EPOCH_MIN ──> else DoorTooOld
@@ -51,9 +51,9 @@ use std::time::{Duration, Instant};
 
 /// The lowest door revision (`--abi` `rev`) this adapter runs with. Raise it
 /// when the door gets a security fix the adapter needs: hosts with an older
-/// door are asked for the root step again (review M6).
+/// door are asked for the root step again.
 pub(crate) const MIN_DOOR_REV: u32 = 1;
-/// How long a passed check is trusted (design section 12, Readiness).
+/// How long a passed check is trusted.
 pub(crate) const READY_TTL: Duration = Duration::from_secs(60);
 /// How long a failed check is kept before the next try (as `jail::usable`).
 pub(crate) const UNREADY_TTL: Duration = Duration::from_secs(10);
@@ -203,7 +203,7 @@ pub(crate) enum DoorReadiness {
 }
 
 /// Why the door cannot run this adapter's payloads. One reason line each,
-/// for `seal_unavailable` and the start's refusal (G4).
+/// for `seal_unavailable` and the start's refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoorUnready {
     /// This build has no `DOOR_BYTES`.
@@ -882,7 +882,7 @@ fn run_check(
 }
 
 /// The process state every door child starts from, the check and the real
-/// starts alike (design section 12, Readiness): no inheritable or ambient
+/// starts alike: no inheritable or ambient
 /// capability, `no_new_privs`, `PDEATHSIG` = SIGKILL, every descriptor >= 3
 /// close-on-exec but `keep` (the payload and signature descriptors).
 /// `PDEATHSIG` fires when the spawning thread exits; the caller checks

@@ -156,7 +156,7 @@ pub fn build_vm_command(
 
     // Fail closed: a VM process runs only with the hardened runtime and the
     // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
-    // P40: its `codesign` runs as a child of the daemon, under FD_LOCK.
+    // Its `codesign` runs as a child of the daemon, under FD_LOCK.
     #[cfg(target_os = "macos")]
     {
         let _fds = crate::sealed::platform::fd_lock();
@@ -200,7 +200,7 @@ pub fn build_vm_command(
         }
     });
 
-    // Round 4: no library search path into `~/.iii/lib`. `__vm-boot` loads
+    // No library search path into `~/.iii/lib`. `__vm-boot` loads
     // libkrunfw by the full path of a checked copy (`vm_boot::krunfw_file`);
     // the folder first in its search path would let any library there, or in
     // a `glibc-hwcaps` folder below it, load before that check.
@@ -313,7 +313,7 @@ fn vm_boot_args_dev(
 mod tests {
     use super::*;
 
-    /// Round 4: the `__vm-boot` command sets no library search path.
+    /// The `__vm-boot` command sets no library search path.
     #[test]
     fn the_vm_command_sets_no_library_search_path() {
         let _home = crate::cli::test_support::TempHome::new();

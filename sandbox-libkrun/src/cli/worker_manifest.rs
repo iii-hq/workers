@@ -155,7 +155,7 @@ fn cpus<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error>
     }
 }
 
-/// P43: macOS has no CPU quota, so a fractional `resources.cpus` becomes
+/// macOS has no CPU quota, so a fractional `resources.cpus` becomes
 /// whole vCPUs, rounded up, with a warning. `None`: not a positive number.
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_cpus(requested: f64) -> Option<u32> {
@@ -294,7 +294,7 @@ fn shape_problems(doc: &YamlValue) -> Vec<String> {
     if let Some(res) = doc.get("resources").and_then(YamlValue::as_mapping) {
         for field in ["cpus", "memory"] {
             if let Some(v) = present(res.get(field)) {
-                // P43: macOS rounds a fractional CPU request up (no warning
+                // macOS rounds a fractional CPU request up (no warning
                 // here: the typed read warns once it is used).
                 #[cfg(target_os = "macos")]
                 if field == "cpus"
@@ -406,7 +406,7 @@ impl WorkerManifest {
 mod tests {
     use super::*;
 
-    /// P43: a fractional CPU request rounds up on macOS; Linux refuses it.
+    /// A fractional CPU request rounds up on macOS; Linux refuses it.
     #[test]
     fn a_fractional_cpu_request_is_whole_vcpus_on_macos_only() {
         let cpus = |text: &str| {

@@ -9,7 +9,7 @@
 //!   -> stream shut -> every handle and directory closes -> Ok(End)
 //! ```
 //!
-//! `End` is the exit code (rev 3.5): 0 when the view closed the stream (EOF,
+//! `End` is the exit code: 0 when the view closed the stream (EOF,
 //! also inside a frame, or ECONNRESET when it exits with replies unread)
 //! or the manager revoked; 3 when the proxy ended the stream itself (a
 //! malformed frame, a first request other than HELLO or a second HELLO, a
@@ -284,7 +284,7 @@ impl Server {
             clean &= w.join().is_ok();
         }
         let _ = shared.stream.shutdown(Shutdown::Both);
-        // macOS (R8): after the revoke's SHUT_RD, SHUT_RDWR fails
+        // macOS: after the revoke's SHUT_RD, SHUT_RDWR fails
         // (ENOTCONN) and leaves the write side open: the view would see no
         // EOF while this process lives. SHUT_WR alone still works.
         #[cfg(target_os = "macos")]

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
+INFRA = Path(__file__).resolve().parents[2] / 'platform-ci'
 PHASES = ('namespace-create', 'setgroups-deny', 'uid-map', 'gid-map', 'map-readback', 'maps-complete')
 PROFILES = [(70, 'expected'), (80, 'different'), (90, 'unreadable'), (110, 'expected-component'),
             (120, 'bare-unconfined')]
@@ -22,7 +22,7 @@ def diagnostics(script, *args):
 
 class ControlVerdicts(unittest.TestCase):
     def verdict(self, expect, code, proof):
-        return diagnostics('r7_control_verdict "$@"', 'NC1', expect, code, proof)
+        return diagnostics('pt_control_verdict "$@"', 'NC1', expect, code, proof)
 
     def test_verdict_needs_a_matching_record_and_the_expected_outcome(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -30,7 +30,7 @@ class ControlVerdicts(unittest.TestCase):
             for base, profile in PROFILES:
                 for stage, phase in enumerate(PHASES):
                     code = base + stage
-                    proof.write_bytes(f'R7N1:{code}'.encode('ascii'))
+                    proof.write_bytes(f'PTN1:{code}'.encode('ascii'))
                     for expect in ('denied', 'granted', 'no-grant'):
                         with self.subTest(code=code, expect=expect):
                             r = self.verdict(expect, code, proof)
@@ -38,11 +38,11 @@ class ControlVerdicts(unittest.TestCase):
                                       'granted': base == 70 and stage == 5,
                                       'no-grant': stage <= 1}[expect]
                             self.assertEqual(r.returncode == 0, passed)
-                            self.assertEqual(r.stdout, f'R7 control NC1: profile={profile}; phase={phase}; '
+                            self.assertEqual(r.stdout, f'Platform control NC1: profile={profile}; phase={phase}; '
                                              f'record=match; expected={expect}; passed={str(passed).lower()}\n')
                             self.assertFalse(r.stderr)
             for code, phase in ((56, 'change-onexec'), (57, 'change-exec')):
-                proof.write_bytes(f'R7N1:{code}'.encode())
+                proof.write_bytes(f'PTN1:{code}'.encode())
                 r = self.verdict('no-grant', code, proof)
                 self.assertEqual(r.returncode, 0)
                 self.assertIn(f'profile=change-refused; phase={phase}; record=match', r.stdout)
@@ -52,22 +52,22 @@ class ControlVerdicts(unittest.TestCase):
     def test_missing_or_altered_record_never_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             proof = Path(tmp) / 'record'
-            for value in [None, b'', b'R7N1:74', b'R7N1:75\n', b'R7N1:75\0private-data']:
+            for value in [None, b'', b'PTN1:74', b'PTN1:75\n', b'PTN1:75\0private-data']:
                 proof.unlink(missing_ok=True)
                 if value is not None:
                     proof.write_bytes(value)
                 with self.subTest(value=value):
                     r = self.verdict('granted', 75, proof)
                     self.assertNotEqual(r.returncode, 0)
-                    self.assertEqual(r.stdout, 'R7 control NC1: profile=expected; phase=maps-complete; '
+                    self.assertEqual(r.stdout, 'Platform control NC1: profile=expected; phase=maps-complete; '
                                      'record=mismatch; expected=granted; passed=false\n')
             link = Path(tmp) / 'link'
-            proof.write_bytes(b'R7N1:75')
+            proof.write_bytes(b'PTN1:75')
             link.symlink_to(proof)
             self.assertNotEqual(self.verdict('granted', 75, link).returncode, 0)
             for code, phase in [(0, 'unclassified'), (51, 'identity-or-invocation'), (52, 'fixture-exec'),
                                 (55, 'result-record'), (76, 'unclassified'), (100, 'unclassified'), (203, 'unclassified')]:
-                proof.write_bytes(f'R7N1:{code}'.encode())
+                proof.write_bytes(f'PTN1:{code}'.encode())
                 for expect in ('denied', 'granted', 'no-grant'):
                     with self.subTest(code=code, expect=expect):
                         r = self.verdict(expect, code, proof)
@@ -91,29 +91,29 @@ class ControlVerdicts(unittest.TestCase):
                 if data is not None:
                     err.write_bytes(data)
                 with self.subTest(data=data, status=status):
-                    r = diagnostics('r7_probe_verdict "$@"', 'NC7a', expect, status, err)
+                    r = diagnostics('pt_probe_verdict "$@"', 'NC7a', expect, status, err)
                     self.assertEqual(r.returncode == 0, ok)
-                    self.assertEqual(r.stdout, f'R7 control NC7a: launcher={seen}; expected={expect}; '
+                    self.assertEqual(r.stdout, f'Platform control NC7a: launcher={seen}; expected={expect}; '
                                      f'passed={str(ok).lower()}\n')
                     self.assertNotIn('private', r.stdout + r.stderr)
 
     def test_controls_run_trusted_bytes_and_retire_before_the_verdict(self):
         grant = (INFRA / 'grant.sh').read_text()
-        body = grant[grant.index('r7_control() {'):grant.index('\n}\n', grant.index('r7_control() {'))]
-        ordered = ['[[ ! -e $proof && ! -L $proof ]]', 'install -o r7accept -g r7accept -m 0200 /dev/null "$proof"',
+        body = grant[grant.index('pt_control() {'):grant.index('\n}\n', grant.index('pt_control() {'))]
+        ordered = ['[[ ! -e $proof && ! -L $proof ]]', 'install -o ptaccept -g ptaccept -m 0200 /dev/null "$proof"',
                    'bind=(-p "BindReadOnlyPaths=$base/ns-reference:$at")',
                    'systemd-run "${control_props[@]}" "${bind[@]}" "$at" "$mode" "$flags" "$label" || status=$?',
-                   'unit_gone r7-control', 'r7_control_verdict "$id" "$expect" "$status" "$proof"', 'rm -- "$proof"']
+                   'unit_gone pt-control', 'pt_control_verdict "$id" "$expect" "$status" "$proof"', 'rm -- "$proof"']
         positions = [body.index(s) for s in ordered]
         self.assertEqual(positions, sorted(positions))
         driver = (INFRA / 'qualify.sh').read_text()
-        self.assertIn('control_props=("${common[@]}" --unit=r7-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s '
-                      '-p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes -p CapabilityBoundingSet= '
+        self.assertIn('control_props=("${common[@]}" --unit=pt-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s '
+                      '-p User=ptaccept -p Group=ptaccept -p NoNewPrivileges=yes -p CapabilityBoundingSet= '
                       '"${device_props[@]}")', driver)
         self.assertIn('install -m 0555 "$base/deps/ns-reference" "$r$neutral"', driver)
-        # F is built by r7deps before any candidate build and copied before import.
+        # F is built by ptdeps before any candidate build and copied before import.
         self.assertLess(driver.index('install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"'),
-                        driver.index('r7_unit build systemd-run'))
+                        driver.index('pt_unit build systemd-run'))
         self.assertIn('/usr/bin/musl-gcc -std=c11 -Wall -Wextra -Werror -O2 -static /infra/ns-reference.c',
                       (INFRA / 'deps.sh').read_text())
 
@@ -190,7 +190,7 @@ int main(void) {
         self.assertIn('execve(NEUTRAL, next, empty);', source)
         self.assertIn('#define NEUTRAL "/infra/ns-reference"', source)
         self.assertIn('#define RESULT "/infra/control.result"', source)
-        self.assertIn('#define UNIT "0::/system.slice/r7-control.service\\n"', source)
+        self.assertIn('#define UNIT "0::/system.slice/pt-control.service\\n"', source)
         self.assertIn('prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) == 1', source)
         # The record is opened before unshare, so it never depends on the new namespaces.
         main = source[source.index('int main('):]
@@ -279,14 +279,14 @@ int main(int argc, char **argv) {
 
     def test_the_control_unit_execs_the_fixture_with_no_capability(self):
         settings = unit_settings(self.control_words())
-        self.assertEqual(settings['User'], 'r7accept')
+        self.assertEqual(settings['User'], 'ptaccept')
         self.assertEqual(settings['CapabilityBoundingSet'], '')
         self.assertEqual(inheritable_at_exec(settings), 0)
         self.assertTrue(self.fixture_caps(0))
         # The model itself: no User=, no seccomp setting, or the caps outside the bounding set.
         self.assertEqual(inheritable_at_exec({'ProtectKernelModules': 'yes'}), 0)
-        self.assertEqual(inheritable_at_exec({'User': 'r7accept'}), 0)
-        self.assertEqual(inheritable_at_exec({'User': 'r7accept', 'ProtectKernelModules': 'yes',
+        self.assertEqual(inheritable_at_exec({'User': 'ptaccept'}), 0)
+        self.assertEqual(inheritable_at_exec({'User': 'ptaccept', 'ProtectKernelModules': 'yes',
                                               'CapabilityBoundingSet': '~CAP_SYS_ADMIN'}), 1 << CAP_SETPCAP)
 
 

@@ -381,7 +381,7 @@ async fn lost_evidence_or_unconfirmed_cleanup_fails_closed() -> Result<()> {
     Ok(())
 }
 
-// R7 run 49629100227: the manager failed after a stop and the harness printed
+// In one CI run the manager failed after a stop and the harness printed
 // only "manager teardown failed". The order is the same here: the session
 // lost its receipt, then the manager exited nonzero with its reason.
 #[tokio::test]

@@ -136,7 +136,7 @@ fn only_the_project_root_takes_folders_when_it_is_set() {
     }
 }
 
-/// Rev 3.3: no existence oracle. Until the walk is under a host root, every
+/// No existence oracle. Until the walk is under a host root, every
 /// failure is `OutsideRoots`; under it, each failure keeps its reason.
 #[test]
 fn outside_the_roots_every_refusal_is_the_same() {
@@ -160,7 +160,7 @@ fn outside_the_roots_every_refusal_is_the_same() {
     assert!(admit(&h.root.join("a/b"), &policy).is_ok());
 }
 
-/// Review M2: the policy proves the state folder before it makes anything
+/// The policy proves the state folder before it makes anything
 /// there: a linked `~/.iii/sandbox` gets nothing in its target.
 #[test]
 fn the_policy_makes_nothing_through_a_linked_state_folder() {
@@ -180,7 +180,7 @@ fn the_policy_makes_nothing_through_a_linked_state_folder() {
     );
 }
 
-/// Round 4: the policy reserves the `.iii` of the home the adapter was made
+/// The policy reserves the `.iii` of the home the adapter was made
 /// with (`in_home`), not the one of `$HOME` now; `new` reserves no `.iii`.
 #[test]
 fn the_policy_reserves_the_iii_of_its_own_home() {
@@ -263,7 +263,7 @@ fn folders_are_admitted_in_order_with_their_modes_all_or_none() {
     ));
 }
 
-/// Rev 3.1: a writable root must not hold iii state outside a `.iii` folder.
+/// A writable root must not hold iii state outside a `.iii` folder.
 #[test]
 fn a_writable_folder_must_not_hold_iii_state_outside_iii() {
     let h = host();
@@ -312,7 +312,7 @@ fn an_open_reserved_object_is_found_by_the_identity_of_its_ancestors() {
     assert!(!holds_open_reserved(root, &[h.root.join(".iii")]));
 }
 
-/// Rev 3.2: only a writable outer folder refuses an overlap.
+/// Only a writable outer folder refuses an overlap.
 #[test]
 fn a_writable_folder_must_not_contain_another_grant() {
     let h = host();
@@ -352,7 +352,7 @@ fn a_writable_folder_must_not_contain_another_grant() {
     }
 }
 
-/// Rev 3.2 between kinds: a writable folder must not be, or hold, an exact
+/// Between kinds: a writable folder must not be, or hold, an exact
 /// file's parent. The chain of the private placement is one such chain.
 #[test]
 fn a_writable_folder_must_not_contain_an_exact_file() {
@@ -414,7 +414,7 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
     );
 }
 
-/// Rev 3.4: an exact file by the folder walk, opened in its own mode, with
+/// An exact file by the folder walk, opened in its own mode, with
 /// the chain of its parent and every directory above it.
 #[test]
 fn a_host_file_is_admitted_by_the_folder_walk() {
@@ -445,7 +445,7 @@ fn a_host_file_is_admitted_by_the_folder_walk() {
     assert!(ro.pin.write_at(b"x", 0).is_err());
 }
 
-/// Rev 3.4: every refusal of the folder walk, and the file's own: a symlink,
+/// Every refusal of the folder walk, and the file's own: a symlink,
 /// a hard link, a directory or special file, a reserved part, and any
 /// failure before the walk is under a host root.
 #[test]
@@ -500,8 +500,8 @@ fn a_host_file_refusal_has_its_reason() {
     );
 }
 
-/// Rev 3.4 through the manager: in order, all or none; the run's file
-/// system check; R9b for a scoped token; a host-kind `EligibleFiles` whose
+/// Through the manager: in order, all or none; the run's file
+/// system check; the scoped token rule; a host-kind `EligibleFiles` whose
 /// chains are the files' parents.
 #[test]
 fn host_files_are_admitted_in_order_all_or_none() {
@@ -530,7 +530,7 @@ fn host_files_are_admitted_in_order_all_or_none() {
     );
     assert_eq!(eligible.chains()[0][0], id(&h.root.join("a")));
     assert_eq!(eligible.chains()[1][0], id(&h.root.join("a/b")));
-    // R9b: a scoped token never grants a writable file.
+    // A scoped token never grants a writable file.
     assert!(matches!(
         vms.admit_host_files(&files, MountAuthority::Scoped),
         Err(SandboxError::ScopeRefused(_))
@@ -557,7 +557,7 @@ fn host_files_are_admitted_in_order_all_or_none() {
     );
 }
 
-/// Rev 3.2 and 3.3: each refused file system by its magic, with a typed text
+/// Each refused file system by its magic, with a typed text
 /// that names the guest path and the file system, never the host path.
 #[test]
 fn file_systems_with_unstable_names_or_identities_are_refused() {
@@ -602,7 +602,7 @@ fn file_systems_with_unstable_names_or_identities_are_refused() {
     assert!(check_filesystem("/in", kind).is_ok());
 }
 
-/// F18 (smoke case 82): an unstable file system keeps its S305 code and its
+/// An unstable file system keeps its S305 code and its
 /// text, and its `fix_note` names its own remedy (another file system), not
 /// the boundary one (/dev/kvm, the root step), which cannot help.
 #[test]
@@ -664,7 +664,7 @@ fn the_exact_placement_is_its_own_root_only() {
     );
 }
 
-/// R7 rev 3, no caps: a file and a folder 70 folders deep, and a writable
+/// No caps: a file and a folder 70 folders deep, and a writable
 /// folder with 20,000 entries and a nested `.iii`, are admitted. The proxy
 /// hides the nested `.iii` (`folder_proxy::view_tests`).
 #[test]
@@ -817,7 +817,7 @@ fn a_placement_file_reserves_by_its_own_label() {
     );
 }
 
-/// R7 code 97, the lane "Mixed folders and files": the seal holds the
+/// The case "Mixed folders and files": the seal holds the
 /// placement file `b` (/dev/shm), and the worker's build directory is in its
 /// workspace under the roots, on another device. One regular file on another
 /// device is disjoint (the host rule), in both orders: a placement run next
@@ -948,7 +948,7 @@ fn manager_fds_are_close_on_exec() {
     drop((owner, reservation, folders, host, set));
 }
 
-/// Rev 3.6: reserves a run of host files (path, read-only) and writable
+/// Reserves a run of host files (path, read-only) and writable
 /// folders, admitted as a start admits them.
 fn run<'a>(
     p: &'a Placed,
@@ -1000,7 +1000,7 @@ fn run<'a>(
     )
 }
 
-/// Rev 3.6e: the umask 002 layout (files 0664, folders 0775), set on
+/// The umask 002 layout (files 0664, folders 0775), set on
 /// purpose, is admitted: a writable host file and a writable folder
 /// reserve. A folder above the file that others can write without the
 /// sticky bit, or a file others can write, is refused; with the sticky bit
@@ -1040,7 +1040,7 @@ fn group_writable_grants_are_admitted() {
     refused(run(&p, "a", &[(&file, false)], &[]).err().unwrap());
 }
 
-/// The one Rev 3.6 refusal: it names no path of either run.
+/// The one first-run-wins refusal: it names no path of either run.
 fn live_overlap<T>(result: Result<T, SandboxError>, host: &Path) {
     let Err(error) = result else {
         panic!("a live overlap was admitted")
@@ -1054,7 +1054,7 @@ fn live_overlap<T>(result: Result<T, SandboxError>, host: &Path) {
     assert!(!text.contains(host.to_str().unwrap()));
 }
 
-/// Rev 3.6, the first run wins: a writable exact file in a live run's
+/// The first run wins: a writable exact file in a live run's
 /// writable folder, and a writable folder that holds a live run's writable
 /// exact file, are refused. Writable folders of two runs may overlap; a
 /// read-only file may be in a live writable folder. The record ends with
@@ -1084,7 +1084,7 @@ fn live_runs_keep_writable_files_out_of_each_others_folders() {
     drop(run(&p, "a", &[], &[&notes]).unwrap());
 }
 
-/// Rev 3.6 for builds, in both orders: a build writes neither in nor above
+/// The first run wins for builds too, in both orders: a build writes neither in nor above
 /// a live run's writable folder, and a run's writable folder is neither in
 /// nor above a live build's writable directory. The same refusal.
 #[test]
@@ -1119,7 +1119,7 @@ fn builds_and_live_writable_folders_do_not_overlap() {
     drop(run(&p, "a", &[], &[&out.join("sub")]).unwrap());
 }
 
-/// Rev 3.6 limits: a folder-only run never refuses on an unproved
+/// Limits: a folder-only run never refuses on an unproved
 /// footprint. It starts next to a live build whose footprint is unproved
 /// (an untrusted parent); an exact-file seal there is still refused.
 #[test]
@@ -1140,7 +1140,7 @@ fn a_folder_run_starts_next_to_an_unproved_build() {
     let file = notes.join("f");
     owner_only(&file);
     let refused = run(&p, "b", &[(&file, false)], &[]).err().unwrap();
-    // R7 soak S1: it names the live build's record.
+    // It names the live build's record.
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m)
             if m.starts_with("unproved writer footprint: ")
@@ -1150,7 +1150,7 @@ fn a_folder_run_starts_next_to_an_unproved_build() {
     drop(writer);
 }
 
-/// Rev 3.6 limits: a build next to a live folder-only run takes only the
+/// Limits: a build next to a live folder-only run takes only the
 /// containment check, no proof. With no file system on the allow list it
 /// still runs; next to a live exact-file seal the proof refuses it.
 #[test]
@@ -1181,7 +1181,7 @@ fn a_build_next_to_a_folder_run_takes_no_proof() {
     drop(seal);
 }
 
-/// Rev 3.6: a folder run whose writable folder holds, or is in, a recorded
+/// A folder run whose writable folder holds, or is in, a recorded
 /// build directory is refused, by the directory's chain.
 #[test]
 fn a_folder_run_is_refused_around_a_recorded_build_dir() {
@@ -1199,7 +1199,7 @@ fn a_folder_run_is_refused_around_a_recorded_build_dir() {
     drop(run(&p, "a", &[], &[&p.roots.join("apart")]).unwrap());
 }
 
-/// Rev 3.6: a run's own build directory may be in its own writable folder,
+/// A run's own build directory may be in its own writable folder,
 /// at the start's build admission (`launch_owned`) and at a later start,
 /// when the directory is recorded for its VM. Another VM's is refused, at
 /// its `worker::start` too.
@@ -1232,7 +1232,7 @@ fn a_run_builds_in_its_own_writable_folder() {
     live_overlap(run(&p, "b", &[], &[&notes]), &p.host);
 }
 
-/// Review probe: a run's own build_dir under its own writable folder.
+/// A run's own build_dir under its own writable folder.
 #[test]
 fn probe_own_build_dir_under_own_folder() {
     use crate::worker_vm::mount_claims::fixture;
@@ -1275,7 +1275,7 @@ fn without_fifo_open<T>(fifo: &Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Rev 3.6: the containment checks read a lineage with `O_PATH`: a FIFO at
+/// The containment checks read a lineage with `O_PATH`: a FIFO at
 /// a build's writable mount or at a recorded build directory never blocks
 /// the check (it holds the claims lock and the base flock).
 #[test]
@@ -1310,7 +1310,7 @@ fn a_fifo_never_blocks_the_containment_check() {
     drop(without_fifo_open(&built, || run(&p, "a", &[], &[&notes])).unwrap());
 }
 
-/// Rev 3.6: a writable folder whose root chain cannot be read (here the
+/// A writable folder whose root chain cannot be read (here the
 /// `..` walk stops at a folder above it with no search permission) is
 /// refused: S501 with no path.
 #[test]
@@ -1334,7 +1334,7 @@ fn a_writable_folder_with_no_root_chain_is_refused() {
     assert!(writable_root(&admitted[0].pin).is_ok());
 }
 
-/// Review probe: a build into `.iii` below a live writable folder (the
+/// A build into `.iii` below a live writable folder (the
 /// folder view hides `.iii`).
 #[test]
 fn probe_build_into_hidden_iii() {
@@ -1352,7 +1352,7 @@ fn probe_build_into_hidden_iii() {
     assert!(r.is_ok(), "{r:?}");
 }
 
-/// Rev 3.6: Compose state under `.iii` (any case, also with trailing dots
+/// Compose state under `.iii` (any case, also with trailing dots
 /// or spaces, at any depth) below a live writable folder is no overlap, in
 /// both orders, also for a recorded build directory: the folder proxy hides
 /// it and never creates, renames or links a `.iii` name (`folder_proxy`
@@ -1405,7 +1405,7 @@ fn compose_state_under_iii_is_no_overlap() {
     drop(run(&p, "a", &[], &[&notes]).unwrap());
 }
 
-/// Rev 3.6: next to a live exact-file seal a build takes the proof, and the
+/// Next to a live exact-file seal a build takes the proof, and the
 /// containment check runs there too: a build into a live writable folder,
 /// or with a writable mount of it, is refused. With only the folder run
 /// live, a writable file mount in the folder is refused by its directory.
@@ -1485,7 +1485,7 @@ fn logged_sees_a_callsite_another_thread_hit_first() {
     assert_eq!(log.matches("logged probe").count(), 1, "{log}");
 }
 
-/// Rev 3.6: the refusal names no path; the host log has the live run's VM
+/// The refusal names no path; the host log has the live run's VM
 /// id, for both orders and for a recorded build directory.
 #[test]
 fn a_live_overlap_logs_the_live_vm_on_the_host() {

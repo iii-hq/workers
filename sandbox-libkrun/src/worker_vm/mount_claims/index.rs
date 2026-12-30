@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 
 /// The most identities in a chain: a path below `PATH_MAX` bytes has at most
-/// `PATH_MAX / 2` parts, plus `/`. The only depth bound (R7 rev 3).
+/// `PATH_MAX / 2` parts, plus `/`. The only depth bound.
 pub(super) const LEVELS: usize = libc::PATH_MAX as usize / 2 + 1;
 
 /// Opens a folder for its identity only: no read access, no blocking FIFO
@@ -33,7 +33,7 @@ pub(super) struct Id {
 pub(super) struct Witness {
     label: PathBuf,
     chain: Vec<Id>,
-    /// A host-admitted exact file (rev 3.4): it is compared by the host rule
+    /// A host-admitted exact file: it is compared by the host rule
     /// and audited against the host file system list, also when a later
     /// generation or build reads it from the ledger.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -140,7 +140,7 @@ fn unknown() -> SandboxError {
     refused("cannot prove a controlled, alias-free directory topology")
 }
 
-/// Rev 3.6: a live run's writable folder root, by its identity chain (`/`
+/// A live run's writable folder root, by its identity chain (`/`
 /// first, the root last). No label and no tree audit: it is matched only by
 /// (device, inode) containment, so a bind view of the root matches too.
 /// `of` also gives the chain of a build directory, with no proof.
@@ -181,7 +181,7 @@ impl FolderRoot {
         Err(unknown())
     }
 
-    /// macOS (R8, C2): [`Self::of`] with `O_SEARCH` (no `O_PATH` there),
+    /// macOS: [`Self::of`] with `O_SEARCH` (no `O_PATH` there),
     /// else a plain directory open; every step `O_NOFOLLOW`.
     #[cfg(target_os = "macos")]
     pub(in crate::worker_vm) fn of(pin: &File) -> Result<Self, SandboxError> {
@@ -248,7 +248,7 @@ impl FolderRoot {
         leaf.is_some_and(|l| self.chain.iter().any(|x| same(x, l)))
     }
 
-    /// The Rev 3.4 host rule for a candidate that takes the proof: the end of
+    /// The host folder rule for a candidate that takes the proof: the end of
     /// `chain` on this root's device through another mount (a bind view)
     /// cannot be proved apart. `unknown` then.
     pub(super) fn host_rule(&self, chain: &[Id]) -> Result<(), SandboxError> {
@@ -259,7 +259,7 @@ impl FolderRoot {
     }
 }
 
-/// Rev 3.6: how many entries of `chain`, from `/`, are above the deepest
+/// How many entries of `chain`, from `/`, are above the deepest
 /// `.iii` name of `named` and `rest`. A root among them holds the candidate
 /// only through Compose state, which the folder proxy hides and never
 /// creates, renames or links at any depth: no overlap. `named` names `chain`
@@ -404,7 +404,7 @@ fn trusted_metadata(m: &std::fs::Metadata, ancestor: bool) -> Result<(), Sandbox
     Ok(())
 }
 
-/// Rev 3.6e: group write is allowed. The boundary is what the worker can
+/// Group write is allowed. The boundary is what the worker can
 /// reach, and a run pins by identity: a replaced file gives ESTALE, and a
 /// folder op walks with openat2 and checks (dev, ino). A group member who can
 /// write the content does not widen that reach. Another owner than this user
@@ -424,7 +424,7 @@ impl Witness {
         &self.label
     }
 
-    /// Rev 3.6: the part of the chain a live writable folder can hold: below
+    /// The part of the chain a live writable folder can hold: below
     /// the deepest `.iii` name of the label (`hidden_depth`).
     pub(super) fn visible(&self) -> &[Id] {
         &self.chain[hidden_depth(&self.chain, &self.label, Path::new(""))..]
@@ -485,15 +485,15 @@ impl Witness {
         Ok(w)
     }
 
-    /// Rev 3.6d: the adapter state folder, which `lock_build_dirs` proved
+    /// The adapter state folder, which `lock_build_dirs` proved
     /// private (`state_dir`) and holds open as `proven`. The walk must end
-    /// at that folder (review L4): a link on `path` names another one.
+    /// at that folder: a link on `path` names another one.
     pub(super) fn state(path: &Path, proven: &File) -> Result<Self, SandboxError> {
         let (w, fd) = Self::walk(path, false)?;
         if !fd.metadata().map_err(state_io)?.is_dir()
             || w.chain.last() != Some(&identity(proven.as_fd())?)
         {
-            // Review L4: the state folder, not an unknown topology.
+            // The state folder, not an unknown topology.
             tracing::warn!(path = %path.display(), "the state folder path names another folder");
             return Err(SandboxError::StateFolderRefused(
                 "adapter state folder `~/.iii/sandbox/workers` is not the folder its path names; check for a link on its path".into(),
@@ -512,7 +512,7 @@ impl Witness {
         Ok(w)
     }
 
-    /// Rev 3.4: a host-admitted exact file, compared and audited by the host
+    /// A host-admitted exact file, compared and audited by the host
     /// rules.
     #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn host_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
@@ -610,13 +610,13 @@ impl Witness {
         Ok(())
     }
 
-    /// Rev 3.4: the control (the adapter base) against a host-admitted leaf.
+    /// The control (the adapter base) against a host-admitted leaf.
     #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn exclude_host_leaf(&self, leaf: &Self) -> Result<(), SandboxError> {
         self.host_rule(leaf, false)
     }
 
-    /// Rev 3.4: the rule when either scope is a host-admitted or a placement
+    /// The rule when either scope is a host-admitted or a placement
     /// leaf, one regular file with one link.
     /// - Another device: disjoint, unless one chain holds the other (a mount
     ///   of that file system inside it), which is refused. Identities match
@@ -669,7 +669,7 @@ impl Witness {
     }
 }
 
-/// Rev 3.4: a host-admitted leaf may be on any local file system except
+/// A host-admitted leaf may be on any local file system except
 /// those whose names or identities are not stable, and overlayfs.
 #[cfg(target_os = "linux")]
 fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxError> {
@@ -683,7 +683,7 @@ fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxErro
 
 /// Every object at or under `fd` is trusted and on the root's device and
 /// mount. Depth-first with an explicit stack, one descriptor per level and
-/// no recursion. No count bound (R7 rev 3: the host is the limit); `depth`
+/// no recursion. No count bound (the host is the limit); `depth`
 /// (the parts above `fd`) plus the levels below stay within `LEVELS`, as for
 /// any path.
 fn audit(fd: &File, root: Id, depth: usize) -> Result<(), SandboxError> {
@@ -778,7 +778,7 @@ fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
     }
 }
 
-/// Rev 3.6e, by owner and mode alone (synthetic stat values: a test cannot
+/// By owner and mode alone (synthetic stat values: a test cannot
 /// chown).
 #[cfg(test)]
 mod trust_tests {
@@ -810,7 +810,7 @@ mod trust_tests {
         }
     }
 
-    /// Review L4: the control witness names the folder that was proven and
+    /// The control witness names the folder that was proven and
     /// locked, not one a path resolves to later.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
@@ -923,7 +923,7 @@ mod host_tests {
         assert!(unknown_topology(direct.exclude(&build, true).unwrap_err()));
     }
 
-    /// R7 code 97: a placement file (one regular file in /dev/shm) next to a
+    /// A placement file (one regular file in /dev/shm) next to a
     /// build directory on another device is disjoint, in either order; the
     /// same device on another mount stays unknown.
     #[test]
@@ -945,7 +945,7 @@ mod host_tests {
         assert!(unknown_topology(b.exclude(&alias, false).unwrap_err()));
     }
 
-    /// Rev 3.6: a candidate that takes the proof is compared with each live
+    /// A candidate that takes the proof is compared with each live
     /// writable folder root by the host rule: on the root's device through
     /// another mount (a bind view of a part of it) is unknown; the same
     /// mount or another device is decided by containment alone.
@@ -1103,7 +1103,7 @@ mod host_tests {
         }
     }
 
-    /// F18 (smoke case 82): S305 with the same text, and the file system's
+    /// S305 with the same text, and the file system's
     /// own remedy, not the boundary one.
     #[test]
     fn a_host_leaf_on_an_unstable_file_system_names_its_own_remedy() {

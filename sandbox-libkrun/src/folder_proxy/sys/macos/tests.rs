@@ -1,4 +1,4 @@
-//! The macOS walk on real APFS folders (R8, C2).
+//! The macOS walk on real APFS folders.
 use super::*;
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt, symlink};

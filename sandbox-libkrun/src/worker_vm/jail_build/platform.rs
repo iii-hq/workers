@@ -4,7 +4,7 @@
 // This software is patent protected. We welcome discussions - reach out at team@iii.dev
 // See LICENSE and PATENTS files for details.
 
-//! A jail build of a binary package, for the R7 `jail-build` lane. The
+//! A jail build of a binary package, for the `jail-build` platform test. The
 //! acceptance unit has no network, so the base image is the host's
 //! `busybox-static`, put in the rootfs cache as a pull would. From there the
 //! build is the product's: [`jail_build_command`], its cgroup leaf,
@@ -25,7 +25,7 @@ use crate::cli::local_worker::jail_build::jail_build_command;
 use crate::cli::local_worker::open_build_export;
 
 /// The base image of the lane: a name no registry serves.
-pub(in crate::worker_vm) const OFFLINE_BASE: &str = "r7.invalid/busybox-static:offline";
+pub(in crate::worker_vm) const OFFLINE_BASE: &str = "platform.invalid/busybox-static:offline";
 const BUILD_LIMIT: Duration = Duration::from_secs(60);
 
 /// Put the host's static busybox in the rootfs cache as [`OFFLINE_BASE`]:
@@ -38,7 +38,7 @@ fn seed_base() -> Result<PathBuf> {
         .context("no busybox-static on this host")?;
     let root = crate::cli::rootfs_cache::canonical_path(OFFLINE_BASE);
     let bin = root.join("bin");
-    // Rev 3.6f: strict cache entries, as a pull leaves them, under any umask.
+    // Strict cache entries, as a pull leaves them, under any umask.
     crate::cli::rootfs_cache::private_cache_root(root.parent().context("no cache folder")?)?;
     std::fs::create_dir_all(&bin)?;
     {
@@ -174,7 +174,7 @@ const FAILURE_WORDS: &[&str] = &[
     "not found",
 ];
 
-/// A failed build's output for a panic, the cause first (R7 prints two
+/// A failed build's output for a panic, the cause first (the platform test prints two
 /// lines): the first line of `errors` (stderr) that names a failure, then its
 /// last line, each at most [`LINE_MAX`] bytes; then the last 2 KiB of `all`.
 /// The adapter's own log lines (a timestamp first) are not the build's.

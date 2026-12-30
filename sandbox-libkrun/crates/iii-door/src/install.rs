@@ -1,5 +1,4 @@
-//! `install` and `uninstall` (root only; design sections 4, 12; review M4,
-//! M5, D1, L5).
+//! `install` and `uninstall` (root only).
 //!
 //! ```text
 //! install:

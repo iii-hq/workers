@@ -1,4 +1,4 @@
-//! The trust file [`crate::paths::TRUST_FILE`] (design sections 3, 12):
+//! The trust file [`crate::paths::TRUST_FILE`]:
 //! extra keys (CI and dev keys) and hash pins. Release keys are compiled in
 //! and never appear here.
 //!
@@ -28,7 +28,7 @@
 //!   [`check_trust_path`].
 //!
 //! `install` REPLACES this file (never merges) and prints every line it
-//! removed (review L5).
+//! removed.
 
 use crate::{
     error::DoorError,

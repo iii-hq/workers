@@ -21,10 +21,10 @@ pub(in crate::cli::sealed_vm) const FIXED_DEVICES: usize = 8;
 /// `KRUN_WORKDIR`, empty `KRUN_RLIMITS`, `KRUN_ENV=` and 20-digit
 /// `KRUN_BOOT_START_NS` words (95 B); the ` -- ` epilog (5 B); the NUL. That
 /// is 251 B; the rest is room for a word that a VMM update adds. aarch64
-/// (HVF, R8 spike S0): 230 B measured with the NUL, no device on the line
+/// (HVF): 230 B measured with the NUL, no device on the line
 /// (they are in the device tree, `per_device` 0), and the same 2048 B limit.
 const BASE: usize = 320;
-/// The aarch64 base that S0 measured (`/proc/cmdline` 1082 chars less the
+/// The aarch64 base as measured (`/proc/cmdline` 1082 chars less the
 /// 853 B of the 11 pairs, plus the NUL).
 #[cfg(test)]
 const AARCH64_MEASURED_BASE: usize = 230;
@@ -121,14 +121,14 @@ mod tests {
         let long = format!("/{}", "w".repeat(1800));
         let env = planned_env(&"f".repeat(32), &long, 32768);
         assert_eq!(check(&env, 0), Err(StartupFailure::GuestCommandLine));
-        // The R7 P0 layout, one device per exact file, never fits on x86;
+        // A layout with one device per exact file, never fits on x86;
         // on aarch64 the devices cost nothing on the line.
         assert!(length(&widest(), FIXED_DEVICES + 64, DEVICE_ENTRY) > GUEST_CMDLINE_LIMIT);
         assert!(length(&widest(), FIXED_DEVICES + 64, 0) <= GUEST_CMDLINE_LIMIT);
         assert_eq!(check(&widest(), 64).is_err(), cfg!(target_arch = "x86_64"));
     }
 
-    /// S0 on the Mac: 1082 chars with 11 pairs of 853 B and 15, 45 or 5
+    /// Measured on a Mac: 1082 chars with 11 pairs of 853 B and 15, 45 or 5
     /// devices alike. The bound covers that base, with room.
     #[test]
     fn the_aarch64_line_has_no_devices_and_a_smaller_base() {

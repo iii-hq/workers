@@ -138,7 +138,7 @@ fn refusal(case: &Case) -> String {
     error
 }
 
-/// Smoke case 47: the adapter, its folder proxy and its boot owner ended;
+/// The adapter, its folder proxy and its boot owner ended;
 /// the boot owner retired the VM's leaf. A new adapter releases the claim,
 /// removes the staging folder, and the key starts.
 #[test]
@@ -286,7 +286,7 @@ fn a_jail_claim_with_its_stages_unmounted_is_released() {
     assert!(!stage.exists());
 }
 
-/// Smoke case 47 on the jail, a kill of Compose's unit: the launcher died
+/// On the jail, a kill of Compose's unit: the launcher died
 /// before its unmount receipt, so the boot owner wrote that failure, then
 /// retired the leaf. With the adapter, the folder proxy and the boot owner
 /// gone, a new adapter releases the claim and removes the staging folder.
@@ -311,7 +311,7 @@ fn a_jail_claim_whose_launcher_was_killed_is_released() {
     assert!(!case.claim().exists());
 }
 
-/// The soak on the jail: the adapter alone was killed during the sealed
+/// On the jail: the adapter alone was killed during the sealed
 /// start, after the boot owner took the drain witness. The boot owner then
 /// stopped the start and retired the leaf, with the witness still taken.
 /// With the adapter, the folder proxy and the boot owner gone, a new adapter

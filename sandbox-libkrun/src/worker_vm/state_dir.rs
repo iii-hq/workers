@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Rev 3.6d: the adapter's own folders, from its root (`~/.iii/sandbox`)
+//! The adapter's own folders, from its root (`~/.iii/sandbox`)
 //! down to the state folder, are private under any umask. The folders above
 //! the root are the host's: they may be group-writable.
 
@@ -24,7 +24,7 @@ use crate::sandbox_daemon::SandboxError;
 /// adapter folder is made 0700 inside its proven parent. Returns `base`
 /// opened read-only, to lock and to name the folder by identity.
 ///
-/// Rev 3.6h: the proof also checks the state folder's own entries
+/// The proof also checks the state folder's own entries
 /// (`STATE_ENTRIES`, and the counter's `state.json`). After it, only this
 /// user (or root) can write the folder: path operations of this user in it
 /// (`Marker::create`, `store_build_dir`, a release) are safe.
@@ -34,7 +34,7 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
     Ok(dir)
 }
 
-/// Rev 3.6h: the state folder's own entries (`STATE_ENTRIES`) and the
+/// The state folder's own entries (`STATE_ENTRIES`) and the
 /// counter's `state.json`; with `fix`, group and other write go.
 fn state_entries(dir: &File, base: &Path, fix: bool) -> Result<(), SandboxError> {
     let who = "the adapter state folder:";
@@ -51,12 +51,12 @@ fn state_entries(dir: &File, base: &Path, fix: bool) -> Result<(), SandboxError>
     }
 }
 
-/// The same walk without the host folder rule and without a mode change
-/// (review L7): a destroy, like a marker release, never fails on a later
+/// The same walk without the host folder rule and without a mode change: a
+/// destroy, like a marker release, never fails on a later
 /// change to the host's folders. The adapter's own folders still must be
 /// real folders of this user that others cannot write, and the state
 /// folder's own entries what `STATE_ENTRIES` says, none that others could
-/// write (Rev 3.6h, review L6; a destroy's `launch_key` reads the claims
+/// write (a destroy's `launch_key` reads the claims
 /// folder).
 pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
     let dir = walk(root, base, false)?;
@@ -91,19 +91,19 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     Ok(dir)
 }
 
-/// Rev 3.6d: the host's folders, `/` down to `host`, each opened from its
+/// The host's folders, `/` down to `host`, each opened from its
 /// parent's descriptor and, with `rules`, held by this user or root and not
 /// writable by others unless sticky (`above`). The one walk of that rule:
 /// the adapter state folder, the image cache, the sealed image cache and
 /// `~/.iii/lib` take it. `nearest` names `host` in a refusal, `above_name`
 /// the others. Returns `host` opened, and its resolved path.
 ///
-/// Review round 2: `host` is resolved one name at a time, and each link is
+/// `host` is resolved one name at a time, and each link is
 /// read from the proven folder that holds it. So the rule holds both
 /// chains: every folder that holds a name of `host` or of a link target
 /// (`$HOME` and above for a linked `~/.iii`), and every folder of the
 /// target. A linked `~/.iii` (moved to another disk) is not refused.
-/// Review round 5: with `rules`, a link in a shared sticky folder also
+/// With `rules`, a link in a shared sticky folder also
 /// takes `link_owner_fault`.
 fn host_walk(
     host: &Path,
@@ -275,8 +275,8 @@ impl Walk {
     }
 }
 
-/// Round 4 review: the file `path` names, by the walk of `host_walk`: every
-/// folder that holds a name of `path` or of a link target takes the 3.6d
+/// The file `path` names, by the walk of `host_walk`: every
+/// folder that holds a name of `path` or of a link target takes the folder
 /// rule, and the last name, once no link, is stat'd from the proven folder
 /// that holds it. `nearest` names that file in an error, `above` the
 /// folders; the text names no path.
@@ -302,15 +302,15 @@ fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
     })
 }
 
-/// Round 4: the 3.6d rule for `~/.iii` (`iii`, which exists) and every
+/// The folder rule for `~/.iii` (`iii`, which exists) and every
 /// folder above it, `$HOME` among them, for the image cache, the sealed
 /// image cache and `~/.iii/lib`. The error text names no path.
 ///
-/// Decision 3: on these paths `$HOME` (the folder that holds `.iii`) and
+/// On these paths `$HOME` (the folder that holds `.iii`) and
 /// `~/.iii` also take `group_rule`. The state folder's walk does not come
 /// here: it calls `host_walk` itself.
 ///
-/// Review F2: `.iii` is resolved from the held folders of `$HOME`, and
+/// `.iii` is resolved from the held folders of `$HOME`, and
 /// `group_rule` also takes the folder that holds the resolved `~/.iii` and
 /// each folder that holds a link on its chain, by their held descriptors.
 /// One who can write any of them could swap `~/.iii`.
@@ -329,7 +329,7 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
         let todo = VecDeque::from([dot_iii.to_owned()]);
         walk.go(todo, "`~/.iii`", above, true, true, Some(&mut holders))?;
         let iii_dir = walk.held.pop().expect("`~/.iii` was entered");
-        // Review G2: a `~/.iii` that resolves to `/` has no folder that holds it.
+        // A `~/.iii` that resolves to `/` has no folder that holds it.
         let Some(parent_dir) = walk.held.last() else {
             return Err(refused(
                 "`~/.iii`",
@@ -360,14 +360,14 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
 const HOLDER: &str = "a folder that holds `~/.iii` or a link to it";
 const HOLDER_FIX: &str = "run `chmod g-w` on that folder (the warning log names it)";
 
-/// Decision 3: `dir` (`$HOME`, `~/.iii` or a `HOLDER`, at `path`), when
+/// `dir` (`$HOME`, `~/.iii` or a `HOLDER`, at `path`), when
 /// its group can write it, must have this user's private group
-/// (`private_group`, the one rule of M1), or another user of that group
+/// (`private_group`, the one rule for a private group), or another user of that group
 /// could swap what is in it. Any failed lookup is not private; on macOS no
 /// group is. `name` names the folder, `fix` is the remedy; the text names
 /// no path.
 ///
-/// Review F1: a sticky folder of root or this user, the owners the 3.6d
+/// A sticky folder of root or this user, the owners the
 /// sticky rule trusts, is not held to it. There the sticky bit already
 /// stops others from renaming this user's entries, which is the swap this
 /// rule guards against. So `/tmp`, the home when HOME is unset and the uid
@@ -445,7 +445,7 @@ thread_local! {
 /// How `refused` names `<vm_id>`.
 const VM_FOLDER: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
 
-/// Rev 3.6h: `<vm_id>` in the proven state folder `base` (at `shown`), made
+/// `<vm_id>` in the proven state folder `base` (at `shown`), made
 /// 0700 when missing, locked down (`vm_dir_locked`), and then its entries
 /// in `VM_ENTRIES` checked. After this, only this user (or root) can write
 /// the folder, and nothing planted before the lock-down is in use: path
@@ -464,7 +464,7 @@ pub(super) fn vm_dir_proven(base: &File, shown: &Path, id: &str) -> Result<File,
 /// write.
 pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
     let path = shown.join(id);
-    // Review L7: the refusal names the VM.
+    // The refusal names the VM.
     let folder = format!("VM {id}: {VM_FOLDER}");
     let dir = own_child(base, id.as_ref(), &folder, &path)?;
     let m = dir
@@ -485,7 +485,7 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
     if let Some(why) = acl_fault(&dir) {
         return Err(refused(&folder, &path, why));
     }
-    // Review M4: exactly 0700; only a lost group or other write is told.
+    // Exactly 0700; only a lost group or other write is told.
     if m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
             .map_err(|e| refused(&folder, &path, format!("cannot be set to 0700 ({e})")))?;
@@ -499,7 +499,7 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
     Ok(dir)
 }
 
-/// Rev 3.6h: in the overlay start without a build, the one entry of the
+/// In the overlay start without a build, the one entry of the
 /// guest's `root/` the adapter uses, its data disk `root/upper.ext4`, by the
 /// rules of `VM_ENTRIES`. Nothing else in `root/` is read.
 pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<(), SandboxError> {
@@ -518,7 +518,7 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
     )
 }
 
-/// Review H1: the guest's `root/` in the proven `vm`, before a start uses it.
+/// The guest's `root/` in the proven `vm`, before a start uses it.
 /// A missing one is made 0755 (the guest's `/`) under any umask. One that
 /// others could write, or a group other than this user's private group, is
 /// not used again (`replace_root`). A kept one holds only entries of this
@@ -610,9 +610,9 @@ struct Account {
 
 /// Whether `gid` is this user's private group: the effective group, with
 /// the user's number and name, no member but the user, and the primary
-/// group of no other account (review M1: `gr_mem` never lists those). Any
-/// failed lookup is not private. It runs only for a lax `root/`, and
-/// (decision 3) for a `$HOME` or `~/.iii` its group can write.
+/// group of no other account (`gr_mem` never lists those). Any
+/// failed lookup is not private. It runs only for a lax `root/`, and for a
+/// `$HOME` or `~/.iii` its group can write.
 pub(crate) fn private_group(gid: u32) -> bool {
     use nix::unistd::{Gid, Group, Uid, User};
     #[cfg(test)]
@@ -773,20 +773,20 @@ fn replace_root(vm: &File, shown: &Path, id: &str, carry: bool) -> Result<String
 /// FIFO, a socket or a device; this user's; a file with one name.
 #[derive(Clone, Copy)]
 enum Entry {
-    /// A folder of the adapter: exactly 0700 (review M4).
+    /// A folder of the adapter: exactly 0700.
     Folder,
     /// The guest's `root/`: its mode stays as it is here. A start decides
     /// on it (`root_proven`), and a `root` that others could write is not
-    /// used again (review H1).
+    /// used again.
     Guest,
     /// A large file kept in place, the data disk or a rotated log: exactly
-    /// 0600 by `fchmod` (review M4). A descriptor opened before stays open
+    /// 0600 by `fchmod`. A descriptor opened before stays open
     /// (a known limit).
     Disk,
     /// A file of at most this many bytes. One with any group or other bit
     /// is made again (read, written to a new 0600 file, renamed over it), so
     /// no descriptor opened before the lock-down reads or writes the file at
-    /// the name (review M4).
+    /// the name.
     Small(u64),
     /// The current log, `console.log`. One with any group or other bit is
     /// rotated (`rotated`): nothing is copied or lost, whatever its size.
@@ -795,7 +795,7 @@ enum Entry {
 
 const SMALL: u64 = 64 * 1024;
 
-/// Rev 3.6h: the entries of `<vm_id>/` the adapter itself uses. Others are
+/// The entries of `<vm_id>/` the adapter itself uses. Others are
 /// the VM's data (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) or
 /// names made with O_EXCL (`build-<pid>-<seq>`, the temp files); the
 /// contents of `root/` are the guest's and never read.
@@ -810,10 +810,10 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
     (super::CONSOLE_LOG_OLD, Entry::Disk),
 ];
 
-/// Rev 3.6h: the entries of the state folder the adapter itself uses. The
+/// The entries of the state folder the adapter itself uses. The
 /// claim records in `SEALS`, the `.active-build-writer-<n>` records and the
 /// `.active-build-owner-<n>` and `.active-build-child-<n>` records beside
-/// them have variable names: made with O_EXCL (or linked whole, R7 soak S1),
+/// them have variable names: made with O_EXCL (or linked whole),
 /// and read only when a regular 0600 file of this user with one name.
 const STATE_ENTRIES: &[(&str, Entry)] = &[
     (super::mount_claims::SEALED_INSTANCES, Entry::Folder),
@@ -832,7 +832,7 @@ fn check_entries(
     fix: bool,
 ) -> Result<(), SandboxError> {
     for &(shown, entry) in list {
-        // Review L1: a small file that a writer replaced while it was made
+        // A small file that a writer replaced while it was made
         // private is checked again.
         let mut tries = 0;
         while !check_entry(dir, path, who, shown, entry, fix)? {
@@ -887,7 +887,7 @@ fn check_entry(
     if !folder && st.st_nlink as u64 != 1 {
         return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
     }
-    // P17: the adapter's own entries, not the guest's folders.
+    // The adapter's own entries, not the guest's folders.
     #[cfg(target_os = "macos")]
     if !matches!(entry, Entry::Guest) {
         let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
@@ -911,13 +911,13 @@ fn check_entry(
     // `st_mode` is a u16 on macOS.
     #[allow(clippy::useless_conversion)]
     let mode = u32::from(st.st_mode) & 0o7777;
-    // Review M4: exact modes. Only a lost group or other write is told.
+    // Exact modes. Only a lost group or other write is told.
     let lax = match entry {
         Entry::Folder | Entry::Small(_) | Entry::Log => mode & 0o077 != 0,
         Entry::Disk => mode != 0o600,
         Entry::Guest => false,
     };
-    // Review L6: with no fix (`reach`), an entry others could write is not
+    // With no fix (`reach`), an entry others could write is not
     // used; a start makes it private.
     if !fix && lax && mode & 0o002 != 0 {
         return Err(bad("could be written by other users".into()));
@@ -951,7 +951,7 @@ fn check_entry(
 /// `bound`: a descriptor opened on the old file no longer reads or writes
 /// the file at the name.
 ///
-/// Review L1: this runs without the flock, next to writers that hold it
+/// This runs without the flock, next to writers that hold it
 /// (`at::replace_file`, always 0600). The new file has a name of its own,
 /// and it goes over `name` only while `name` is still the file read: a
 /// writer that replaced it meanwhile wins, and `false` says to check again.
@@ -997,13 +997,13 @@ fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Review L7: a lax `console.log` (an older adapter's) rotates as a full one
+/// A lax `console.log` (an older adapter's) rotates as a full one
 /// does: renamed over `console.log.1`, set 0600 on its descriptor, and a new
 /// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
 /// lost. A descriptor opened before writes only the rotated file, which the
 /// adapter never writes again.
 ///
-/// Review M2: as `remade`, this runs without the flock. Only the file that
+/// As `remade`, this runs without the flock. Only the file that
 /// was opened is moved: when `name` is another file now (a proof that
 /// raced, or a new instance's log), `false` says to check again. A writer
 /// between that check and the rename is a known window.
@@ -1074,7 +1074,7 @@ fn own_rules(
     if let Some(why) = acl_fault(dir) {
         return Err(refused(name, path, why));
     }
-    // Review M4: exactly 0700 (an older adapter under umask 022 left
+    // Exactly 0700 (an older adapter under umask 022 left
     // 0755); only a lost group write is told.
     if fix && m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
@@ -1086,7 +1086,7 @@ fn own_rules(
     Ok(())
 }
 
-/// P17 on macOS: why an access control list of `dir` lets another user
+/// On macOS: why an access control list of `dir` lets another user
 /// than its owner write it (deny entries pass); `None` when none does. A
 /// list that cannot be read counts as one (fail closed).
 #[cfg(target_os = "macos")]
@@ -1147,7 +1147,7 @@ pub(super) fn private_dirs(path: &Path) -> std::io::Result<()> {
 
 /// A folder above the adapter's own: held by this user or root, and not
 /// writable by others unless sticky. Group write is allowed. macOS: no ACL
-/// entry lets another user write it (P17).
+/// entry lets another user write it.
 fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxError> {
     let m = dir
         .metadata()
@@ -1155,7 +1155,7 @@ fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxEr
     if let Some(fault) = host_fault(m.uid(), m.mode(), euid) {
         return Err(refused(name, path, fault));
     }
-    // Review G6 L3: an ACL entry that lets another user write a folder
+    // An ACL entry that lets another user write a folder
     // above the adapter's own is a lax mode too (`~/.iii` and above).
     #[cfg(target_os = "macos")]
     if let Some(why) = acl_fault(dir) {
@@ -1164,14 +1164,14 @@ fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxEr
     Ok(())
 }
 
-/// Review round 5: the kernel's `protected_symlinks` rule, which macOS does
+/// The kernel's `protected_symlinks` rule, which macOS does
 /// not have. In a sticky folder that others can write (`/tmp`), another
-/// user can own a link and repoint it at any time, and the 3.6d rule passes
+/// user can own a link and repoint it at any time, and the folder rule passes
 /// that folder. Such a link is followed only when this user, root or the
 /// folder's owner owns it. A link in any other folder can be replaced only
 /// by one who can write the folder, which `host_fault` already holds.
 ///
-/// Review G1: a sticky folder that only its group can write (1770) is
+/// A sticky folder that only its group can write (1770) is
 /// shared too. Its owner's group may be shared, and `group_rule` does not
 /// hold a sticky folder of this user or root to a private group, so a link
 /// that a group member owns there would stay theirs to repoint.

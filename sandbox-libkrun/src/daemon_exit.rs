@@ -177,8 +177,8 @@ fn new_cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::Own
         let (r, w) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?;
         Ok((r, w))
     }
-    // macOS: `platform::pipe` makes both ends under the descriptor lock
-    // (P40), closing the window for every spawn that takes that lock too.
+    // macOS: `platform::pipe` makes both ends under the descriptor lock,
+    // closing the window for every spawn that takes that lock too.
     #[cfg(target_os = "macos")]
     return crate::sealed::platform::pipe();
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

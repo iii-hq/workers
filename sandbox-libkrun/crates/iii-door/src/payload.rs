@@ -1,4 +1,4 @@
-//! The payload descriptor (design sections 4.2, 12; review M1, H2).
+//! The payload descriptor.
 //!
 //! ```text
 //! payload-fd ── check_sealed: memfd, regular, seals ⊇ WRITE|GROW|SHRINK|SEAL, 64 B <= size <= 256 MiB, owner x bit

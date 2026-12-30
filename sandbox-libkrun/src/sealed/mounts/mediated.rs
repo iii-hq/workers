@@ -2,7 +2,7 @@
 //! 0700 project directly under the system sticky tmpfs /dev/shm and retains its FD.
 //! Only direct, host-created leaves are eligible: regular files of the service UID
 //! with owner rw and one link, without exec, set-ID, sticky or o+w bits (group rw is
-//! allowed, Rev 3.6e: the 0700 placement keeps the group out). The service UID, root, mount
+//! allowed: the 0700 placement keeps the group out). The service UID, root, mount
 //! namespace administrator and state allocator are trusted: they do not delegate
 //! these FDs, introduce bind views, create links outside the placement, put state
 //! on this tmpfs, or migrate state there during the generation. All provisioner
@@ -11,7 +11,7 @@
 //! cooperating host processes, not an adversarial same-UID peer. Without these
 //! authorities pass None, never derive the provisioner receipt from the request.
 //!
-//! Rev 3.4, the managed route: with no provisioned placement, each exact file is
+//! The managed route: with no provisioned placement, each exact file is
 //! admitted by the host folder rules instead (`EligibleFiles::host`).
 use super::*;
 
@@ -65,7 +65,7 @@ fn tmpfs(fd: &File) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-/// Rev 3.6e: a pin in the placement may have group rw (a umask 002 user's
+/// A pin in the placement may have group rw (a umask 002 user's
 /// file); the 0700 placement keeps the group out. It is a regular file of
 /// this euid with owner rw and one link, without exec, set-ID, sticky or o+w
 /// bits.
@@ -105,7 +105,7 @@ impl EligibleFiles {
         &self.pins
     }
 
-    /// Linux only: the private tmpfs placement (R8: macOS has the managed
+    /// Linux only: the private tmpfs placement (macOS has the managed
     /// route alone).
     #[cfg(target_os = "linux")]
     /// `manager` is mandatory; `other` includes every other configured state root.
@@ -187,7 +187,7 @@ impl EligibleFiles {
         })
     }
 
-    /// Rev 3.4: `files` were admitted, in `mounts` order, by the host folder
+    /// `files` were admitted, in `mounts` order, by the host folder
     /// rules (walk, roots, reserved state, `nlink == 1`, file system). The
     /// declarations pass the same checks as the placement's files.
     pub(crate) fn host(
@@ -381,8 +381,8 @@ pub(crate) mod tests {
         (project, tempfile::tempdir_in("/tmp").unwrap(), mounts)
     }
 
-    /// Rev 3.6e: a pin may have group rw, as a umask 002 user makes it (the
-    /// R7 `mixed` lane's 0660 B). o+w, exec, set-ID or sticky bits and a
+    /// A pin may have group rw, as a umask 002 user makes it (the
+    /// `mixed` platform test's 0660 B). o+w, exec, set-ID or sticky bits and a
     /// second link are refused.
     #[test]
     fn a_placement_pin_may_have_group_rw_but_not_o_w() {

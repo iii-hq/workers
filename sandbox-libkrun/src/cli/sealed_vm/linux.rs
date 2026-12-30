@@ -323,7 +323,7 @@ fn vmm_exit(status: std::process::ExitStatus) -> io::Result<()> {
 }
 
 /// Why the door cannot run this adapter as the VMM here, for
-/// `adapter::info` (the reason a start would give, G4); `None` on a host that
+/// `adapter::info` (the reason a start would give); `None` on a host that
 /// needs no door.
 pub(super) fn door_unavailable() -> Option<String> {
     door::unavailable(Role::Vmm, door::REASON_MAX - "vm: ".len())
@@ -542,7 +542,7 @@ async fn boot(
         .as_deref()
         .map(|p| pin_staged(p, true))
         .transpose()?;
-    // F2 order: the folders, the exact files, then the snapshot.
+    // Order: the folders, the exact files, then the snapshot.
     if workspace.is_some() {
         specs.push(MountSpec::source_snapshot());
     }
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(none.to_string(), "the VMM is not in its cgroup");
     }
 
-    /// The door's reason is the VM's line in `seal_unavailable` (G4), within
+    /// The door's reason is the VM's line in `seal_unavailable`, within
     /// Compose's limit after `vm: `; a host that needs no door, or a door
     /// that is ready, adds none.
     #[test]

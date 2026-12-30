@@ -13,15 +13,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
-SPEC = importlib.util.spec_from_file_location('r7_stage_execute', INFRA / 'execute.py')
+INFRA = Path(__file__).resolve().parents[2] / 'platform-ci'
+SPEC = importlib.util.spec_from_file_location('pt_stage_execute', INFRA / 'execute.py')
 EXEC = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(EXEC)
 OBS_SPEC = importlib.util.spec_from_file_location('observations', INFRA / 'observations.py')
 OBS = importlib.util.module_from_spec(OBS_SPEC)
 OBS_SPEC.loader.exec_module(OBS)
 FAILED = (b'running 1 test\ntest x ... FAILED\n\nfailures:\n\n---- x stdout ----\n::error::from the candidate\n'
-          b'R7 reference passed: forged\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; '
+          b'Platform reference passed: forged\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; '
           b'5 filtered out; finished in 0.10s\n')
 
 
@@ -33,13 +33,13 @@ PANICKED = (b'running 1 test\ntest ' + CASE.encode() + b' ... FAILED\n\nfailures
 
 
 def panic(path):
-    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; r7_accept_panic "$2"',
+    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; pt_accept_panic "$2"',
                            'test', str(INFRA / 'diagnostics.sh'), str(path)],
                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
 
 
 def detail(path, status):
-    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; r7_accept_detail "$2" "$3"',
+    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; pt_accept_detail "$2" "$3"',
                            'test', str(INFRA / 'diagnostics.sh'), str(path), str(status)],
                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
 
@@ -58,7 +58,7 @@ class StageDiagnostics(unittest.TestCase):
         # connecting to systemd or inheriting candidate stdout/stderr.
         return subprocess.run(['/bin/bash', '-euc',
                                'source "$1"; isolated_unit() { return "$1"; }; '
-                               'r7_unit "$2" isolated_unit "$3"; printf after',
+                               'pt_unit "$2" isolated_unit "$3"; printf after',
                                'test', str(INFRA / 'diagnostics.sh'), role, str(status)],
                               env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
 
@@ -75,11 +75,11 @@ class StageDiagnostics(unittest.TestCase):
             with self.subTest(role=role, code=code):
                 r = self.unit(role, code)
                 self.assertEqual(r.returncode, code)
-                self.assertEqual(r.stdout.splitlines(), [f'R7 unit start: {role}'])
-                self.assertEqual(r.stderr.splitlines(), [f'R7 unit failed: {role}; phase={label}; status={code}'])
+                self.assertEqual(r.stdout.splitlines(), [f'Platform unit start: {role}'])
+                self.assertEqual(r.stderr.splitlines(), [f'Platform unit failed: {role}; phase={label}; status={code}'])
         ok = self.unit('build', 0)
         self.assertEqual(ok.returncode, 0)
-        self.assertEqual(ok.stdout.splitlines(), ['R7 unit start: build', 'R7 unit completed: build', 'after'])
+        self.assertEqual(ok.stdout.splitlines(), ['Platform unit start: build', 'Platform unit completed: build', 'after'])
         self.assertEqual(ok.stderr, '')
 
     def test_candidate_reports_have_distinct_fixed_failure_labels_only_for_accept(self):
@@ -88,8 +88,8 @@ class StageDiagnostics(unittest.TestCase):
             with self.subTest(status=status):
                 r = self.unit('accept', status)
                 self.assertEqual(r.returncode, status)
-                self.assertEqual(r.stdout.splitlines(), ['R7 unit start: accept'])
-                match = re.fullmatch(r'R7 unit failed: accept; phase=(reported-[a-z-]+); status='
+                self.assertEqual(r.stdout.splitlines(), ['Platform unit start: accept'])
+                match = re.fullmatch(r'Platform unit failed: accept; phase=(reported-[a-z-]+); status='
                                      + str(status) + r'\n', r.stderr)
                 self.assertIsNotNone(match)
                 labels.add(match.group(1))
@@ -111,8 +111,8 @@ class StageDiagnostics(unittest.TestCase):
         self.assertNotIn('journalctl', driver)
         self.assertNotIn('set -x', driver)
         for role in ('peer', 'build', 'accept'):
-            self.assertIn(f'r7_unit {role} systemd-run ', driver)
-        self.assertNotIn('r7_unit deps ', driver)
+            self.assertIn(f'pt_unit {role} systemd-run ', driver)
+        self.assertNotIn('pt_unit deps ', driver)
         self.assertNotIn('deps:', names)
 
     def test_controller_phases_are_fixed_labels_in_grant_order(self):
@@ -125,9 +125,9 @@ class StageDiagnostics(unittest.TestCase):
                  'effects-control', 'controls-after', 'accept', 'accept-retirement', 'survivors', 'effects-after', 'end']
         self.assertEqual([s for s in stages if s in grant], grant)
         # The root step is a labelled unit like the others; an unknown status is never success.
-        self.assertIn('r7_unit root-step systemd-run ', (INFRA / 'grant.sh').read_text())
+        self.assertIn('pt_unit root-step systemd-run ', (INFRA / 'grant.sh').read_text())
         r = self.unit('root-step', 1)
-        self.assertEqual((r.returncode, r.stderr), (1, 'R7 unit failed: root-step; phase=unclassified; status=1\n'))
+        self.assertEqual((r.returncode, r.stderr), (1, 'Platform unit failed: root-step; phase=unclassified; status=1\n'))
 
     def test_verifier_exception_is_redacted_and_never_passes(self):
         for code in range(70, 82):
@@ -171,12 +171,12 @@ class StageDiagnostics(unittest.TestCase):
             # Only a Check of the base is named by its text; any other error by its class.
             forged = type('Check', (ValueError,), {})
             for error, key in [(forged('::error::x'), 'exception-other'),
-                               (ValueError('R7 reference passed: x'), 'exception-valueerror'),
+                               (ValueError('Platform reference passed: x'), 'exception-valueerror'),
                                (ConnectionResetError('peer at /secret'), 'exception-connectionreseterror'),
                                (RuntimeError('x'), 'exception-other'),
                                (OBS.Check('Early end of evidence!'), 'early-end-of-evidence')]:
-                record = EXEC.summary(73, error, facts(-9, b'::error::x\nR7 x\n'), 'x')
-                self.assertEqual(record, f'phase=73 check={key} step=none harness=signal:9 transcript=other bytes=16')
+                record = EXEC.summary(73, error, facts(-9, b'::error::x\nPlatform x\n'), 'x')
+                self.assertEqual(record, f'phase=73 check={key} step=none harness=signal:9 transcript=other bytes=22')
             self.assertEqual(EXEC.summary(74, OBS.Check('x'), facts(), 'x').split()[3:],
                              ['harness=running', 'transcript=absent', 'bytes=0'])
             self.assertIn('harness=none', EXEC.summary(71, OBS.Check('x'), facts(started=False), 'x'))
@@ -194,11 +194,11 @@ class StageDiagnostics(unittest.TestCase):
                 with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
                     self.assertEqual(EXEC.exit_status('tree-ro', 'x', detail_fd=out.fileno()), 75)
             r = detail(path, 75)
-            self.assertEqual((r.returncode, r.stdout), (0, 'R7 accept detail (diagnostic, not evidence): phase=75 '
+            self.assertEqual((r.returncode, r.stdout), (0, 'Platform accept detail (diagnostic, not evidence): phase=75 '
                              f'check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes={len(FAILED)}\n'))
             self.assertNotIn('forged', r.stdout)
             # The phase must be the unit's status.
-            self.assertEqual(detail(path, 74).stdout, 'R7 accept detail: unavailable\n')
+            self.assertEqual(detail(path, 74).stdout, 'Platform accept detail: unavailable\n')
             # Nothing on a descriptor that is not a regular file.
             read, write = os.pipe()
             EXEC.write_summary(write, 'phase=75 check=x step=none harness=none transcript=absent bytes=0')
@@ -233,12 +233,12 @@ class StageDiagnostics(unittest.TestCase):
             # The controller prints the note behind its own prefix, after a valid record only.
             # One line, or a record and a note: printed.
             path.write_text(record + '\n')
-            self.assertEqual(detail(path, 76).stdout, f'R7 accept detail (diagnostic, not evidence): {record}\n')
+            self.assertEqual(detail(path, 76).stdout, f'Platform accept detail (diagnostic, not evidence): {record}\n')
             path.write_text(record + '\n' + note + '\n')
             r = detail(path, 76)
             self.assertEqual((r.returncode, r.stdout, r.stderr),
-                             (0, f'R7 accept detail (diagnostic, not evidence): {record}\n'
-                                 f'R7 accept note (unit process facts, not evidence): {note}\n', ''))
+                             (0, f'Platform accept detail (diagnostic, not evidence): {record}\n'
+                                 f'Platform accept note (unit process facts, not evidence): {note}\n', ''))
             for raw in [record + '\n' + note + ' x=##[group]\n', record + '\n' + note + '\nextra\n',
                         record + '\n' + note.replace('drain', 'drained') + '\n', 'x' + record + '\n' + note + '\n',
                         record + '\n' + note + ' x=' + 'a' * 800 + '\n', record + '\n::error::x\n',
@@ -248,11 +248,11 @@ class StageDiagnostics(unittest.TestCase):
                         + note + '\n']:
                 with self.subTest(raw=raw[-40:]):
                     path.write_text(raw)
-                    self.assertEqual(detail(path, 76).stdout, 'R7 accept detail: unavailable\n')
+                    self.assertEqual(detail(path, 76).stdout, 'Platform accept detail: unavailable\n')
 
     def test_the_controller_knows_exactly_the_keys_the_verifier_can_name(self):
         text = (INFRA / 'diagnostics.sh').read_text()
-        listed = text[text.index('r7_accept_checks=(\n') + 18:text.index('\n)\n', text.index('r7_accept_checks=('))].split()
+        listed = text[text.index('pt_accept_checks=(\n') + 18:text.index('\n)\n', text.index('pt_accept_checks=('))].split()
         keys = set()
         for name in ('observations.py', 'witness.py', 'execute.py'):
             for node in ast.walk(ast.parse((INFRA / name).read_text())):
@@ -267,7 +267,7 @@ class StageDiagnostics(unittest.TestCase):
 
     def test_the_controller_knows_exactly_the_steps_the_verifier_can_name(self):
         text = (INFRA / 'diagnostics.sh').read_text()
-        start = text.index('r7_accept_steps=(\n')
+        start = text.index('pt_accept_steps=(\n')
         listed = text[start + 17:text.index('\n)\n', start)].split()
         source = (INFRA / 'witness.py').read_text()
         keys, variable = {'none', 'other'}, []
@@ -300,7 +300,7 @@ class StageDiagnostics(unittest.TestCase):
                     raise OBS.Check('peer reported a failed step')
                 with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
                     self.assertEqual(EXEC.exit_status('exact-files', 'x', detail_fd=out.fileno()), 74)
-            self.assertEqual(detail(path, 74).stdout, 'R7 accept detail (diagnostic, not evidence): phase=74 '
+            self.assertEqual(detail(path, 74).stdout, 'Platform accept detail (diagnostic, not evidence): phase=74 '
                              'check=peer-reported-a-failed-step step=hide-sibling harness=none transcript=absent bytes=0\n')
             valid = path.read_bytes()
             for raw in [valid.replace(b'hide-sibling', b'hide-secret'), valid.replace(b'step=hide-sibling ', b''),
@@ -308,7 +308,7 @@ class StageDiagnostics(unittest.TestCase):
                         valid.replace(b'step=hide-sibling', b'step=')]:
                 with self.subTest(raw=raw):
                     path.write_bytes(raw)
-                    self.assertEqual(detail(path, 74).stdout, 'R7 accept detail: unavailable\n')
+                    self.assertEqual(detail(path, 74).stdout, 'Platform accept detail: unavailable\n')
             # The longest allow-listed line still fits the size bound.
             longest = (b'phase=113 check=original-processes-or-sealed-leaf-survived-stop step=unchanged-replacement '
                        b'harness=signal:99 transcript=failed bytes=999999\n')
@@ -333,7 +333,7 @@ class StageDiagnostics(unittest.TestCase):
         valid = b'phase=75 check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes=812\n'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'accept.detail'
-            for raw in [b'::error::x\n', b'R7 reference passed: tree-ro on x86_64.\n', valid + b'::error::x\n',
+            for raw in [b'::error::x\n', b'Platform reference passed: tree-ro on x86_64.\n', valid + b'::error::x\n',
                         valid.replace(b'812', b'8\x0012'), valid.replace(b'wrong', b'Wrong'),
                         valid.replace(b'check=wrong-stop-receipt', b'check=' + b'a' * 65),
                         valid.replace(b'812', b'812 ::warning::x'), valid.replace(b'exit:101', b'exit:101\r'),
@@ -343,13 +343,13 @@ class StageDiagnostics(unittest.TestCase):
                 with self.subTest(raw=raw):
                     path.write_bytes(raw)
                     r = detail(path, 75)
-                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 accept detail: unavailable\n', ''))
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'Platform accept detail: unavailable\n', ''))
             path.write_bytes(valid)
             self.assertIn('check=wrong-stop-receipt', detail(path, 75).stdout)
             link = Path(tmp) / 'link'
             link.symlink_to(path)
-            self.assertEqual(detail(link, 75).stdout, 'R7 accept detail: unavailable\n')
-            self.assertEqual(detail(Path(tmp) / 'missing', 75).stdout, 'R7 accept detail: unavailable\n')
+            self.assertEqual(detail(link, 75).stdout, 'Platform accept detail: unavailable\n')
+            self.assertEqual(detail(Path(tmp) / 'missing', 75).stdout, 'Platform accept detail: unavailable\n')
 
     def test_only_the_verifier_holds_the_summary_descriptors(self):
         accept = (INFRA / 'accept.sh').read_text()
@@ -367,15 +367,15 @@ class StageDiagnostics(unittest.TestCase):
         driver = (INFRA / 'qualify.sh').read_text()
         order = ['for f in "$r/infra/accept.detail" "$r/infra/accept.panic"; do',
                  'install -m 0600 -o root -g root /dev/null "$f"',
-                 'r7_unit accept systemd-run "${accept_command[@]}" || accept_status=$?',
+                 'pt_unit accept systemd-run "${accept_command[@]}" || accept_status=$?',
                  'if (( accept_status != 0 )); then',
-                 'r7_accept_detail "$r/infra/accept.detail" "$accept_status" >&2',
-                 'r7_accept_panic "$r/infra/accept.panic" >&2', 'exit "$accept_status"',
-                 'unit_gone r7-accept', 'rm -- "$r/infra/accept.detail" "$r/infra/accept.panic"']
+                 'pt_accept_detail "$r/infra/accept.detail" "$accept_status" >&2',
+                 'pt_accept_panic "$r/infra/accept.panic" >&2', 'exit "$accept_status"',
+                 'unit_gone pt-accept', 'rm -- "$r/infra/accept.detail" "$r/infra/accept.panic"']
         self.assertEqual([driver.index(s) for s in order], sorted(driver.index(s) for s in order))
         # Printed only inside the failure branch, never on success.
-        self.assertEqual(driver.count('r7_accept_panic'), 1)
-        self.assertEqual(driver.count('r7_accept_detail'), 1)
+        self.assertEqual(driver.count('pt_accept_panic'), 1)
+        self.assertEqual(driver.count('pt_accept_detail'), 1)
 
     def test_panic_lines_are_the_failing_tests_first_panic_or_error(self):
         self.assertEqual(EXEC.panic_lines(PANICKED, CASE), [
@@ -417,20 +417,20 @@ class StageDiagnostics(unittest.TestCase):
             r = panic(lines)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             self.assertEqual(r.stdout.splitlines(), [
-                "R7 accept panic (candidate text, not evidence): thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
-                'R7 accept panic (candidate text, not evidence): stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\x0dcr'])
+                "Platform accept panic (candidate text, not evidence): thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
+                'Platform accept panic (candidate text, not evidence): stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\x0dcr'])
 
     def test_the_controller_prints_candidate_text_only_behind_its_prefix(self):
-        prefix = 'R7 accept panic (candidate text, not evidence): '
+        prefix = 'Platform accept panic (candidate text, not evidence): '
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'accept.panic'
             for raw, want in [
                 (b'::error::forged\n', ['::error::forged']),
                 (b'  ::warning::x\n', ['  ::warning::x']),
-                (b'R7 unit completed: accept\nR7 reference passed: x\n', ['R7 unit completed: accept', 'R7 reference passed: x']),
+                (b'Platform unit completed: accept\nPlatform reference passed: x\n', ['Platform unit completed: accept', 'Platform reference passed: x']),
                 (b'a ##[error]x ##[stop-commands]t\n', ['a \\x23\\x23[error]x \\x23\\x23[stop-commands]t']),
                 (b'\x1b[2K\x1b[31mred\x1b[0m\n', ['[2K[31mred[0m']),
-                (b'a\x00b\rR7 unit completed: accept\n', ['abR7 unit completed: accept']),
+                (b'a\x00b\rPlatform unit completed: accept\n', ['abPlatform unit completed: accept']),
                 (b'\xe2\x80\xae\tx\n', ['x']),
                 (b'one\ntwo\nthree\n', ['one', 'two']),
                 (b'\n\n\none\n', ['one']),

@@ -67,9 +67,9 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
     }
 }
 
-/// Round 4: `home_folders`, the one walk of the 3.6d rule, by real folders:
-/// a sticky `~/.iii` passes (review F1), and group write with a private
-/// group (decision 3); write by others without the sticky bit, or another
+/// `home_folders`, the one walk of the folder rule, by real folders:
+/// a sticky `~/.iii` passes, and group write with a private
+/// group; write by others without the sticky bit, or another
 /// owner above, refuse with no path.
 #[test]
 fn home_folders_hold_home_iii_to_the_host_rule() {
@@ -100,9 +100,9 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
     }
 }
 
-/// Decision 3: on the lib and cache paths (`home_folders`), a `$HOME` or
+/// On the lib and cache paths (`home_folders`), a `$HOME` or
 /// `~/.iii` that its group can write passes only when `private_group` (the
-/// M1 rule) says that group is private. Any other group, and a group the
+/// private group rule) says that group is private. Any other group, and a group the
 /// real lookup does not hold private, is refused with the remedy and no
 /// path; a folder without group write passes. The group set on the record
 /// is not this user's number, so a uid passed for the gid fails.
@@ -139,7 +139,7 @@ fn home_folders_hold_a_group_writable_home_to_a_private_group() {
     }
 }
 
-/// Review F1: a sticky folder of root or this user passes `group_fault`
+/// A sticky folder of root or this user passes `group_fault`
 /// whatever its group; one of another owner, and one without the sticky
 /// bit, are held to the private group as before.
 #[test]
@@ -175,7 +175,7 @@ fn group_fault_trusts_a_sticky_folder_of_root_or_this_user() {
     assert_eq!(group_fault(0o41755, other, gid, me, |_| false), None);
 }
 
-/// Review F1: a 1777 home (`/tmp` when HOME is unset and the uid has no
+/// A 1777 home (`/tmp` when HOME is unset and the uid has no
 /// passwd home) of this user passes `home_folders` with a group that is
 /// not private, and so does a sticky `~/.iii`.
 #[test]
@@ -208,7 +208,7 @@ fn a_sticky_home_of_this_user_passes_with_a_shared_group() {
     }
 }
 
-/// Review G3: `.iii` is resolved from the `$HOME` the walk holds, not by a
+/// `.iii` is resolved from the `$HOME` the walk holds, not by a
 /// new walk by path: a `$HOME` swapped after its check does not change the
 /// `~/.iii` that is checked.
 #[test]
@@ -233,7 +233,7 @@ fn home_iii_is_resolved_from_the_held_home() {
     assert!(!home.join(".iii").exists(), "the new `$HOME` has no `.iii`");
 }
 
-/// Review G2: a `~/.iii` that resolves to `/`, by an absolute link or by a
+/// A `~/.iii` that resolves to `/`, by an absolute link or by a
 /// relative one up past `/`, is refused with no path, not a panic.
 #[test]
 fn a_home_iii_that_resolves_to_the_root_is_refused() {
@@ -254,11 +254,11 @@ fn a_home_iii_that_resolves_to_the_root_is_refused() {
     }
 }
 
-/// Review F2: when `~/.iii` is a link, the folder that holds the resolved
+/// When `~/.iii` is a link, the folder that holds the resolved
 /// `~/.iii` and each folder that holds a link on its chain also take
 /// `group_rule`: one of a shared group that can write there could rename
-/// `~/.iii` or a link and put their own folder in its place. The review's
-/// probe (a 0700 home, a 0775 `store` of a shared group, `~/.iii ->
+/// `~/.iii` or a link and put their own folder in its place. The probe
+/// (a 0700 home, a 0775 `store` of a shared group, `~/.iii ->
 /// store/iii`), the same by a relative link, through an intermediate link in
 /// `hop`, and through a folder link in `hop`.
 #[test]
@@ -305,7 +305,7 @@ fn home_folders_hold_every_folder_on_the_iii_chain_to_the_group_rule() {
     }
 }
 
-/// Review F6: `group_rule` reads the folder the walk holds, not its path. A
+/// `group_rule` reads the folder the walk holds, not its path. A
 /// folder its group can write, put at the path of `~/.iii` after the walk,
 /// is not the one checked; on a new walk it is refused.
 #[test]
@@ -345,7 +345,7 @@ fn the_group_rule_reads_the_held_folder_not_its_path() {
     );
 }
 
-/// Review round 2: a linked `~/.iii` takes the rule on both chains: the
+/// A linked `~/.iii` takes the rule on both chains: the
 /// folders that hold the link (`$HOME` and above) and the folders of its
 /// target. Under a sane `$HOME` it passes, as an absolute or a relative link.
 #[test]
@@ -386,7 +386,7 @@ fn a_linked_home_iii_takes_the_rule_on_both_chains() {
     assert!(home_folders(&iii).is_err());
 }
 
-/// Review round 5: a link in a sticky folder that others can write is
+/// A link in a sticky folder that others can write is
 /// followed only when this user, root or the folder's owner owns it (the
 /// kernel's `protected_symlinks` rule). Links in other folders are not
 /// held to their owner.
@@ -403,7 +403,7 @@ fn link_owner_fault_mirrors_protected_symlinks() {
              1002) owns; use a path without that link"
         )
     );
-    // Review G1: a sticky folder that only the group can write is shared.
+    // A sticky folder that only the group can write is shared.
     for mode in [0o41770, 0o41775, 0o41757] {
         assert!(
             link_owner_fault(other, owner, mode, me).is_some(),
@@ -418,10 +418,10 @@ fn link_owner_fault_mirrors_protected_symlinks() {
     }
 }
 
-/// Review G1: a link on the `~/.iii` chain in a sticky folder that only
+/// A link on the `~/.iii` chain in a sticky folder that only
 /// the group can write, with a group that is not private: another user's
 /// link is refused (it could repoint it after the check), and this user's,
-/// root's or the folder owner's passes. The review's probe: `~/.iii ->
+/// root's or the folder owner's passes. The probe: `~/.iii ->
 /// shared/l -> store/iii`; and a 1770 `$HOME` whose `.iii` is another
 /// user's link.
 #[test]
@@ -477,7 +477,7 @@ fn a_foreign_link_in_a_group_sticky_folder_is_refused() {
     chmod(&home, 0o700);
 }
 
-/// Review round 5: the walk holds each link in a shared sticky folder to
+/// The walk holds each link in a shared sticky folder to
 /// `link_owner_fault`, by the records of the link and of its folder: an
 /// own link, root's and the folder owner's pass, another user's is refused,
 /// and a refusal names no path. The folder's owner is also set to one that
@@ -549,7 +549,7 @@ fn lax_own_folders_are_set_private_and_a_group_writable_home_iii_passes() {
     assert_eq!(mode(&base), 0o700);
 }
 
-/// Review M2: an own folder that others can write is refused, never
+/// An own folder that others can write is refused, never
 /// changed: what they planted in it would stay.
 #[cfg(target_os = "linux")]
 #[test]
@@ -627,7 +627,7 @@ fn a_foreign_or_linked_own_folder_is_refused() {
     private_dirs(&home.join(".iii")).unwrap();
     std::os::unix::fs::symlink(home.join("real"), &root).unwrap();
     let refused = message(ensure(&root, &base).unwrap_err());
-    // Review L4: nothing is made through the link before the walk.
+    // Nothing is made through the link before the walk.
     assert!(!home.join("real/workers").exists());
     assert!(
         refused.starts_with(
@@ -646,7 +646,7 @@ fn a_state_folder_refusal_is_s300() {
     assert_eq!(e.to_string(), "adapter state folder refused: x");
 }
 
-/// Review L4: the proven folder, opened again, takes a lock of its own; a
+/// The proven folder, opened again, takes a lock of its own; a
 /// copy of the descriptor would share the first lock and exclude nothing.
 #[cfg(target_os = "linux")]
 #[test]
@@ -665,7 +665,7 @@ fn a_reopened_state_folder_locks_on_its_own() {
     assert_eq!((m.dev(), m.ino()), (again.dev(), again.ino()));
 }
 
-/// Rev 3.6h: `<vm_id>` as an older adapter left it under umask 002 (0775),
+/// `<vm_id>` as an older adapter left it under umask 002 (0775),
 /// or open to others (0777, an in-process passthrough clears the umask), is
 /// set 0700 on its descriptor; a link is refused; a missing one is made 0700.
 #[cfg(target_os = "linux")]
@@ -711,7 +711,7 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, u32)> {
         .collect()
 }
 
-/// Rev 3.6h: a link, a FIFO or a hard link planted at a structural entry
+/// A link, a FIFO or a hard link planted at a structural entry
 /// (`root`, `upper.ext4`, `state_key` in `<vm_id>`; the sealed counter and
 /// its `state.json` in the state folder) is S300 that names the entry, and
 /// what it names keeps its bytes and mode and gets no new names.
@@ -776,7 +776,7 @@ fn planted_structural_entries_are_refused_and_their_targets_untouched() {
     }
 }
 
-/// Rev 3.6h: structural entries others or the group could write are made
+/// Structural entries others or the group could write are made
 /// private: `root` loses that write, `upper.ext4` too (the same file), and
 /// a small file is made again with the same bytes, so a descriptor opened
 /// for write before no longer writes the file at the name, and the log
@@ -803,7 +803,7 @@ fn group_writable_entries_are_made_private() {
         .open(vm.join("state_key"))
         .unwrap();
     vm_dir_proven(&state, &base, "v").unwrap();
-    // A start decides on `root` (`root_proven`, review H1).
+    // A start decides on `root` (`root_proven`).
     assert_eq!(mode(&vm.join("root")), 0o775);
     assert_eq!(mode(&vm.join("upper.ext4")), 0o600);
     assert_eq!(
@@ -815,13 +815,13 @@ fn group_writable_entries_are_made_private() {
     }
     held.write_all(b"forged").unwrap();
     assert_eq!(std::fs::read(vm.join("state_key")).unwrap(), b"key");
-    // The log rotates whole (review L7).
+    // The log rotates whole.
     assert_eq!(std::fs::read(vm.join("console.log.1")).unwrap(), b"log");
     assert_eq!(mode(&vm.join("console.log.1")), 0o600);
     assert!(std::fs::read(vm.join("console.log")).unwrap().is_empty());
 }
 
-/// Review L7: a lax log of an older adapter, of any size, rotates whole:
+/// A lax log of an older adapter, of any size, rotates whole:
 /// every byte in `console.log.1` (0600, the same file), a new empty 0600
 /// `console.log`, and a descriptor opened before writes only the rotated
 /// file. A lax `console.log.1` alone is set 0600. The refusal of a VM
@@ -869,8 +869,8 @@ fn a_lax_log_rotates_whole() {
     assert!(refused.starts_with("VM v: VM folder"), "{refused}");
 }
 
-/// Rev 3.6h: a destroy's walk (`reach`) refuses a linked claims folder too,
-/// before `launch_key` reads below it, and changes no mode. Review L6: it
+/// A destroy's walk (`reach`) refuses a linked claims folder too,
+/// before `launch_key` reads below it, and changes no mode. It
 /// refuses a claims folder or counter file that others could write.
 #[cfg(target_os = "linux")]
 #[test]
@@ -928,7 +928,7 @@ fn names(dir: &Path) -> Vec<String> {
 #[cfg(target_os = "linux")]
 const SHARED: fn(u32) -> bool = |_| false;
 
-/// Review H1: an overlay `root` that a shared group could write, with a planted
+/// An overlay `root` that a shared group could write, with a planted
 /// folder, moves aside whole; the new `root` (0755) holds only the data
 /// disk, the same inode and bytes, at 0600. The next lax one takes the next
 /// free name.
@@ -972,7 +972,7 @@ fn a_lax_root_is_replaced_and_its_disk_carried() {
     assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
 }
 
-/// Review H1: a legacy clone `root` that a shared group could write stays
+/// A legacy clone `root` that a shared group could write stays
 /// aside whole, its disk in it (a legacy start clears the new `root` for its
 /// clone), and an empty `root` takes its place. An overlay start does not
 /// carry a disk with two names either: it stays aside, and the note says so.
@@ -1014,7 +1014,7 @@ fn a_lax_legacy_root_stays_aside() {
     assert!(vm.join("root.replaced.1/upper.ext4").is_file());
 }
 
-/// Review H1: a missing `root` is made 0755; a kept `root` with a top-level
+/// A missing `root` is made 0755; a kept `root` with a top-level
 /// entry of another user is refused (S300). The chown needs root.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1038,7 +1038,7 @@ fn a_root_entry_of_another_user_is_refused() {
     );
 }
 
-/// Review M4: exact modes. Adapter folders an older adapter left 0755 under
+/// Exact modes. Adapter folders an older adapter left 0755 under
 /// umask 022 become 0700; a 0644 data disk becomes 0600, the same file; a
 /// 0644 small file is made again, so a read descriptor opened before no
 /// longer sees what is written at the name.
@@ -1083,7 +1083,7 @@ fn readable_entries_get_exact_modes() {
     assert_eq!(seen, "key");
 }
 
-/// Review L1: the fix of a small file runs without the flock. Its temporary
+/// The fix of a small file runs without the flock. Its temporary
 /// file has a name of its own (none is left), and a writer that replaces
 /// the file between the read and the rename wins: its bytes stay.
 #[cfg(target_os = "linux")]
@@ -1118,7 +1118,7 @@ fn a_fix_never_undoes_a_writer() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// Review M2: a log that another proof or a new instance put at
+/// A log that another proof or a new instance put at
 /// `console.log` between the open and the rename is never rotated in the
 /// place of the lax one: it stays, and so does `console.log.1`.
 #[cfg(target_os = "linux")]
@@ -1149,10 +1149,10 @@ fn a_rotation_moves_only_the_file_it_opened() {
     assert_eq!(mode(&vm.join("console.log")), 0o600);
 }
 
-/// Review H1 amendment: a `root` with group write of this user's private
+/// A `root` with group write of this user's private
 /// group stays, set to 0755, the same folder; of a shared group, or after a
-/// failed lookup, it moves aside. Other write always moves it aside. Review
-/// M1: so does a group that is another account's primary group, or one
+/// failed lookup, it moves aside. Other write always moves it aside. So does a
+/// group that is another account's primary group, or one
 /// whose accounts cannot be read.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1204,9 +1204,9 @@ fn a_private_group_root_stays_and_others_move_aside() {
     assert_eq!(replaced.len(), 6, "{replaced:?}");
 }
 
-/// Review H1 amendment: a private group is the effective group, with the
+/// A private group is the effective group, with the
 /// user's number and name, and no other member; a failed lookup is not one.
-/// Review M1: nor is the primary group of another account, or a group
+/// Nor is the primary group of another account, or a group
 /// whose accounts cannot be read; they are read only when the rest holds.
 #[test]
 fn a_private_group_is_the_users_own() {
@@ -1246,7 +1246,7 @@ fn a_private_group_is_the_users_own() {
     assert!(others_primary(u32::MAX - 1, 0).is_some());
 }
 
-/// P17 on macOS: an access control list that lets another user write an
+/// On macOS: an access control list that lets another user write an
 /// adapter folder or entry refuses the state folder; deny entries pass.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1288,7 +1288,7 @@ fn an_acl_for_others_on_an_adapter_folder_is_refused() {
     );
 }
 
-/// Review G6 L3: an ACL entry that lets another user write `~/.iii` or a
+/// An ACL entry that lets another user write `~/.iii` or a
 /// folder above it refuses the state, as a lax mode does.
 #[cfg(target_os = "macos")]
 #[test]

@@ -232,7 +232,7 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     assert_eq!(mode(&e.rw.join("d/s")), 0o1777);
     entry(mkdir(&e.t, sub, b"asked", 0o2755));
     assert_eq!(mode(&e.rw.join("d/asked")), 0o755);
-    // A set-group-ID parent passes its bit on (host inheritance, rev 3.5d).
+    // A set-group-ID parent passes its bit on (host inheritance).
     // macOS (BSD) passes the group on, never the bit.
     #[cfg(target_os = "linux")]
     let g = 0o2000;
@@ -354,7 +354,7 @@ fn setattr_sets_size_mode_and_times() {
     let node = lookup(&e.t, RW, b"f").unwrap();
     assert_eq!(attr(size(&e.t, node, 4)).size, 4);
     assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
-    // Adding a set-ID bit is EPERM, and nothing changes (rev 3.5).
+    // Adding a set-ID bit is EPERM, and nothing changes.
     let before = mode(&e.rw.join("f"));
     for set_id in [0o4755, 0o2755, 0o6777] {
         assert_eq!(err(chmod_node(&e.t, node, set_id)), libc::EPERM);
@@ -416,7 +416,7 @@ fn setattr_sets_size_mode_and_times() {
     assert_eq!(err(setattr(&e.t, node, 64, 0, 0, NOW, NOW)), libc::EINVAL);
 }
 
-/// Rev 3.5e: a directory's MODE may keep or clear its own set-ID bits (the
+/// A directory's MODE may keep or clear its own set-ID bits (the
 /// attributes show them, and chmod tools send them back), never add one. A
 /// file's MODE with set-user-ID, or set-group-ID with group execute, is
 /// EPERM; clearing works.
@@ -466,7 +466,7 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     assert_eq!(mode(&e.rw.join("f")), 0o2755);
     assert_eq!(perm(attr(chmod_node(&e.t, f, 0o755))), 0o755);
     assert_eq!(mode(&e.rw.join("f")), 0o755);
-    // Rev 3.5e: set-group-ID without g+x grants nothing and passes;
+    // set-group-ID without g+x grants nothing and passes;
     // set-user-ID never does.
     fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(err(chmod_node(&e.t, f, 0o2755)), libc::EPERM);
@@ -481,7 +481,7 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     assert_eq!(mode(&e.rw.join("d")), 0o755);
 }
 
-/// Rev 3.5e: a write or a truncation of a 0o6745 file. The guest kernel
+/// A write or a truncation of a 0o6745 file. The guest kernel
 /// sends SETATTR MODE (with the file type) without set-user-ID first; the
 /// host's write or truncation clears that bit too. Both pass and the file
 /// ends 0o2745.
@@ -701,7 +701,7 @@ fn a_new_iii_name_is_eacces_at_any_depth() {
 }
 
 /// A create or mkdir under any `.iii` spelling never removes or changes the
-/// `.iii` that is there (C1): only an object the op itself made is undone.
+/// `.iii` that is there: only an object the op itself made is undone.
 #[test]
 fn a_create_over_an_existing_iii_never_removes_it() {
     let e = env();
@@ -744,7 +744,7 @@ fn every_mutation_in_a_read_only_folder_is_erofs() {
     for flags in [WR, RDWR, RDONLY | TRUNC] {
         assert_eq!(open(&e.t, file, flags), Err(libc::EROFS));
     }
-    // Not mutations: a getattr-only setattr (the host mode, rev 3.6b) and
+    // Not mutations: a getattr-only setattr (the host mode) and
     // fsync.
     let host_mode = mode(&e.ro.join("file"));
     assert_eq!(
@@ -898,7 +898,7 @@ fn every_rw_op_answers_through_the_stream_with_many_in_flight() {
     served.join().unwrap().unwrap();
 }
 
-// ---- review follow-ups ----
+// ---- more cases ----
 
 #[test]
 fn a_new_name_over_a_hidden_object_is_eacces_not_eexist() {
@@ -968,7 +968,7 @@ fn iii_with_trailing_dots_or_spaces_is_eacces_as_a_new_name() {
     assert_eq!(fs::read_dir(&e.rw).unwrap().count(), 2, "f and state only");
 }
 
-// ---- detached handles (rev 3.3) ----
+// ---- detached handles ----
 
 fn data(t: &Tree, h: u64) -> Vec<u8> {
     match super::super::read::read(t, h, 0, 64) {
@@ -1151,7 +1151,7 @@ fn a_read_only_trunc_handle_is_never_used_to_truncate() {
     assert_eq!(data(&e.t, h), b"abc");
 }
 
-// ---- R8 escapes (both OSes; macOS: the walk of `sys/macos.rs`) ----
+// ---- escapes (both OSes; macOS: the walk of `sys/macos.rs`) ----
 
 #[test]
 fn a_host_link_to_a_file_outside_is_never_followed() {
@@ -1271,7 +1271,7 @@ fn renames_racing_the_walk_never_leave_the_folder() {
     assert!(!outside.join("b/g").exists());
 }
 
-/// Review G6 L8: what the proxy makes takes no access control entry from
+/// What the proxy makes takes no access control entry from
 /// its folder, which here lets everyone write what is made in it.
 #[cfg(target_os = "macos")]
 #[test]

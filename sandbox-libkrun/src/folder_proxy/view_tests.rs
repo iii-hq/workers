@@ -156,7 +156,7 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     assert_eq!(errno(lookup(&v, TOP, "2")), libc::ENOENT);
 
     let root = walk(&v, "0").unwrap();
-    // The host modes, write bits too (rev 3.6b); the proxy refuses writes.
+    // The host modes, write bits too; the proxy refuses writes.
     assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o7777, 0o755);
     let (s, _) = v.getattr(CTX, deep, None).unwrap();
     assert_eq!(s.st_mode & 0o7777, 0o644);
@@ -256,7 +256,7 @@ fn writable_folders_take_every_change_on_the_host() {
     a.st_uid = 1000;
     let chown = v.setattr(CTX, e.inode, a, None, SetattrValid::UID);
     assert_eq!(errno(chown), libc::EPERM);
-    // Adding a set-ID bit is EPERM; the mode stays (rev 3.5).
+    // Adding a set-ID bit is EPERM; the mode stays.
     for set_id in [0o4755, 0o2755] {
         a.st_mode = set_id;
         let chmod = v.setattr(CTX, e.inode, a, None, SetattrValid::MODE);
@@ -347,7 +347,7 @@ fn a_revoked_proxy_fails_the_view_with_eio() {
     drop(v);
 }
 
-/// Rev 3.5: a reply to no request is the view's own fault. The view sends
+/// A reply to no request is the view's own fault. The view sends
 /// ABORT before it closes, and the proxy ends as a fault (exit 3), never as
 /// an orderly close.
 #[test]
@@ -368,7 +368,7 @@ fn a_view_fault_close_sends_abort_and_the_proxy_ends_with_a_fault() {
     assert_eq!(served.join().unwrap().unwrap(), End::Closed);
 }
 
-/// R7 rev 3, no caps: a writable folder with 20,000 entries and a path 70
+/// No caps: a writable folder with 20,000 entries and a path 70
 /// folders deep lists, reads and writes; a nested `.iii` stays hidden and
 /// cannot be made.
 #[test]

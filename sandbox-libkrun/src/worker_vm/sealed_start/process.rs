@@ -153,7 +153,7 @@ impl Waiter {
     }
 }
 
-/// macOS (R8, C2): no jail and no drain witness. The lanes end in order
+/// macOS: no jail and no drain witness. The lanes end in order
 /// only after the boot owner's END frame (`exact_file::end`): it writes it
 /// after the VMM's reap, or for a refusal before any VMM, and only when
 /// the VMM did not shut the lanes. Any other end is a provider loss, as on
@@ -570,7 +570,7 @@ pub(super) fn supervise_child(
                 return;
             }
         }
-        // P48/P49 (macOS, no cgroup): drained only when the recorded proxy,
+        // Drained only when the recorded proxy,
         // boot owner and VMM are gone. A proxy that did not drain or a boot
         // owner that was killed is no proof alone.
         #[cfg(sealed_hvf)]
@@ -718,7 +718,7 @@ fn end_order(
 #[cfg(sealed_hvf)]
 const HELPERS_GONE: Duration = Duration::from_secs(5);
 
-/// macOS (P48, P49): `None` when the issuer drained and the folder proxy,
+/// macOS: `None` when the issuer drained and the folder proxy,
 /// boot owner and VMM recorded in `staging` are gone within `limit`,
 /// whatever the reap said; else the stop's code, and the claim stays. As on
 /// Linux, an issuer that did not drain keeps the claim even when the
@@ -830,7 +830,7 @@ mod mac_tests {
         (base, stage)
     }
 
-    /// H1 (P48, P49): a recorded VMM that still runs keeps the claim,
+    /// A recorded VMM that still runs keeps the claim,
     /// whatever the drain and the reap said; once it is gone the stop
     /// releases it. One that ends within the bound is waited for.
     #[tokio::test]
@@ -1251,7 +1251,7 @@ mod tests {
         }
     }
 
-    /// The adapter's exit (soak S4): its SDK's runtime drops the waiter
+    /// The adapter's exit: its SDK's runtime drops the waiter
     /// while the run is live. The boot owner sees its lifeline end and
     /// retires its leaf; the drop never kills it before that.
     #[test]
@@ -1299,7 +1299,7 @@ mod tests {
         }
     }
 
-    /// C4 (try-9): a boot that fails, then a drain that is unconfirmed. The
+    /// A boot that fails, then a drain that is unconfirmed. The
     /// boot error stays first, with its code; the stop's stage follows it.
     #[tokio::test]
     async fn a_failed_start_keeps_its_cause_before_an_unconfirmed_stop() {

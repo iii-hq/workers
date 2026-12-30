@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! F12 v2 frames: the start frame, the exact project packet, the reply and
+//! Grants manager v2 frames: the start frame, the exact project packet, the reply and
 //! the start request's derived bound.
 
 use super::*;
@@ -26,8 +26,8 @@ fn every_manager_mode_is_one_strict_object() {
         Ok(Start::Grants { exact_root: None })
     ));
     assert!(matches!(
-        parse(r#"{"mode":"private-grants-manager-v2","exact_root":"/dev/shm/r7-x"}"#),
-        Ok(Start::Grants { exact_root: Some(p) }) if p == std::path::Path::new("/dev/shm/r7-x")
+        parse(r#"{"mode":"private-grants-manager-v2","exact_root":"/dev/shm/pt-x"}"#),
+        Ok(Start::Grants { exact_root: Some(p) }) if p == std::path::Path::new("/dev/shm/pt-x")
     ));
     for bad in [
         r#"{"mode":"private-mounted-manager-v1"}"#,

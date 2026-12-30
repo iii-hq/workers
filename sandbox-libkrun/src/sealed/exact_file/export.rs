@@ -3,7 +3,7 @@
 
 //! The real virtio-fs server lends the current request cursor, never the
 //! guest memory mapping. File descriptors for grants stay on the host.
-//! Every error reaches the guest as its Linux errno (macOS, R8: the host's
+//! Every error reaches the guest as its Linux errno (macOS: the host's
 //! and the owner's errnos are mapped; `iii_filesystem::linux_errno`).
 use super::{Client, client::Slot};
 use iii_filesystem::{
@@ -102,7 +102,7 @@ impl DynFileSystem for ExportSet {
         })
     }
     /// The size alone is a truncate, which the owner decides; no other
-    /// attribute changes. A read-only slot is EROFS first. Rev 3.5e: a mode
+    /// attribute changes. A read-only slot is EROFS first. A mode
     /// that grants a set-ID privilege (`grants_set_id`) is EPERM, decided
     /// here with no owner query; any other change is ENOSYS (a write's
     /// killpriv SETATTR among them). The export answers the same on both
@@ -333,7 +333,7 @@ mod tests {
         code(fs.setattr(ctx(), ino, attr, None, valid))
     }
 
-    /// Rev 3.5e: on any host mode, a chmod of a read-write exact file that
+    /// On any host mode, a chmod of a read-write exact file that
     /// grants a set-ID privilege is EPERM, also with SIZE in the same
     /// request. Any other mode, as the killpriv 02745 of a write to a 06745
     /// file, is ENOSYS. The host file never changes.
@@ -563,7 +563,7 @@ mod tests {
         Ok(())
     }
 
-    /// The R7 exact-files order: the host renames `b` and creates a new `b`,
+    /// The exact-files order of the platform test: the host renames `b` and creates a new `b`,
     /// then the unprivileged guest writes 2 MiB + 37 at offset 7 through its
     /// held handle and reads it back. Its kernel sends the virtio-fs chunks
     /// (at most 1 MiB each) with lock owner and KILL_SUIDGID set.

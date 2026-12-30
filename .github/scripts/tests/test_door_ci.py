@@ -1,5 +1,5 @@
 """The signed door in the CI test lanes: door_ci.sh, door_regression.py and
-the lanes that call them (design §7, §9 F25)."""
+the lanes that call them."""
 
 from __future__ import annotations
 

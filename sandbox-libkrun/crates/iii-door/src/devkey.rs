@@ -1,4 +1,4 @@
-//! The developer's signing key (dev mode, design sections 3, 12, review D1-D3).
+//! The developer's signing key (dev mode).
 //!
 //! ```text
 //! <pw_dir>/.config/iii/dev-key       64 lowercase hex (the Ed25519 32-byte seed) + LF, 65 bytes, 0600, owned by the user

@@ -1,9 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent C1. The file rules of a sealed grant on macOS (design
-//! section 3.4): local APFS only (P9), the ACL rule (P17), the privacy (TCC)
-//! probe, and `.iii` by identity on a case-insensitive volume (P10).
+//! The file rules of a sealed grant on macOS: local APFS only, the ACL rule, the privacy (TCC)
+//! probe, and `.iii` by identity on a case-insensitive volume.
 
 use crate::sealed::mounts::ObjectIdentity;
 use std::ffi::{CStr, OsStr};
@@ -36,7 +35,7 @@ fn fstat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
 }
 
 // ---------------------------------------------------------------------------
-// P9: a local APFS volume only
+// A local APFS volume only
 // ---------------------------------------------------------------------------
 
 /// `fstatfs`: `f_fstypename == "apfs"` and `MNT_LOCAL`, else
@@ -64,7 +63,7 @@ fn local_apfs_refusal(kind: &str, flags: u32) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// P17: no access control list lets another user write
+// No access control list lets another user write
 // ---------------------------------------------------------------------------
 
 #[allow(non_camel_case_types)]
@@ -636,7 +635,7 @@ fn app_of(path: &Path) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// P10: `.iii` by identity
+// `.iii` by identity
 // ---------------------------------------------------------------------------
 
 /// The ASCII rule of Linux (`folder_proxy/tree.rs` `is_reserved_name`):

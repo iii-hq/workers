@@ -19,11 +19,11 @@ from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
+INFRA = Path(__file__).resolve().parents[2] / 'platform-ci'
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location('r7_flow_' + name, INFRA / (name + '.py'))
+    spec = importlib.util.spec_from_file_location('pt_flow_' + name, INFRA / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -376,20 +376,20 @@ class Flow(unittest.TestCase):
             spawned.append((argv, env, pass_fds, [os.fstat(fd).st_ino for fd in pass_fds[1:]]))
             raise Spawned
         class Folders:
-            # Stands in for witness.Trees: /srv/r7-tree exists only in the unit.
+            # Stands in for witness.Trees: /srv/pt-tree exists only in the unit.
             def __init__(self, scenario, arch):
-                self.env = {'R7_TREE': '/srv/r7-tree'}
+                self.env = {'PT_TREE': '/srv/pt-tree'}
                 if scenario in w.OUTSIDE_LANES:
-                    self.env['R7_OUTSIDE'] = '/srv/r7-outside'
+                    self.env['PT_OUTSIDE'] = '/srv/pt-outside'
                 if scenario == 'big-file':
-                    self.env['R7_BIG_FILE_SHA256'] = 'a' * 64
+                    self.env['PT_BIG_FILE_SHA256'] = 'a' * 64
                 self.closed = False
                 built.append(self)
             def close(self):
                 self.closed = True
         inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
                                    'SEALED_TEST_PEER'), 'x')
-        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
+        extra = {'ptextra': SimpleNamespace(gr_gid=27999)}
         for scenario, placed, folders in [('exact-files', True, False), ('exact-ro', True, False),
                                           ('exact-rw', True, False), ('many-files', True, False),
                                           ('jail-build', True, False),
@@ -398,7 +398,7 @@ class Flow(unittest.TestCase):
                                           ('live-folder', None, None), ('multi-folder', None, None),
                                           ('exact-wo', None, None), ('many', None, None), ('', None, None)]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-                label = os.path.join(tmp, 'r7-label')
+                label = os.path.join(tmp, 'pt-label')
                 os.mkdir(label, 0o700)
                 for p in [patch.dict(sys.modules, witness=w, observations=obs), patch.object(sys, 'path', list(sys.path)),
                           patch.dict(os.environ, inherited), patch.object(os, 'getuid', return_value=1000),
@@ -420,30 +420,30 @@ class Flow(unittest.TestCase):
                     execute.main(scenario, 'case', mark=lambda _: None)
                 argv, env, fds, inodes = spawned.pop()
                 self.assertEqual(argv[:4], ['/infra/harness', '--ignored', '--exact', 'case'])
-                self.assertEqual('R7_EXACT_PROJECT_ROOT' in env, placed)
+                self.assertEqual('PT_EXACT_PROJECT_ROOT' in env, placed)
                 self.assertEqual(len(fds), 2 if placed else 1)
                 # The folders exist before the harness, and are closed after it.
                 self.assertEqual(len(built), int(folders))
-                self.assertEqual(env.get('R7_TREE'), '/srv/r7-tree' if folders else None)
-                self.assertEqual('R7_OUTSIDE' in env, scenario in ('tree-ro', 'tree-rw'))
-                self.assertEqual('R7_BIG_FILE_SHA256' in env, scenario == 'big-file')
+                self.assertEqual(env.get('PT_TREE'), '/srv/pt-tree' if folders else None)
+                self.assertEqual('PT_OUTSIDE' in env, scenario in ('tree-ro', 'tree-rw'))
+                self.assertEqual('PT_BIG_FILE_SHA256' in env, scenario == 'big-file')
                 self.assertTrue(all(f.closed for f in built))
                 if placed:
-                    self.assertEqual(env['R7_EXACT_PROJECT_ROOT'], label)
-                    self.assertEqual(int(env['R7_EXACT_PROJECT_FD']), fds[1])
+                    self.assertEqual(env['PT_EXACT_PROJECT_ROOT'], label)
+                    self.assertEqual(int(env['PT_EXACT_PROJECT_FD']), fds[1])
                     self.assertEqual(inodes, [os.lstat(label).st_ino])
 
     def test_only_the_groups_lane_runs_with_its_one_extra_group(self):
         execute = load('execute')
         class Passed(Exception):
             pass
-        self.assertEqual((w.GROUPS_LANE, w.EXTRA_GROUP), ('exact-ro', 'r7extra'))
-        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
+        self.assertEqual((w.GROUPS_LANE, w.EXTRA_GROUP), ('exact-ro', 'ptextra'))
+        extra = {'ptextra': SimpleNamespace(gr_gid=27999)}
         for scenario, groups, names, ok in [('exact-ro', [27999], extra, True),
                                             ('exact-ro', [], extra, False),
                                             ('exact-ro', [27999, 28000], extra, False),
                                             ('exact-ro', [28000], extra, False),
-                                            # A missing r7extra matches no list, an empty one included.
+                                            # A missing ptextra matches no list, an empty one included.
                                             ('exact-ro', [27999], {}, False),
                                             ('exact-ro', [], {}, False),
                                             ('exact-rw', [27999], extra, False),
@@ -1303,7 +1303,7 @@ class Lanes(unittest.TestCase):
             self.assertEqual(seen['live.txt'], ('file', sha(b'v1')))
             self.assertNotIn('live.done', before)
             self.assertEqual(sum(1 for rel in seen if rel.startswith('d') and seen[rel][0] == 'file'), 100)
-            self.assertEqual(h.trees.env, {'R7_TREE': str(h.tree), 'R7_OUTSIDE': str(h.outside)})
+            self.assertEqual(h.trees.env, {'PT_TREE': str(h.tree), 'PT_OUTSIDE': str(h.outside)})
 
     def test_each_folder_lane_builds_the_contract_fixture(self):
         with self.host('tree-rw', 'aarch64') as h:
@@ -1321,12 +1321,12 @@ class Lanes(unittest.TestCase):
             with self.host('big-file', machine) as h:
                 data = (h.tree / 'big/big.bin').read_bytes()
                 self.assertEqual(len(data), w.BIG[machine])
-                self.assertEqual(h.trees.env['R7_BIG_FILE_SHA256'], sha(data))
+                self.assertEqual(h.trees.env['PT_BIG_FILE_SHA256'], sha(data))
                 self.assertEqual(os.listdir(h.tree / 'bigw'), [])
         with self.host('many-folders', 'x86_64') as h:
             self.assertEqual(sorted(os.listdir(h.tree)), [f'f{j:02d}' for j in range(40)])
             self.assertEqual(sorted(h.trees.before['f39']), ['a', 'a/b', 'a/b/low.txt', 'a/mid.txt', 'top.txt'])
-            self.assertEqual(h.trees.env, {'R7_TREE': str(h.tree)})
+            self.assertEqual(h.trees.env, {'PT_TREE': str(h.tree)})
         with self.host('mixed', 'aarch64') as h:
             self.assertEqual(sorted(os.listdir(h.tree)), ['ro', 'rw'])
             # Group-writable grants (a umask 002 user): rw 0770, and B 0660 (made in verify).

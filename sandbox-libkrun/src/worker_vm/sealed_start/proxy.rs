@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! R7 rev 3 (R9): the manager's side of the folder proxy. One
-//! `__folder-proxy` child per run serves every admitted folder (R10) over one
+//! The manager's side of the folder proxy. One
+//! `__folder-proxy` child per run serves every admitted folder over one
 //! TreeFs stream. The manager keeps only the control end and the child.
 //!
 //! ```text
@@ -15,7 +15,7 @@
 //!   drain: exit 0 or 3 within 5 s else SIGKILL the group: "not drained"
 //! ```
 //!
-//! Rev 3.5 exit codes. 0: the view closed the stream (since rev 3.6b, also a
+//! Exit codes. 0: the view closed the stream (also a
 //! reply write that fails with EPIPE or ECONNRESET), or a revoke drained.
 //! 3: the proxy ended the stream itself (a bad frame, any other reply write
 //! error, or the view's ABORT) and drained. Only 0 is the end proof: the
@@ -25,7 +25,7 @@
 //! drain accepts 0 and 3: in both, every operation is done and every handle
 //! closed.
 //!
-//! macOS (R8): `platform::spawn_clean` in place of fork/exec (no
+//! macOS: `platform::spawn_clean` in place of fork/exec (no
 //! no_new_privs there; the proxy's Seatbelt profile confines it), and a
 //! kqueue `NOTE_EXIT` watch in place of the pidfd (`proxy/child.rs`).
 
@@ -77,7 +77,7 @@ use child::peek_exit;
 
 /// The bound of the ready byte, and of the drain after a revoke.
 const PROXY_LIMIT: Duration = Duration::from_secs(5);
-/// Rev 3.5: the proxy ended the stream itself, then drained.
+/// The proxy ended the stream itself, then drained.
 const ENDED_THE_STREAM: i32 = 3;
 
 fn not_drained(why: impl std::fmt::Display) -> io::Error {
@@ -156,7 +156,7 @@ fn peek_exit(pidfd: &OwnedFd) -> Option<(i32, i32)> {
         .then(|| (info.si_code, unsafe { info.si_status() }))
 }
 
-/// The run's folders after R10 admission, pinned in mount order, and the
+/// The run's folders after admission, pinned in mount order, and the
 /// reserved identities the proxy hides. Taken before backend selection.
 pub(super) struct AdmittedFolders {
     folders: Vec<AdmittedFolder>,
@@ -164,7 +164,7 @@ pub(super) struct AdmittedFolders {
 }
 
 impl AdmittedFolders {
-    /// Rev 3.4: no writable folder is, or holds, a directory of `exact`.
+    /// No writable folder is, or holds, a directory of `exact`.
     pub(super) fn check_exact_overlap(
         &self,
         exact: &[Vec<ObjectIdentity>],
@@ -173,7 +173,7 @@ impl AdmittedFolders {
         self.folders.check_exact_overlap(exact)
     }
 
-    /// B3: the pinned package of the source (its folder and `.iii/workers`)
+    /// The pinned package of the source (its folder and `.iii/workers`)
     /// as pinned, not as listed at admission: no folder may be or be inside
     /// it, and the proxy hides it.
     pub(super) fn reserve_package(
@@ -202,7 +202,7 @@ impl AdmittedFolders {
         &self.reserved
     }
 
-    /// Rev 3.6: the identity chain of each writable folder, for the ledger.
+    /// The identity chain of each writable folder, for the ledger.
     pub(super) fn writable_roots(&self) -> Result<Vec<mount_claims::FolderRoot>, SandboxError> {
         self.folders
             .iter()
@@ -213,8 +213,8 @@ impl AdmittedFolders {
 }
 
 impl WorkerVms {
-    /// Rev 3.3: first the run's descriptors (`files` exact files with the
-    /// folders), then R10 for each folder's host directory, all or none.
+    /// First the run's descriptors (`files` exact files with the
+    /// folders), then admission of each folder's host directory, all or none.
     pub(super) fn admit_run_folders(
         &self,
         folders: &[&SealMount],
@@ -251,7 +251,7 @@ impl WorkerVms {
     }
 }
 
-/// Rev 3.3: the manager holds a pin of each folder until the proxy has it,
+/// The manager holds a pin of each folder until the proxy has it,
 /// and a pin and an owner copy of each exact file. Before any folder pin:
 /// raise the soft `RLIMIT_NOFILE` to the hard one, or refuse (the typed
 /// host limit) when the hard one is below `folders + 2 * files + 256`.
@@ -292,7 +292,7 @@ fn raised(soft: u64, hard: u64, folders: usize, files: usize) -> Result<u64, Str
 }
 
 /// This exact build in `__folder-proxy` mode, even if the file on disk was
-/// replaced (K6). The unit tests start a fake proxy that ends like it.
+/// replaced. The unit tests start a fake proxy that ends like it.
 #[cfg(target_os = "macos")]
 fn proxy_command() -> ProxyCommand {
     ProxyCommand
@@ -664,7 +664,7 @@ fn no_sigpipe(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Rev 3.5: exit 0 or 3 is drained; a signal or any other code is not.
+/// Exit 0 or 3 is drained; a signal or any other code is not.
 fn drained(status: ExitStatus) -> bool {
     matches!(status.code(), Some(0 | ENDED_THE_STREAM))
 }

@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Reclaim by process identity, on Linux and macOS (P47, P48): the records
+//! Reclaim by process identity, on Linux and macOS: the records
 //! of a run's staging folder against real processes. A `sleep` stands for the
 //! adapter, the folder proxy, the boot owner and the VMM. macOS has no cgroup
 //! witness: there the VMM record is the drain proof. The Linux witnesses are
@@ -80,7 +80,7 @@ fn the_vmm_record_needs_a_private_staging_folder() {
     assert!(VmmRecord::expect(Path::new("relative")).is_err());
 }
 
-/// The crash matrix (design ms09) on the records: `kill -9` of the adapter,
+/// The crash matrix on the records: `kill -9` of the adapter,
 /// the boot owner, the folder proxy or the VMM, in any order; the claim is
 /// released only when all four are gone.
 #[test]

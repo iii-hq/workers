@@ -198,7 +198,7 @@ impl VmLauncher for VmBootLauncher {
                 let t0 = Instant::now();
                 // Fail closed: a VM process runs only with the hardened
                 // runtime and the hypervisor entitlement alone.
-                // P40: `codesign` runs as a child of the daemon.
+                // `codesign` runs as a child of the daemon.
                 let _fds = crate::sealed::platform::fd_lock();
                 crate::cli::worker_manager::platform::ensure_macos_entitlements(&bin).map_err(
                     |e| {
@@ -320,7 +320,7 @@ pub(crate) async fn spawn_boundary(
     let t_spawn = Instant::now();
     cmd.stdout(std::process::Stdio::null()).stderr(stderr);
     let spawned = {
-        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // No daemon spawn between a sealed descriptor's
         // creation and its FD_CLOEXEC.
         #[cfg(target_os = "macos")]
         let _fds = crate::sealed::platform::fd_lock();

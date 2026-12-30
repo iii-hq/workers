@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent B1. The second layer of the sealed VMM on macOS (P30-P35,
-//! P39, P45): what namespaces, seccomp and the cgroup do on Linux.
+//! The second layer of the sealed VMM on macOS: what namespaces, seccomp
+//! and the cgroup do on Linux.
 use super::unsupported;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
@@ -43,7 +43,7 @@ pub(in crate::cli::sealed_vm) fn deny_attach_first(arg1: Option<&OsStr>) -> bool
     }
 }
 
-/// No root, and no set-ID exec (P34): the VMM runs as the plain user.
+/// No root, and no set-ID exec: the VMM runs as the plain user.
 fn unprivileged() -> bool {
     // SAFETY: scalar identity queries.
     unsafe {
@@ -78,7 +78,7 @@ unsafe fn quiet_stderr() -> bool {
     }
 }
 
-/// P39: kqueue `EVFILT_PROC NOTE_EXIT` on `parent`, then `getppid()` must
+/// Kqueue `EVFILT_PROC NOTE_EXIT` on `parent`, then `getppid()` must
 /// still be `parent`. The returned kqueue is the VMM's parent watch.
 pub(in crate::cli::sealed_vm) fn watch_parent(parent: i32) -> io::Result<OwnedFd> {
     if parent <= 1 {
@@ -155,7 +155,7 @@ pub(in crate::cli::sealed_vm) fn exit_with_parent(kq: OwnedFd) -> io::Result<()>
         .map(drop)
 }
 
-/// P45: `RLIMIT_CORE 0`, `RLIMIT_NOFILE 2048` + `held` (the workspace
+/// `RLIMIT_CORE 0`, `RLIMIT_NOFILE 2048` + `held` (the workspace
 /// snapshot's files; or the hard limit, when lower). Both soft and hard:
 /// the VMM cannot raise them again.
 pub(in crate::cli::sealed_vm) fn limits(held: usize) -> io::Result<()> {
@@ -177,7 +177,7 @@ pub(in crate::cli::sealed_vm) fn limits(held: usize) -> io::Result<()> {
 }
 
 /// Lowers `RLIMIT_NOFILE` (soft and hard) to 2048 + `held`: once the
-/// snapshot is read, the room left for it goes (P45).
+/// snapshot is read, the room left for it goes.
 pub(in crate::cli::sealed_vm) fn lower_nofile(held: usize) -> io::Result<()> {
     // SAFETY: rlimit is plain data.
     let mut now: libc::rlimit = unsafe { std::mem::zeroed() };

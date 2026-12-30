@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! R10 admission on macOS without a VM: the walk without `O_PATH`, the
-//! ACL rule (P17), local APFS (P9) and privacy. Tests marked `#[ignore]`
+//! Folder admission on macOS without a VM: the walk without `O_PATH`, the
+//! ACL rule, local APFS and privacy. Tests marked `#[ignore]`
 //! make disk images (`hdiutil`, no sudo): run them on a Mac with
 //! `-- --ignored`.
 

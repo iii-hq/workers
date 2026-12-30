@@ -267,7 +267,7 @@ pub fn parse_bundle_resources(
         }
     }
 
-    // P43: macOS rounds a fractional request up to whole vCPUs, with a warning.
+    // macOS rounds a fractional request up to whole vCPUs, with a warning.
     #[cfg(target_os = "macos")]
     let requested_cpus = match doc.get("resources").and_then(|r| r.get("cpus")) {
         Some(v) if v.as_u64().is_none() => v
@@ -457,7 +457,7 @@ mod tests {
         assert!(res.clamped_memory_mb.is_none());
     }
 
-    /// P43: macOS rounds a fractional request up; Linux keeps the default.
+    /// macOS rounds a fractional request up; Linux keeps the default.
     #[test]
     fn parse_bundle_resources_rounds_fractional_cpus_on_macos() {
         let tmp = tempfile::tempdir().unwrap();

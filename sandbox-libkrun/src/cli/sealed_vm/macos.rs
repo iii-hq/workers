@@ -1,8 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Owner: agent B1. The sealed VM on Hypervisor.framework (R8, design
-//! section 3.3 with the S0 order). The boot owner (`install.rs`) keeps the
+//! The sealed VM on Hypervisor.framework. The boot owner (`install.rs`) keeps the
 //! Linux flow (progress pipe, gate, release, reap); the VMM is
 //! `__sealed-vmm` of this same build, spawned with
 //! `sealed::platform::spawn_clean` (cdhash checked before it runs).
@@ -54,7 +53,7 @@ pub(super) use ready::{PROFILE_CHECK_MODE, profile_child, start_checks};
 /// The VMM's clean-exec check allows it and nothing else.
 const CF_ENCODING: &str = "__CF_USER_TEXT_ENCODING";
 
-/// The VMM's Seatbelt profile: deny default, an empty allow list (S0).
+/// The VMM's Seatbelt profile: deny default, an empty allow list.
 pub(super) const VMM_PROFILE: &str = include_str!("macos/vmm.sb");
 
 unsafe extern "C" {
@@ -66,7 +65,7 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-/// Design section 3.5, first failure wins: `kern.hv_support == 1`; this
+/// First failure wins: `kern.hv_support == 1`; this
 /// process has `com.apple.security.hypervisor`; the embedded init and the
 /// static kernel. Apple Silicon is the `sealed_hvf` cfg itself. The VMM
 /// profile is a constant of this build (its unit test compiles it on the
@@ -74,7 +73,7 @@ unsafe extern "C" {
 /// compile, in a short child) and 6 (the state folder rules) are
 /// [`start_checks`], for `adapter::info` and the start, not the boot owner.
 pub(super) fn prerequisites() -> io::Result<()> {
-    // The one reading of `kern.hv_support` (agent D): `adapter::info`
+    // The one reading of `kern.hv_support`: `adapter::info`
     // and this check never disagree.
     if !crate::sandbox_daemon::boundary::hv_support() {
         return Err(unsupported(
@@ -404,7 +403,7 @@ fn enter(cfg: Config) -> io::Result<()> {
                 .balloon(false)
                 .enable_inet_hijack(false)
         })
-        // No `krunfw_path`: the kernel linked into this build (B2).
+        // No `krunfw_path`: the kernel linked into this build.
         .kernel(|k| k.init_path("/init.sealed.krun"))
         .disk(|d| {
             d.path(&lower)
@@ -591,7 +590,7 @@ mod tests {
         boot_with(VmGrants::default());
     }
 
-    /// The grant devices of a sealed VM (C2), as the boot owner passes them.
+    /// The grant devices of a sealed VM, as the boot owner passes them.
     #[cfg(feature = "integration-vm")]
     #[derive(Default)]
     struct VmGrants {
@@ -804,7 +803,7 @@ mod tests {
         host_gate
             .set_read_timeout(Some(std::time::Duration::from_secs(90)))
             .unwrap();
-        // F2 order: the folders, the exact files, then the snapshot.
+        // Order: the folders, the exact files, then the snapshot.
         let mut specs = grants.specs;
         specs.push(sealed_gate::MountSpec::source_snapshot());
         let installed = sealed_gate::HostGate::install(&host_gate, id, &specs);
@@ -830,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_is_the_s0_profile() {
+    fn the_profile_denies_by_default_and_allows_nothing() {
         let rules: String = VMM_PROFILE
             .lines()
             .filter(|l| !l.trim_start().starts_with(';'))

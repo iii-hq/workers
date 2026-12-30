@@ -1,12 +1,9 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Manager-only authority: the admission of host folders (R10), the folder
+//! Manager-only authority: the admission of host folders, the folder
 //! proxy's loss signal, the exact project's placement and the private manager
 //! sessions. No pin enters the boot descriptor manifest.
-// R8: on macOS the callers (`proxy.rs` `admit_run_folders`, the managed
-// exact files) land with agent C2; the integration (gate G3 in
-// r8-interfaces.md) removes this line.
 #![cfg_attr(sealed_hvf, allow(dead_code))]
 
 use super::*;
@@ -94,7 +91,7 @@ fn identity(file: &File) -> io::Result<ObjectIdentity> {
     Ok((meta.dev(), meta.ino()))
 }
 
-/// Why a host folder is not admitted (R10).
+/// Why a host folder is not admitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
     NotPlain,
@@ -108,7 +105,7 @@ pub(super) enum Refusal {
     Linked,
     OutsideRoots,
     Unavailable,
-    /// macOS (P17): an access control list lets another user write it.
+    /// macOS: an access control list lets another user write it.
     #[cfg(target_os = "macos")]
     SharedAcl,
 }
@@ -210,7 +207,7 @@ fn package_dirs(workers: &Path) -> Result<Vec<(ObjectIdentity, PathBuf)>, Sandbo
     Ok(dirs)
 }
 
-/// R10 rev 3.1: whether the folder root `root` holds a reserved object with
+/// Whether the folder root `root` holds a reserved object with
 /// no `.iii` part from `root` to the object, the object's own name included.
 /// In a writable folder the worker could rename such an ancestor away (an
 /// rmdir fails, a rename does not) and fill its old path. Under `.iii` the
@@ -273,7 +270,7 @@ pub(super) fn lineage(dir: &File) -> io::Result<Vec<ObjectIdentity>> {
     Err(io::Error::other("no top directory above the folder"))
 }
 
-/// Rev 3.2: the first pair `(outer, inner)` where a writable folder is
+/// The first pair `(outer, inner)` where a writable folder is
 /// equal to or holds another folder of the run. Read-only folders may
 /// overlap.
 pub(super) fn writable_overlap(
@@ -297,7 +294,7 @@ pub(super) fn writable_overlap(
         .find_map(|(i, line)| Some((holder(line, Some(i))?, i)))
 }
 
-/// Rev 3.2 between kinds: the first writable folder of `folders` that is,
+/// Between kinds: the first writable folder of `folders` that is,
 /// or holds, a directory of an exact file's `chain` (its parent and every
 /// directory above it).
 pub(super) trait ExactOverlap {
@@ -322,7 +319,7 @@ impl ExactOverlap for [AdmittedFolder] {
     }
 }
 
-/// Rev 3.2 between the folders of a run, by the chain of each folder's pin.
+/// Between the folders of a run, by the chain of each folder's pin.
 fn refuse_writable_overlap(
     mounts: &[&SealMount],
     folders: &[AdmittedFolder],
@@ -351,7 +348,7 @@ pub(super) struct AdmittedFolder {
     pub(super) guest_path: String,
 }
 
-/// R10: `path` names an existing host directory at or under a host root,
+/// `path` names an existing host directory at or under a host root,
 /// with no symlink, `.iii` or `..` part, that is not `/` and is not inside a
 /// reserved object. One walk from `/`, each part opened from the last with
 /// `openat2` (`RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`), is both the
@@ -368,7 +365,7 @@ pub(super) fn admit_folder(
     Ok((walk.dir, walk.id))
 }
 
-/// Rev 3.4: `path` names a regular host file with one name, in a directory
+/// `path` names a regular host file with one name, in a directory
 /// at or under a host root, by the same walk as a folder. It is opened for
 /// reading, or reading and writing, and returned with the identities of its
 /// parent and every directory above it.
@@ -426,7 +423,7 @@ pub(super) fn admit_host_file(
     if policy.reserved.contains(&identity) {
         return Err(Refusal::Reserved);
     }
-    // P17: no ACL lets another user write the file or a folder above it.
+    // No ACL lets another user write the file or a folder above it.
     #[cfg(target_os = "macos")]
     if macos::shared_file(&walk.dir, &pin) {
         return Err(Refusal::SharedAcl);
@@ -499,7 +496,7 @@ fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refus
     let mut under = policy.roots.contains(&id);
     let mut chain = vec![id];
     for name in names {
-        // Rev 3.3: no existence oracle. Until the walk is under a host root,
+        // No existence oracle. Until the walk is under a host root,
         // every failure is `OutsideRoots`.
         let inside = under;
         let outside = move |r| if inside { r } else { Refusal::OutsideRoots };
@@ -602,7 +599,7 @@ impl WorkerVms {
         self.place_exact(project, &root)
     }
 
-    /// F10b: the exact project `root`, held as `project`, apart from the
+    /// The exact project `root`, held as `project`, apart from the
     /// source root (a mixed run). Requires the identity of `project` to
     /// equal that of `root`.
     #[cfg(target_os = "linux")]
@@ -626,7 +623,7 @@ impl WorkerVms {
                 .filter(|m| m.is_dir())
                 .map(|m| (m.dev(), m.ino()))
         };
-        // Review M2: proven before its path is read; the identity is the
+        // Proven before its path is read; the identity is the
         // proven folder's.
         let state = super::super::state_dir::ensure(&self.state_root, &self.base)?;
         let id = state.metadata().map_err(boot_error)?;
@@ -674,7 +671,7 @@ impl WorkerVms {
         })
     }
 
-    /// R10 for every folder of a run, in order, all or none; and the
+    /// Admission for every folder of a run, in order, all or none; and the
     /// reserved identities the proxy hides.
     pub(super) fn admit_folders(
         &self,
@@ -701,7 +698,7 @@ impl WorkerVms {
                     (pin, identity)
                 };
                 // Privacy before any open, then the walk, the file system,
-                // and the ACL rule (P17).
+                // and the ACL rule.
                 #[cfg(target_os = "macos")]
                 let (pin, identity) = admit_folder_scope(m, &policy)?;
                 Ok(AdmittedFolder {
@@ -712,7 +709,7 @@ impl WorkerVms {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // Rev 3.2 between folders; between folders and exact files it is
+        // Between folders; between folders and exact files it is
         // `check_exact_overlap`, once both are pinned.
         refuse_writable_overlap(mounts, &folders)?;
         for (m, folder) in mounts.iter().zip(&folders) {
@@ -728,9 +725,9 @@ impl WorkerVms {
         Ok((folders, policy.reserved))
     }
 
-    /// Rev 3.4, the managed route (no provisioned placement): each exact
+    /// The managed route (no provisioned placement): each exact
     /// file by the host folder rules, in order, all or none. Only a project
-    /// token grants a writable one (R9b); its write reservation is
+    /// token grants a writable one; its write reservation is
     /// `ReservationPins::Host`.
     #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn admit_host_files(
@@ -788,7 +785,7 @@ impl WorkerVms {
         Ok(admitted)
     }
 
-    /// F12 v2: one run with host folders (any mode, plain host paths) and
+    /// Grants manager v2: one run with host folders (any mode, plain host paths) and
     /// exact files. Both boundaries serve every folder and mediate every
     /// exact file, so the run takes the selected boundary.
     #[cfg(target_os = "linux")]

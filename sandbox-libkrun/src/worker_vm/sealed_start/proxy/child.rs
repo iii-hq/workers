@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! C2 (R8): the folder proxy child on macOS. A clean spawn of this build
+//! The folder proxy child on macOS. A clean spawn of this build
 //! (`platform::spawn_clean`: no environment, only fds 0-2, own group) and,
 //! in place of the Linux pidfd, a kqueue with `EVFILT_PROC NOTE_EXIT` on
 //! it: readable once the child exits, never read (the event stays).

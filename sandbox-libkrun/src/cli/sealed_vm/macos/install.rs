@@ -5,10 +5,10 @@
 //! (`linux.rs`: setup frame, progress bytes, gate, release, reap) without
 //! door, cgroup or pidfd. The VMM is `__sealed-vmm` of this build, spawned
 //! with `platform::spawn_clean`: it runs no instruction before its cdhash
-//! equals ours (P37). Its record (`staging::record`, P48) is made empty
+//! equals ours. Its record (`staging::record`) is made empty
 //! before the spawn and holds its identity right after it.
 //!
-//! One kill ends the whole run (P46): the VMM cannot fork (Seatbelt), so
+//! One kill ends the whole run: the VMM cannot fork (Seatbelt), so
 //! `SIGKILL` to the unreaped child is all of it. Reap and kill take the
 //! same lock ([`Vmm`]): a kill never reaches a pid that was reaped and
 //! reused.
@@ -236,7 +236,7 @@ async fn vmm_end(
 /// The VMM's end after its reap, with `proved`, the exact files' END proof
 /// (`true` without exact files). Without the proof the end is no orderly
 /// end of the workload, whatever its status: the VMM shut the lanes or held
-/// back writes (files L5), so the run ends with no end record and the
+/// back writes, so the run ends with no end record and the
 /// manager keeps no final page.
 fn reaped_end(status: io::Result<ExitStatus>, proved: bool) -> io::Result<()> {
     let status = status?;
@@ -440,7 +440,7 @@ async fn boot(
         folders,
     };
     cfg.validate()?;
-    // F2 order: the folders, the exact files, then the snapshot.
+    // Order: the folders, the exact files, then the snapshot.
     if cfg.workspace.is_some() {
         specs.push(iii_supervisor::sealed_gate::MountSpec::source_snapshot());
     }
@@ -451,7 +451,7 @@ async fn boot(
     let interrupt = host_gate.try_clone()?;
     attempting(VmStage::ChildExecEnrollment);
     let output = crate::sealed::output::Relay::start(output_read)?;
-    // P48: the record is empty before the spawn, so a VMM never runs
+    // The record is empty before the spawn, so a VMM never runs
     // unrecorded (an empty record keeps the run's claim).
     // The record calls sync the disk: not on this runtime's thread. A
     // cancel before the record is taken removes it (no VMM yet).
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(runtime::exit_code(&error).map(|c| c.get()), Some(7));
     }
 
-    /// Files L5: an END the owner did not take after the reap is no
+    /// Exact files: an END the owner did not take after the reap is no
     /// orderly end, even with exit 0 or the workload's own code: no code
     /// for an end record.
     #[test]

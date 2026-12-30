@@ -10,7 +10,7 @@ export CARGO_HOME=/work/cargo RUSTUP_HOME=/work/rustup RUSTUP_TOOLCHAIN=1.97.1 X
 # The release form of a signed-door adapter: no dev self-sign, so only the
 # signature files beside it admit its payloads (no effect on a v1 product).
 export III_RELEASE_BUILD=1
-[[ $(id -u) != 0 && $(id -un) == r7build ]]
+[[ $(id -u) != 0 && $(id -un) == ptbuild ]]
 [[ ( $# == 4 && $1 == full ) || ( $# == 3 && $1 == launcher ) ]]
 mode=$1
 shift

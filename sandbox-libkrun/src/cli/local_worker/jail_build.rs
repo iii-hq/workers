@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// The jail script's copy and checks with the host's tools and busybox's
-    /// (the R7 lane's base image), on a host copy of a tree that umask 077
+    /// (the platform test's base image), on a host copy of a tree that umask 077
     /// made. Each set's tar refuses `--exclude`, as busybox's does (the old
     /// script used it). The script runs under umask 022, as the jail's PID 1
     /// sets it: busybox's tar, not root here, applies the umask.

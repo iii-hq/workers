@@ -258,7 +258,7 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
     drop(reserve(&vms, &root, "other", &output).unwrap());
 }
 
-/// Review C14: on the writes route the record of an earlier session (another
+/// On the writes route the record of an earlier session (another
 /// token) reserves its folder as a record of this session does. A recorded
 /// folder that is gone refuses only a run with a writable folder at or above
 /// its path, with a message that names no host path; never S216.
@@ -327,7 +327,7 @@ fn an_earlier_sessions_build_folder_stays_reserved() {
     drop(start(&[]).unwrap());
 }
 
-/// Review C14, after review: an unproven record's folder is not audited (it
+/// An unproven record's folder is not audited (it
 /// may be another project's): one outside the host roots, or with a link
 /// in it, refuses no writes start whose grants are elsewhere. A gone folder
 /// refuses a run with only writable folders too, when one is at or above
@@ -423,7 +423,7 @@ fn private_file(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// Review C14 round 2: an unproven record is a hint. A link at its name or
+/// An unproven record is a hint. A link at its name or
 /// above it, a FIFO, a folder others can write, one on another file system,
 /// a name that is not absolute: none refuses a writes start whose file is
 /// elsewhere. Its folder that holds the file refuses by identity, also
@@ -467,10 +467,10 @@ fn an_unproven_record_refuses_only_a_containment_by_identity() {
     );
 }
 
-/// Review C14 round 2: a gone record whose path passes one of the run's
+/// A gone record whose path passes one of the run's
 /// writable exact files, now a part of that path, is refused: a build that
 /// makes the folder again replaces the file. Also the run's own record.
-/// Round 3: also a record that names the file itself, proven or not; never
+/// Also a record that names the file itself, proven or not; never
 /// an unproven one that names a link to it.
 #[test]
 fn a_gone_record_over_a_writable_file_is_refused() {
@@ -508,7 +508,7 @@ fn a_gone_record_over_a_writable_file_is_refused() {
     drop(reserve(&vms, &root, "file", &build).unwrap());
 }
 
-/// Round 3: a refusal for a proven record names its VM too.
+/// A refusal for a proven record names its VM too.
 #[test]
 fn a_proven_records_refusal_names_its_vm() {
     let (_t, root) = root();
@@ -526,7 +526,7 @@ fn a_proven_records_refusal_names_its_vm() {
     );
 }
 
-/// Review C14 round 2: a proven folder removed while the start walks it is
+/// A proven folder removed while the start walks it is
 /// gone, not refused.
 #[test]
 fn a_proven_folder_removed_while_walked_is_gone() {
@@ -543,10 +543,10 @@ fn a_proven_folder_removed_while_walked_is_gone() {
     assert!(BEFORE_WITNESS.with(|h| h.borrow().is_none()));
 }
 
-/// Review C14 round 2: a start with writable folders only reads the records
+/// A start with writable folders only reads the records
 /// it can and skips the others: no S216, and a name that is not absolute
 /// names no folder, also one that resolves to a gone folder in the run's
-/// writable folder. Round 3: S216 names the VM of the record.
+/// writable folder. S216 names the VM of the record.
 #[cfg(any(target_os = "linux", sealed_hvf))]
 #[test]
 fn a_folder_only_start_skips_records_it_cannot_use() {
@@ -593,7 +593,7 @@ fn unknown_topologies_and_records_remain_exclusions() {
     fixture::directory(&a);
     fixture::directory(&b);
     use std::os::unix::fs::PermissionsExt;
-    // Rev 3.6e: group write is allowed; write by others is not.
+    // Group write is allowed; write by others is not.
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o770)).unwrap();
     drop(reserve(&vms, &root, "group", &a).unwrap());
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -621,7 +621,7 @@ fn unknown_topologies_and_records_remain_exclusions() {
     );
     let old = vms.base.join(".active-build-writer-unknown");
     std::fs::write(&old, b"").unwrap();
-    // Review L3: the refusal names the planted entry.
+    // The refusal names the planted entry.
     let refused = reserve(&vms, &root, "k", &a).err().unwrap().to_string();
     assert!(
         refused.contains("`.active-build-writer-unknown`"),
@@ -686,7 +686,7 @@ pub(super) fn linear(mut time: impl FnMut(usize) -> std::time::Duration) -> std:
     big
 }
 
-/// R7 rev 3, no caps: `n` writable host files in one run, in a fresh adapter
+/// No caps: `n` writable host files in one run, in a fresh adapter
 /// state; the record holds every scope and reads back; a second run is
 /// compared against it; the same file in another run is refused. Returns
 /// the time of the first reservation alone, or `None` if the host cannot
@@ -839,7 +839,7 @@ fn private(path: &Path) {
         .unwrap();
 }
 
-/// R7 rev 3, no caps: an exact file 70 folders deep reserves on both
+/// No caps: an exact file 70 folders deep reserves on both
 /// routes; a build's writable folder with 20,000 entries and a 70-deep path
 /// is audited next to a sealed write, both ways.
 #[cfg(target_os = "linux")]
@@ -917,7 +917,7 @@ fn deep_and_big_grants_reserve_without_caps() {
     assert!(took < HANG, "{took:?}");
 }
 
-/// Review L4/L7: a marker holds its own open of the state folder, never a
+/// A marker holds its own open of the state folder, never a
 /// copy of the lock's, and a release locks an open of its own: with a
 /// `try_clone` in `Marker::create` or in `release`, the flock would stay
 /// held for as long as the marker lives.
@@ -964,7 +964,7 @@ fn a_marker_never_keeps_the_state_folder_lock() {
     assert!(free(), "the release left its lock held");
 }
 
-/// Review M1: two adapter processes (two `WorkerVms` on one state folder).
+/// Two adapter processes (two `WorkerVms` on one state folder).
 /// The sealed reservation of one reads `<vm_id>/state.json` before the flock;
 /// an ordinary start of the other boots the key before the reservation gets
 /// the flock. Under the flock the reservation sees that boot.
@@ -1002,7 +1002,7 @@ fn a_sealed_reservation_follows_a_boot_of_another_adapter() {
     assert_eq!((ordinary, sealed), (1, 2));
 }
 
-/// Review M1: a sealed launch never boots an instance that `<vm_id>/state.json`
+/// A sealed launch never boots an instance that `<vm_id>/state.json`
 /// already records.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1093,7 +1093,7 @@ fn build_output_folders_are_trusted_under_any_umask() {
     drop(seal);
 }
 
-/// Rev 3.6d, under umask 002 with a fresh home: a writable sealed
+/// Under umask 002 with a fresh home: a writable sealed
 /// reservation passes, and the adapter's folders, `~/.iii` too since the
 /// adapter made it, end 0700. A pre-existing 0775 `~/.iii/sandbox` and state
 /// folder are set to 0700; a 0775 `~/.iii` stays and passes. In its own
@@ -1139,7 +1139,7 @@ fn a_fresh_home_under_umask_002_gets_private_adapter_folders() {
     drop(seal);
 }
 
-/// L1: faults of the adapter's own state are not grant refusals: S216 for a
+/// Faults of the adapter's own state are not grant refusals: S216 for a
 /// damaged ledger, S300 for the rest, never the BuildDirRefused a sealed
 /// start reports as S501.
 #[cfg(target_os = "linux")]
@@ -1161,7 +1161,7 @@ fn adapter_state_faults_are_not_grant_refusals() {
         matches!(&e, SandboxError::FsIo(m) if m == "untrusted mount ledger directory"),
         "{e}"
     );
-    // Review M4: the state folder proof sets it to 0700 first.
+    // The state folder proof sets it to 0700 first.
     drop(reserve(&vms, &root, "a", &file).unwrap());
     let mode = std::fs::metadata(&seals).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o700);
@@ -1212,7 +1212,7 @@ fn a_shutdown_during_the_audits_refuses_the_reservation() {
     assert!(ledger::seals(&vms.base).unwrap().is_empty());
 }
 
-/// Rev 3.6d: builds take the same state folder. One under a folder others
+/// Builds take the same state folder. One under a folder others
 /// can write without the sticky bit is refused with the state folder's own
 /// error, not S501, for a build as for a sealed write.
 #[cfg(target_os = "linux")]
@@ -1237,10 +1237,10 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     let refused = reserve(&vms, &root, "seal", &file).err().unwrap();
     assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
     assert_eq!(refused.to_string(), expected);
-    // Review L7: a release and a destroy never fail on the host folder rule.
-    // The release locks the descriptor its marker holds (review L4) and walks
-    // no path, so this line passed before L7 too: it pins that. The destroys
-    // below are what L7 changed.
+    // A release and a destroy never fail on the host folder rule.
+    // The release locks the descriptor its marker holds and walks
+    // no path, so this line pins that behaviour.
+    // The destroys below never fail on the host folder rule either.
     held.marker().release().unwrap();
     drop(held);
     let destroy = |key: &str| {

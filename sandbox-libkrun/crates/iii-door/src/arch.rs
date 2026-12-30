@@ -1,5 +1,5 @@
 //! Arches: the name in the signed message and the signature file, and the
-//! native-ELF check of the payload (design section 12, review H3: a foreign
+//! native-ELF check of the payload (a foreign
 //! arch payload would run under a binfmt_misc emulator with the door's label).
 
 use crate::error::DoorError;

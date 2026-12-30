@@ -187,7 +187,7 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
     // launcher cannot boot an isolated root (no embedded iii-init).
     launcher.preflight(boundary)?;
 
-    // Round 4: a refused cache folder is its own error, never S101.
+    // A refused cache folder is its own error, never S101.
     let cached = rootfs_cache::resolve_cached(&oci_ref)
         .map_err(|e| SandboxError::StateFolderRefused(e.to_string()))?;
     let rootfs = match cached {
@@ -557,7 +557,7 @@ mod tests {
         }
     }
 
-    /// Round 4: a refused image cache folder is not a missing rootfs (S101):
+    /// A refused image cache folder is not a missing rootfs (S101):
     /// it is refused (S300) with its reason and no path.
     #[test]
     fn a_refused_cache_folder_is_not_a_missing_rootfs() {

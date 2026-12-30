@@ -1,4 +1,4 @@
-//! TreeFs v1: the folder proxy's protocol (R7 rev 3). One private stream per
+//! TreeFs v1: the folder proxy's protocol. One private stream per
 //! run serves every folder of the run. The proxy holds the real directories;
 //! the VMM and the jail view hold only this stream.
 //!

@@ -70,7 +70,7 @@ fn top_has_one_entry_per_folder_and_no_listing() {
     let r0 = entry_of(lookup(&t, TOP, b"0"));
     let r1 = entry_of(lookup(&t, TOP, b"1"));
     assert_eq!((r0.node, r1.node), (2, 3));
-    // Each root shows its host mode, a read-only one too (rev 3.6b).
+    // Each root shows its host mode, a read-only one too.
     use std::os::unix::fs::MetadataExt;
     for (r, host) in [(r0, &a), (r1, &b)] {
         let host_mode = std::fs::metadata(host).unwrap().mode();
@@ -259,7 +259,7 @@ fn a_refused_write_open_never_opens_the_host_file_for_write() {
     assert_eq!(std::fs::read(d.path().join("outside")).unwrap(), b"shared");
 }
 
-/// Rev 3.3: a host name over 255 bytes (possible on some filesystems, not
+/// A host name over 255 bytes (possible on some filesystems, not
 /// on the ext4 or tmpfs of the tests) is not listed: the codec cannot send
 /// it. This feeds such a name to the listing step directly.
 #[test]
@@ -277,7 +277,7 @@ fn a_host_name_over_255_bytes_is_not_listed() {
     assert!(lookup(&t, root, &vec![b'a'; MAX_NAME + 1]).is_err());
 }
 
-/// Review G6 M2: an entry that macOS refuses with `EPERM` (privacy, Full
+/// An entry that macOS refuses with `EPERM` (privacy, Full
 /// Disk Access; here a Seatbelt rule of a child process) is not listed, and
 /// the rest of the folder is. A folder that its own rule refuses (the root
 /// renamed out of its path rule) is stale.

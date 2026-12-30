@@ -1,5 +1,5 @@
-//! The signature file `<binary>.iii-sig` (design section 12, replaces the
-//! 5-line form of section 3). Exactly these 6 lines, each ending in LF,
+//! The signature file `<binary>.iii-sig`.
+//! Exactly these 6 lines, each ending in LF,
 //! nothing before, between or after:
 //!
 //! ```text
@@ -147,7 +147,7 @@ mod tests {
             GOOD.replace("iii-sig v1", "iii-sig v2"),
             GOOD.replace("Dw==", "Dw"),        // unpadded
             GOOD.replace("Dw==", "Dx=="),      // non-zero trailing bits
-            GOOD.replace("arch x86_64\n", ""), // the 5-line form of section 3
+            GOOD.replace("arch x86_64\n", ""), // a 5-line form
         ];
         for text in variants {
             assert_eq!(

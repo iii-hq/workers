@@ -787,7 +787,7 @@ fn seqpacket() -> (Kernel, File) {
 /// runs it, as a kernel sees them: one device, its root lists nothing and
 /// looks up only the canonical names `0` and `1` (inodes 2 and 3). Nothing
 /// may be cached (zero entry and attribute timeouts, direct IO only): each
-/// read must reach the owner's held object, which the R7 jail lane checks
+/// read must reach the owner's held object, which the jail platform test checks
 /// with a live host write.
 #[test]
 fn the_confined_view_serves_exact_files_uncached_and_read_only() {
@@ -1189,7 +1189,7 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
     };
     assert_eq!(host(), ("first b-written".into(), 0o755));
     // Nothing beyond positional reads and writes reaches the host file. The
-    // errors are those the R7 peer accepts (`beyond` in .github/r7-ci/peer.c).
+    // errors are those the platform test peer accepts.
     let refused = |r: io::Result<()>| {
         let e = r.err().and_then(|e| e.raw_os_error());
         assert!(
@@ -1292,7 +1292,7 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
 
 /// The many-files lane's shape on one real kernel FUSE mount: 1024 exact
 /// files, read-write iff `i % 64 == 0`, each its own entry in its own mode.
-/// The jail binds each entry; the R7 `many-files` lane runs those binds.
+/// The jail binds each entry; the `many-files` platform test runs those binds.
 /// Needs /dev/fuse and fusermount3: run with `--ignored`.
 #[test]
 #[ignore]

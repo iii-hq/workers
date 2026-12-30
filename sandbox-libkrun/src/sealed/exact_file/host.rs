@@ -258,7 +258,7 @@ impl Owner {
                 return Err(ERR(libc::EBADF));
             }
         }
-        // P40: made under the descriptor lock on macOS, so no spawn of the
+        // Made under the descriptor lock on macOS, so no spawn of the
         // daemon inherits a lane end. Linux: `SOCK_CLOEXEC` (atomic).
         #[cfg(target_os = "macos")]
         let ((ctrl, peer), (bytes, data)) = (
@@ -750,7 +750,7 @@ mod tests {
         }
     }
 
-    /// P40 (macOS): the lanes are made under the descriptor lock, so a
+    /// The lanes are made under the descriptor lock, so a
     /// spawn of the daemon that holds it cannot inherit a lane end. While
     /// another thread holds the lock, `Owner::new` waits.
     #[cfg(target_os = "macos")]

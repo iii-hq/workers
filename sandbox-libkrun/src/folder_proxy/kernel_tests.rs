@@ -196,7 +196,7 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
     assert_eq!(left, Vec::<std::path::PathBuf>::new());
 }
 
-/// Rev 3.3 detached handles through the kernel: with attribute TTL 0 the
+/// Detached handles through the kernel: with attribute TTL 0 the
 /// kernel asks GETATTR on the node (no handle) before a read, an fstat or
 /// an `lseek(SEEK_END)`, and SETATTR for an ftruncate. After the worker's
 /// own unlink or rename-over, those still reach the open file.
@@ -257,7 +257,7 @@ fn kernel_open_files_survive_the_workers_unlink_and_rename_over() {
     served.join().unwrap().unwrap();
 }
 
-/// The R7 lane layout (folder 0755, file 0600, both the host user's) under a
+/// The platform test layout (folder 0755, file 0600, both the host user's) under a
 /// mode-checking mount, as virtiofs does in the guest: the worker reads and
 /// creates only when the view reports it as the owner. With owner 0 a
 /// non-root worker is "other": EACCES. A chown to another id is EPERM.
@@ -309,7 +309,7 @@ fn the_reported_owner_gets_the_owner_bits() {
     }
 }
 
-/// Rev 3.6b: a read-only folder shows the host mode, write bits too, so a
+/// A read-only folder shows the host mode, write bits too, so a
 /// mode-checking kernel lets the owner's write reach the mount's or the
 /// proxy's EROFS (not EACCES). With the `ro` mount flag the kernel refuses
 /// first; on a `rw` mount the proxy does. A host file that is really 0444
@@ -367,7 +367,7 @@ fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
     }
 }
 
-/// Rev 3.5e set-ID rule through a real kernel. The view reports the test
+/// The set-ID rule through a real kernel. The view reports the test
 /// user as the owner, so the kernel passes each chmod on to the proxy. A
 /// file's chmod with set-user-ID, or set-group-ID with group execute, is
 /// EPERM, clearing works; a write or truncation of a set-ID file passes; a
@@ -413,7 +413,7 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         assert_eq!(host("plain"), 0o755);
     }
     assert_eq!(fs::read(rw.join("plain")).unwrap(), b"data");
-    // Rev 3.5e: set-group-ID without g+x grants nothing and passes.
+    // set-group-ID without g+x grants nothing and passes.
     assert_eq!(chmod("plain", 0o2644), None);
     assert_eq!(host("plain"), 0o2644);
     // A write, then a truncation, of a 0o6745 file pass; the file ends

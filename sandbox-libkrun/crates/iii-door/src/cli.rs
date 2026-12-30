@@ -1,4 +1,4 @@
-//! The command line (design sections 3, 4, 12). `args` below is argv without
+//! The command line. `args` below is argv without
 //! `argv[0]` (the door ignores its own `argv[0]`).
 //!
 //! ```text

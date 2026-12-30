@@ -284,8 +284,8 @@ process starts.
   folder through a `.iii` name (any case, also with trailing dots or
   spaces) is no overlap. A writable exact file, or a build next to a live
   exact-file seal, takes the proof: it is also refused on the device of a
-  live writable folder through another mount (a bind view), as the Rev 3.4
-  host rule does. The ledger holds each live writable folder by the
+  live writable folder through another mount (a bind view), as the host
+  folder rule does. The ledger holds each live writable folder by the
   identity chain from `/` to it: writable folder grants need Linux 5.8 or
   newer (statx `STATX_MNT_ID`); on macOS the mount is its file system id.
   A writable folder whose chain cannot be read is refused with S501.

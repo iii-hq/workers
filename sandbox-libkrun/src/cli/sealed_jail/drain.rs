@@ -246,7 +246,7 @@ impl LeafOwner {
 /// the run is not known to have ended.
 ///
 /// The jail cases with no unmount receipt: a launcher killed before it
-/// (smoke case 47, a kill of Compose's unit: `Failure::Unmount`), and a
+/// (a kill of Compose's unit: `Failure::Unmount`), and a
 /// start or a run cut after the boot owner took the witness (a killed
 /// adapter, an install refused after a helper started: `TAKEN`). The proof
 /// is the leaf. The launcher enters it before exec, and PID 1 and the
@@ -523,7 +523,7 @@ mod tests {
             assert_eq!(seen.load(Ordering::SeqCst), 1 + u8::from(proof.is_ok()));
         }
     }
-    /// A later adapter's proof of the end (smoke case 47, a kill of Compose's
+    /// A later adapter's proof of the end (a kill of Compose's
     /// unit): on the jail, a drain failure written at the run's end counts
     /// only with the leaf of the same run retired.
     #[test]

@@ -155,7 +155,7 @@ pub enum SandboxError {
 
     /// S300 means the boundary itself failed to boot, a VM or a jail (or
     /// its shell socket became unreachable mid-session). The text names no
-    /// boundary: the same variant serves both (F19). Per-exec spawn failures
+    /// boundary: the same variant serves both. Per-exec spawn failures
     /// (`execve` ENOENT/ENOTDIR/EACCES on a healthy VM) must NOT use
     /// this variant — they surface as a normal `ExecResponse` with
     /// `exit_code: 127` (or `126`) per POSIX shell semantics. See
@@ -163,7 +163,7 @@ pub enum SandboxError {
     #[error("boot failed: {0}")]
     BootFailed(String),
 
-    /// S300 too (Rev 3.6d): the adapter's own state folder, or a folder
+    /// S300 too: the adapter's own state folder, or a folder
     /// above it, does not keep other users out. The host must fix the
     /// folder the message names; never a fault of the run's grants.
     #[error("adapter state folder refused: {0}")]
@@ -182,7 +182,7 @@ pub enum SandboxError {
     #[error("boundary unavailable: {0}")]
     UnsupportedFilesystem(String),
 
-    /// S305 too (R8, macOS): a grant is in a folder that macOS privacy
+    /// S305 too (macOS): a grant is in a folder that macOS privacy
     /// (TCC) keeps from this adapter (`sealed::platform::privacy_refusal`).
     /// Found before use, without a prompt; never a retry, never unsealed.
     #[error("boundary unavailable: {0}")]
@@ -474,7 +474,7 @@ impl SandboxError {
                      seal_unavailable says when it is needed and why",
                 ),
             ),
-            // R8 (owner decision Q4): on macOS only a local APFS volume.
+            // On macOS only a local APFS volume.
             #[cfg(target_os = "macos")]
             Self::UnsupportedFilesystem(_) => (
                 None,
@@ -904,7 +904,7 @@ mod tests {
         assert!(!note.contains("iii-sealed-vmm"), "{note}");
     }
 
-    /// R8 (Q4): on macOS the remedy is a local APFS volume.
+    /// On macOS the remedy is a local APFS volume.
     #[cfg(target_os = "macos")]
     #[test]
     fn s305_for_a_grant_off_local_apfs_names_its_own_remedy() {
@@ -923,7 +923,7 @@ mod tests {
         }
     }
 
-    /// F18 (smoke case 82): an unstable file system is S305 with the same
+    /// An unstable file system is S305 with the same
     /// type and text as any S305, but its own remedy.
     #[cfg(not(target_os = "macos"))]
     #[test]
@@ -959,7 +959,7 @@ mod tests {
         assert!(!note.contains("iii-door install"), "{note}");
     }
 
-    /// F19: an S300 names no boundary, so a jail's refusal never reads as
+    /// An S300 names no boundary, so a jail's refusal never reads as
     /// a VM's.
     #[test]
     fn a_boot_failure_names_no_boundary() {

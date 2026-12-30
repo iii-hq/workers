@@ -1,4 +1,4 @@
-//! macOS (R8): the positive proof of an orderly end of the exact lanes, in
+//! macOS: the positive proof of an orderly end of the exact lanes, in
 //! place of Linux's drain witness. After the VMM's reap (or a refusal
 //! before any VMM), the trusted boot owner writes one END frame on its own
 //! copy of the control lane. It cannot when the VMM shut the lanes (its

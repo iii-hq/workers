@@ -53,7 +53,7 @@ pub async fn auto_install_image(
 mod tests {
     use super::*;
 
-    /// Round 4: a refused cache folder fails the install with its reason
+    /// A refused cache folder fails the install with its reason
     /// and no path.
     #[tokio::test]
     async fn a_refused_cache_folder_names_its_reason_and_no_path() {

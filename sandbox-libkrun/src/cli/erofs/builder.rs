@@ -484,7 +484,7 @@ pub fn ensure_base_erofs(base_dir: &Path) -> Result<PathBuf, String> {
     // and reuses the image the previous holder just built.
     let _build_lock = lock_build(&out)?;
 
-    // Rev 3.6f: an image that is not a `strict` regular file is a miss.
+    // An image that is not a `strict` regular file is a miss.
     let stale = match (fs::symlink_metadata(&out), fs::metadata(base_dir)) {
         (Ok(o), _) if !o.is_file() || !crate::cli::rootfs_cache::strict(o.uid(), o.mode()) => true,
         (Ok(o), Ok(b)) => match (o.modified(), b.modified()) {

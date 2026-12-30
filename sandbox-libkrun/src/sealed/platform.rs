@@ -1,16 +1,13 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The OS calls of a sealed run, behind one facade (R8, sealed workers on
+//! The OS calls of a sealed run, behind one facade (sealed workers on
 //! macOS). Protocol and policy stay in shared code; only these calls split
 //! per OS: `platform/linux.rs` and `platform/macos.rs`.
 //!
-//! Frozen interface (`fx-handoff/r8-interfaces.md`): a change to a name, a
-//! type or a signature here goes through the coordinator.
-//!
 //! Linux: the existing sealed code keeps its own calls; these bodies repeat
 //! them with the same behavior, for shared code and tests. Do not move a
-//! Linux call site onto this facade in R8 (a behavior change). macOS: every
+//! Linux call site onto this facade (a behavior change). macOS: every
 //! body is real; an OS error fails the sealed start closed (S305/S501,
 //! never unsealed).
 // Linux keeps its own call sites (no behavior change), so there only the
@@ -41,7 +38,7 @@ use macos as imp;
 mod tests;
 
 // ---------------------------------------------------------------------------
-// Identity (P47, P48: reclaim after a crash)
+// Identity (reclaim after a crash)
 // ---------------------------------------------------------------------------
 
 /// This machine and this boot, the facts a process record keeps so that a
@@ -94,7 +91,7 @@ pub(crate) fn proc_id(pid: u32) -> io::Result<Option<ProcId>> {
     imp::proc_id(pid)
 }
 
-/// P42 (macOS memory watchdog): the host memory that `pid` uses now, in
+/// The host memory that `pid` uses now, in
 /// bytes; `None` when no process has it. macOS: `phys_footprint` from
 /// `proc_pid_rusage(RUSAGE_INFO_V2)` (what Activity Monitor shows as memory;
 /// compressed and swapped pages count). Linux: resident set size
@@ -104,12 +101,12 @@ pub(crate) fn memory_footprint(pid: u32) -> io::Result<Option<u64>> {
 }
 
 // ---------------------------------------------------------------------------
-// Descriptors (P36, P40)
+// Descriptors
 // ---------------------------------------------------------------------------
 
 /// A connected stream pair, both ends close-on-exec. Linux: atomic
 /// (`SOCK_CLOEXEC`). macOS: `socketpair` then `fcntl(FD_CLOEXEC)` under
-/// [`fd_lock`] (P40 WEAKER).
+/// [`fd_lock`].
 pub(crate) fn stream_pair() -> io::Result<(UnixStream, UnixStream)> {
     imp::stream_pair()
 }
@@ -142,7 +139,7 @@ pub(crate) fn recv_fds(
 }
 
 /// Held while sealed descriptors are made close-on-exec in two steps and
-/// while the daemon spawns any process (P40). Linux: a no-op guard (every
+/// while the daemon spawns any process. Linux: a no-op guard (every
 /// step there is atomic). macOS: one process-wide lock, re-entrant per
 /// thread (a nested hold on the same thread counts and does not wait;
 /// other threads wait). [`stream_pair`], [`datagram_pair`], [`pipe`],
@@ -150,7 +147,7 @@ pub(crate) fn recv_fds(
 /// Take it with [`fd_lock`] around any other spawn of the daemon on macOS
 /// (`std::process::Command`, `tokio::process::Command`), so no child
 /// inherits a sealed descriptor in the window between its creation and
-/// its `FD_CLOEXEC` (agent B1 wraps every spawn site).
+/// its `FD_CLOEXEC` (every spawn site is wrapped).
 pub(crate) struct FdLock {
     _guard: imp::FdGuard,
 }
@@ -163,7 +160,7 @@ pub(crate) fn fd_lock() -> FdLock {
 }
 
 // ---------------------------------------------------------------------------
-// Clean spawn (P36, P37)
+// Clean spawn
 // ---------------------------------------------------------------------------
 
 /// A spawn of this build in one of its hidden modes, with only the listed
@@ -193,7 +190,7 @@ pub(crate) struct Spawn<'a> {
 /// macOS: `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT` and explicit
 /// `dup2` actions, under [`fd_lock`], of the path of the running image; then
 /// `csops(child, CS_OPS_CDHASH)` must equal this process's cdhash, else the
-/// child is killed and reaped and this is an error (P37 WEAKER: a swap is
+/// child is killed and reaped and this is an error (a swap is
 /// caught after the exec, before the child gets any grant). An error leaves
 /// no child of this call running.
 ///
@@ -299,7 +296,7 @@ impl CleanChild {
 }
 
 // ---------------------------------------------------------------------------
-// Files (P9-P17)
+// Files
 // ---------------------------------------------------------------------------
 
 /// Opens `rel` beneath `dir`: plain names only (no `..`, root or empty
@@ -334,7 +331,7 @@ pub(crate) fn fs_refusal(fd: BorrowedFd<'_>) -> io::Result<Option<String>> {
     imp::fs_refusal(fd)
 }
 
-/// P17: whether an access control list on `fd` lets anyone but its owner
+/// Whether an access control list on `fd` lets anyone but its owner
 /// write, append, add a file or folder, delete, delete a child, or change
 /// attributes, extended attributes, security or the owner. Deny entries
 /// pass. Linux: `Ok(false)` (POSIX ACLs are not checked; a known gap).
@@ -359,14 +356,14 @@ pub(crate) fn fd_path(fd: BorrowedFd<'_>) -> io::Result<PathBuf> {
     imp::fd_path(fd)
 }
 
-/// The mount view of `fd`, for overlap proofs (P15). Linux: `statx`
+/// The mount view of `fd`, for overlap proofs. Linux: `statx`
 /// `stx_mnt_id`. macOS: `f_fsid` of `fstatfs` (a user cannot make a bind
 /// view there).
 pub(crate) fn mount_id(fd: BorrowedFd<'_>) -> io::Result<u64> {
     imp::mount_id(fd)
 }
 
-/// P10 on read (LOOKUP, READDIR): whether the entry `name` of `dir`, with
+/// The `.iii` rule on read (LOOKUP, READDIR): whether the entry `name` of `dir`, with
 /// identity `entry`, is hidden as `.iii`. Linux: the ASCII rule (`.iii` in
 /// any ASCII case, also with trailing `.` or ` `). macOS: the same rule, or
 /// `entry` is the object that `fstatat(dir, ".iii", AT_SYMLINK_NOFOLLOW)`
@@ -379,7 +376,7 @@ pub(crate) fn hidden_iii(
     imp::hidden_iii(dir, name, entry)
 }
 
-/// P10 on CREATE, MKDIR, RENAME target: whether a new `name` in `dir` would
+/// The `.iii` rule on CREATE, MKDIR, RENAME target: whether a new `name` in `dir` would
 /// be `.iii`. Linux: the ASCII rule. macOS: the ASCII rule, which is the
 /// whole Unicode rule (NFD and full case folding map only `.`, `I` and `i`
 /// onto `.iii`; look-alikes such as `.ııı` stay allowed), on case-sensitive
@@ -391,7 +388,7 @@ pub(crate) fn iii_alias(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<bool> {
     imp::iii_alias(dir, name)
 }
 
-/// P10 after a create: whether `.iii` in `dir` is now the new object
+/// The `.iii` rule after a create: whether `.iii` in `dir` is now the new object
 /// `entry` (a fold the name rule did not foresee). The caller removes it and
 /// answers `EACCES`. Linux and macOS: `fstatat(dir, ".iii",
 /// AT_SYMLINK_NOFOLLOW)` and compare (device, inode).

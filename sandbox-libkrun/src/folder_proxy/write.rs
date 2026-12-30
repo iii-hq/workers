@@ -9,9 +9,9 @@
 //! asked for (a new directory keeps a set-group-ID its parent passes on).
 //! A setattr of a non-directory with set-user-ID, or set-group-ID with
 //! group execute, is EPERM; one of a directory may keep or clear its own
-//! bits, never add one (rev 3.5e).
+//! bits, never add one.
 //! Writes are write-through: the reply follows the host `pwrite`.
-//! macOS (R8): a new name the volume folds to `.iii` is refused too
+//! macOS: a new name the volume folds to `.iii` is refused too
 //! (`check_new_name`), and a create, mkdir or rename that still made `.iii`
 //! is undone (`made_iii`): `errno::RESERVED`.
 use super::sys::{self, Stat};
@@ -149,7 +149,7 @@ pub(super) fn create(
     let (file, new) = match made {
         Ok(fd) => {
             let file = File::from(fd);
-            // macOS (R8): no `.iii` made under another spelling.
+            // macOS: no `.iii` made under another spelling.
             #[cfg(target_os = "macos")]
             undo_if_iii(t, &dir, name, &stat(&file)?, 0)?;
             // macOS: the inherited ACL goes first, before the mode.
@@ -252,7 +252,7 @@ fn blocking(file: &File) -> Result<(), Errno> {
     check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) })
 }
 
-/// macOS (R8): when `.iii` in `dir` is now `made` (a fold the name rule did
+/// macOS: when `.iii` in `dir` is now `made` (a fold the name rule did
 /// not foresee), remove it: `errno::RESERVED`. `how` as `undo_new`.
 ///
 /// Only an object this op made (`O_CREAT | O_EXCL`, `mkdirat`) comes here,
@@ -299,7 +299,7 @@ fn undo_new(dir: &OwnedFd, name: &[u8], made: &Stat, how: libc::c_int) {
 
 /// `mode & 0o1777`: the asked set-ID bits go. A set-group-ID the host
 /// gives the new directory from a set-group-ID parent stays: host
-/// inheritance, not the worker's addition (rev 3.5d).
+/// inheritance, not the worker's addition.
 pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Reply, Errno> {
     if parent == TOP {
         return Err(errno::READ_ONLY);
@@ -312,7 +312,7 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     // `mode_t` is u16 on macOS; the mode is at most 0o1777.
     #[allow(clippy::unnecessary_cast)]
     let host_mode = mode as libc::mode_t;
-    // macOS (R8): the probe below needs a permission (`sys/macos.rs`): made
+    // macOS: the probe below needs a permission (`sys/macos.rs`): made
     // with owner rwx, then the chmod below sets the asked mode.
     #[cfg(target_os = "macos")]
     let host_mode = host_mode | 0o700;
@@ -360,7 +360,7 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
         Some(end) if end <= i64::MAX as u64 => (),
         _ => return Err(libc::EFBIG),
     }
-    // macOS (R8): `pwrite` ignores O_APPEND there; Linux appends. An
+    // macOS: `pwrite` ignores O_APPEND there; Linux appends. An
     // append handle writes at the end, as on Linux.
     #[cfg(target_os = "macos")]
     let append = {
@@ -391,7 +391,7 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
 
 const SET_ID: u32 = sys::mode::S_ISUID | sys::mode::S_ISGID;
 
-/// Rev 3.5e: a directory takes no new set-ID bit; any other object no mode
+/// A directory takes no new set-ID bit; any other object no mode
 /// that grants one (`iii_filesystem::grants_set_id`, the exact files' rule
 /// too: set-user-ID, or set-group-ID with group execute).
 fn set_id_refused(st: &Stat, mode: u32) -> bool {
@@ -405,7 +405,7 @@ fn set_id_refused(st: &Stat, mode: u32) -> bool {
 /// SIZE, MODE, then ATIME and MTIME (a truncation sets mtime; a chmod
 /// could refuse the open for write). No owner or group. Any change to a
 /// regular file with more than one link is `errno::SHARED_FILE`. Before any
-/// change, a MODE is EPERM (rev 3.5e) when the object is not a directory
+/// change, a MODE is EPERM when the object is not a directory
 /// and the mode has set-user-ID, or set-group-ID with group execute (no
 /// chmod can put back a bit a write just cleared), or when it adds a
 /// set-ID bit a directory lacks now; a directory keeps or clears its own
@@ -631,7 +631,7 @@ pub(super) fn rename(
         let source = identity(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
         let target = identity(&new_dir, new.1)?;
         rename_at((&old_dir, &a), (&new_dir, &b), flags)?;
-        // macOS (R8): `.iii` now names a moved object (a fold the name rule
+        // macOS: `.iii` now names a moved object (a fold the name rule
         // did not foresee): put it back.
         let made = super::tree::made_iii(&new_dir, source).and_then(|iii| {
             Ok(iii

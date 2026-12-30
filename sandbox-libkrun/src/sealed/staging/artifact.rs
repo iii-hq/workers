@@ -58,7 +58,7 @@ fn digest(s: &str) -> bool {
     })
 }
 
-/// Rev 3.6f: a cache entry is this user's, with no group or other write. A
+/// A cache entry is this user's, with no group or other write. A
 /// sealed start cannot fetch or extract it again, so a group-writable one is
 /// set to `private` with a warning that names no path (the shared-group
 /// known limit). Another owner, or write by others, is refused.
@@ -98,7 +98,7 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
         return Err(unsupported());
     }
     let cache = home.join(".iii/cache");
-    // Rev 3.6d: `~/.iii`, `$HOME` and the folders above them are the host's
+    // `~/.iii`, `$HOME` and the folders above them are the host's
     // (`home_folders`, the one walk of that rule); group write is allowed.
     crate::worker_vm::home_folders(&home.join(".iii")).map_err(|_| unsupported())?;
     if !pin(&cache, true).is_ok_and(|d| cache_entry(&d, "image cache folder", 0o700)) {

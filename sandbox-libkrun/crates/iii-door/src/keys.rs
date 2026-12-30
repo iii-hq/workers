@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Any other file in `keys/`, a bad name or a bad content fails the build:
-//! only reviewed key files are compiled (review L4). Test keys never go in
+//! only reviewed key files are compiled. Test keys never go in
 //! `keys/` (see `tests/vectors/`).
 
 use sha2::{Digest, Sha256};

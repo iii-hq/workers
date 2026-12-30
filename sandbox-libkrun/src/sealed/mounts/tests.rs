@@ -257,7 +257,7 @@ fn compose_roots_only_not_found_is_skipped() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// B3: a sealed Compose package (`.iii/workers/<n>`) takes grants. Each
+/// A sealed Compose package (`.iii/workers/<n>`) takes grants. Each
 /// grant reserves the package folder and `.iii/workers` by identity.
 #[test]
 fn a_package_source_takes_grants_that_reserve_the_package() {
@@ -583,7 +583,7 @@ fn anchored_open_accepts_the_file_but_never_a_link_in_its_path() {
     }
 }
 
-/// F18: the S305 `fix_note` of an unstable file system names every one this
+/// The S305 `fix_note` of an unstable file system names every one this
 /// list refuses, so a new entry cannot leave the note stale.
 #[cfg(target_os = "linux")]
 #[test]
@@ -596,7 +596,7 @@ fn the_unstable_file_system_note_names_every_refused_one() {
     }
 }
 
-/// macOS (P17): an exact file whose ACL, or its folder's up to the project
+/// macOS: an exact file whose ACL, or its folder's up to the project
 /// root, lets another user write it is not a grant; deny entries pass.
 #[cfg(target_os = "macos")]
 #[test]

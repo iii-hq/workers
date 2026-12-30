@@ -1,8 +1,8 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The boot owner's record of its VMM in the run's staging folder (P48,
-//! macOS). macOS has no cgroup to prove that every process of a run is gone.
+//! The boot owner's record of its VMM in the run's staging folder (macOS).
+//! macOS has no cgroup to prove that every process of a run is gone.
 //! The VMM cannot fork (Seatbelt), so a later adapter proves the run over
 //! when the recorded VMM, boot owner and folder proxy are gone
 //! (`worker_vm::mount_claims::ended`). The record has the format of every
@@ -14,7 +14,8 @@
 //! An empty record keeps the run's claim (the end is not proved), so a VMM
 //! never runs unrecorded. A spawn that failed leaves no VMM: the boot owner
 //! removes the empty record then ([`VmmRecord::forget`]). Both calls sync
-//! the disk: callers on an async runtime run them in `spawn_blocking`. The spawn also tells the memory watchdog (P42)
+//! the disk: callers on an async runtime run them in `spawn_blocking`. The
+//! spawn also tells the memory watchdog
 //! which process to sample ([`spawned_vmm`]).
 // Only the macOS VMM spawn uses it: dead code there is an error.
 #![cfg_attr(not(sealed_hvf), allow(dead_code))]

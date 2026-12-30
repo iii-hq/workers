@@ -117,7 +117,7 @@ pub(crate) struct Ending(
 
 impl Ending {
     /// The run's typed end, from the boot owner's end record: the memory
-    /// watchdog's (P42). `None` for any other end.
+    /// watchdog's. `None` for any other end.
     pub(crate) fn reason(&self) -> Option<WorkerEndReason> {
         self.1.get().cloned()
     }
@@ -409,7 +409,7 @@ impl Link {
                     ended = Some(code);
                     parent = Some(next);
                 }
-                // P42 (macOS): a typed end; the boot owner exits with its code.
+                // A typed end; the boot owner exits with its code.
                 Ok((next, control::Next::MemoryOver(over))) => {
                     tracing::warn!(reason = %over, "sealed run ended by the memory watchdog");
                     let _ = self.reason.set(WorkerEndReason {

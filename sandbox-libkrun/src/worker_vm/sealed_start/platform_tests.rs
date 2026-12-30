@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Candidate drivers for the base-owned R7 verifier. No standalone evidence mode.
+//! Candidate drivers for the verifier of the platform tests. No standalone evidence mode.
 mod evidence;
 mod forwarding;
 use super::*;
@@ -118,7 +118,7 @@ async fn read_frame<T: serde::de::DeserializeOwned>(s: &mut tokio::net::UnixStre
 
 #[cfg(all(target_arch = "x86_64", feature = "integration-vm"))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 exact verifier"]
+#[ignore = "requires the base-owned exact verifier"]
 async fn selected_managed_exact_files() -> Result<()> {
     drive(Scenario::ExactFiles).await
 }
@@ -126,7 +126,7 @@ async fn selected_managed_exact_files() -> Result<()> {
 /// A and B both read-only on the jail: the mediated read-only lane.
 #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 exact verifier"]
+#[ignore = "requires the base-owned exact verifier"]
 async fn selected_managed_exact_ro() -> Result<()> {
     drive(Scenario::ExactRo).await
 }
@@ -134,7 +134,7 @@ async fn selected_managed_exact_ro() -> Result<()> {
 /// A read-only and B read-write on the jail: the mediated read-write lane.
 #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 exact verifier"]
+#[ignore = "requires the base-owned exact verifier"]
 async fn selected_managed_exact_rw() -> Result<()> {
     drive(Scenario::ExactRw).await
 }
@@ -142,7 +142,7 @@ async fn selected_managed_exact_rw() -> Result<()> {
 /// The exact-ro run, on an image a jail build made from the peer (no KVM).
 #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 exact verifier"]
+#[ignore = "requires the base-owned exact verifier"]
 async fn selected_managed_jail_build() -> Result<()> {
     drive(Scenario::JailBuild).await
 }
@@ -153,7 +153,7 @@ async fn selected_managed_jail_build() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_tree_ro() -> Result<()> {
     drive(Scenario::TreeRo).await
 }
@@ -164,7 +164,7 @@ async fn selected_managed_tree_ro() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_tree_rw() -> Result<()> {
     drive(Scenario::TreeRw).await
 }
@@ -175,7 +175,7 @@ async fn selected_managed_tree_rw() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_big_file() -> Result<()> {
     drive(Scenario::BigFile).await
 }
@@ -186,7 +186,7 @@ async fn selected_managed_big_file() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_many_files() -> Result<()> {
     drive(Scenario::ManyFiles).await
 }
@@ -197,7 +197,7 @@ async fn selected_managed_many_files() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_many_folders() -> Result<()> {
     drive(Scenario::ManyFolders).await
 }
@@ -208,7 +208,7 @@ async fn selected_managed_many_folders() -> Result<()> {
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
-#[ignore = "requires base-owned R7 N-mounts verifier"]
+#[ignore = "requires the base-owned N-mounts verifier"]
 async fn selected_managed_mixed() -> Result<()> {
     drive(Scenario::Mixed).await
 }
@@ -255,7 +255,7 @@ fn folder_lane(scenario: Scenario, tree: &Path, req: &mut WorkerStartSealedReque
         Scenario::BigFile => {
             mounts.push(folder_mount(tree, "big", true)?);
             mounts.push(folder_mount(tree, "bigw", false)?);
-            let sha = std::env::var("R7_BIG_FILE_SHA256")?;
+            let sha = std::env::var("PT_BIG_FILE_SHA256")?;
             ensure!(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
             env("BIG_FILE", "/data/big/big.bin".into());
             env("BIG_FILE_SHA256", sha);
@@ -292,10 +292,10 @@ async fn drive(scenario: Scenario) -> Result<()> {
     };
     let workspace = project.join(&prep.label);
     ensure!(workspace.canonicalize()? == workspace && fs::symlink_metadata(&workspace)?.is_dir());
-    // `$TMPDIR` (the unit's private tmpfs, `/run/r7`).
+    // `$TMPDIR` (the unit's private tmpfs, `/run/pt`).
     let home = tempfile::tempdir()?;
     ensure!(!home.path().starts_with(&project));
-    // Rev 3.6d/3.6e: `mixed` runs as on a umask 002 host. The adapter makes its
+    // `mixed` runs as on a umask 002 host. The adapter makes its
     // own folders under it, and its trust walks pass a group-writable HOME.
     if scenario == Scenario::Mixed {
         use std::os::unix::fs::PermissionsExt;
@@ -374,7 +374,7 @@ async fn drive(scenario: Scenario) -> Result<()> {
                     for (name, read_only) in [("a", true), ("b", read_only)] {
                         req.seal.mounts.push(file_mount(root, name, format!("/data/{name}"), read_only)?);
                     }
-                    // The peer's flow (.github/r7-ci/peer.c): `rw` adds the jail's refusal checks on B.
+                    // The platform test peer's flow: `rw` adds the jail's refusal checks on B.
                     let peer = match scenario {
                         Scenario::ExactRo | Scenario::JailBuild => "ro",
                         Scenario::ExactRw => "rw",

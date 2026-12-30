@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! C: the proxy's host calls on macOS (R8). macOS has no `openat2` and no
+//! The proxy's host calls on macOS. macOS has no `openat2` and no
 //! `O_PATH`, so a walk is one `openat` per plain name from a held directory:
 //!
 //! ```text
@@ -225,7 +225,7 @@ fn has_acl(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
     Ok(found)
 }
 
-/// Review G6 L8: what the proxy makes takes no access control entry from
+/// What the proxy makes takes no access control entry from
 /// its folder. An inherited entry (`file_inherit`, `directory_inherit` on a
 /// folder of the grant) could let another user write it; the mode is the
 /// only rule. The list is cleared, then read again. Fail closed: `EACCES`.

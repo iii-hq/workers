@@ -28,7 +28,7 @@ fn overlap<T>(result: Result<T, SandboxError>) {
     );
 }
 
-/// Smoke case for a deleted project: a gone build folder refuses only a run
+/// A deleted project: a gone build folder refuses only a run
 /// whose writable folder would hold it, under every name of that folder:
 /// another case, the data volume's own path, `/tmp`. `.iii` state is hidden
 /// from the run in any case, so it is no overlap.

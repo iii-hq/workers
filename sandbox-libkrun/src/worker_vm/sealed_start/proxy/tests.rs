@@ -141,7 +141,7 @@ async fn no_ready_byte_in_time_refuses_the_start() {
     );
 }
 
-/// A run that ends by itself (rev 3.3): the view (the VMM, or the jail's
+/// A run that ends by itself: the view (the VMM, or the jail's
 /// view helper) closes the stream, the proxy exits 0, and the boot child
 /// ends after it. The proxy's end is no provider loss.
 #[tokio::test]
@@ -196,7 +196,7 @@ async fn a_proxy_that_ends_without_its_proof_is_a_provider_loss() {
     assert!(!lease.live());
 }
 
-/// Rev 3.5: a proxy that ends the stream itself while the run lives (a bad
+/// A proxy that ends the stream itself while the run lives (a bad
 /// frame, or the view's ABORT) exits 3. The run is lost; the proxy drained.
 #[tokio::test]
 async fn a_proxy_that_ends_the_stream_itself_is_lost_but_drained() {
@@ -309,7 +309,7 @@ fn a_run_with_folders_raises_the_soft_descriptor_limit() {
 
 #[tokio::test]
 async fn admission_refuses_before_any_spawn() {
-    // The policy proves the state folder (review M2): a private parent
+    // The policy proves the state folder: a private parent
     // under any umask.
     let dir = crate::worker_vm::state_dir::private_tempdir();
     let root = dir.path().canonicalize().unwrap();
@@ -330,12 +330,12 @@ async fn admission_refuses_before_any_spawn() {
     assert!(vms.start_folder_proxy(&run(), none, |_| ()).await.is_err());
 }
 
-/// Rev 3.3: the descriptor check comes before any folder is checked or
+/// The descriptor check comes before any folder is checked or
 /// pinned. The folder here is one that admission refuses: only the order
 /// decides which refusal the run gets.
 #[test]
 fn the_descriptor_refusal_comes_before_any_folder_pin() {
-    // The policy proves the state folder (review M2): a private parent
+    // The policy proves the state folder: a private parent
     // under any umask.
     let dir = crate::worker_vm::state_dir::private_tempdir();
     let root = dir.path().canonicalize().unwrap();

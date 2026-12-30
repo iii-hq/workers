@@ -17,7 +17,7 @@ LEAF = re.compile(r'iii-sealed-[0-9a-f]{32}\Z')
 
 class Check(ValueError):
     """A failed base check. Its one argument is a string literal of the base
-    (test_r7_stage_diagnostics checks every call), so a failure summary may
+    (test_platform_stage_diagnostics checks every call), so a failure summary may
     name it; no other exception text ever leaves the verifier."""
 
 
@@ -51,8 +51,8 @@ def stopped(message, identity):
 
 def delegated_parent():
     member = Path('/proc/self/cgroup').read_text().splitlines()
-    require(member == ['0::/system.slice/r7-accept.service/owner'], 'unexpected cgroup membership')
-    return Path('/sys/fs/cgroup/system.slice/r7-accept.service')
+    require(member == ['0::/system.slice/pt-accept.service/owner'], 'unexpected cgroup membership')
+    return Path('/sys/fs/cgroup/system.slice/pt-accept.service')
 
 
 def leaves(parent):

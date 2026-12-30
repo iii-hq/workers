@@ -1,4 +1,4 @@
-//! Rev 3.5e: the one set-ID rule for a requested file mode.
+//! The one set-ID rule for a requested file mode.
 
 const SET_UID: u32 = 0o4000;
 const SET_GID: u32 = 0o2000;
