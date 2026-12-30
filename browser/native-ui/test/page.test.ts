@@ -279,6 +279,32 @@ describe('the Dock', () => {
     expect(exists(host, 'dock')).toBe(true)
   })
 
+  it('gives way to what the page itself asks, which the iii app keeps right over the small one', async () => {
+    const { host } = await opened([{ ...SHOP, holder: agent({ step: step(1, 'Pressed “Next”') }) }, DOCS])
+    await host.press('line-title')
+    expect(exists(host, 'steps')).toBe(true)
+    await updated(host, { asks: 1 })
+    expect(exists(host, 'dock')).toBe(false)
+    expect(exists(host, 'dock-small')).toBe(true)
+    // The person can open it, to leave the page. Without the list, which would hide the question too.
+    await host.press('dock-small')
+    expect(exists(host, 'tabs-count')).toBe(true)
+    expect(exists(host, 'steps')).toBe(false)
+    // Not even as they go back up does it come by itself.
+    await host.drag('screen', 'down')
+    expect(exists(host, 'dock')).toBe(false)
+    await updated(host, { asks: 0 })
+    expect(exists(host, 'line')).toBe(true)
+  })
+
+  it('is small from the start over a page that waits with a question', async () => {
+    const { host } = await opened([{ ...SHOP, asks: 1 }, DOCS])
+    expect(exists(host, 'dock')).toBe(false)
+    expect(exists(host, 'dock-small')).toBe(true)
+    await updated(host, { asks: 0 })
+    expect(exists(host, 'dock')).toBe(true)
+  })
+
   it('stays with a request, a fault, and what is being typed; not over a site’s own question', async () => {
     const request = { handoff_id: 'h1', instructions: 'Sign in to acme admin', confirm_label: 'Done' }
     const { host } = await opened([{ ...SHOP, handoffs: [request] }], { ui: choose('Find in page') })

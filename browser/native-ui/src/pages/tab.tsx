@@ -260,16 +260,28 @@ export function TabPage(props: TabPageProps) {
   // The Dock goes small as the person reads on, and comes back as they go up, or as another page opens.
   const [reading, setReading] = createSignal(false)
   createEffect(on(tab.url, () => setReading(false), { defer: true }))
-  // A request or a fault stays in view. But what a site asks may lie right under it, in the page.
+  /**
+   * The page asks something of its own. The iii app keeps a question that was
+   * put aside right over the small Dock, where the open one would hide it: the
+   * Dock is small meanwhile, unless the person opens it.
+   */
+  const asked = createMemo(() => (sessionOf(tab.id)?.asks ?? 0) > 0)
+  createEffect(
+    on(asked, (now, before) => {
+      if (now || before) setReading(now)
+      if (now) steps.close()
+    }),
+  )
+  // A request or a fault stays in view.
   const stays = () => {
     const s = say()
-    if (s?.asks) return (sessionOf(tab.id)?.asks ?? 0) === 0
-    return s !== null && (s.tag === 'load-error' || s.tag === 'view-error' || s.tag === 'offline')
+    return !asked() && s !== null && (s.asks || ['load-error', 'view-error', 'offline'].includes(s.tag))
   }
   const small = () => reading() && !stays() && !tab.editing() && !tab.find()
   const drag = (way: string) => {
-    setReading(way === 'up')
-    if (way === 'up') steps.close()
+    const up = way === 'up' || asked()
+    setReading(up)
+    if (up) steps.close()
   }
 
   const zoom = async (action: 'in' | 'out' | 'reset') => {
