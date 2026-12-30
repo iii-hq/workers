@@ -158,7 +158,7 @@ impl Machine for Live<'_> {
     }
 }
 
-/// A background job of this worker that still runs.
+/// A background job of this worker of which something runs.
 #[derive(Debug, Clone)]
 pub(super) struct JobRoot {
     /// It leads, or led, its own session and group.

@@ -358,6 +358,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            function_call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -381,6 +382,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call being dispatched, as the transcript has it.
+    pub function_call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -389,6 +392,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            function_call_id: None,
+        }
+    }
+
+    pub fn calling(self, function_call_id: &'a str) -> Self {
+        Self {
+            function_call_id: Some(function_call_id),
+            ..self
         }
     }
 }
@@ -414,6 +425,13 @@ pub async fn invoke(
 ) -> ResultData {
     if agents_never_call(function_id) {
         return call::denied_result(function_id);
+    }
+    if let Some(reason) = crate::limits::persons_only(function_id, arguments) {
+        return ResultData {
+            content: vec![ContentBlock::text(reason)],
+            is_error: true,
+            details: json!({ "error": "policy_denied", "function_id": function_id }),
+        };
     }
     // Every dispatch below is made for this session and says so.
     let engine = &engine.for_session(session_id);
@@ -486,11 +504,20 @@ pub async fn invoke(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
-            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
-            // job (`shell::kill-session-jobs`). Both: what the command leaves
-            // running is shown with this chat. The stamp overwrites a forged one.
-            "shell::exec" | "shell::exec_bg" => {
+            // What the command leaves running is shown with this chat
+            // (`shell::servers::list`); the stamp overwrites a forged one.
+            "shell::exec" => {
                 let args = with_caller_session_id(arguments, session_id);
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+            }
+            // Tag the job with its owner so `harness::stop` can reap it
+            // (`shell::kill-session-jobs`), and with its call, so the person
+            // finds it beside that call (`crate::background`); the stamps
+            // overwrite forged ones.
+            "shell::exec_bg" => {
+                crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
+                let call_id = caller.and_then(|caller| caller.function_call_id);
+                let args = with_job_owner(arguments, session_id, call_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
@@ -585,6 +612,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
+        || function_id == crate::functions::ask_settle::SETTLE_ID
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
@@ -611,6 +639,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
@@ -628,8 +659,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         // The person's control, until it can ask in every mode.
-        || function_id == "shell::servers::stop"
-        || function_id == "shell::stop-job"
+        || function_id.ends_with("shell::servers::stop")
         || [
             "harness::state::",
             // What a conversation asks the person about, and what the person
@@ -644,6 +674,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: whoever calls it, or has an
+            // observer call it, puts a command in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
@@ -784,6 +817,18 @@ fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
     let mut args = arguments.clone();
     if let Some(map) = args.as_object_mut() {
         map.insert("session_id".into(), Value::String(session_id.to_string()));
+    }
+    args
+}
+
+/// [`with_caller_session_id`], and the call that starts the job.
+pub(super) fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
+    let mut args = with_caller_session_id(arguments, session_id);
+    if let Some(map) = args.as_object_mut() {
+        match call_id {
+            Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
+            None => map.remove("function_call_id"),
+        };
     }
     args
 }
@@ -3271,8 +3316,8 @@ pub(crate) mod tests {
         "harness::waiting::list",
         "harness::waiting::stop",
         "shell::servers::stop",
-        "shell::stop-job",
         "harness::ask::answer",
+        "harness::ask::settle",
         "kanban::question::answer",
         "harness::state::get",
         "harness::state::list",
@@ -3314,6 +3359,18 @@ pub(crate) mod tests {
         // Another harness's background shells and monitors (H26).
         "claude-code::background::stop",
         "acp-x::background::read",
+        // And this one's own, with the shell's behind them (chat-activity D8).
+        crate::background::LIST_ID,
+        crate::background::READ_ID,
+        crate::background::STOP_ID,
+        crate::background::ON_CHANGED_ID,
+        "shell::background::list",
+        "shell::background::read",
+        "shell::background::stop",
+        "shell::background::on-changed",
+        crate::functions::stop::KILL_SESSION_JOBS,
+        "laptop::shell::kill-session-jobs",
+        "laptop::shell::servers::stop",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
@@ -3561,6 +3618,10 @@ pub(crate) mod tests {
             "claude-code::background::on-changed",
             "acp-x::background::list",
             "acp-x::background::stop",
+            "iii::background::on-changed",
+            "shell::background::list",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
@@ -3641,6 +3702,41 @@ pub(crate) mod tests {
         .expect("the send was dispatched");
         assert!(result.is_error);
         assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
+    }
+
+    /// The last place every call of an agent goes through: also one that was
+    /// let go after a card, or changed by a hook.
+    #[tokio::test]
+    async fn invoke_refuses_what_only_a_person_changes() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let scope = json!({ "scope": "harness_turn", "key": "s2", "value": {} });
+        for (id, args) in [
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("harness::chat-settings::set", json!({ "yolo": true })),
+            ("harness::filesystem::grant", json!({ "root": "/" })),
+            ("configuration::set", gate),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            ("configuration::set", json!(["default-approval-gate", {}])),
+        ] {
+            for namespace in [None, Some("other")] {
+                // No engine is connected: a refusal must not wait on a dispatch.
+                let call = invoke(
+                    &deps, &engine, &policy, id, namespace, &args, "owner", false, None,
+                );
+                let result = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+                let result = result.await.unwrap_or_else(|_| panic!("{id} was called"));
+                assert!(result.is_error, "{id}");
+                assert_eq!(result.details["error"], "policy_denied", "{id}");
+                assert_eq!(result.details["function_id"], id);
+            }
+        }
     }
 
     #[test]

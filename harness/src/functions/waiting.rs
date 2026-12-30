@@ -29,6 +29,7 @@ mod heard;
 mod person;
 
 use commands::{Running, ask};
+pub(crate) use heard::run_ended;
 pub use heard::{Ears, ON_WORK_CHANGED_DESC, ON_WORK_CHANGED_ID, on_work_changed};
 pub(crate) use person::{
     Mark, SCOPE as PERSON_SCOPE, clear as clear_needs_person, clear_after_a_repeat,
@@ -147,7 +148,8 @@ enum End {
     Observer(String),
     Job {
         namespace: Option<String>,
-        job_id: String,
+        session_id: String,
+        id: String,
     },
     Server(String),
     Background {
@@ -536,9 +538,19 @@ pub async fn stop(
             };
             observers_list::dispose_quietly(deps, req).await?.removed
         }
-        End::Job { namespace, job_id } => {
-            let payload = json!({ "job_id": job_id });
-            call(namespace, "shell::stop-job".into(), payload).await?["killed"] == true
+        End::Job {
+            namespace,
+            session_id,
+            id,
+        } => {
+            // The person's, as from the Chat: the agent then hears that they did it.
+            let payload = json!({ "session_ids": [session_id], "id": id });
+            match call(namespace, "shell::background::stop".into(), payload).await {
+                Ok(_) => true,
+                // It ended since the list was read.
+                Err(error) if has_ended(&error) => false,
+                Err(error) => return Err(error),
+            }
         }
         End::Server(id) => {
             let payload = json!({ "id": id, "asked": req.asked });
@@ -558,6 +570,12 @@ pub async fn stop(
     // A worker without an event for its commands does not ring.
     deps.events.emit_waiting_changed([&*session_id]).await;
     Ok(WaitingStopResponse { stopped })
+}
+
+/// Whether a shell refused to stop a job because nothing of it runs any more.
+fn has_ended(error: &HarnessError) -> bool {
+    let said = error.to_string();
+    said.contains("already ended") || said.contains("no such background job")
 }
 
 #[cfg(test)]

@@ -1,23 +1,28 @@
 {
   "list_jobs": {
-    "function_id": "shell::list-session-jobs",
+    "function_id": "shell::background::list",
     "payload": { "session_ids": ["s"] },
     "answer": {
       "jobs": [
         {
-          "job_id": "dev",
+          "id": "dev@1",
           "session_id": "s",
+          "command": "npm run dev",
           "program": "npm",
+          "group": "42-1",
+          "state": "running",
           "started_at_ms": 1,
-          "group": "42-1"
+          "bytes": 0,
+          "rev": 1
         }
-      ]
+      ],
+      "now_ms": 2
     }
   },
   "stop_job": {
-    "function_id": "shell::stop-job",
-    "payload": { "job_id": "dev" },
-    "answer": { "job_id": "dev", "killed": true, "status": "killed" }
+    "function_id": "shell::background::stop",
+    "payload": { "session_ids": ["s"], "id": "dev@1" },
+    "answer": { "id": "dev@1", "state": "stopping", "via": "signal" }
   },
   "list_servers": {
     "function_id": "shell::servers::list",
@@ -60,7 +65,8 @@
       "started_at_ms": 1,
       "finished_at_ms": 2,
       "duration_ms": 1,
-      "stopped_by": "person"
+      "stopped_by": "user",
+      "note": "The person stopped this job. It did not fail: do not start it again unless they ask."
     }
   },
   "servers_changed": {

@@ -18,31 +18,51 @@ use crate::error::HarnessError;
 use crate::functions::harnesses::{BACKGROUND_SUFFIXES, III, TURN_SUFFIX};
 
 const JOB_FINISHED: &str = "shell::on-job-finished";
-const SESSION_JOBS: &str = "shell::list-session-jobs";
+const SESSION_JOBS: &str = "shell::background::list";
 const SERVERS: &str = "shell::servers::list";
 const STATUS_CHANGED: &str = "session::on-status-changed";
 
 /// Reading is for a screen that waits: a worker this slow is not asked longer.
 const READ_TIMEOUT_MS: u64 = 5_000;
 
-/// A row of `shell::list-session-jobs`.
+/// A row of `shell::background::list`. It has the command line too, which is never read
+/// here: one can hold a password.
 #[derive(Debug, Deserialize)]
 struct Job {
-    job_id: String,
+    /// This run's: the job's own id, with when it started if the agent chose that id.
+    id: String,
     session_id: String,
-    program: String,
+    state: String,
+    #[serde(default)]
+    description: Option<String>,
+    /// Absent from a shell that doesn't say it, as its group.
+    #[serde(default)]
+    program: Option<String>,
     started_at_ms: i64,
-    /// Its process group, as `shell::servers::list` names it. Absent once its command
-    /// has ended, and from a shell that doesn't say it.
+    /// Its process group, as `shell::servers::list` names it.
     #[serde(default)]
     group: Option<String>,
 }
 
+/// The job's id as its agent, an observer of its end and `shell::servers::list` have it.
+pub(super) fn job_id(run: &str, started_at_ms: i64) -> &str {
+    let chosen = run.strip_suffix(&*started_at_ms.to_string());
+    chosen.and_then(|id| id.strip_suffix('@')).unwrap_or(run)
+}
+
+fn is_live(state: &str) -> bool {
+    matches!(state, "running" | "stopping")
+}
+
 impl Job {
+    fn job_id(&self) -> &str {
+        job_id(&self.id, self.started_at_ms)
+    }
+
     /// Whether `server` is this job, and ends with it. What the job started in another
     /// process group is a server of its own.
     fn is(&self, server: &Server) -> bool {
-        server.job_id.as_ref() == Some(&self.job_id)
+        server.job_id.as_deref() == Some(self.job_id())
             && (self.group.is_none() || self.group == server.group)
     }
 }
@@ -69,7 +89,7 @@ struct Background {
 
 impl Background {
     fn is_live(&self) -> bool {
-        matches!(&*self.state, "running" | "stopping")
+        is_live(&self.state)
     }
 }
 
@@ -132,7 +152,7 @@ impl Running {
             running.jobs.extend(jobs);
         }
         running.background = running.keep(Part::Commands, background);
-        let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
+        let ids = running.jobs.iter().map(|(_, job)| job.job_id().to_string());
         reading.found(ids.collect(), !running.background.is_empty());
         running.servers = running.keep(Part::Servers, servers);
         if shown {
@@ -246,7 +266,10 @@ async fn shell_jobs(
             READ_TIMEOUT_MS,
         )
         .await;
-        (namespace, answer.and_then(|answer| rows(answer, "jobs")))
+        let jobs = answer.and_then(|answer| rows::<Job>(answer, "jobs"));
+        // It also has those that ended a while ago.
+        let live = |jobs: Vec<Job>| jobs.into_iter().filter(|job| is_live(&job.state)).collect();
+        (namespace, jobs.map(live))
     };
     join_all(shells.into_iter().map(read)).await
 }
@@ -312,10 +335,10 @@ fn jobs(
         let is_its = |server: &&Server| namespace.is_none() && job.is(server);
         let server = servers.iter().find(is_its);
         let id = match &namespace {
-            Some(namespace) => format!("command:{namespace}/{}", job.job_id),
-            None => format!("command:{}", job.job_id),
+            Some(namespace) => format!("command:{namespace}/{}", job.id),
+            None => format!("command:{}", job.id),
         };
-        let observer = awaited.get(&(namespace.clone(), job.job_id.clone()));
+        let observer = awaited.get(&(namespace.clone(), job.job_id().to_string()));
         let observer = observer.and_then(|id| {
             let at = observers.iter().position(|observer| observer.id == *id)?;
             Some(observers.remove(at))
@@ -325,23 +348,25 @@ fn jobs(
         } else {
             Kind::Command
         };
-        // Its own Stop asks a server to end; a kill does not.
+        // A server's own Stop looks first at what else ends with it.
         let end = match server {
             Some(server) if server.can_stop => End::Server(server.id.clone()),
             _ => End::Job {
                 namespace,
-                job_id: job.job_id.clone(),
+                session_id: job.session_id.clone(),
+                id: job.id.clone(),
             },
         };
         let stands_for = observer.as_ref().map(|o| o.id.clone());
-        let program = Some(job.program).filter(|program| !program.is_empty());
+        let words = |words: Option<String>| words.filter(|words| !words.trim().is_empty());
         let state = observer.as_ref().map_or(State::Running, |o| o.state);
         Entry {
             until_ms: observer.as_ref().and_then(|o| o.until_ms),
             title: observer
                 .and_then(|o| o.title)
+                .or(words(job.description))
                 .or_else(|| server.and_then(|server| server.name.clone()))
-                .or(program),
+                .or(words(job.program)),
             since_ms: Some(job.started_at_ms),
             session_id: Some(job.session_id).filter(|owner| owner != session_id),
             observer: stands_for,
@@ -501,9 +526,11 @@ mod tests {
         let bindings = [on_end("o1", "tests"), on_end("o2", "ended")];
         let mut observers = observers("s", &bindings, NOW);
         let job = |id: &str| Job {
-            job_id: id.into(),
+            id: format!("{id}@{NOW}"),
             session_id: if id == "build" { "ended" } else { "s" }.into(),
-            program: "npm".into(),
+            state: "running".into(),
+            description: (id == "theirs").then(|| "Dev server".into()),
+            program: Some("npm".into()),
             started_at_ms: NOW,
             group: None,
         };
@@ -518,8 +545,13 @@ mod tests {
         let awaited = awaited_jobs("s", &bindings);
         let entries = jobs("s", running, &servers, &awaited, &mut observers);
 
+        let named = states(&entries);
+        let named: Vec<_> = named
+            .iter()
+            .map(|(id, state)| (id.strip_suffix(&*format!("@{NOW}")).unwrap(), *state))
+            .collect();
         assert_eq!(
-            states(&entries),
+            named,
             [
                 ("command:tests", State::Waiting),
                 ("command:dev", State::Running),
@@ -532,7 +564,7 @@ mod tests {
             .iter()
             .map(|e| e.title.as_deref().unwrap())
             .collect();
-        assert_eq!(titles, ["tests is done", "vite", "vite", "npm", "npm"]);
+        assert_eq!(titles, ["tests is done", "vite", "Dev server", "npm", "npm"]);
         assert_eq!(entries[1].kind, Kind::Server);
         assert_eq!(entries[4].kind, Kind::Command);
         // Left running by a sub-agent that has ended.
@@ -611,8 +643,8 @@ mod tests {
                 "args": { "job_id": "tests" } });
         });
         let job = |namespace: Option<&str>| {
-            let job = json!({ "job_id": "tests", "session_id": "s", "program": "npm",
-                "started_at_ms": NOW });
+            let job = json!({ "id": "tests", "session_id": "s", "state": "running",
+                "command": "npm test", "started_at_ms": NOW });
             let job = serde_json::from_value(job).unwrap();
             (namespace.map(str::to_string), job)
         };
@@ -641,8 +673,8 @@ mod tests {
         let of = |id: &str, group: &str| {
             server(json!({ "id": id, "job_id": "dev", "session_id": "s", "group": group }))
         };
-        let job = json!({ "job_id": "dev", "session_id": "s", "program": "npm",
-            "started_at_ms": NOW, "group": "50-1" });
+        let job = json!({ "id": "dev", "session_id": "s", "state": "running", "program": "npm",
+            "command": "npm run dev", "started_at_ms": NOW, "group": "50-1" });
         let running = |servers| Running {
             jobs: vec![(None, serde_json::from_value(job.clone()).unwrap())],
             servers,
@@ -664,7 +696,8 @@ mod tests {
         );
         let job = End::Job {
             namespace: None,
-            job_id: "dev".into(),
+            session_id: "s".into(),
+            id: "dev".into(),
         };
         assert_eq!(
             ends(vec![of("helper", "60-1")]),
@@ -720,13 +753,9 @@ mod tests {
         let item = json!({ "id": "b1", "kind": "shell", "state": "running",
             "started_at_ms": NOW, "stop_error": "no process found" });
         let item: Background = serde_json::from_value(item).unwrap();
-        let job = Job {
-            job_id: "build".into(),
-            session_id: "s".into(),
-            program: "npm".into(),
-            started_at_ms: NOW,
-            group: None,
-        };
+        let job = json!({ "id": "build", "session_id": "s", "state": "running",
+            "command": "npm run build", "started_at_ms": NOW });
+        let job: Job = serde_json::from_value(job).unwrap();
         let running = Running {
             jobs: vec![(None, job)],
             background: vec![("claude-code".into(), item)],
@@ -745,6 +774,15 @@ mod tests {
         );
         assert_eq!(entries[1].stop_error.as_deref(), Some("no process found"));
         assert!(entries.iter().all(|entry| entry.ask_first));
+    }
+
+    // Prevents: an observer that never finds the job it is on.
+    #[test]
+    fn a_run_is_told_from_the_job_its_agent_named() {
+        assert_eq!(job_id("dev@1800", 1800), "dev");
+        assert_eq!(job_id("dev@home", 1800), "dev@home");
+        assert_eq!(job_id("dev@1800", 1801), "dev@1800");
+        assert_eq!(job_id("5f1c", 1800), "5f1c");
     }
 
     // Prevents: an answer of another shape taken for "nothing runs", or a panic on it.

@@ -1,6 +1,6 @@
 {
   "function_id": "browser::stream::start",
-  "description": "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's input returns on the same connection. Answer with browser::stream::answer, keep it with browser::stream::renew. Console-UI plumbing, not an agent function.",
+  "description": "Internal: open a WebRTC live view of the tab for one viewer (live_video) and return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's input returns on the same connection. Answer with browser::stream::answer, keep it with browser::stream::renew. Console-UI plumbing, not an agent function.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "StreamStartInput",

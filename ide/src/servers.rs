@@ -99,12 +99,13 @@ pub struct Server {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<StartedBy>,
-    /// The background job of this worker it runs in (`shell::status`). Absent
-    /// wherever the chat is withheld: who starts a job may name the chat in it.
+    /// The background job of this worker it runs in (`shell::status`), also when
+    /// the job's command has ended and left it running. Absent wherever the chat is withheld: who starts a job may name the chat in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     /// Names its process group, to find it in another worker's list of commands
-    /// that has the same key. Absent when the group's first process has ended.
+    /// that has the same key. Absent when the group's first process has ended and
+    /// nobody keeps its number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// Whether it can be stopped on its own.
@@ -312,9 +313,9 @@ impl Servers {
             .into_iter()
             .map(|job| JobRoot {
                 pid: job.pid,
-                start: job.start,
-                for_a_person: job.started_for.is_some(),
-                session: job.owner_session_id.or(job.started_for),
+                start: job.origin.start,
+                for_a_person: job.origin.started_for.is_some(),
+                session: job.session_id.or(job.origin.started_for),
                 id: job.id,
             })
             .collect();

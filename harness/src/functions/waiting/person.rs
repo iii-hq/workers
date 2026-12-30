@@ -265,7 +265,10 @@ fn hangs_on(items: &[Entry], ids: &[String]) -> Hung {
     let named = |entry: &Entry, id: &str| {
         let is = |own: &str| {
             let short = own.split_once(':').map_or(own, |(_, short)| short);
-            own == id || short == id || short.rsplit('/').next() == Some(id)
+            let run = short.rsplit('/').next().unwrap_or(short);
+            // An agent knows its job by the id it chose, without the start of this run.
+            let job = entry.since_ms.map(|since| super::commands::job_id(run, since));
+            [own, short, run].contains(&id) || job == Some(id)
         };
         is(&entry.id) || entry.observer.as_deref().is_some_and(is)
     };
@@ -557,7 +560,9 @@ mod tests {
     fn it_hangs_on_what_wakes_the_agent() {
         let job = Entry {
             observer: Some("observer:o1".into()),
-            ..entry("command:build", Kind::Command, State::Waiting)
+            // The agent called it `build`.
+            since_ms: Some(1800),
+            ..entry("command:build@1800", Kind::Command, State::Waiting)
         };
         let sign_in = Entry {
             observer: Some("observer:o4".into()),
@@ -589,16 +594,16 @@ mod tests {
         let none = String::new;
         assert_eq!(
             on(&[]),
-            ("command:build command:login observer:o2".into(), none())
+            ("command:build@1800 command:login observer:o2".into(), none())
         );
         // An observer on a job's end stands behind the job.
         assert_eq!(
             on(&["o1", "o4", "b1"]).0,
-            "command:build command:login command:b1"
+            "command:build@1800 command:login command:b1"
         );
         assert_eq!(
             on(&["build", "gone"]),
-            ("command:build".into(), "gone".into())
+            ("command:build@1800".into(), "gone".into())
         );
         for not in ["idle", "dev", "a"] {
             assert_eq!(on(&[not]), (none(), not.into()));

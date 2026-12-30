@@ -226,7 +226,11 @@ async fn the_end_of_the_worker_keeps_what_it_ended() {
     let dir = tempfile::tempdir().unwrap();
     assert!(open(dir.path()).await.is_empty());
     let started = crate::functions::exec_bg::spawn_host_job(
-        Some("a".into()),
+        Some(crate::background::Owner {
+            session_id: "a".into(),
+            vouched: true,
+            ..Default::default()
+        }),
         None,
         Arc::new(crate::config::ShellConfig::default()),
         vec!["sleep".into(), "30".into()],

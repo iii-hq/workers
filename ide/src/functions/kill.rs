@@ -4,16 +4,12 @@ use crate::functions::types::{
 };
 use crate::jobs::{self, JobStatus, StoppedBy};
 
+/// `shell::kill`: the agent's.
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
-    kill(req, None).await
+    kill(req, StoppedBy::Agent).await
 }
 
-/// `shell::stop-job`: the same, by a person. The job says so.
-pub async fn handle_person(req: KillRequest) -> Result<KillResponse, ExecError> {
-    kill(req, Some(StoppedBy::Person)).await
-}
-
-async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, ExecError> {
+async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError> {
     // Return the TYPED ExecError (not its JSON string): main.rs's
     // `.map_err(Error::from)` lifts it to `Error::Remote`, so the S-code
     // lands as the top-level wire `code` and an agent's single shell:: error
@@ -24,7 +20,7 @@ async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, E
         .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
     let mut h = handle.lock().await;
-    if h.record.status != JobStatus::Running {
+    if !h.runs() {
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
@@ -47,8 +43,7 @@ async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, E
     if let Some(child) = h.child.as_mut() {
         crate::exec::host::kill_process_group(child.id());
         let _ = child.start_kill();
-        h.record.status = JobStatus::Killed;
-        h.record.finished_at_ms = Some(jobs::now_ms());
+        h.killed(Some(by));
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: true,
@@ -66,22 +61,38 @@ async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, E
     // notify its kill-signal channel; the drain task, which still owns the
     // un-reaped Child, kills the process group safely while the pid is guaranteed
     // live, and its finalize-once guard preserves this Killed status + timestamp.
-    if h.host_pid.is_some() {
-        h.record.status = JobStatus::Killed;
-        h.record.finished_at_ms = Some(jobs::now_ms());
-        let status = h.record.status.clone();
+    if let Some(pid) = h.host_pid {
         let notify = jobs::kill_signal_for(&req.job_id);
+        // The command ended, and what still holds its output left its group:
+        // nothing here can be killed, and the job ends now.
+        if !crate::exec::host::group_runs(pid).await {
+            let status = h.record.status.clone();
+            drop(h);
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            return Ok(KillResponse {
+                job_id: req.job_id,
+                killed: false,
+                status,
+                reason: Some("its command has already ended; the job ends now".into()),
+            });
+        }
+        h.killed(Some(by));
+        let status = h.record.status.clone();
+        let left = status != JobStatus::Killed;
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
         if let Some(n) = notify {
-            n.kill.notify_one();
+            n.notify_one();
         }
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: true,
             status,
-            reason: None,
+            reason: left
+                .then(|| "its command had already ended; what it left running is killed".into()),
         });
     }
 
@@ -91,8 +102,7 @@ async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, E
     // the cancellation; the late call response captures stdout/stderr but won't
     // overwrite this status (see the `already_killed` guard in
     // functions::exec_bg::spawn_sandbox_job).
-    h.record.status = JobStatus::Killed;
-    h.record.finished_at_ms = Some(jobs::now_ms());
+    h.killed(Some(by));
     Ok(KillResponse {
         job_id: req.job_id,
         killed: true,
@@ -106,12 +116,13 @@ async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, E
 }
 
 /// `shell::kill-session-jobs`: kill every running job the given harness
-/// sessions own, through the same per-job paths as `shell::kill`.
+/// sessions own, through the same per-job paths as `shell::kill`. The harness
+/// calls it when the person stops a conversation, so the stop is theirs.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
-    for jobs::OwnedJob { job_id, .. } in jobs::running_owned_by(&req.session_ids).await {
+    for job_id in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
-        if let Ok(resp) = handle(KillRequest { job_id }).await
+        if let Ok(resp) = kill(KillRequest { job_id }, StoppedBy::User).await
             && resp.killed
         {
             killed.push(resp.job_id);
@@ -194,8 +205,8 @@ mod sandbox_kill_tests {
                 finalized: false,
                 child: None,
                 host_pid: None,
-                owner_session_id: None,
-                started_for: None,
+                background: None,
+                origin: Default::default(),
             })),
         );
 
@@ -319,50 +330,6 @@ mod host_kill_tests {
         jobs::JOBS.map.lock().await.remove(&id);
     }
 
-    // Prevents: a job a person stopped taken for a crash, one an agent killed blamed on the
-    // person, and one that ended by itself said to be stopped.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn only_a_persons_stop_says_so() {
-        use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD};
-
-        let _gauge_gate = GAUGE_TEST_GUARD.lock().await;
-        let _guard = HOST_SWEEP_TEST_GUARD.lock().await;
-        for (person, script, expected) in [
-            (true, "sleep 30", Some(StoppedBy::Person)),
-            (false, "sleep 30", None),
-            (true, "exit 3", None),
-        ] {
-            let resp = crate::functions::exec_bg::spawn_host_job(
-                None,
-                None,
-                Arc::new(open_cfg()),
-                ["sh", "-c", script].map(str::to_string).to_vec(),
-                ExecOverrides::default(),
-            )
-            .await
-            .expect("spawn host bg job");
-            let req = KillRequest {
-                job_id: resp.job_id.clone(),
-            };
-            if script == "exit 3" {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            }
-            match person {
-                true => handle_person(req).await.unwrap(),
-                false => handle(req).await.unwrap(),
-            };
-            let job = jobs::get(&resp.job_id).await.expect("job exists");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !job.lock().await.finalized {
-                assert!(std::time::Instant::now() < deadline, "{script} never ends");
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            assert_eq!(job.lock().await.record.stopped_by, expected, "{script}");
-            jobs::JOBS.map.lock().await.remove(&resp.job_id);
-        }
-    }
-
     /// MOT-5407: a session sweep kills only the jobs that session owns.
     #[cfg(unix)]
     #[tokio::test]
@@ -379,7 +346,10 @@ mod host_kill_tests {
         let cfg = Arc::new(cfg);
         let spawn = |owner: &str| {
             crate::functions::exec_bg::spawn_host_job(
-                Some(owner.to_string()),
+                Some(crate::background::Owner {
+                    session_id: owner.to_string(),
+                    ..Default::default()
+                }),
                 None,
                 cfg.clone(),
                 vec!["sleep".to_string(), "30".to_string()],
@@ -457,8 +427,8 @@ mod host_kill_tests {
                 finalized: false,
                 child: Some(child),
                 host_pid: Some(pid),
-                owner_session_id: None,
-                started_for: None,
+                background: None,
+                origin: Default::default(),
             })),
         );
 

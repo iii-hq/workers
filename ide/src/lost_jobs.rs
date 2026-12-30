@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::calls::CallFwd;
-use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
+use crate::jobs::{self, JobHandle, JobRecord, JobStatus, Origin, StoppedBy};
 
 /// A worker that is just ending still has the folder for a moment.
 const LOCK_WITHIN: Duration = Duration::from_secs(5);
@@ -223,8 +223,8 @@ pub async fn restore(lost: &[Lost]) {
             finalized: true,
             child: None,
             host_pid: None,
-            owner_session_id: Some(lost.entry.session_id.clone()),
-            started_for: None,
+            background: None,
+            origin: Origin::default(),
         })
         .await;
     }

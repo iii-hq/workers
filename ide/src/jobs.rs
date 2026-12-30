@@ -4,10 +4,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use crate::background::Background;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -18,16 +20,30 @@ pub enum JobStatus {
     Failed,
 }
 
-/// Who had a job stopped, where that says more than its status does.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// Who ended a job that did not end by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum StoppedBy {
-    /// With the person's control (`shell::servers::stop`, `shell::stop-job`). Who used it isn't proven.
-    Person,
+    /// The person, from the Chat or with `shell::servers::stop`.
+    User,
+    /// `shell::kill`, or an agent's `shell::servers::stop-own`.
+    Agent,
+    /// The host's hard cap, or a sandbox call's timeout.
+    Timeout,
     /// Nobody: this worker was restarted. `killed` with it, or only lost sight of
     /// (`failed`): then it may still run.
     Restart,
 }
+
+/// What a model reads beside a job the person stopped (chat-activity D8): a
+/// killed job otherwise looks like a failure to repair.
+pub const STOPPED_BY_USER_NOTE: &str =
+    "The person stopped this job. It did not fail: do not start it again unless they ask.";
+
+/// The same, when the job's command had ended and what it left running was
+/// stopped.
+pub const LEFT_STOPPED_BY_USER_NOTE: &str = "The person stopped what this job had left running. \
+     It did not fail: do not start it again unless they ask.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobRecord {
@@ -41,10 +57,25 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
-    /// Set when the person's control stopped it, so that it isn't taken for a crash and
-    /// started again, and when a restart of this worker ended or lost it.
+    /// Who stopped it, once someone did, and `restart` when a restart of this worker ended
+    /// or lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,
+}
+
+impl JobRecord {
+    /// What to tell the model about how the job ended, when the status alone
+    /// misleads it.
+    pub fn note(&self) -> Option<&'static str> {
+        if self.stopped_by != Some(StoppedBy::User) {
+            return None;
+        }
+        match self.status {
+            JobStatus::Killed => Some(STOPPED_BY_USER_NOTE),
+            JobStatus::Finished | JobStatus::Failed => Some(LEFT_STOPPED_BY_USER_NOTE),
+            JobStatus::Running => None,
+        }
+    }
 }
 
 pub struct JobHandle {
@@ -63,17 +94,70 @@ pub struct JobHandle {
     /// directly (that risked SIGKILLing a reused pid after `wait()` reaped the
     /// child); see [`kill_signal_for`] and the drain task.
     pub host_pid: Option<u32>,
-    /// Harness session that started the job, stamped by the harness on
-    /// `shell::exec_bg`. `harness::stop` reaps a stopped tree's jobs by it
-    /// (`shell::kill-session-jobs`); `None` (console, other workers) never
-    /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
-    /// caller-neutral.
-    pub owner_session_id: Option<String>,
+    /// Set for a job whose call names a harness session: the session, and what
+    /// the person's Chat shows of the job when the harness vouches for it.
+    /// `harness::stop` reaps a stopped tree's jobs by that session
+    /// (`shell::kill-session-jobs`), vouched for or not; `None` (console, other
+    /// workers) never matches. Internal only: not on `JobRecord`, so
+    /// `shell::list` stays caller-neutral.
+    pub background: Option<Arc<Background>>,
+    pub origin: Origin,
+}
+
+/// What `shell::servers` needs to know of a host job beside its owner. Internal
+/// only, like that one.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// `iii_processes::start_token` of its process, if that could be read: tells
+    /// it from a later one with its number.
+    pub start: Option<u64>,
     /// The chat a page started it for ([`ExecOverrides::started_for`]). Not its
-    /// owner. Internal only, like that one.
+    /// owner: `harness::stop` leaves it running.
     ///
     /// [`ExecOverrides::started_for`]: crate::exec::policy::ExecOverrides::started_for
     pub started_for: Option<String>,
+}
+
+impl JobHandle {
+    /// Whether the job runs, or something its command left in the process group,
+    /// which only the job of a session is followed for.
+    pub fn runs(&self) -> bool {
+        self.record.status == JobStatus::Running || self.left_running()
+    }
+
+    fn left_running(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| b.left_running())
+    }
+
+    /// Its process group, as `shell::servers::list` names it (`iii_processes::group_key`),
+    /// from what was read when it started.
+    pub fn group_key(&self) -> Option<String> {
+        let (pid, start) = self.host_pid.zip(self.origin.start)?;
+        Some(format!("{pid}-{start}"))
+    }
+
+    /// When nothing of the job ran any more; `None` while something does.
+    pub fn ended_at_ms(&self) -> Option<u64> {
+        if !self.finalized || self.left_running() {
+            return None;
+        }
+        let left = self.background.as_ref().and_then(|b| b.left_ended_at_ms());
+        left.or(self.record.finished_at_ms)
+    }
+
+    /// Publishes the end of a job that is being killed, before its process is
+    /// gone. Whoever asked first keeps the blame. One whose command had ended
+    /// keeps that end: only what it left running is being killed.
+    pub fn killed(&mut self, by: Option<StoppedBy>) {
+        if self.record.status == JobStatus::Running {
+            self.record.status = JobStatus::Killed;
+            self.record.finished_at_ms = Some(now_ms());
+        }
+        self.record.stopped_by = self.record.stopped_by.or(by);
+        if let Some(background) = &self.background {
+            background.stopping();
+        }
+    }
 }
 
 pub struct Jobs {
@@ -90,59 +174,6 @@ impl Jobs {
 
 pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 
-/// How the rest of the worker asks a job's drain task to end its process.
-#[derive(Debug)]
-pub struct JobSignals {
-    /// End it at once (SIGKILL).
-    pub kill: tokio::sync::Notify,
-    /// Ask it to end (SIGTERM). [`request_end`] sends it.
-    end: mpsc::UnboundedSender<EndRequest>,
-    /// It was sent a signal because somebody asked it to end.
-    pub asked_to_end: AtomicBool,
-    /// It was a person who asked.
-    pub by_person: AtomicBool,
-    /// This worker ends.
-    pub by_restart: AtomicBool,
-    /// Tells the job's process from a later one with its number
-    /// (`iii_processes::start_token`).
-    start: Option<u64>,
-}
-
-impl JobSignals {
-    /// Said by whoever sent the signal, and before the job's record is finished:
-    /// one that ended by itself was stopped by nobody.
-    pub fn was_asked_to_end(&self, by_person: bool) {
-        self.by_person.store(by_person, Ordering::Relaxed);
-        self.asked_to_end.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether `pid`, which the job's process got, still stands for the job: it is
-    /// that process, or nobody has the number. Then the group may still have what
-    /// the process left behind, since no other one gets the number before the group
-    /// is empty. Without a start to compare, the number alone counts.
-    fn still_has(&self, pid: u32) -> bool {
-        still_stands_for(self.start, start_token(pid))
-    }
-}
-
-/// [`JobSignals::still_has`], for a job's process that started at `start` when the
-/// one that has its number started at `now`.
-pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
-    match (start, now) {
-        (Some(its), Some(now)) => its == now,
-        _ => true,
-    }
-}
-
-#[derive(Debug)]
-pub struct EndRequest {
-    /// A person asks.
-    pub by_person: bool,
-    /// Answered by the drain task once it has sent the signal. Dropped unanswered
-    /// when the command had ended: then the task has no process left to signal.
-    pub sent: oneshot::Sender<()>,
-}
-
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
 ///
 /// The detached drain task is the ONLY code that signals a host child, and it
@@ -154,39 +185,25 @@ pub struct EndRequest {
 /// A `std::sync::Mutex` (not the tokio one) because every access is a short,
 /// non-async map operation; it is never held across an `.await`. Registered when
 /// a host bg job spawns and removed when its drain task finalizes.
-static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<JobSignals>>>> =
+static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Register (or replace) a host bg job's kill-signal channel and return it for
-/// the drain task to await, with the requests to end it. The task drops those as
-/// soon as the command has ended. Called once at spawn, before the drain task
-/// starts, with the `start_token` of the job's process: it can't have been reaped
-/// yet, so the number is still its own.
-pub fn register_kill_signal(
-    id: &str,
-    start: Option<u64>,
-) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
-    let (end, end_requests) = mpsc::unbounded_channel();
-    let signals = Arc::new(JobSignals {
-        kill: tokio::sync::Notify::new(),
-        end,
-        asked_to_end: AtomicBool::new(false),
-        by_person: AtomicBool::new(false),
-        by_restart: AtomicBool::new(false),
-        start,
-    });
+/// the drain task to await. Called once at spawn, before the drain task starts.
+pub fn register_kill_signal(id: &str) -> Arc<tokio::sync::Notify> {
+    let notify = Arc::new(tokio::sync::Notify::new());
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
-        .insert(id.to_string(), signals.clone());
-    (signals, end_requests)
+        .insert(id.to_string(), notify.clone());
+    notify
 }
 
 /// Look up a live host bg job's kill-signal channel. `shell::kill` and the
-/// shutdown sweep call this and `notify_one()` its `kill` to request termination.
+/// shutdown sweep call this and `notify_one()` the result to request termination.
 /// Returns `None` once the drain task has finalized and unregistered (the job is
 /// already terminal, so there is nothing to kill).
-pub fn kill_signal_for(id: &str) -> Option<Arc<JobSignals>> {
+pub fn kill_signal_for(id: &str) -> Option<Arc<tokio::sync::Notify>> {
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
@@ -369,6 +386,11 @@ async fn snapshot() -> Vec<(String, Arc<Mutex<JobHandle>>)> {
     guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+/// Every retained job.
+pub async fn handles() -> Vec<Arc<Mutex<JobHandle>>> {
+    snapshot().await.into_iter().map(|(_, h)| h).collect()
+}
+
 pub async fn remove_old(retention_secs: u64) {
     let now = now_ms();
     let threshold_ms = retention_secs.saturating_mul(1000);
@@ -378,10 +400,7 @@ pub async fn remove_old(retention_secs: u64) {
         let h = handle.lock().await;
         // A kill request can precede the final output. Keep its ID reserved
         // until the old finalize task can no longer update the record.
-        if !h.finalized {
-            continue;
-        }
-        if let Some(fin) = h.record.finished_at_ms
+        if let Some(fin) = h.ended_at_ms()
             && now.saturating_sub(fin) > threshold_ms
         {
             to_remove.push((id, handle.clone()));
@@ -411,36 +430,18 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// A running job that a harness session started.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct OwnedJob {
-    pub job_id: String,
-    pub session_id: String,
-    /// The program's name, never its arguments: they can hold a password.
-    pub program: String,
-    pub started_at_ms: u64,
-    /// Names its process group as `shell::servers::list` does: what it started in
-    /// another group doesn't end with it. Absent once its command has ended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
-}
-
-/// The running jobs owned by any of `session_ids`.
-pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
+/// Ids of the jobs owned by any of `session_ids` that run, or left something
+/// running.
+pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    for (job_id, handle) in snapshot().await {
+    for (id, handle) in snapshot().await {
         let h = handle.lock().await;
-        if h.record.status == JobStatus::Running
-            && let Some(owner) = &h.owner_session_id
-            && session_ids.contains(owner)
+        if h.runs()
+            && h.background
+                .as_ref()
+                .is_some_and(|b| session_ids.iter().any(|id| id == b.session_id()))
         {
-            out.push(OwnedJob {
-                job_id,
-                session_id: owner.clone(),
-                program: program(&h.record.argv),
-                started_at_ms: h.record.started_at_ms,
-                group: h.host_pid.and_then(iii_processes::group_key),
-            });
+            out.push(id);
         }
     }
     out
@@ -489,72 +490,60 @@ pub(crate) fn program(argv: &[String]) -> String {
     own
 }
 
-/// A running job that got a process on this host.
+/// A host job of which something runs.
 #[derive(Debug)]
 pub struct HostJob {
-    /// It leads, or led, a session and a group of its own. By now the number can be
-    /// another process's, while the job's output is still collected: compare the
-    /// start ([`still_stands_for`]).
+    /// It leads, or led, a session and a group of its own. The number stays its own
+    /// until the job's task has waited for it; a moment later it can be another
+    /// process's, so compare the start ([`still_stands_for`]).
     pub pid: u32,
-    /// `iii_processes::start_token` of its process, if that could be read.
-    pub start: Option<u64>,
     pub id: String,
-    pub owner_session_id: Option<String>,
-    pub started_for: Option<String>,
+    /// The session that owns it.
+    pub session_id: Option<String>,
+    pub origin: Origin,
 }
 
-/// The running jobs that got a process on this host.
+/// The host jobs that run, or left something running.
 pub async fn running_on_host() -> Vec<HostJob> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
-        if h.record.status == JobStatus::Running
+        if h.runs()
             && let Some(pid) = h.host_pid
         {
             out.push(HostJob {
                 pid,
-                start: kill_signal_for(&id).and_then(|signals| signals.start),
                 id,
-                owner_session_id: h.owner_session_id.clone(),
-                started_for: h.started_for.clone(),
+                session_id: h.background.as_ref().map(|b| b.session_id().to_string()),
+                origin: h.origin.clone(),
             });
         }
     }
     out
 }
 
-/// Asks job `id`, when its process leads group `group`, to end by itself. Its
-/// record then says `killed`, by a person if `by_person`. `true`: its drain task
-/// has sent the signal. `false`: nobody has, and the record says nothing of it,
-/// because no such job runs, or because its command has ended and only what it
-/// started runs on in the group ([`unfinished`]).
-pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
-    // The drain task may need the job's lock before it can answer.
-    let Some(signals) = unfinished(id, group).await.map(|job| job.signals) else {
-        return false;
-    };
-    let (sent, answer) = oneshot::channel();
-    signals.end.send(EndRequest { by_person, sent }).is_ok() && answer.await.is_ok()
-}
-
-/// A job whose record isn't finished, and can't be while this is held.
-pub struct Unfinished {
-    pub signals: Arc<JobSignals>,
-    _held: OwnedMutexGuard<JobHandle>,
-}
-
-/// Job `id`, when its process leads or led group `group`, the group is still that
-/// one and the job's record isn't finished. For who signals the group itself, to say so in the record.
-pub async fn unfinished(id: &str, group: u32) -> Option<Unfinished> {
-    let held = get(id).await?.lock_owned().await;
-    if held.record.status != JobStatus::Running || held.host_pid != Some(group) {
-        return None;
+/// Whether the number of a job's process that started at `start` still stands for
+/// the job, when the process that has it now started at `now`: it is that process,
+/// or nobody has the number. Then the group may still have what the process left
+/// behind, since no other one gets the number before the group is empty. Without a
+/// start to compare, the number alone counts.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
     }
-    let signals = kill_signal_for(id).filter(|signals| signals.still_has(group))?;
-    Some(Unfinished {
-        signals,
-        _held: held,
-    })
+}
+
+/// Job `id` while it runs, or something it left, in process group `group`. Its
+/// record can't be finished while this is held. The id alone doesn't say that it is
+/// the job somebody read about: a caller may choose one, and it is free again once
+/// its record is pruned.
+pub async fn running_in_group(id: &str, group: u32) -> Option<OwnedMutexGuard<JobHandle>> {
+    let held = get(id).await?.lock_owned().await;
+    let is_it = held.runs()
+        && held.host_pid == Some(group)
+        && still_stands_for(held.origin.start, start_token(group));
+    is_it.then_some(held)
 }
 
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
@@ -575,12 +564,13 @@ pub async fn kill_running_host_jobs() -> usize {
     let handles = snapshot().await;
     let mut requested: Vec<String> = Vec::new();
     for (id, handle) in &handles {
-        let h = handle.lock().await;
+        let mut h = handle.lock().await;
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
-        drop(h);
-        if is_running_host && let Some(signals) = kill_signal_for(id) {
-            signals.by_restart.store(true, Ordering::Relaxed);
-            signals.kill.notify_one();
+        if is_running_host && let Some(notify) = kill_signal_for(id) {
+            // Its chat hears of the restart, unless somebody had stopped it before.
+            h.record.stopped_by.get_or_insert(StoppedBy::Restart);
+            drop(h);
+            notify.notify_one();
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");
         }
@@ -626,21 +616,15 @@ pub async fn running_count() -> usize {
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
-        let me = std::process::id();
-        let start = start_token(me);
-        let still_has = |start, pid| {
-            let id = format!("still-has-{}", uuid::Uuid::new_v4());
-            let (signals, _) = register_kill_signal(&id, start);
-            unregister_kill_signal(&id);
-            signals.still_has(pid)
-        };
-        assert!(still_has(start, me));
-        assert!(!still_has(start.map(|start| start - 1), me));
-        assert!(still_has(None, me), "its start couldn't be read");
-        assert!(still_has(start, u32::MAX), "nobody has the number");
+        assert!(still_stands_for(Some(7), Some(7)));
+        assert!(!still_stands_for(Some(7), Some(8)));
+        assert!(
+            still_stands_for(None, Some(8)),
+            "its start couldn't be read"
+        );
+        assert!(still_stands_for(Some(7), None), "nobody has the number");
     }
 
     // Prevents: a password on the command line shown to every client of the list.
@@ -670,37 +654,6 @@ mod tests {
             let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
             assert_eq!(program(&argv), name, "{argv:?}");
         }
-    }
-
-    // Prevents: another chat's command listed, or one that has ended.
-    #[tokio::test]
-    async fn only_the_running_jobs_of_these_sessions_are_named() {
-        let _gate = GAUGE_TEST_GUARD.lock().await;
-        let mine = format!("s-{}", uuid::Uuid::new_v4());
-        let mut ids = Vec::new();
-        for (owner, status) in [
-            (Some(mine.clone()), JobStatus::Running),
-            (Some(mine.clone()), JobStatus::Finished),
-            (Some("another".into()), JobStatus::Running),
-            (None, JobStatus::Running),
-        ] {
-            let id = format!("owned-{}", uuid::Uuid::new_v4());
-            let mut handle = make_handle(&id, status);
-            handle.owner_session_id = owner;
-            assert!(try_reserve_and_insert(handle, usize::MAX).await.is_ok());
-            ids.push(id);
-        }
-
-        let jobs = running_owned_by(std::slice::from_ref(&mine)).await;
-
-        for id in &ids {
-            JOBS.map.lock().await.remove(id);
-        }
-        let named: Vec<_> = jobs
-            .iter()
-            .map(|job| (&job.job_id, &job.session_id))
-            .collect();
-        assert_eq!(named, [(&ids[0], &mine)]);
     }
 
     #[tokio::test]
@@ -789,8 +742,8 @@ mod tests {
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
-            started_for: None,
+            background: None,
+            origin: Origin::default(),
         }
     }
 
@@ -833,8 +786,8 @@ mod tests {
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
-            started_for: None,
+            background: None,
+            origin: Origin::default(),
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

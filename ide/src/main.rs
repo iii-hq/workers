@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod background;
 mod calling;
 mod calls;
 mod code;
@@ -19,11 +20,13 @@ mod fs;
 mod functions;
 mod git_events;
 mod job_events;
+mod job_guard;
 mod jobs;
 mod lost_jobs;
 mod observed;
 mod path;
 mod pty;
+mod quiet_git;
 mod scode;
 mod servers;
 mod target;
@@ -180,8 +183,16 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
+fn main() -> Result<()> {
+    if job_guard::requested() {
+        job_guard::run();
+        return Ok(());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -193,6 +204,8 @@ async fn main() -> Result<()> {
     raise_nofile_limit();
 
     let cli = Cli::parse();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    job_guard::start();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 
@@ -369,6 +382,9 @@ async fn main() -> Result<()> {
             "shell::exec_bg",
             RegisterFunction::new_async(move |req: functions::types::ExecBgRequest| {
                 let st = st.clone();
+                let call = iii_sdk::current_invocation();
+                let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
+                let req = functions::exec_bg::vouched(req, metadata);
                 telemetry::record_call("shell::exec_bg", async move {
                     let cfg = { st.runtime.read().await.config.clone() };
                     functions::exec_bg::handle(cfg, st.iii.clone(), req)
@@ -414,40 +430,6 @@ async fn main() -> Result<()> {
         .description(
             "Harness-internal: kill every running background job owned by the given harness \
              session_ids (harness::stop reaps a stopped session tree). Returns { killed }.",
-        )
-        .metadata(serde_json::json!({ "internal": true })),
-    );
-
-    iii.register_function(
-        "shell::stop-job",
-        RegisterFunction::new_async(|req: functions::types::KillRequest| {
-            telemetry::record_call("shell::stop-job", async move {
-                functions::kill::handle_person(req)
-                    .await
-                    .map_err(Error::from)
-            })
-        })
-        .description(
-            "Internal: a person's Stop on a background job, by job_id. As shell::kill, and the \
-             job's record and shell::on-job-finished then say stopped_by: person.",
-        )
-        .metadata(serde_json::json!({ "internal": true })),
-    );
-
-    iii.register_function(
-        "shell::list-session-jobs",
-        RegisterFunction::new_async(|req: functions::types::ListSessionJobsRequest| {
-            telemetry::record_call("shell::list-session-jobs", async move {
-                Ok::<_, Error>(functions::types::ListSessionJobsResponse {
-                    jobs: jobs::running_owned_by(&req.session_ids).await,
-                })
-            })
-        })
-        .description(
-            "Harness-internal: the running background jobs owned by the given harness \
-             session_ids, for what a chat waits for. Returns { jobs: [{ job_id, session_id, \
-             program, started_at_ms, group? }] }; program is a name, never the command line, \
-             and group is its process group as shell::servers::list names it.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
@@ -558,6 +540,9 @@ async fn main() -> Result<()> {
     lost_jobs::restore(&lost).await;
     job_events::register_job_finished(&iii);
 
+    // The jobs a harness session owns, for the person's Chat (H26).
+    background::register(&iii);
+
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
     let _turn_log = turns::register(&iii, &cfg.turns, watch_resolver, state.runtime.clone());
@@ -589,7 +574,7 @@ async fn main() -> Result<()> {
     // then the sweep polls up to ~3s for the jobs to finalize so shutdown is
     // deterministic. kill_on_drop(true) on the spawned commands is the backstop
     // if a drain task does not finish within that window.
-    let killed = jobs::kill_running_host_jobs().await;
+    let killed = background::close().await;
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }

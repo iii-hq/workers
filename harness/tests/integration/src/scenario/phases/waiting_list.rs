@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::ensure;
-use iii_sdk::{Capture, RegisterFunction, Source};
+use iii_sdk::protocol::CallRequestWithMetadata;
+use iii_sdk::{CallRequest, Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use crate::deadline::Deadline;
@@ -50,7 +51,7 @@ impl Chat<'_> {
         let functions = [
             "shell::exec_bg",
             "shell::status",
-            "shell::list-session-jobs",
+            "shell::background::list",
             "shell::servers::list",
             "harness::waiting::list",
             "harness::waiting::stop",
@@ -84,7 +85,7 @@ impl Chat<'_> {
             .call("shell::status", json!({ "job_id": "stopped" }))
             .await?;
         ensure!(
-            status["job"]["status"] == "killed" && status["job"]["stopped_by"] == "person",
+            status["job"]["status"] == "killed" && status["job"]["stopped_by"] == "user",
             "the job doesn't say that a person stopped it: {status}"
         );
 
@@ -131,10 +132,22 @@ impl Chat<'_> {
     async fn start(&self, job_id: &str, command: &str, args: &[&str]) -> anyhow::Result<()> {
         let job = json!({ "job_id": job_id, "command": command, "args": args,
             "session_id": self.session_id });
-        self.call("shell::exec_bg", job).await.map(drop)
+        let call = CallRequest::new("shell::exec_bg", job);
+        // Only what the harness says of a job shows in its chat.
+        let call = CallRequestWithMetadata::from(call)
+            .metadata(json!({ "__harness_session": self.session_id }));
+        self.services.client().inner().call(call).await?;
+        Ok(())
     }
 
-    async fn stop(&self, id: &str) -> anyhow::Result<()> {
+    /// `name` as [`Self::names`] says it.
+    async fn stop(&self, name: &str) -> anyhow::Result<()> {
+        let list = self.list().await?;
+        let ids = list["items"].as_array().into_iter().flatten();
+        let mut ids = ids.filter_map(|entry| entry["id"].as_str());
+        let Some(id) = ids.find(|id| without_start(id) == name) else {
+            anyhow::bail!("{name} is not in the list: {list}");
+        };
         let entry = json!({ "session_id": self.session_id, "id": id });
         let answer = self.call("harness::waiting::stop", entry).await?;
         ensure!(answer["stopped"] == true, "{id} was not stopped: {answer}");
@@ -146,7 +159,7 @@ impl Chat<'_> {
         self.call("harness::waiting::list", chat).await
     }
 
-    /// Each entry's id, kind and state.
+    /// Each entry's id, kind and state. A command's id goes without when it started.
     async fn names(&self) -> anyhow::Result<Vec<String>> {
         let list = self.list().await?;
         ensure!(
@@ -157,9 +170,8 @@ impl Chat<'_> {
         let items = list["items"].as_array().into_iter().flatten();
         Ok(items
             .map(|entry| {
-                ["id", "kind", "state"]
-                    .map(|key| text(entry, key))
-                    .join(" ")
+                let [id, kind, state] = ["id", "kind", "state"].map(|key| text(entry, key));
+                format!("{} {kind} {state}", without_start(&id))
             })
             .collect())
     }
@@ -179,4 +191,8 @@ impl Chat<'_> {
             }
         }
     }
+}
+
+fn without_start(id: &str) -> &str {
+    id.rsplit_once('@').map_or(id, |(id, _)| id)
 }

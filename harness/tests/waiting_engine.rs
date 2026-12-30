@@ -180,7 +180,7 @@ fn changed(mut row: Value, change: Value) -> Value {
 
 fn job(id: &str) -> Value {
     let row = work("list_jobs")["answer"]["jobs"][0].clone();
-    changed(row, json!({ "job_id": id }))
+    changed(row, json!({ "id": format!("{id}@1") }))
 }
 
 fn server(change: Value) -> Value {
@@ -226,7 +226,7 @@ async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
     });
     let of = runs.clone();
     does(&worker, "stop_job", move |data| {
-        of.stopped("shell::stop-job", data, json!({}))
+        of.stopped("shell::background::stop", data, json!({}))
     });
     let of = runs.clone();
     does(&worker, "stop_server", move |data| {
@@ -399,7 +399,7 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     let unknown = client.list("s").await["unknown"].clone();
     assert_eq!(unknown, json!(["commands", "servers"]));
     // Not "it is gone": nobody could say.
-    for id in ["command:build", "server:42-1:5173"] {
+    for id in ["command:build@1", "server:42-1:5173"] {
         let refused = client.stop("s", id, false).await.unwrap_err();
         assert!(refused.contains("unread"), "{refused}");
     }
@@ -428,9 +428,9 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     assert_eq!(
         client.entries("s").await,
         [
-            "command:build command running",
-            "command:dev server running",
-            "command:tests command running",
+            "command:build@1 command running",
+            "command:dev@1 server running",
+            "command:tests@1 command running",
             "observer:o1 observer waiting"
         ]
     );
@@ -449,12 +449,12 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     assert_eq!(client.entries("s").await.len(), 3);
 
     // Its server ends what iii did not start: not without the person's yes.
-    let refused = client.stop("s", "command:dev", false).await.unwrap_err();
+    let refused = client.stop("s", "command:dev@1", false).await.unwrap_err();
     assert!(refused.contains("ask_first"), "{refused}");
     assert!(runs.stops().is_empty());
     let stopped = json!({ "stopped": true });
     assert_eq!(
-        client.stop("s", "command:dev", true).await.unwrap(),
+        client.stop("s", "command:dev@1", true).await.unwrap(),
         stopped
     );
     let asked = json!({ "id": "42-1:5173", "asked": true });
@@ -473,19 +473,25 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
 
     // Without the ports any command can be such a server.
     runs.no_ports.store(true, Ordering::SeqCst);
-    let refused = client.stop("s", "command:tests", false).await.unwrap_err();
+    let refused = client
+        .stop("s", "command:tests@1", false)
+        .await
+        .unwrap_err();
     assert!(refused.contains("ask_first"), "{refused}");
     assert!(runs.stops().is_empty());
     runs.no_ports.store(false, Ordering::SeqCst);
 
     // A job goes to the shell, an observer is the harness's own.
     assert_eq!(
-        client.stop("s", "command:tests", false).await.unwrap(),
+        client.stop("s", "command:tests@1", false).await.unwrap(),
         stopped
     );
     let stops = runs.stops();
-    assert_eq!((stops.len(), &*stops[0].0), (1, "shell::stop-job"));
-    assert_eq!(stops[0].1["job_id"], "tests");
+    assert_eq!((stops.len(), &*stops[0].0), (1, "shell::background::stop"));
+    assert_eq!(
+        (&stops[0].1["id"], &stops[0].1["session_ids"]),
+        (&json!("tests@1"), &json!(["s"]))
+    );
     assert_eq!(
         client.stop("s", "observer:o1", false).await.unwrap(),
         stopped
@@ -496,7 +502,7 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     assert!(runs.stops().is_empty());
 
     // Not this chat's to stop, or gone already.
-    for (session_id, id) in [("elsewhere", "command:tests"), ("s", "command:build")] {
+    for (session_id, id) in [("elsewhere", "command:tests@1"), ("s", "command:build@1")] {
         let answer = client.stop(session_id, id, true).await.unwrap();
         assert_eq!(answer, json!({ "stopped": false }), "{id}");
     }
@@ -727,7 +733,7 @@ async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
     assert_eq!(
         client.entries("s").await,
         [
-            "command:dev command running",
+            "command:dev@1 command running",
             "ny_w_1_s.waits action needs_you",
             "observer:o1 timer waiting"
         ]

@@ -2,11 +2,8 @@
 //! calls its own engine test makes (`harness/tests/waiting_engine.rs`): one file, so
 //! neither side can change what it says without the other's test noticing.
 
-use ide::functions::types::{
-    KillRequest, KillResponse, ListSessionJobsRequest, ListSessionJobsResponse,
-};
+use ide::background::{self, BackgroundJob, State, Via};
 use ide::job_events::{JobFinishedEvent, ON_JOB_FINISHED_FN};
-use ide::jobs::{JobStatus, OwnedJob};
 use ide::servers::{self, ListRequest, ServersAnswer, StopRequest, StopResponse, StopState};
 use serde::Serialize;
 use serde_json::Value;
@@ -24,33 +21,40 @@ fn says(answer: impl Serialize) -> Value {
 #[test]
 fn the_jobs_of_a_chat_and_the_stop_of_one() {
     let list = work("list_jobs");
-    let asked: ListSessionJobsRequest = serde_json::from_value(list["payload"].clone()).unwrap();
-    let answer = ListSessionJobsResponse {
-        jobs: vec![OwnedJob {
-            job_id: "dev".into(),
+    assert_eq!(list["function_id"], background::LIST_FN);
+    let asked: background::ListRequest = serde_json::from_value(list["payload"].clone()).unwrap();
+    let answer = background::ListAnswer {
+        jobs: vec![BackgroundJob {
+            id: "dev@1".into(),
             session_id: asked.session_ids[0].clone(),
+            tool_call_id: None,
+            command: "npm run dev".into(),
             program: "npm".into(),
-            started_at_ms: 1,
             group: Some("42-1".into()),
+            description: None,
+            state: State::Running,
+            exit_code: None,
+            stopped_by: None,
+            started_at_ms: 1,
+            ended_at_ms: None,
+            stop_requested_at_ms: None,
+            last_line: None,
+            bytes: 0,
+            rev: 1,
         }],
+        now_ms: 2,
     };
     assert_eq!(says(answer), list["answer"]);
 
     let stop = work("stop_job");
-    let asked: KillRequest = serde_json::from_value(stop["payload"].clone()).unwrap();
-    let answer = KillResponse {
-        job_id: asked.job_id,
-        killed: true,
-        status: JobStatus::Killed,
-        reason: None,
+    assert_eq!(stop["function_id"], background::STOP_FN);
+    let asked: background::StopRequest = serde_json::from_value(stop["payload"].clone()).unwrap();
+    let answer = background::StopAnswer {
+        id: asked.id,
+        state: State::Stopping,
+        via: Via::Signal,
     };
     assert_eq!(says(answer), stop["answer"]);
-
-    // Registered in `main.rs`, by these names.
-    for work in [list, stop] {
-        let id = format!("{}", work["function_id"]);
-        assert!(include_str!("../src/main.rs").contains(&id), "{id}");
-    }
 }
 
 #[test]
