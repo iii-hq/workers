@@ -332,7 +332,7 @@ describe('the team page', () => {
 
   it('invites: the text goes to the clipboard even when the menu is dismissed, for it is not shown again', async () => {
     const fake = onTeam()
-    const { host } = await teamPage(fake, { ui: { actionMenu: menuOnce('Team'), prompt: () => ' eva ' } })
+    const { host } = await teamPage(fake, { ui: { actionMenu: menus('Team', BY_NAME), prompt: () => ' eva ' } })
     await host.press('invite-somebody')
     await host.settle()
     expect(callsOf(host, 'member::invite')).toEqual([{ name: 'eva', board: 'team' }])
@@ -348,7 +348,8 @@ describe('the team page', () => {
       asked.push(args.title)
       return yes
     }
-    const { host } = await teamPage(fake, { ui: { actionMenu: menuOnce('Team'), prompt: () => 'Duda', confirm } })
+    const actionMenu = menus('Team', BY_NAME, BY_NAME)
+    const { host } = await teamPage(fake, { ui: { actionMenu, prompt: () => 'Duda', confirm } })
     await host.press('invite-somebody')
     await host.settle()
     expect(asked).toEqual(['Invite one more machine of Duda?'])
@@ -358,10 +359,59 @@ describe('the team page', () => {
     await host.settle()
     expect(callsOf(host, 'member::invite')).toEqual([{ name: 'Duda', board: 'team' }])
   })
+
+  it('makes one link for everybody, and turns it off after asking', async () => {
+    const { host, answers } = await teamPage(onTeam())
+    answers.menus.push('Link for everybody', 'Copy')
+    await host.press('invite-somebody')
+    await host.settle()
+    expect(callsOf(host, 'member::invite')).toEqual([{ board: 'team' }])
+    expect(host.clipboard).toEqual(['https://team.example.com/#idl_1'])
+    expect(host.find('invite-link').props).toMatchObject({ title: 'Invite link', subtitle: 'Open until Jan 3' })
+    answers.confirms.push(true)
+    await host.press('turn-off-link')
+    await host.settle()
+    expect(callsOf(host, 'member::remove')).toEqual([{ who: 'link', board: 'team' }])
+    expect(host.findAll('invite-link')).toHaveLength(0)
+  })
+
+  it('hands on the link for accounts, where the team knows them', async () => {
+    const without = await teamPage(onTeam())
+    expect(shown(without.host, 'team-link')).toBe(false)
+    const fake = onTeam()
+    const link = 'http://localhost:3113/#/worker/kanban/kanban-board?context=%7B%7D'
+    const team = fake.team as FakeKanban
+    team.teamLink = link
+    const { host, answers } = await teamPage(fake)
+    answers.menus.push('Copy')
+    await host.press('team-link')
+    await host.settle()
+    expect(host.clipboard).toEqual([link])
+    expect(callsOf(host, 'member::invite')).toEqual([])
+  })
+
+  it('joins with that link under the name one types', async () => {
+    const fake = sample()
+    const { host } = await teamPage(fake)
+    expect(shown(host, 'join-name')).toBe(false)
+    fake.team = onTeam().team
+    await host.type('invite', 'https://team.example.com/#idl_1')
+    await host.settle()
+    expect(shown(host, 'join-name')).toBe(true)
+    await host.type('join-name', ' ana ')
+    await host.press('join')
+    await host.settle()
+    expect(callsOf(host, 'team::join')).toEqual([{ invite: 'https://team.example.com/#idl_1', name: 'ana' }])
+    expect(topCard(host)?.name).toBe('root')
+  })
 })
 
-/** Picks `label` in the first menu and dismisses the others. */
-function menuOnce(label: string) {
-  let left = 1
-  return (args: any) => (left-- > 0 ? (args.actions as { label: string }[]).findIndex((a) => a.label === label) : -1)
+const BY_NAME = 'One person by name'
+
+/** Picks each label in the menu whose turn it is, and dismisses the menus after. */
+function menus(...labels: string[]) {
+  return (args: any) => {
+    const label = labels.shift()
+    return (args.actions as { label: string }[]).findIndex((a) => a.label === label)
+  }
 }

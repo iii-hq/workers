@@ -2,7 +2,11 @@
 
 export interface OpenInvite {
   id: string
+  /** Empty for a link that lets in anybody who has it; Kanban makes those. */
   name: string
+  anyone?: boolean
+  /** How many machines came in with such a link. */
+  used?: number
   admin: boolean
   expires_at: string
 }
@@ -31,6 +35,9 @@ export interface TeamList {
 
 /** What `identity` is asked about: the team of another engine, or the one of this engine. */
 export const at = (server: string | null) => (server ? { server } : {})
+
+/** An invite that lets in whoever has it: they say their name. */
+export const forAnybody = (invite: string) => /(#|%23)idl_/.test(invite)
 
 export const isAddress = (url: string) => /^wss?:\/\/[^\s/]+\S*$/.test(url.trim())
 
