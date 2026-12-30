@@ -21,6 +21,7 @@ pub mod native_ui;
 pub mod obscura;
 pub mod pace;
 pub mod pdf_render;
+pub mod preview;
 pub mod pull;
 pub mod recorder;
 pub mod scrapling;
