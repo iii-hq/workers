@@ -326,6 +326,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { SettlesWhen } from './SettlesWhen'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
@@ -5424,6 +5425,23 @@ export function ChatView({
                   {!workingDirEnabled &&
                     ' The working-directory picker requires the shell worker.'}
                 </p>
+              )}
+              {/* A settled one says so, and an archived one can't be. */}
+              {conversation.settled ||
+              archive?.chats.some(({ id }) => id === conversation.id) ? null : (
+                <SettlesWhen
+                  observers={mergedObservers}
+                  onRemove={async (id) => {
+                    await backend.disposeObserver?.(id, conversation.id)
+                    setSessionObservers((rows) =>
+                      rows.filter((row) => row.id !== id),
+                    )
+                    refreshObservers()
+                  }}
+                  onRemoved={(keyboard) => {
+                    if (keyboard) requestComposerFocus(composerId)
+                  }}
+                />
               )}
               {statusLine}
               {/* The harness holds the session to the functions it was opened
