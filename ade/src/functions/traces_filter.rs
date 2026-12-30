@@ -125,13 +125,20 @@ fn is_unseen(c: char) -> bool {
             | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// Marks piled on one letter, which paint over what stands around it.
+/// Marks piled on one letter, which paint over what stands around it: at least
+/// every one of Unicode's script "Inherited", which the page counts
+/// (`web/src/lib/traces-ask.ts`), or it would drop a filter accepted here.
 fn has_piled_marks(text: &str) -> bool {
     let mut piled = 0;
     text.chars().any(|c| {
         let is_mark = matches!(c,
             '\u{0300}'..='\u{036f}' | '\u{0483}'..='\u{0489}' | '\u{064b}'..='\u{0655}' | '\u{1ab0}'..='\u{1aff}'
-            | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}');
+            | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}'
+            | '\u{0670}' | '\u{0951}'..='\u{0954}' | '\u{1cd0}'..='\u{1cf9}'
+            | '\u{302a}'..='\u{302d}' | '\u{3099}'..='\u{309a}'
+            | '\u{101fd}' | '\u{102e0}' | '\u{1133b}' | '\u{1cf00}'..='\u{1cf46}'
+            | '\u{1d167}'..='\u{1d169}' | '\u{1d17b}'..='\u{1d18b}'
+            | '\u{1d1aa}'..='\u{1d1ad}');
         piled = if is_mark { piled + 1 } else { 0 };
         piled > 3
     })
@@ -180,6 +187,7 @@ mod tests {
             json!({ "operation": "shop\u{2800}" }),
             json!({ "search": "a\u{a0}b" }),
             json!({ "search": format!("a{}", "\u{0336}".repeat(4)) }),
+            json!({ "search": format!("a{}", "\u{3099}".repeat(4)) }),
             json!({ "status": "fine" }),
             json!({ "search": "login", "operation": "shop::checkout" }),
             json!({ "operation": "shop::*" }),

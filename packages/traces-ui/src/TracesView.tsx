@@ -440,10 +440,13 @@ function TracesPage({
 
   const activeSavedView = views.find((v) => v.id === activeViewId) ?? null
   const appliedInitialViewRef = useRef(restored?.viewId === null)
+  // Whether the settings were read since this page opened, not only taken from
+  // what another page had read before.
+  const [settingsRead, setSettingsRead] = useState(!viewsFetching)
+  if (!settingsRead && !viewsFetching) setSettingsRead(true)
   // Until the view a page came back with is read, only its own filters tell.
   const viewUnread =
-    !activeSavedView ||
-    (restored !== undefined && viewsFetching && !appliedInitialViewRef.current)
+    !activeSavedView || (restored !== undefined && !settingsRead)
   const activeViewModified = useMemo(
     () =>
       viewUnread
@@ -1236,11 +1239,14 @@ function TracesPage({
   )
   // Following switched on again asks for the turn at work, whenever it began.
   const following = followTurns && !isPaused
-  const wasFollowingRef = useRef(following)
+  // Not when the settings say so for the first time: nobody switched it then.
+  const wasFollowingRef = useRef({ following, settingsRead })
   useEffect(() => {
-    if (following && !wasFollowingRef.current) focusedAtRef.current = null
-    wasFollowingRef.current = following
-  }, [following])
+    const was = wasFollowingRef.current
+    if (following && !was.following && was.settingsRead)
+      focusedAtRef.current = null
+    wasFollowingRef.current = { following, settingsRead }
+  }, [following, settingsRead])
   const allSpansRef = useRef(allSpans)
   allSpansRef.current = allSpans
   const openFollowedTrace = useCallback(

@@ -302,6 +302,51 @@ it('keeps a filter that is changed before the saved view is read', async () => {
   expect(state?.list.filters.status ?? null).toBeNull()
 })
 
+it('keeps its own filters while an older saved view is read again', async () => {
+  let answer = (_: unknown) => {}
+  const saved = (status: string) => ({
+    traces: {
+      views: [{ ...left.list, id: 'mine', name: 'x', filters: { status } }],
+    },
+  })
+  // What this window still has is what the person had changed it to.
+  client.setQueryData(
+    queryKey,
+    { traces: { views: [{ ...left.list, id: 'mine', name: 'x' }] } },
+    { updatedAt: 1 },
+  )
+  await show(
+    { ...left, viewId: 'mine', modified: true },
+    settingsOf(
+      () =>
+        new Promise((done) => {
+          answer = done
+        }),
+    ),
+  )
+  await type('logout')
+  expect(kept.mock.lastCall?.[0]).toMatchObject({ modified: true })
+  await act(async () => {
+    answer(saved('ok'))
+    await new Promise((done) => setTimeout(done, 50))
+  })
+  expect(kept.mock.lastCall?.[0]).toMatchObject({
+    modified: true,
+    list: { filters: { status: 'error' } },
+  })
+})
+
+it('keeps the trace when the settings say only now that it follows', async () => {
+  live = [{ ...span('running'), end_time_unix_nano: 0 }]
+  const following = (on: boolean) => ({ traces: { followTurns: on } })
+  client.setQueryData(queryKey, following(false), { updatedAt: 1 })
+  await show(
+    { ...left, trace: 'picked' },
+    settingsOf(() => following(true)),
+  )
+  expect(opened()).toEqual(['picked'])
+})
+
 it('goes to the turn at work when following is switched on again', async () => {
   live = [{ ...span('running'), end_time_unix_nano: 0 }]
   const following = (on: boolean) => ({ traces: { followTurns: on } })
