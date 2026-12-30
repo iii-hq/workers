@@ -4,11 +4,11 @@ use crate::functions::ext_turn::tests::{
     Stack, codex_accounts, codex_harness, request, start as sends,
 };
 use crate::functions::ext_turn::{TURN_START_TIMEOUT_MS, swap_record};
+use crate::limit_wait::account::follow_rule;
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
-use crate::limit_wait::account::follow_rule;
 use crate::limit_wait::{
     CarryOnRequest, CheckRequest, TryAccount, carry_on, check, foreign_turn_ended, starting,
     tell_moved, try_account, turn_ended,
@@ -141,7 +141,10 @@ async fn a_sub_agent_of_an_archived_chat_starts_only_if_a_person_asked_it_to() {
         stack.data.lock().unwrap().sessions.insert(id.into(), row);
     };
     // Not the one right above it, but the next.
-    put("s1", json!({ "parent_session_id": "above", "spawned_by": "agent" }));
+    put(
+        "s1",
+        json!({ "parent_session_id": "above", "spawned_by": "agent" }),
+    );
     put("above", json!({ "parent_session_id": "root" }));
     put("root", json!({ "archived_at": 1 }));
     round(&stack).await;
@@ -155,12 +158,14 @@ async fn a_sub_agent_of_an_archived_chat_starts_only_if_a_person_asked_it_to() {
     })
     .await
     .unwrap();
-    let own =
-        json!({ "parent_session_id": "above", "spawned_by": "agent", "archived_at": 1 });
+    let own = json!({ "parent_session_id": "above", "spawned_by": "agent", "archived_at": 1 });
     put("s1", own);
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 1, "its own archive counts");
-    put("s1", json!({ "parent_session_id": "above", "spawned_by": "agent" }));
+    put(
+        "s1",
+        json!({ "parent_session_id": "above", "spawned_by": "agent" }),
+    );
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
 }
@@ -1355,9 +1360,7 @@ async fn a_waiting_chat_follows_the_rule_at_once_and_says_so_once() {
 // Prevents: a manual choice, pin, unrelated family or stopped wait starting early.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_matching_automatic_default_switch_changes_the_wait() {
-    for case in [
-        "manual", "session", "project", "off", "provider", "to",
-    ] {
+    for case in ["manual", "session", "project", "off", "provider", "to"] {
         let (stack, _dir) = rule_chat().await;
         hit(&stack).await;
         stack.data.lock().unwrap().tmux = rule_accounts("work", true, "limit");

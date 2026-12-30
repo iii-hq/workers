@@ -607,10 +607,9 @@ fn the_rule_moves_a_wait_and_an_undone_switch_gives_it_back() {
     move_to(&mut wait, "third", NOW + 1);
     assert_eq!(wait.moved.as_ref().unwrap().from, "main");
     assert!(!is_late(&wait, NOW + 1));
-    for back in [
-        move_back as fn(&mut Wait),
-        |wait| move_to(wait, "main", NOW + 2),
-    ] {
+    for back in [move_back as fn(&mut Wait), |wait| {
+        move_to(wait, "main", NOW + 2)
+    }] {
         let mut wait = wait.clone();
         back(&mut wait);
         assert_eq!(stands(&wait), stands(&before));
