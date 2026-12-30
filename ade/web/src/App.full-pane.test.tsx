@@ -192,6 +192,15 @@ it('belongs to its own workspace tab, and stays while another one is shown', asy
   expect(seen()).toEqual(['b'])
 })
 
+it('does not fill the tab again when its chat comes back', async () => {
+  await show(['chat', 'b'])
+  await act(() => expandPane(activeTab, 'b'))
+  // The panel leaves with its chat, and returns with it.
+  await show(['chat'])
+  await show(['chat', 'b'])
+  expect(seen()).toEqual(['chat', 'b'])
+})
+
 it('means nothing on a phone, which shows one pane anyway', async () => {
   await show(['a', 'b'])
   await act(() => expandPane(activeTab, 'b'))

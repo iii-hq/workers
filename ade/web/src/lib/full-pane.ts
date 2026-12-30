@@ -20,6 +20,7 @@ import {
 export const AWAY_ATTR = 'data-pane-away'
 
 interface FullPane {
+  tabId: string
   paneId: string
   /** What was hidden behind it, as `behind` names it. */
   hidden: ReadonlySet<string>
@@ -44,7 +45,7 @@ function behind(tab: WorkspaceTab, paneId: string): string[] {
 export function expandPane(tab: WorkspaceTab, paneId: string): void {
   const hidden = behind(tab, paneId)
   if (tabPaneIds(tab).includes(paneId) && hidden.length > 0)
-    set({ paneId, hidden: new Set(hidden) })
+    set({ tabId: tab.id, paneId, hidden: new Set(hidden) })
 }
 
 export function showAllPanes(): void {
@@ -117,6 +118,12 @@ export function fillWithOpened(tab: WorkspaceTab): void {
   if (tabId === tab.id && opened === undefined) return
   opening = null
   if (tabId === tab.id && opened !== undefined) expandPane(tab, opened)
+}
+
+/** The tab on screen changed. A pane that doesn't fill it any more, because its
+    chat left or something new came, doesn't do so again by itself. */
+export function endFullPane(tab: WorkspaceTab): void {
+  if (full?.tabId === tab.id && !fullPaneOf(tab)) set(null)
 }
 
 /** The pane that fills `tab` right now, if one does. */

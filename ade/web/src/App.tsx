@@ -92,6 +92,7 @@ import {
 } from '@/lib/conversations-context'
 import {
   bringBack,
+  endFullPane,
   expandPane,
   fillWithOpened,
   noteClosing,
@@ -905,7 +906,10 @@ export function WorkspacePanes({
   ])
   const expanded = useFullPane(activeTab)
   // Before the browser paints: the pane never shows at half the width first.
-  useLayoutEffect(() => fillWithOpened(activeTab), [activeTab])
+  useLayoutEffect(() => {
+    fillWithOpened(activeTab)
+    endFullPane(activeTab)
+  }, [activeTab])
   // A phone shows one pane at a time anyway.
   const fullPane = singleColumn ? null : expanded
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
