@@ -11,6 +11,16 @@
   don't use up `tail_turns`. A last turn too large to keep whole is still cut
   as before. Without the option nothing changes.
 
+### Added
+
+- **A summary that reads the conversation from the provider's cache.**
+  `context::compact` takes `options.chat_request`, the conversation's last
+  `router::chat` request (system prompt and sections, tools, messages,
+  thinking level). The summary is asked for in one more message of it. When
+  the reply is no whole summary, calls a function, does not fit or takes too
+  long, the head is summarised in a prompt of its own, as before. The response
+  says which way it was with `used_chat_request`.
+
 ## 1.4.0
 
 ### Added

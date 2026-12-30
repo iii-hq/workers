@@ -58,6 +58,33 @@ pub struct CompactOptions {
     /// to every summariser call. Absent: the router's defaults.
     #[serde(default)]
     pub provider_options: Option<ProviderOptions>,
+    /// The conversation's last request to the model, so the summary is asked
+    /// for inside it and the provider reads the history from its cache. It
+    /// has to hold every message of the head. When the reply is no whole
+    /// summary, or the request does not fit, the head is summarised as
+    /// without it.
+    #[serde(default)]
+    pub chat_request: Option<ChatRequest>,
+}
+
+/// The `router::chat` fields a provider's prompt cache depends on, exactly as
+/// the conversation's last request had them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ChatRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_sections: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_intent: Option<serde_json::Value>,
+    pub messages: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub tools: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<serde_json::Value>,
+    /// The conversation's id, which some providers route their cache by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -85,6 +112,8 @@ pub enum CompactResponse {
         /// Estimated tokens of summary + verbatim tail.
         tokens_after: u64,
         used_prior_summary: bool,
+        /// The summary was written inside `options.chat_request`.
+        used_chat_request: bool,
     },
     /// A compaction lease is held; the caller may retry.
     Busy,
@@ -140,6 +169,7 @@ pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<CompactResponse,
         PromptSteering {
             previous_summary: options.previous_summary.as_deref(),
             instructions: options.instructions.as_deref(),
+            chat_request: options.chat_request.as_ref(),
         },
         options.provider_options.as_ref(),
         estimator,
@@ -185,7 +215,7 @@ async fn summarise(
     let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
     // A direct compaction takes no per-request cap: the configured one.
     let max_result_tokens = deps.config().await.max_result_tokens;
-    let summary = match summarize_head(
+    let (summary, summary_in_chat) = match summarize_head(
         deps,
         model,
         head,
@@ -196,7 +226,7 @@ async fn summarise(
     )
     .await
     {
-        Ok(summary) => summary,
+        Ok(summary) => (summary.text, summary.in_chat),
         Err(err) => {
             match &err {
                 // `empty` means "nothing to compact"; a blank summary is the
@@ -222,6 +252,7 @@ async fn summarise(
         tail_start_index: selection.tail_start_index,
         tokens_before,
         tokens_after,
+        used_chat_request: summary_in_chat,
         used_prior_summary: steering.previous_summary.is_some(),
     }
 }

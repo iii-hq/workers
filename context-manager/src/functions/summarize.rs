@@ -1,11 +1,15 @@
 //! Bounded, anchored summarization shared by automatic and explicit compaction.
+use std::collections::HashSet;
 use std::time::Duration;
 
 use super::assemble::PROVIDER_COUNT_SHARE;
+use super::compact::ChatRequest;
 use crate::core::estimate::{Estimator, estimator_for_model};
 use crate::core::prune::cap_results_with_sizes;
-use crate::core::summary::{build_system_prompt, render_user_prompt, strip_media};
-use crate::ports::{Deps, SummarizeError, SummarizeRequest, TurnKnobs};
+use crate::core::summary::{
+    build_chat_ask, build_system_prompt, is_summary, render_user_prompt, strip_media,
+};
+use crate::ports::{ContinueChat, Deps, SummarizeError, SummarizeRequest, TurnKnobs};
 use crate::types::{AgentMessage, ContentBlock, Failure, FailureKind, ModelInput, ProviderOptions};
 
 // Bound cost and runtime even when a summary fails to shrink between chunks.
@@ -26,6 +30,14 @@ const FRAGMENT_NOTE: &str = "\nThe conversation is supplied in consecutive fragm
 pub(super) struct PromptSteering<'a> {
     pub previous_summary: Option<&'a str>,
     pub instructions: Option<&'a str>,
+    /// Ask for the summary inside this request first.
+    pub chat_request: Option<&'a ChatRequest>,
+}
+
+pub(super) struct HeadSummary {
+    pub text: String,
+    /// Written inside the conversation's own request.
+    pub in_chat: bool,
 }
 
 /// `max_result_tokens` is the cap the caller's results are held to (`0`
@@ -39,7 +51,7 @@ pub(super) async fn summarize_head(
     max_result_tokens: u64,
     steering: PromptSteering<'_>,
     provider_options: Option<&ProviderOptions>,
-) -> Result<String, SummarizeError> {
+) -> Result<HeadSummary, SummarizeError> {
     let config = deps.config().await;
     let mut stripped = strip_media(head);
     // Each result as the agent saw it: under the same cap, whole across its
@@ -59,14 +71,49 @@ pub(super) async fn summarize_head(
             .saturating_mul(1_000)
             .saturating_sub(1_000),
     );
-    let operation = summarize_prompt(
-        deps,
-        model,
-        &prompt,
-        input_budget,
-        steering,
-        provider_options,
-    );
+    let operation = async {
+        if let Some(chat) = steering.chat_request {
+            // At most a third of the time: the way without it is the slower
+            // one, and still has the rest.
+            let third = Duration::from_millis(timeout_ms / 3);
+            let asked = ask_in_chat(deps, model, head, chat, steering, provider_options);
+            match tokio::time::timeout(third, asked).await {
+                Ok(Ok(text)) => {
+                    return Ok(HeadSummary {
+                        text,
+                        in_chat: true,
+                    });
+                }
+                // The other way would meet the same limit.
+                Ok(Err(SummarizeError::Failed(failure)))
+                    if failure.kind == FailureKind::UsageLimit =>
+                {
+                    return Err(SummarizeError::Failed(failure));
+                }
+                Ok(Err(error)) => {
+                    tracing::info!(%error, "no summary from the conversation's own request; summarising its text")
+                }
+                Err(_) => {
+                    tracing::info!(
+                        "the conversation's own request took too long; summarising its text"
+                    )
+                }
+            }
+        }
+        let text = summarize_prompt(
+            deps,
+            model,
+            &prompt,
+            input_budget,
+            steering,
+            provider_options,
+        )
+        .await?;
+        Ok(HeadSummary {
+            text,
+            in_chat: false,
+        })
+    };
     tokio::time::timeout(Duration::from_millis(timeout_ms), operation)
         .await
         .map_err(|_| {
@@ -75,6 +122,81 @@ pub(super) async fn summarize_head(
                 "summary pipeline exceeded its time budget",
             ))
         })?
+}
+
+/// The request has every message of the head a summary must not miss: what
+/// was said to the model, and the result of each call. Looked for by their
+/// text and their id, since a request may carry more around them, and a long
+/// result shortened.
+fn holds(request: &[serde_json::Value], head: &[AgentMessage]) -> bool {
+    let of = |role: &'static str| request.iter().filter(move |m| m["role"] == role);
+    let results: HashSet<&str> = of("function_result")
+        .filter_map(|m| m["function_call_id"].as_str())
+        .collect();
+    let said: Vec<&str> = of("user")
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    head.iter().all(|message| match message {
+        AgentMessage::User { content, .. } => content.iter().all(|block| match block {
+            ContentBlock::Text { text } => {
+                let text = text.trim();
+                text.is_empty() || said.iter().any(|said| said.contains(text))
+            }
+            _ => true,
+        }),
+        AgentMessage::FunctionResult {
+            function_call_id, ..
+        } => results.contains(function_call_id.as_str()),
+        _ => true,
+    })
+}
+
+/// The summary, asked for in one more message of the conversation's own
+/// request: everything before that message is what the provider has cached.
+async fn ask_in_chat(
+    deps: &Deps,
+    model: &ModelInput,
+    head: &[AgentMessage],
+    chat: &ChatRequest,
+    steering: PromptSteering<'_>,
+    provider_options: Option<&ProviderOptions>,
+) -> Result<String, SummarizeError> {
+    let other = |message: &str| SummarizeError::Failed(Failure::new(FailureKind::Other, message));
+    let Ok(serde_json::Value::Object(mut request)) = serde_json::to_value(chat) else {
+        return Err(other("the conversation's request is not an object"));
+    };
+    if !holds(&chat.messages, head) {
+        return Err(other(
+            "the conversation's request lacks messages of the head",
+        ));
+    }
+    let ask = build_chat_ask(steering.previous_summary.is_some(), steering.instructions);
+    if let Some(messages) = request
+        .get_mut("messages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": [{ "type": "text", "text": ask }],
+            "timestamp": deps.clock.now_ms(),
+        }));
+    }
+    let text = deps
+        .summarizer
+        .continue_chat(ContinueChat {
+            request,
+            model: model.id.clone(),
+            provider: model.provider.clone(),
+            provider_options: provider_options.cloned(),
+        })
+        .await?;
+    if is_summary(&text) {
+        Ok(text)
+    } else {
+        Err(other("the reply is not the summary asked for"))
+    }
 }
 
 /// A history the pipeline cannot fit: the input did not fit (`input_too_large`).

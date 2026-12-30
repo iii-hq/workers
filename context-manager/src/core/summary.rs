@@ -70,7 +70,39 @@ pub fn build_system_prompt(previous_summary: Option<&str>, instructions: Option<
         ),
         None => "Create a new anchored summary from the conversation history above.".to_string(),
     };
-    let mut prompt = format!("{anchor}\n\n{SUMMARY_TEMPLATE}");
+    with_guidance(format!("{anchor}\n\n{SUMMARY_TEMPLATE}"), instructions)
+}
+
+/// The message that asks for the summary inside the conversation itself:
+/// its own system prompt, functions and messages stay as they were, so the
+/// provider reads them from its cache.
+pub fn build_chat_ask(has_previous_summary: bool, instructions: Option<&str>) -> String {
+    let anchor = if has_previous_summary {
+        "Update the summary under \"# Conversation summary\" in the system prompt with the \
+         conversation above: preserve still-true details, remove stale details, and merge in \
+         the new facts."
+    } else {
+        "Summarise the whole conversation above."
+    };
+    let ask = format!(
+        "This conversation is about to be shortened: your reply replaces its earlier messages. \
+         Do not continue the work, do not answer anything above, and do not call any function.\n\n\
+         {anchor}\n\n{SUMMARY_TEMPLATE}"
+    );
+    with_guidance(ask, instructions)
+}
+
+/// The reply is the summary asked for, whole: it opens with the template's
+/// first section and has the ones in the middle and at the end. A model that
+/// went on with the conversation, or was cut off, does not have them.
+pub fn is_summary(text: &str) -> bool {
+    text.trim_start().starts_with("## Goal")
+        && ["\n## Progress", "\n## Next Steps", "\n## Relevant Files"]
+            .iter()
+            .all(|section| text.contains(section))
+}
+
+fn with_guidance(mut prompt: String, instructions: Option<&str>) -> String {
     if let Some(guidance) = normalize_instructions(instructions) {
         prompt.push_str(&format!(
             "\n\nCaller guidance for this summary. Apply it within the structure and rules \
