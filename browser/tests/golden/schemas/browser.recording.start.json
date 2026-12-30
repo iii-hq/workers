@@ -1,17 +1,16 @@
 {
   "function_id": "browser::recording::start",
-  "description": "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports whether it is available.",
+  "description": "Record a tab's page to a video (mp4, or webm), in real time, whether or not anybody watches it. Without `path` the worker keeps the video until somebody decides about it (browser::recording::list, read, keep, delete). Pictures only, no sound; a tab resized meanwhile is fitted into the first size. Needs ffmpeg: browser::doctor says beforehand (`recording_available`).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingStartInput",
     "type": "object",
     "required": [
-      "path",
       "session_id"
     ],
     "properties": {
       "format": {
-        "description": "`webm` (VP9) or `mp4` (H.264). Defaults to webm.",
+        "description": "`mp4` (H.264, the default: plays everywhere) or `webm` (VP9). Left out, the ending of `path` decides.",
         "default": null,
         "type": [
           "string",
@@ -19,8 +18,20 @@
         ]
       },
       "path": {
-        "description": "Output file path. The extension should match `format`.",
-        "type": "string"
+        "description": "Where to put the video: an absolute path in a folder that exists, ending in the format's name. A file that is there is replaced when the recording stops, and only by a whole video. Left out, the worker keeps it.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "requested_by": {
+        "description": "Who asked for it, for the list of recordings.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"
@@ -33,18 +44,58 @@
     "type": "object",
     "required": [
       "format",
+      "height",
       "ok",
-      "path"
+      "path",
+      "recording_id",
+      "width"
     ],
     "properties": {
       "format": {
-        "type": "string"
+        "$ref": "#/definitions/Format"
+      },
+      "height": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
       },
       "ok": {
         "type": "boolean"
       },
       "path": {
+        "description": "Where the video will be once it is stopped, absolute.",
         "type": "string"
+      },
+      "recording_id": {
+        "description": "Names it in every other browser::recording function.",
+        "type": "string"
+      },
+      "width": {
+        "description": "The video's size in pixels, fixed by the first picture.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      }
+    },
+    "definitions": {
+      "Format": {
+        "description": "The two files a recording can be.",
+        "oneOf": [
+          {
+            "description": "H.264 in MP4: plays everywhere, phones included. The default.",
+            "type": "string",
+            "enum": [
+              "mp4"
+            ]
+          },
+          {
+            "description": "VP9 in WebM. Not every phone plays it.",
+            "type": "string",
+            "enum": [
+              "webm"
+            ]
+          }
+        ]
       }
     }
   }

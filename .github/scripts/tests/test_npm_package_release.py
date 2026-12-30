@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,26 @@ class TestPendingStages:
 
     def test_nothing_staged(self):
         assert release.pending_stages([], "@x/p", set()) == []
+
+
+class TestOverdueStage:
+    NOW = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+
+    def stage(self, version, created, status="pending"):
+        return {"id": f"id-{version}", "packageName": "@x/p", "version": version, "status": status, "createdAt": created}
+
+    def test_the_oldest_that_waited_for_more_than_a_day(self):
+        items = [self.stage("0.6.0", "2026-12-28T11:59:00Z"), self.stage("0.5.0", "2026-12-01T00:00:00.123Z")]
+        assert release.overdue_stage(items, "@x/p", set(), self.NOW)["version"] == "0.5.0"
+        assert release.overdue_stage(items, "@x/p", {"0.5.0"}, self.NOW)["version"] == "0.6.0"
+
+    def test_a_new_one_a_closed_one_and_one_with_no_date_are_not_late(self):
+        items = [
+            self.stage("0.5.0", "2026-12-28T12:01:00Z"),
+            self.stage("0.4.0", "2026-12-01T00:00:00Z", "rejected"),
+            self.stage("0.3.0", None),
+        ]
+        assert release.overdue_stage(items, "@x/p", set(), self.NOW) is None
 
 
 class TestTarballContents:
