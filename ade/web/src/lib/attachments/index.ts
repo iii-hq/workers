@@ -4,8 +4,7 @@
  * The composer accepts anything a person can pick, drag, or paste, and each
  * kind reaches a model a different way: a PDF through the `pdf` worker, an
  * office document through the `document` worker, an image as a native image
- * content block, a recording as the words the `voice` worker heard in it, a
- * text or source file inlined straight from the browser.
+ * content block, a text or source file inlined straight from the browser.
  * Deciding that in one place is what keeps the send path from growing a branch
  * per format.
  *
@@ -16,7 +15,6 @@
  */
 
 import type { Attachment } from '@/types/chat'
-import { expandAudioAttachments, isAudioAttachment } from './audio'
 import { expandDocumentAttachments, isDocumentAttachment } from './documents'
 import {
   type ExpandedImages,
@@ -27,7 +25,6 @@ import { expandPdfAttachments, isPdfAttachment } from './pdf'
 import { extensionOf, failureBlock, reportDropped } from './shared'
 import { expandTextAttachments, isTextAttachment } from './text'
 
-export { isAudioAttachment } from './audio'
 export { isDocumentAttachment } from './documents'
 export { isImageAttachment } from './images'
 export { isPdfAttachment } from './pdf'
@@ -72,13 +69,7 @@ export function hasExpandableAttachments(attachments: Attachment[]): boolean {
 }
 
 /** The one path an attachment takes. */
-export type AttachmentKind =
-  | 'pdf'
-  | 'document'
-  | 'image'
-  | 'audio'
-  | 'text'
-  | 'unknown'
+export type AttachmentKind = 'pdf' | 'document' | 'image' | 'text' | 'unknown'
 
 /**
  * Which path this file takes — exactly one.
@@ -101,7 +92,6 @@ export function classifyAttachment(attachment: Attachment): AttachmentKind {
   if (isDocumentAttachment(attachment)) return 'document'
   if (isMarkupAttachment(attachment)) return 'text'
   if (isImageAttachment(attachment)) return 'image'
-  if (isAudioAttachment(attachment)) return 'audio'
   if (isTextAttachment(attachment)) return 'text'
   return 'unknown'
 }
@@ -132,7 +122,7 @@ export interface ExpandOptions {
 /**
  * Expand every attachment on a message.
  *
- * The five passes run concurrently and the files INSIDE each pass run one at a
+ * The four passes run concurrently and the files INSIDE each pass run one at a
  * time. That split is the point: two documents queue against the same worker
  * rather than opening simultaneous conversions on a machine that is also
  * running the model, while a PDF, a spreadsheet and a screenshot — different
@@ -155,7 +145,7 @@ export async function expandAttachments(
   const of = (kind: AttachmentKind) => byKind.get(kind) ?? []
 
   const pictures = of('image')
-  const [pdfs, documents, imagery, recordings, texts] = await Promise.all([
+  const [pdfs, documents, imagery, texts] = await Promise.all([
     expandPdfAttachments(of('pdf')),
     expandDocumentAttachments(of('document')),
     // A model with no vision receives an image block and does nothing with it:
@@ -165,7 +155,6 @@ export async function expandAttachments(
     options.vision === false
       ? refuseImages(pictures, options.model)
       : expandImageAttachments(pictures),
-    expandAudioAttachments(of('audio')),
     expandTextAttachments(of('text')),
   ])
 
@@ -173,21 +162,18 @@ export async function expandAttachments(
     ...pdfs.blocks,
     ...documents.blocks,
     ...imagery.blocks,
-    ...recordings.blocks,
     ...texts.blocks,
   ]
   const read: AttachmentReadSummary[] = [
     ...pdfs.read,
     ...documents.read,
     ...imagery.read,
-    ...recordings.read,
     ...texts.read,
   ]
   const failures: AttachmentFailure[] = [
     ...pdfs.failures,
     ...documents.failures,
     ...imagery.failures,
-    ...recordings.failures,
     ...texts.failures,
   ]
   const images: AttachmentImageBlock[] = [...imagery.images]

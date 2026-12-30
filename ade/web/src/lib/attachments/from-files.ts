@@ -8,7 +8,7 @@
 
 import { uid } from '@/hooks/use-conversations'
 import type { Attachment } from '@/types/chat'
-import { audioType } from './audio'
+import { audioType } from './recording'
 
 /** Largest file read for a chip preview. Beyond this the chip shows an icon. */
 const MAX_PREVIEW_BYTES = 1_000_000

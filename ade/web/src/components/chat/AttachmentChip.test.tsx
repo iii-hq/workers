@@ -66,7 +66,7 @@ class FakeObserver {
 describe('a recording that was sent', () => {
   const memo: Attachment = {
     id: 'a_2',
-    name: 'memo.m4a · 1:03 · 214 chars',
+    name: 'memo.m4a',
     size: 4096,
     type: 'audio/x-m4a',
     attachmentId: 'a_2',

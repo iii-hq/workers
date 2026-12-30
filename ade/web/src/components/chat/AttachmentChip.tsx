@@ -26,7 +26,7 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
-import { isAudioAttachment } from '@/lib/attachments/audio'
+import { isRecording } from '@/lib/attachments/recording'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
@@ -242,7 +242,7 @@ export function AttachmentChip({
         </>
       ) : sessionId &&
         attachment.attachmentId &&
-        isAudioAttachment(attachment) ? (
+        isRecording(attachment) ? (
         <PlayButton
           sessionId={sessionId}
           attachmentId={attachment.attachmentId}
