@@ -31,8 +31,8 @@ Only the iii app draws this screen. The ADE, iii's web console, does not, and th
 the ADE. Settle it before you write anything:
 
 - **The user said it:** "in the iii app", "on my phone", "native UI" is this skill: go on. "A page in the ADE" or "in the
-  console" is another thing: leave this skill and follow the ADE's `ade/injectable-ui` skill, which the engine serves
-  (`directory::skills::get`).
+  console" is another thing: leave this skill and follow the ADE's, which the engine serves (`directory::skills::get`):
+  `ade/iii-node` for a Node worker in a project of its own, `ade/injectable-ui` for the others.
 - **They did not:** ask once. Say that the native screen opens in the iii app (a phone, a tablet, a computer) and not in
   the ADE, and give the two: a native screen in the iii app, or a page in the ADE. If you can't ask, because another
   agent gave you the work and its task does not say, report the question instead of choosing.

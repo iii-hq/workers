@@ -31,7 +31,7 @@ person that nobody has seen the screen.
 
 Only the iii app draws this screen. The ADE, iii's web console, doesn't, and the iii app doesn't show a page made for the
 ADE. So settle it before you write anything. What the person said comes first: "in the iii app", "on my phone" or "native"
-is this skill, and "a page in the ADE" or "in the console" is the `ade/injectable-ui` skill. When they didn't say, look at
+is this skill, and "a page in the ADE" or "in the console" is the ADE's skills, below. When they didn't say, look at
 where they write from, with your own session's id:
 
 ```
@@ -40,13 +40,17 @@ session::get { "session_id": "<your session id>" }        → meta.metadata.surf
 
 | `surface` | The person is in | Do |
 |---|---|---|
-| `android`, `apple`, `desktop` | The iii app | Go on with this skill, without asking |
+| `android`, `apple`, `desktop` | The iii app | Go on with this skill, without asking, and say where the screen opens |
 | `console` | The ADE | Ask |
 | Anything else, or none | Unknown | Ask |
 
 Ask once, with `harness::ask`, before any file. Say in the question that the native screen opens in the iii app (a phone, a
 tablet, a computer) and not in the ADE, and give the two: **a native screen in the iii app**, or **a page in the ADE**. For
-the page, leave this skill and read `ade/injectable-ui`.
+the page, leave this skill: `ade/iii-node` is for a Node worker in a project of its own, `ade/injectable-ui` for the others.
+
+When you go on without asking, your first message, before any file, says that the screen opens in the iii app and not in the
+ADE. The mark can be old: a conversation started in the app and continued in the ADE still has the app's, and that line is
+what lets the person stop you in time.
 
 A worker can have both, so a native screen never takes away the page a worker already has in the ADE. When you hand the
 work to a sub-agent, write the answer in its task. If you are the sub-agent and the task doesn't say, you can't ask: report
