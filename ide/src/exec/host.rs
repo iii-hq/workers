@@ -168,22 +168,11 @@ pub fn build_command(
 /// a vanished process (ESRCH) is ignored.
 #[cfg(unix)]
 pub(crate) fn kill_process_group(pid: Option<u32>) {
-    signal_process_group(pid, libc::SIGKILL);
-}
-
-/// [`kill_process_group`], but SIGTERM: the group may end by itself.
-#[cfg(unix)]
-pub(crate) fn end_process_group(pid: Option<u32>) {
-    signal_process_group(pid, libc::SIGTERM);
-}
-
-#[cfg(unix)]
-fn signal_process_group(pid: Option<u32>, signal: libc::c_int) {
     if let Some(pid) = pid {
-        // SAFETY: see `kill_process_group` — `pid` is an un-reaped child we own,
-        // and the negative value signals its process group.
+        // SAFETY: see the doc above — `pid` is an un-reaped child we own, and the
+        // negative value signals its process group.
         unsafe {
-            libc::kill(-(pid as libc::pid_t), signal);
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
         }
     }
 }
