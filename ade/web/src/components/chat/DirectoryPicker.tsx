@@ -129,10 +129,8 @@ interface DirectoryPickerProps {
    * the trigger then reads the row's label.
    */
   noProject?: { selected: boolean; onSelect: () => void }
-  /** Increment to open the picker from outside (a menu row, the palette). */
+  /** Increment to open the picker from outside (the palette). */
   openRequest?: number
-  /** Open at this element instead of at a trigger of its own. */
-  anchor?: RefObject<HTMLElement | null>
 }
 
 /** What a chat's folder choice needs, wherever it is offered. */
@@ -376,7 +374,6 @@ export function DirectoryPicker({
   popoverAlign = 'end',
   noProject,
   openRequest,
-  anchor,
 }: DirectoryPickerProps) {
   const embedded = presentation === 'embedded'
   const [open, setOpen] = useState(false)
@@ -396,8 +393,7 @@ export function DirectoryPicker({
   const [wtRows, setWtRows] = useState<WorktreeInfo[]>([])
   const [wtLoading, setWtLoading] = useState(false)
   const [wtError, setWtError] = useState<string | null>(null)
-  const ownTriggerRef = useRef<HTMLButtonElement>(null)
-  const triggerRef = anchor ?? ownTriggerRef
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const mobileSheet = useMediaQuery('(max-width: 767px)')
   const browseInDialog = !embedded && !mobileSheet
 
@@ -649,18 +645,16 @@ export function DirectoryPicker({
       className={cn(
         embedded
           ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
-          : anchor
-            ? 'contents'
-            : 'relative inline-flex min-w-0',
+          : 'relative inline-flex min-w-0',
         className,
       )}
     >
-      {!embedded && !anchor ? (
+      {!embedded ? (
         <Tooltip disabled={triggerAppearance !== 'chip'}>
           <TooltipTrigger
             render={
               <Pressable
-                ref={ownTriggerRef}
+                ref={triggerRef}
                 disabled={disabled}
                 aria-label={
                   triggerAppearance === 'default'
@@ -1054,7 +1048,7 @@ function DirectoryPickerSurface({
   embedded: boolean
   mobileSheet: boolean
   onOpenChange: (open: boolean) => void
-  triggerRef: RefObject<HTMLElement | null>
+  triggerRef: RefObject<HTMLButtonElement | null>
   alignToInlineTrigger: boolean
   align: 'start' | 'end'
   /** The sheet's title: "Add folder" while browsing for a new one. */

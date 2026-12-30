@@ -1,3 +1,7 @@
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -31,6 +35,13 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */
@@ -54,6 +65,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean
@@ -142,6 +157,12 @@ export interface Attachment {
    * the place is not known.
    */
   offset?: number
+  /**
+   * Read after all the words of an older message, where a chip without a
+   * place was put too: its `offset` is the end, but nobody may have put it
+   * there, so the message shows it above the words.
+   */
+  trailing?: true
 }
 
 interface BaseMessage {
@@ -270,6 +291,20 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   description?: string
   input: unknown
+  /**
+   * `input` is what the approval gate holds: the transcript has other
+   * arguments, or this window has no transcript of the call. The gate cuts
+   * long values and masks secrets; one that stands in the same place in the
+   * transcript is put back.
+   */
+  inputExcerpt?: boolean
+  /**
+   * What the agent wrote, where `input` may not be it: the approval gate holds
+   * another request, or the transcript doesn't say which part of the arguments
+   * was sent (a call under its target's own name that can be read as the
+   * wrapper's). A card must not show it as the request that runs.
+   */
+  writtenInput?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -552,7 +587,8 @@ export type Message =
 /**
  * Loose patch shape passed to updateMessage(). Lists every patchable field
  * across every Message variant; consumers pass only what they need. `id`,
- * `role`, and `createdAt` are never patchable.
+ * `role`, and `createdAt` are never patchable. A patch that reads the message
+ * is passed as a function of it (`applyMessagePatch`).
  */
 export interface MessagePatch {
   content?: string
@@ -565,6 +601,12 @@ export interface MessagePatch {
   running?: boolean
   output?: unknown
   pendingApproval?: boolean
+  /** The gate's record of a waiting call, over what the transcript says. */
+  functionId?: string
+  unresolvedTarget?: boolean
+  input?: unknown
+  inputExcerpt?: boolean
+  writtenInput?: unknown
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string
@@ -596,6 +638,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -712,6 +755,12 @@ export interface Conversation {
    */
   speed?: SpeedLevel
   /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
+  /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
    * shown as a full-path banner, and re-scopable mid-conversation.
@@ -723,6 +772,12 @@ export interface Conversation {
    * picking a folder clears it.
    */
   noProject?: boolean
+  /**
+   * Who chose the model of an unsent chat: the person (`picked`: it stays), or
+   * the setting for new chats (`default`: it follows that). Local to the
+   * draft; absent is neither, the model that was used last.
+   */
+  seatedBy?: 'picked' | 'default'
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
@@ -777,6 +832,10 @@ export interface Conversation {
   started?: boolean
   /** Raw SessionMeta.metadata, retained because session::set-meta replaces it. */
   sessionMetadata?: Record<string, unknown>
+  /** The server holds a title for it. Only then does an empty one in an event
+   *  mean that it was cleared; else the chat keeps the one it has here until
+   *  one is stored. */
+  serverTitled?: boolean
   /** Last authoritative SessionMeta/event timestamp; excludes local UI edits. */
   serverMetaUpdatedAt?: number
   /** Last authoritative title/metadata timestamp for unordered events. */

@@ -458,6 +458,31 @@ describe('serializeSelection', () => {
     )
   })
 
+  // Prevents: a copied line with a stray `- ` or an empty code block behind it.
+  it.each([
+    ['- one\n- two', '- one\n'],
+    ['- one\n- more\n- two', '- one\n- more\n'],
+    ['- one\n---\n- two', '- one\n---\n'],
+    ['> one\n> two', '> one\n'],
+    ['one\n## two', 'one\n'],
+    ['one\n```\ntwo\n```', 'one\n'],
+    ['one\ntwo', 'one\n'],
+  ])(
+    'leaves the next block out when nothing of it is selected: %j',
+    (value, copied) => {
+      const doc = ProseMirrorNode.fromJSON(schema, buildDocJson(value))
+      const at = (words: string) => {
+        let found = -1
+        doc.descendants((node, pos) => {
+          if (node.isText && node.text!.includes(words))
+            found = pos + node.text!.indexOf(words)
+        })
+        return found
+      }
+      expect(serializeSelection(doc, at('one'), at('two'))).toBe(copied)
+    },
+  )
+
   it.each([
     [
       '- one\n  - two\n    - three\n  - four\n- five',

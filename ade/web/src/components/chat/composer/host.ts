@@ -50,10 +50,19 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
-import type { AgentInMenu } from '../AgentProfilePicker'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
-import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { FolderRequest } from '../folder-request'
+import type { ProviderOptionSelection } from '../model-picker/lib/types'
+import type { HarnessChoice } from '../model-picker/types'
+
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
+
+/** A list of models that has not come by then is not waited for any longer. */
+export const MODELS_LOAD_WITHIN_MS = 15_000
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -110,8 +119,8 @@ export interface ComposerDraftHost {
 
 /**
  * Which model answers, how hard it thinks and how fast. A composer gives it to
- * `ComposerModelPicker` and only decides where that sits. `harnessPicker` is a
- * node of its own, which the composer places itself.
+ * `ComposerModelPicker` and only decides where that sits. The harness is part
+ * of the same choice: `harnesses` has all of them.
  */
 export interface ComposerModelsHost {
   selected: ModelId | null
@@ -121,6 +130,8 @@ export interface ComposerModelsHost {
   providers?: ProviderListEntry[]
   /** Increment to open the picker from elsewhere. */
   openRequest?: number
+  /** What the picker then searches for; empty shows its list. */
+  openQuery?: string
   /** The model cannot be changed, on top of a running turn's lock. */
   locked: boolean
   /** A side chat's lock: the label shown instead of the picker, and why. */
@@ -131,8 +142,18 @@ export interface ComposerModelsHost {
   speed?: SpeedLevel
   /** Absent hides the speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
-  /** Who runs the conversation; absent without a harness catalogue. */
-  harnessPicker?: ReactNode
+  /** What was chosen beside effort and speed; see `Conversation.modelOptions`. */
+  modelOptions?: ProviderOptionSelection[]
+  /** Absent hides those options. */
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** Why the agent did not take an option that was clicked. */
+  optionsError?: string | null
+  /** Every harness, to pick from; absent without a harness catalogue. */
+  harnesses?: HarnessChoice
+  /** Why the model is set for this chat (its agent profile), in a sentence. */
+  lockedReason?: string | null
+  /** A picked model is being checked: the picker stays open and takes nothing. */
+  switching?: boolean
 }
 
 /**
@@ -155,23 +176,16 @@ export interface ComposerFilesHost {
     /** Its worker is still being probed: hold the place, disabled. */
     pending: boolean
     value: string | null
+    /** What is wrong with the folder (gone, can't be reached): the row says it. */
+    error?: string | null
+    /** Off once the chat has started: the folder is in the Context pane then. */
+    row: boolean
+    /** An ask from the palette to change the folder or the branch here. */
+    request?: FolderRequest
     fallback?: string | null
     color?: ProjectColor
     noProject?: { selected: boolean; onSelect: () => void }
     worktrees?: WorktreePickerOptions
-    /** What is wrong with it (gone, can't be reached): the row says it. */
-    error?: string | null
-    /**
-     * Off once the chat has started (`shouldShowFolderRow`): the folder and
-     * its workers' controls are in the Context pane then.
-     */
-    row: boolean
-    /** The chat has a Context pane with them, open or not. */
-    inPane: boolean
-    /** They are in sight nowhere else: without a row, the composer offers both. */
-    button: boolean
-    /** An ask from the palette to change the folder or the branch here. */
-    request?: FolderRequest
     onChange: (next: string) => void
   }
 }
@@ -180,8 +194,10 @@ export interface ComposerFilesHost {
 export interface ComposerSendHost {
   /**
    * Hands a message over; the composer clears itself. Never call it while
-   * `chat.blocked` or `submitBlocked`. A message the chat turns away comes
-   * back as the draft of a new composer, so clear in the same tick.
+   * `chat.blocked` or `submitBlocked`: the message would be dropped without a
+   * word. Most messages the chat turns away come back as the draft. Two don't,
+   * and only leave a notice: one sent without a model, and one the queue
+   * refused.
    */
   submit: (payload: ComposerSubmitPayload) => void
   stop: () => void
@@ -195,10 +211,22 @@ export interface ComposerSendHost {
   submitBlocked: boolean
   /**
    * The person's own send that `submitBlocked` stops waits, its text left in
-   * the editor, and goes once the composer can send and has a model, unless
-   * the draft was changed since: then it is theirs to send again.
+   * the editor, and goes once the composer can send, unless the draft was
+   * changed since: then it is theirs to send again. While the models are still
+   * being read it waits for those too.
    */
   holdSubmit: boolean
+  /** A message before this one is still on its way. A text a page asks to send
+   *  waits beside the draft then, not in the editor, where typing would call it
+   *  off. */
+  insertsWait?: boolean
+  /** Counts up when what a held send waited for did not happen (a model
+   *  switch that failed): the send is off, its text stays in the editor. */
+  dropHeld?: number
+  /** A held send is off, because of `dropHeld`, because the chat came into a
+   *  block that `holdSubmit` does not wait for, or because the composer went
+   *  away. Say so: nothing went out. */
+  onHeldDropped?: (why: HeldDropReason) => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.
@@ -231,25 +259,12 @@ export interface ComposerQueueHost {
 
 /** The per-chat choices beside the model. */
 export interface ComposerOptionsHost {
-  /** "Chat options", where a composer has them. */
-  menu: {
-    /**
-     * False: a desktop has a button for every choice of this chat (a side chat
-     * has its model and its permissions, no more).
-     */
-    shown: boolean
-    /** Increment to open them from elsewhere. */
-    openRequest?: number
-  }
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
     mode: PermissionMode
     loading: boolean
-    /**
-     * What holds in a chat the mode does not decide, shown in its place:
-     * Claude Code's own mode, or that nothing asks.
-     */
+    /** What holds in a chat the mode does not decide, shown in its place. */
     note?: PermissionNote | null
     onChange: (next: PermissionMode) => void
   }
@@ -263,11 +278,9 @@ export interface ComposerOptionsHost {
   agent?: AgentOptionsHandle | null
   /**
    * The agent picker and the workers' `agent` controls. It also applies the
-   * chat's default agent, so mount it once and keep it mounted. With
-   * `inMenu` the chat's options list the agent too, and the picker's own
-   * button goes while there is nothing to choose.
+   * chat's default agent, so mount it once and keep it mounted.
    */
-  agentPicker?: (inMenu?: AgentInMenu) => ReactNode
+  agentPicker?: ReactNode
 }
 
 /** What workers add (`host.chat.registerComposerAction` / `…Control`). */

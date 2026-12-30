@@ -21,7 +21,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { createPortal } from 'react-dom'
 import { Button } from '@/components/shadcn/button'
 import {
   Popover,
@@ -64,16 +63,6 @@ import {
   withAgentChoice,
 } from './system-prompt-selection'
 
-/** For a composer whose "Chat options" list the agent as well. */
-export interface AgentInMenu {
-  /** The options' agent page while it is open: the list is drawn there. */
-  page: HTMLElement | null
-  /** Hears the agent's name, for the row that leads to the page. */
-  onName: (name: string) => void
-  /** Picked, or on the way to another panel: the options can close. */
-  onDone: () => void
-}
-
 export interface AgentProfilePickerProps {
   systemPrompt: SystemPromptState
   onSystemPromptChange: (next: SystemPromptState) => void
@@ -95,11 +84,6 @@ export interface AgentProfilePickerProps {
    */
   onPickInNewChat?: (profile: AgentProfileSnapshot) => void
   details?: ReactNode
-  /**
-   * The options list this choice too, so its own button is there only while
-   * there is something to choose or the agent isn't the default one.
-   */
-  inMenu?: AgentInMenu
 }
 
 const agentName = (entry: AgentEntry) => entry.name.trim() || entry.id
@@ -437,7 +421,6 @@ export function AgentProfilePicker({
   selectionLocked = false,
   onPickInNewChat,
   details,
-  inMenu,
 }: AgentProfilePickerProps) {
   const [open, setOpen] = useState(false)
   // A phone gets a bottom sheet, like the model and folder pickers.
@@ -476,11 +459,6 @@ export function AgentProfilePicker({
     if (preselect) selectRef.current(preselect, { keepThinkingLevel: true })
   }, [preselect])
 
-  const close = () => {
-    setOpen(false)
-    inMenu?.onDone()
-  }
-
   // Where a kit row goes: before the first profile it sorts ahead of, -1
   // last. Never above Default, which stays on top.
   const kitRows =
@@ -505,7 +483,7 @@ export function AgentProfilePicker({
               selectRef={selectRef}
               installChoice={installChoice}
               onInstalled={refreshCatalog}
-              onReview={close}
+              onReview={() => setOpen(false)}
               touch={sheet}
             />
           ),
@@ -534,21 +512,6 @@ export function AgentProfilePicker({
     setOpen(next)
     if (next) refreshCatalog()
   }
-  const isDefault = activeId
-    ? activeId === DEFAULT_AGENT_ID
-    : systemPrompt.choice === 'default'
-  // Until the list is read there is nothing either: no button that comes and goes.
-  const nothingToChoose = selectionLocked || agents.length < 2
-  const buttonShown = !inMenu || open || !isDefault || !nothingToChoose
-  const menuPage = inMenu?.page ?? null
-  const onName = inMenu?.onName
-  const menuName = isDefault ? (selected?.name ?? 'Default') : name
-  useEffect(() => onName?.(menuName), [onName, menuName])
-  const refreshRef = useRef(refreshCatalog)
-  refreshRef.current = refreshCatalog
-  useEffect(() => {
-    if (menuPage) refreshRef.current()
-  }, [menuPage])
   const triggerProps = {
     'aria-label': `Agent profile: ${label}`,
     title: label,
@@ -658,7 +621,7 @@ export function AgentProfilePicker({
                         if (!active)
                           onPickInNewChat?.(agentProfileFromEntry(entry))
                       } else select(entry)
-                      close()
+                      setOpen(false)
                     }}
                   >
                     <AgentProfileIcon id={entry.id} icon={entry.icon} />
@@ -716,7 +679,7 @@ export function AgentProfilePicker({
                       // The install icon's column; the chosen row's check moves left of it.
                       className="absolute top-1.5 right-2.5"
                       onClick={() => {
-                        close()
+                        setOpen(false)
                         requestPanelOpen({
                           pageId: 'directory',
                           context: { collection: 'kits', kit: update.kit },
@@ -770,7 +733,7 @@ export function AgentProfilePicker({
           size={sheet ? 'lg' : 'sm'}
           className="min-w-0 shrink"
           onClick={() => {
-            close()
+            setOpen(false)
             requestPanelOpen({
               pageId: 'directory',
               context: { collection: 'agents' },
@@ -786,7 +749,7 @@ export function AgentProfilePicker({
           title="Choose instructions, a model, and skills."
           className="min-w-0 shrink"
           onClick={() => {
-            close()
+            setOpen(false)
             requestPanelOpen({
               pageId: 'directory',
               context: { collection: 'agents', action: 'create' },
@@ -800,34 +763,17 @@ export function AgentProfilePicker({
     </>
   )
 
-  const inMenuPage = menuPage
-    ? createPortal(
-        <>
-          {selectionLocked ? (
-            <div className={cn('pb-2', sheet ? 'px-4' : 'px-3')}>
-              {lockNote}
-            </div>
-          ) : null}
-          {body}
-        </>,
-        menuPage,
-      )
-    : null
-
   if (sheet) {
     return (
       <>
-        {inMenuPage}
-        {buttonShown ? (
-          <Pressable
-            {...triggerProps}
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            onClick={() => handleOpenChange(!open)}
-          >
-            {triggerContent}
-          </Pressable>
-        ) : null}
+        <Pressable
+          {...triggerProps}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => handleOpenChange(!open)}
+        >
+          {triggerContent}
+        </Pressable>
         <BottomSheet open={open} onOpenChange={handleOpenChange}>
           <BottomSheetContent
             heading="Choose an agent"
@@ -863,10 +809,7 @@ export function AgentProfilePicker({
         handleOpenChange(next)
       }}
     >
-      {inMenuPage}
-      {buttonShown ? (
-        <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
-      ) : null}
+      <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
       <PopoverContent
         keepMounted
         align="start"
@@ -878,7 +821,7 @@ export function AgentProfilePicker({
           <PopoverTitle>Choose an agent</PopoverTitle>
           {lockNote}
         </div>
-        {menuPage ? null : body}
+        {body}
       </PopoverContent>
     </Popover>
   )

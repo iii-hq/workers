@@ -93,6 +93,12 @@ export const DESIGN_EXAMPLES = [
   { id: 'env.change', dir: 'toVm', message: '[[5,{"windowClass":"wide"}]]' },
 ]
 
+/**
+ * The start of `ready` (op 23) in the recordings, with the design's SDK version: a release only changes the number, so
+ * what the hosts replay stays the same.
+ */
+const RECORDED_SDK = '[[23,{"sdk":"0.1.0"'
+
 /** The host of the catalogue 2 flows: the app as it is now. */
 const HOST = { host: 'android 0.1.0', engine: 'quickjs-ng 0.17.0' }
 
@@ -691,6 +697,20 @@ export const FLOWS = [
       await h.emit('log', 'startReached')
     },
   },
+  {
+    name: 'catalog9-screen',
+    app: 'catalog9-screen',
+    description:
+      'Catalogue 9, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 9 does all of it for any app. RemoteScreen: foot (27) in dp, mark (28, [x, y, w, h]) and drag (29, [way], a name of dragWay): up makes the bar on the foot small, down large again. Image: the same mark (25). The mark goes (null), and chatOpen (35) has text beside session.',
+    host: { ns: 'demo', ...HOST },
+    ui: { chat: (asked) => asked.text === 'Look at step 3' },
+    async run(h) {
+      await h.mount('root')
+      await h.drag('remote', 'up')
+      await h.drag('remote', 'down')
+      await h.press('ask')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
@@ -740,6 +760,7 @@ export async function runFlow(flow, bundle) {
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
     for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
+    const said = `[[23,{"sdk":${JSON.stringify(host.ready.sdk)}`
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts
@@ -753,7 +774,9 @@ export async function runFlow(flow, bundle) {
       app: `conformance/apps/${flow.app}.tsx`,
       ns: flow.host.ns,
       toVm: host.transcript.filter((t) => t.dir === 'toVm').map((t) => t.message),
-      fromVm: host.transcript.filter((t) => t.dir === 'fromVm').map((t) => t.message),
+      fromVm: host.transcript
+        .filter((t) => t.dir === 'fromVm')
+        .map((t) => (t.message.startsWith(said) ? RECORDED_SDK + t.message.slice(said.length) : t.message)),
       order: host.transcript.map((t) => t.dir),
       tree,
     }

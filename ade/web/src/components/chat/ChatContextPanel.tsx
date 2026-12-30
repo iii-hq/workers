@@ -41,6 +41,7 @@ import {
   forwardRef,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -83,6 +84,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { useLiveChecks } from '@/hooks/use-live-checks'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -113,6 +115,7 @@ import {
   githubWorkerGh,
   isDefaultBranch,
   type KanbanBoard,
+  keepUnread,
   linkSourceMessages,
   type PullRequestAction,
   type PullRequestRef,
@@ -126,7 +129,10 @@ import {
   sideChatRowMeta,
   type TicketRow,
   ticketRows,
+  withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
   moveSection,
@@ -137,9 +143,21 @@ import {
   useHiddenSections,
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
-import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import {
+  githubPullRequest,
+  githubPullRequestId,
+  isPageOf,
+  LINKED_PR_LIMIT,
+  linkErrorText,
+  linkedItems,
+  linkedPullRequests,
+  linkHolder,
+  newestOpenFirst,
+  unlinkItem,
+} from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
+import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -162,7 +180,6 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
-import { type FolderRequest, focusProjectControl } from './ComposerFolderButton'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -183,6 +200,13 @@ import {
   subagentStatusText,
 } from './context-items-rows'
 import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { focusProjectControl } from './folder-request'
+import type { ReadPullRequest } from './LinkItemDialog'
+import {
+  LinkedItemMenu,
+  LinkItemButton,
+  linkedItemRow,
+} from './linked-item-rows'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -204,11 +228,10 @@ const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
 
-/** The composer's folder choice, offered in the panel too. */
+/** What belongs to the chat's folder: chosen with the first message, shown here. */
 export interface ChatFolderChoice {
-  picker: FolderPickerProps
-  /** Why it can't be changed right now. */
-  lockReason: string | null
+  /** Only for a chat that was started without one: it may get one, once. */
+  picker?: FolderPickerProps & { disabled: boolean }
   /** The workers' controls that belong to the folder (its branch). */
   controls?: ReactNode
 }
@@ -242,11 +265,11 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
-  /** Changing the folder and the branch; absent where the chat has no choice. */
+  /** What stands beside the folder; absent where the chat has none. */
   folder?: ChatFolderChoice
-  /** What is to open there, until the Project section has taken it (null). */
-  folderAsk?: FolderRequest['part'] | null
-  onFolderAsk?: (ask: FolderRequest['part'] | null) => void
+  /** The palette asks for the branch, until the Project section has taken it. */
+  branchAsked?: boolean
+  onBranchAsked?: (asked: boolean) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -381,8 +404,8 @@ export function ChatContextPanel({
   active = true,
   onAskAgent,
   folder,
-  folderAsk = null,
-  onFolderAsk,
+  branchAsked = false,
+  onBranchAsked,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -394,16 +417,12 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
-  const keepFolderRow = useKeepFolderRow()
   const projectFolded = useFoldedGroups().has('project')
   const folderRowRef = useRef<HTMLDivElement>(null)
-  // The menu gives the focus to the picker it opened, not back to its row.
-  const pickingFolder = useRef(false)
-  const chooseFolder = () => onFolderAsk?.('folder')
   // A phone's filter chip may leave the Project section out.
   useEffect(() => {
-    if (folderAsk) setFilter('all')
-  }, [folderAsk])
+    if (branchAsked) setFilter('all')
+  }, [branchAsked])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -547,7 +566,15 @@ export function ChatContextPanel({
           },
     [fromEngine, conversation.messages],
   )
-  const links = useMemo<LinkRow[]>(
+  const { sessionMetadata: linkMetadata } = linkHolder(
+    conversation,
+    conversations,
+  )
+  const linked = useMemo(
+    () => linkedItems({ sessionMetadata: linkMetadata }),
+    [linkMetadata],
+  )
+  const namedLinks = useMemo<LinkRow[]>(
     () =>
       items
         ? items.links.map((link) => ({
@@ -564,17 +591,27 @@ export function ChatContextPanel({
           })),
     [items, parsed],
   )
-  const mentioned = useMemo<PullRequestRef[]>(
-    () =>
-      items
-        ? items.pull_requests.map(({ repo, number, url }) => ({
-            repo,
-            number,
-            url,
-          }))
-        : (parsed?.pullRequests ?? []),
-    [items, parsed],
+  // What is linked has a row of its own.
+  const links = namedLinks.filter(
+    ({ url }) => !linked.some((item) => isPageOf(item, url)),
   )
+  // Linked first, all of them up to a limit: the others only fill up the usual few.
+  const linkedPrs = useMemo(
+    () => linkedPullRequests(linked).slice(0, LINKED_PR_LIMIT),
+    [linked],
+  )
+  const mentioned = useMemo<PullRequestRef[]>(() => {
+    const refs = new Map<string, PullRequestRef>()
+    for (const pr of [
+      ...linkedPrs,
+      ...(items?.pull_requests ?? parsed?.pullRequests ?? []),
+    ]) {
+      const { repo, number, url } = pr
+      const key = pullRequestKey(pr)
+      if (!refs.has(key)) refs.set(key, { repo, number, url })
+    }
+    return [...refs.values()]
+  }, [items, parsed, linkedPrs])
   /** Where each pull request was named, for "Show in conversation". */
   const prOrigin = (
     pr: PullRequestRef,
@@ -633,18 +670,27 @@ export function ChatContextPanel({
     : shellAvailable && workingDir
       ? 'folder'
       : null
-  const withGh = async (): Promise<GhRunner | null> => {
+  const withGh = useCallback(async (): Promise<GhRunner | null> => {
     if (!ghVia) return null
     const client = await getIiiClient()
     const call = client.call.bind(client)
     return ghVia === 'worker' || !workingDir
       ? githubWorkerGh(call)
       : folderGh(call, workingDir)
-  }
+  }, [ghVia, workingDir])
+  const readPullRequest = useCallback<ReadPullRequest>(
+    async ({ repo, number }) => {
+      const gh = await withGh()
+      return gh && ghSource(gh).view(repo, number)
+    },
+    [withGh],
+  )
   const [pullRequests, setPullRequests] = useState<PullRequestRow[]>([])
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
+  /** The branch `pullRequests` was read for. */
+  const readTarget = useRef<string | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedKey stands for `mentioned`; status and prTick re-read
   useEffect(() => {
     if (!active) return
@@ -660,10 +706,16 @@ export function ChatContextPanel({
             repo,
             branch,
             mentioned,
+            linked: linkedPrs.length,
           }).catch(() => null)
         : null
       if (!alive) return
-      setPullRequests(read?.rows ?? [])
+      const target = `${repo}@${branch}`
+      const sameBranch = readTarget.current === target
+      readTarget.current = target
+      // Without any answer (`gh` out of reach) the rows stay as they are.
+      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+      else if (!sameBranch) setPullRequests([])
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -677,6 +729,7 @@ export function ChatContextPanel({
     repo,
     branch,
     mentionedKey,
+    linkedPrs.length,
     conversation.status,
     prTick,
     focusTick,
@@ -688,7 +741,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -708,7 +762,7 @@ export function ChatContextPanel({
                   : pr.checks === 'pending'
                     ? 'pending'
                     : null,
-            failing: pr.checks === 'failing' ? 1 : 0,
+            counts: null,
             additions: null,
             deletions: null,
             autoMerge: false,
@@ -717,16 +771,57 @@ export function ChatContextPanel({
           })),
     [items],
   )
+  const linkedPrIds = new Set(linked.map((item) => item.id))
+  /** Linking a pull request brings back one that was dismissed before. */
+  const shown = (pr: PullRequestRow) =>
+    linkedPrIds.has(githubPullRequestId(pr)) ||
+    !dismissed.has(pullRequestKey(pr))
+  const panelRef = useRef<HTMLDivElement>(null)
+  useLiveChecks({
+    rows: pullRequests.filter(shown),
+    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
+    read:
+      active && ghVia
+        ? async (pr) => {
+            const gh = await withGh()
+            return gh && ghSource(gh).checks(pr.repo, pr.number)
+          }
+        : null,
+    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
+    onSettled: () => setPrTick((tick) => tick + 1),
+    shown: () =>
+      panelRef.current?.querySelector<HTMLElement>(
+        '[data-reorder-item="prs"]',
+      ) ?? null,
+  })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
-  const listedPrs = [
-    ...pullRequests,
-    ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
-  ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
       .filter((pr) => !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`))
       .map((pr) => `${pr.repo}#${pr.number}`),
+  )
+  // One that is linked has the state it was last read with: nobody else having
+  // read it now is no reason to show less.
+  const stateLinked = new Set(
+    linked.filter((item) => item.state).map((item) => item.id),
+  )
+  const listedPrs = [
+    ...withEngineChecks(pullRequests, engineRows),
+    ...engineRows.filter(
+      (pr) =>
+        !readKeys.has(pullRequestKey(pr)) &&
+        !(
+          unknownState.has(pullRequestKey(pr)) &&
+          stateLinked.has(githubPullRequestId(pr))
+        ),
+    ),
+  ].filter(shown)
+  // Issues, tickets, and the pull requests nobody read above.
+  const listedPrIds = new Set(listedPrs.map(githubPullRequestId))
+  // In the order of the read ones, so that no row jumps once it is read.
+  const otherLinked = newestOpenFirst(linked).filter(
+    (item) => !listedPrIds.has(item.id),
   )
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
@@ -1001,6 +1096,24 @@ export function ChatContextPanel({
     !!expanded.checklists,
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
+  const linkedRows = capRows(otherLinked, SECTION_CAP, !!expanded.linked)
+  // Links can be written once the chat is on the server.
+  const canLink = useKnownChatCapabilities().links && !conversation.draft
+  // The newest one: it adds to what was dismissed when it is called.
+  const dismiss = useRef(onDismissPullRequest)
+  useEffect(() => {
+    dismiss.current = onDismissPullRequest
+  }, [onDismissPullRequest])
+  /** Take an item off; a pull request also where the conversation names it. */
+  const unlink = async (id: string, pr: PullRequestRef | null) => {
+    setPrError(null)
+    try {
+      await unlinkItem(conversation.id, id)
+      if (pr) dismiss.current?.(pullRequestKey(pr))
+    } catch (error) {
+      setPrError(linkErrorText(error))
+    }
+  }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
   const observerRows = capRows(
     observerListing.rows,
@@ -1016,7 +1129,10 @@ export function ChatContextPanel({
     !!expanded.files,
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
-  const failingPrs = listedPrs.filter((pr) => pr.failing > 0).length
+  const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -1145,22 +1261,15 @@ export function ChatContextPanel({
         // Nor does a phone's filter drop it.
         hidden={filter !== 'all'}
       >
-        {folder ? (
-          <ProjectFolderPicker
-            folder={folder}
-            anchor={folderRowRef}
-            ask={active && !projectFolded ? folderAsk : null}
-            onTaken={() => onFolderAsk?.(null)}
-          />
-        ) : null}
+        <BranchAsk
+          anchor={folderRowRef}
+          asked={active && !projectFolded && branchAsked}
+          onTaken={() => onBranchAsked?.(false)}
+        />
         {workingDir ? (
           <>
             <div ref={folderRowRef} className="flex min-w-0 flex-col">
-              <DropdownMenu
-                onOpenChange={(open) => {
-                  if (open) pickingFolder.current = false
-                }}
-              >
+              <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Row
                     icon={<FolderGlyph />}
@@ -1175,40 +1284,7 @@ export function ChatContextPanel({
                     meta={<ChevronDown aria-hidden className="size-4" />}
                   />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  finalFocus={() => !pickingFolder.current}
-                >
-                  {folder ? (
-                    <>
-                      <DropdownMenuItem
-                        disabled={folder.lockReason !== null}
-                        onSelect={() => {
-                          pickingFolder.current = true
-                          chooseFolder()
-                        }}
-                      >
-                        <FolderOpen
-                          aria-hidden
-                          className="size-4 text-ink-faint"
-                        />
-                        <span className="flex flex-col">
-                          Change folder…
-                          {folder.lockReason ? (
-                            <span className="text-xs">{folder.lockReason}</span>
-                          ) : null}
-                        </span>
-                      </DropdownMenuItem>
-                      <DropdownMenuCheckboxItem
-                        box
-                        checked={keepFolderRow}
-                        onCheckedChange={saveKeepFolderRow}
-                      >
-                        Always show above the composer
-                      </DropdownMenuCheckboxItem>
-                      <DropdownMenuSeparator />
-                    </>
-                  ) : null}
+                <DropdownMenuContent align="start">
                   <DropdownMenuItem
                     onSelect={() =>
                       requestPanelOpen({
@@ -1362,15 +1438,20 @@ export function ChatContextPanel({
               icon={FolderOpen}
               title="No folder"
               description={
-                folder?.lockReason ??
-                'Pick a folder to see its branch and changes here.'
-              }
-              action={
-                folder && !folder.lockReason
-                  ? { label: 'Choose folder', onClick: chooseFolder }
-                  : undefined
+                folder?.picker
+                  ? 'Once chosen, the chat keeps it.'
+                  : 'This chat works without one.'
               }
             />
+            {folder?.picker ? (
+              <DirectoryPicker
+                {...folder.picker}
+                triggerAppearance="chip"
+                emptyLabel="Choose a folder"
+                popoverAlign="start"
+                className="px-2 pb-1"
+              />
+            ) : null}
           </div>
         )}
       </Section>
@@ -1460,16 +1541,34 @@ export function ChatContextPanel({
       </Section>
     ) : null,
     prs:
-      listedPrs.length > 0 ? (
+      listedPrs.length + otherLinked.length > 0 || canLink ? (
         <Section
           id="prs"
-          label="Pull requests"
-          count={listedPrs.length}
+          label="Pull requests and issues"
+          count={listedPrs.length + otherLinked.length || undefined}
+          action={
+            canLink ? (
+              <LinkItemButton
+                sessionId={conversation.id}
+                repo={repo}
+                readPullRequest={ghVia ? readPullRequest : undefined}
+              />
+            ) : undefined
+          }
           brief={
             failingPrs > 0 ? (
               <>
                 <StatusDot tone="alert" />
                 <span className="text-ink">{failingPrs} failing</span>
+              </>
+            ) : runningPrs.length > 0 ? (
+              <>
+                <StatusDot tone="accent" pulse />
+                <span className="text-ink">
+                  {runningPrs.length === 1
+                    ? checksText(runningPrs[0])
+                    : `${runningPrs.length} pull requests running`}
+                </span>
               </>
             ) : null
           }
@@ -1490,22 +1589,30 @@ export function ChatContextPanel({
                   </>
                 }
                 title={pr.url}
-                ariaLabel={
-                  stateRead
-                    ? `#${pr.number} ${pr.title}, ${PR_STATE_LABEL[pr.state]}`
-                    : `#${pr.number} ${pr.title}`
-                }
+                ariaLabel={[
+                  `#${pr.number} ${pr.title}`,
+                  stateRead && PR_STATE_LABEL[pr.state],
+                  pr.checks &&
+                    checksText(pr).replace(/^(?!checks )/, 'checks: '),
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
                 onActivate={() => openExternal(pr.url)}
                 description={
                   stateRead ? (
-                    <PullRequestFacts pr={pr} />
+                    <PullRequestFacts
+                      pr={pr}
+                      linked={linkedPrIds.has(githubPullRequestId(pr))}
+                    />
                   ) : (
                     // Without the github worker the engine reads no state
                     // or title (spec §1.2.4): where the PR came from.
                     <span className="truncate">
-                      {pr.mentioned
-                        ? 'Mentioned in the conversation'
-                        : 'Created here'}
+                      {linkedPrIds.has(githubPullRequestId(pr))
+                        ? 'Linked to this chat'
+                        : pr.mentioned
+                          ? 'Mentioned in the conversation'
+                          : 'Created here'}
                     </span>
                   )
                 }
@@ -1543,10 +1650,15 @@ export function ChatContextPanel({
                     }
                     onAction={(action) => void actOnPr(pr, action)}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
+                    linked={linkedPrIds.has(githubPullRequestId(pr))}
                     onDismiss={
-                      onDismissPullRequest
-                        ? () => onDismissPullRequest(pullRequestKey(pr))
-                        : undefined
+                      linkedPrIds.has(githubPullRequestId(pr))
+                        ? canLink
+                          ? () => void unlink(githubPullRequestId(pr), pr)
+                          : undefined
+                        : onDismissPullRequest
+                          ? () => onDismissPullRequest(pullRequestKey(pr))
+                          : undefined
                     }
                   />
                 }
@@ -1560,12 +1672,52 @@ export function ChatContextPanel({
             cap={SECTION_CAP}
             onToggle={() => toggle('prs')}
           />
+          {linkedRows.shown.map((item) => {
+            const { url } = item
+            const open = url ? () => openExternal(url) : undefined
+            const pr = githubPullRequest(item)
+            const named = namedLinks.filter((link) => isPageOf(item, link.url))
+            // A link to one of its comments has a text about the comment.
+            const own = named.find(
+              (link) =>
+                link.title && link.url.toLowerCase() === url?.toLowerCase(),
+            )
+            return (
+              <Row
+                key={item.id}
+                {...linkedItemRow(item, own?.title)}
+                onActivate={open}
+                actions={
+                  <LinkedItemMenu
+                    item={item}
+                    entries={showEntry(named[0] ?? (pr && prOrigin(pr)))}
+                    onOpen={open}
+                    onUnlink={
+                      canLink ? () => void unlink(item.id, pr) : undefined
+                    }
+                  />
+                }
+              />
+            )
+          })}
+          <ShowMore
+            hidden={linkedRows.hidden}
+            expanded={!!expanded.linked}
+            total={otherLinked.length}
+            cap={SECTION_CAP}
+            onToggle={() => toggle('linked')}
+          />
+          {listedPrs.length + otherLinked.length === 0 ? (
+            <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
+              Nothing linked yet.
+            </p>
+          ) : null}
           {prError ? (
             <StatusPanel
               variant="alert"
               role="alert"
               className="mx-2 mt-1"
-              headline="Pull request not changed"
+              headline="Not changed"
               detail={prError}
               action={
                 <Button variant="secondary" onClick={() => setPrError(null)}>
@@ -2036,7 +2188,7 @@ export function ChatContextPanel({
     checklists: finishedChecklists.length,
     sidechats: sideChats?.rows.length ?? 0,
     subagents: subagentTotal,
-    prs: listedPrs.length,
+    prs: listedPrs.length + otherLinked.length,
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
@@ -2045,6 +2197,7 @@ export function ChatContextPanel({
       (sideChats?.rows.length ?? 0) +
       subagentTotal +
       listedPrs.length +
+      otherLinked.length +
       links.length +
       attachmentCount +
       images.length,
@@ -2071,6 +2224,7 @@ export function ChatContextPanel({
   return (
     <SectionMover.Provider value={onMove}>
       <div
+        ref={panelRef}
         data-reorder-list=""
         className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
       >
@@ -2311,39 +2465,57 @@ function ticketTouchText(row: TicketRow): string {
   return row.by ?? 'mentioned'
 }
 
-function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
+/** The counts, or one word where only the state is known. */
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
+}
+
+function PullRequestFacts({
+  pr,
+  linked,
+}: {
+  pr: PullRequestRow
+  linked: boolean
+}) {
   return (
     <>
+      {/* First: the line is cut at its end, and this is what changes. */}
+      {pr.checks ? (
+        <>
+          <StatusDot
+            tone={
+              pr.checksOld
+                ? 'ghost'
+                : pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
+            }
+            pulse={
+              !pr.checksOld &&
+              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+            }
+          />
+          <span className="text-ink tabular-nums">{checksText(pr)}</span>
+        </>
+      ) : null}
       <span className="font-mono">
         #{pr.number} · {pr.state}
-        {pr.mentioned ? ' · mentioned' : ''}
+        {linked ? ' · linked' : pr.mentioned ? ' · mentioned' : ''}
       </span>
       {pr.additions !== null && pr.deletions !== null ? (
         <>
           <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
           <span className={cn(deltaClassName, 'text-alert-strong')}>
             −{pr.deletions}
-          </span>
-        </>
-      ) : null}
-      {pr.checks ? (
-        <>
-          <StatusDot
-            tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
-            }
-            pulse={pr.checks === 'pending'}
-          />
-          <span className="text-ink">
-            {pr.checks === 'fail'
-              ? `${pr.failing || 1} failing`
-              : pr.checks === 'pending'
-                ? 'checks running'
-                : 'checks passed'}
           </span>
         </>
       ) : null}
@@ -2365,9 +2537,12 @@ function PullRequestMenu({
   onViewChanges,
   onAction,
   onAutoFix,
+  linked,
   onDismiss,
   onShow,
 }: {
+  /** Linked to the chat, rather than found by its branch or a mention. */
+  linked: boolean
   /** "Show in conversation", when the PR was named in a loaded row or entry. */
   onShow?: () => void
   pr: PullRequestRow
@@ -2481,7 +2656,7 @@ function PullRequestMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onDismiss}>
               <EyeOff aria-hidden className="size-4 text-ink-faint" />
-              Dismiss
+              {linked ? 'Unlink' : 'Dismiss'}
             </DropdownMenuItem>
           </>
         ) : null}
@@ -2504,26 +2679,26 @@ const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
 
+/** How long the branch's control may take to draw what the caret goes to. */
+const BRANCH_COMES_MS = 2000
+
 /**
- * The folder picker of the Project section, at the folder's row. An ask made
- * while the section is folded or out of sight waits (`ask` is null then).
+ * "Change branch" from the palette: the caret goes to the branch's control. An
+ * ask made while the section is folded or out of sight waits.
  */
-function ProjectFolderPicker({
-  folder,
+function BranchAsk({
   anchor,
-  ask,
+  asked,
   onTaken,
 }: {
-  folder: ChatFolderChoice
   anchor: RefObject<HTMLDivElement | null>
-  ask: FolderRequest['part'] | null
+  asked: boolean
   onTaken: () => void
 }) {
-  const [openRequest, setOpenRequest] = useState(0)
   const onTakenRef = useRef(onTaken)
   onTakenRef.current = onTaken
   useEffect(() => {
-    if (!ask) return
+    if (!asked) return
     let frame = 0
     const take = () => {
       // A drawer that stayed mounted while closed is still hidden for a
@@ -2532,22 +2707,26 @@ function ProjectFolderPicker({
         frame = requestAnimationFrame(take)
         return
       }
-      onTakenRef.current()
-      if (ask === 'folder') setOpenRequest((n) => n + 1)
-      else focusProjectControl(anchor.current?.closest('section') ?? null)
+      // Its control may still be reading the branches.
+      const found = focusProjectControl(
+        anchor.current?.closest('section') ?? null,
+      )
+      if (found || performance.now() > until) onTakenRef.current()
+      else frame = requestAnimationFrame(take)
     }
+    const until = performance.now() + BRANCH_COMES_MS
     take()
-    return () => cancelAnimationFrame(frame)
-  }, [ask, anchor])
-  return (
-    <DirectoryPicker
-      {...folder.picker}
-      anchor={anchor}
-      openRequest={openRequest}
-      disabled={folder.lockReason !== null}
-      popoverAlign="start"
-    />
-  )
+    // Whoever goes on by hand meanwhile keeps the place they went to.
+    const leave = () => onTakenRef.current()
+    document.addEventListener('keydown', leave, true)
+    document.addEventListener('pointerdown', leave, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', leave, true)
+      document.removeEventListener('pointerdown', leave, true)
+    }
+  }, [asked, anchor])
+  return null
 }
 
 /**
@@ -2607,7 +2786,7 @@ function Section({
             !open && 'py-2.5!',
           )}
         >
-          <span className="shrink-0">{label}</span>
+          <span className="min-w-0 truncate">{label}</span>
           {source ? (
             <span className="shrink-0 font-mono text-meta font-normal text-ink-ghost">
               {source}

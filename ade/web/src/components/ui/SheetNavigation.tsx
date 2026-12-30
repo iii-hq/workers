@@ -1,24 +1,8 @@
 import { ArrowLeft, Check, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { BottomSheetDescription, BottomSheetTitle } from './BottomSheet'
-
-/**
- * How the parts below are sized: for a finger in a sheet, or like the rows of
- * a menu when the same pages open in a popover on a desktop.
- */
-export const SheetDensityContext = createContext<'touch' | 'menu'>('touch')
-
-const useMenuDensity = () => useContext(SheetDensityContext) === 'menu'
 
 /**
  * A tiny, presentation-agnostic history stack for sheets with drill-in pages.
@@ -60,8 +44,6 @@ interface SheetPageProps {
   dialogSemantics?: boolean
   onBack?: () => void
   backLabel?: string
-  /** False where the page has something better to start with. */
-  focusBack?: boolean
   children: ReactNode
   className?: string
   contentClassName?: string
@@ -76,31 +58,24 @@ export function SheetPage({
   dialogSemantics = true,
   onBack,
   backLabel = 'Back',
-  focusBack = true,
   children,
   className,
   contentClassName,
 }: SheetPageProps) {
-  const menu = useMenuDensity()
   const backButtonRef = useRef<HTMLButtonElement>(null)
   const hasBack = onBack !== undefined
 
   useEffect(() => {
-    if (!hasBack || !focusBack) return
+    if (!hasBack) return
     const frame = window.requestAnimationFrame(() => {
       backButtonRef.current?.focus()
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [hasBack, focusBack])
+  }, [hasBack])
 
   return (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)}>
-      <div
-        className={cn(
-          'flex shrink-0 items-start gap-2',
-          menu ? 'p-2' : 'px-4 pb-4 pr-14',
-        )}
-      >
+      <div className="flex shrink-0 items-start gap-2 px-4 pb-4 pr-14">
         {onBack ? (
           <button
             ref={backButtonRef}
@@ -117,25 +92,20 @@ export function SheetPage({
           </button>
         ) : null}
         <div className={cn('min-w-0 flex-1', onBack && 'pt-0.5')}>
-          {dialogSemantics && !menu ? (
+          {dialogSemantics ? (
             <BottomSheetTitle {...(titleId ? { id: titleId } : {})}>
               {title}
             </BottomSheetTitle>
           ) : (
             <h2
               id={titleId}
-              className={cn(
-                'text-ink',
-                menu
-                  ? 'text-sm font-medium'
-                  : 'font-sans text-lg font-semibold',
-              )}
+              className="font-sans text-lg font-semibold text-ink"
             >
               {title}
             </h2>
           )}
           {description ? (
-            dialogSemantics && !menu ? (
+            dialogSemantics ? (
               <BottomSheetDescription
                 {...(descriptionId ? { id: descriptionId } : {})}
               >
@@ -144,10 +114,7 @@ export function SheetPage({
             ) : (
               <p
                 id={descriptionId}
-                className={cn(
-                  'text-ink-faint',
-                  menu ? 'text-xs' : 'font-sans text-base leading-relaxed',
-                )}
+                className="font-sans text-base leading-relaxed text-ink-faint"
               >
                 {description}
               </p>
@@ -172,13 +139,14 @@ interface SheetMenuGroupProps {
   className?: string
 }
 
-const TOUCH_GROUP =
-  'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge'
-
 export function SheetMenuGroup({ children, className }: SheetMenuGroupProps) {
-  const menu = useMenuDensity()
   return (
-    <div className={cn(menu ? 'flex flex-col' : TOUCH_GROUP, className)}>
+    <div
+      className={cn(
+        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        className,
+      )}
+    >
       {children}
     </div>
   )
@@ -203,19 +171,13 @@ export function SheetMenuRow({
   showChevron = true,
   className,
 }: SheetMenuRowProps) {
-  const menu = useMenuDensity()
   return (
     <button
       type="button"
-      data-sheet-choice=""
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        'flex w-full min-w-0 items-center text-left font-sans text-ink',
-        menu
-          ? 'min-h-8 gap-2 rounded-sm px-2 text-sm'
-          : 'min-h-14 gap-3 px-3 text-base',
-        'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
+        'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 text-left font-sans text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
     >
@@ -262,27 +224,26 @@ export function SheetOptionList<Value extends string>({
   className,
 }: SheetOptionListProps<Value>) {
   const name = useId()
-  const menu = useMenuDensity()
   return (
-    <div className={cn(menu ? 'flex flex-col' : TOUCH_GROUP, className)}>
+    <div
+      className={cn(
+        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        className,
+      )}
+    >
       {options.map((option) => {
         const selected = option.value === value
         return (
           <label
             key={option.value}
             className={cn(
-              'relative flex w-full min-w-0 cursor-pointer items-center text-left font-sans text-ink',
-              menu
-                ? 'min-h-8 gap-2 rounded-sm px-2 py-1.5 text-sm'
-                : 'min-h-14 gap-3 px-3 py-2 text-base',
-              'hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
+              'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
               (disabled || option.disabled) &&
                 'pointer-events-none cursor-default opacity-40',
             )}
           >
             <input
               type="radio"
-              data-sheet-choice=""
               name={name}
               value={option.value}
               checked={selected}
@@ -299,21 +260,13 @@ export function SheetOptionList<Value extends string>({
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="font-medium">{option.label}</span>
               {option.description ? (
-                <span
-                  className={cn(
-                    'text-ink-faint',
-                    menu ? 'text-xs' : 'text-base leading-relaxed',
-                  )}
-                >
+                <span className="text-base leading-relaxed text-ink-faint">
                   {option.description}
                 </span>
               ) : null}
             </span>
             {selected ? (
-              <Check
-                className={cn('shrink-0 text-ink', menu ? 'size-4' : 'size-5')}
-                aria-hidden
-              />
+              <Check className="size-5 shrink-0 text-ink" aria-hidden />
             ) : null}
           </label>
         )

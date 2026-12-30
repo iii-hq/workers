@@ -8,7 +8,7 @@ type LexicalComposerProps = ComponentProps<typeof Composer>
  * Props the chat has never passed: they are for stories, tests and embedded
  * uses. Named here so that every other prop has to be mapped below.
  */
-type NotFromTheChat = 'initialContent'
+type NotFromTheChat = 'initialContent' | 'workingDirError'
 
 /** Every prop as a required key, so one that is forgotten fails to compile. */
 type MappedProps = {
@@ -48,6 +48,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     catalogLoading: models.loading,
     modelProviders: models.providers,
     modelPickerOpenRequest: models.openRequest,
+    modelPickerOpenQuery: models.openQuery,
     modelLocked: models.locked,
     lockedModel: models.fixed,
     onModelChange: models.onSelect,
@@ -55,7 +56,12 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onThinkingLevelChange: models.onThinkingLevelChange,
     speed: models.speed,
     onSpeedChange: models.onSpeedChange,
-    harnessPicker: models.harnessPicker,
+    modelOptionChoices: models.modelOptions,
+    onModelOptionsChange: models.onModelOptionsChange,
+    modelOptionsError: models.optionsError,
+    harnessChoice: models.harnesses,
+    modelLockedReason: models.lockedReason,
+    modelSwitching: models.switching,
 
     functionEntries: commands.functions,
     mentionContext: commands.mentionContext,
@@ -65,17 +71,15 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     showWorkingDir: files.folder.shown,
     workingDirPending: files.folder.pending,
     workingDir: files.folder.value,
+    workingDirError: files.folder.error,
+    folderRow: files.folder.row,
+    folderRequest: files.folder.request,
     defaultWorkingDir: files.folder.fallback,
     projectColor: files.folder.color,
     workingDirNoProject: files.folder.noProject,
     worktreePicker: files.folder.worktrees,
     onWorkingDirChange: files.folder.onChange,
     workingDirLocked: false,
-    workingDirError: files.folder.error,
-    folderRow: files.folder.row,
-    folderInPane: files.folder.inPane,
-    folderButton: files.folder.button,
-    folderRequest: files.folder.request,
 
     onSubmit: send.submit,
     onStop: send.stop,
@@ -84,6 +88,9 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     queueWhileStreaming: send.queueWhileStreaming,
     submitBlocked: send.submitBlocked,
     holdSubmit: send.holdSubmit,
+    insertsWait: send.insertsWait,
+    dropHeld: send.dropHeld,
+    onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
 
@@ -104,7 +111,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     memoryBank: memory.bank,
     onMemoryBankChange: memory.onChange,
     agentOptions: host.options.agent,
-    agentPicker: host.options.agentPicker?.(),
+    agentPicker: host.options.agentPicker,
 
     composerActions: host.workers.actions,
     composerControls: host.workers.controls,

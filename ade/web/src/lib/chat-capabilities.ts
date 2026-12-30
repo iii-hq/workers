@@ -11,13 +11,14 @@
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
+ * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
- * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
+ * | `harnesses`      | `harness::harnesses::list`  | no harnesses in the model picker, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
@@ -56,6 +57,8 @@ export interface ChatCapabilities {
   projects: boolean
   setDescription: boolean
   contextItems: boolean
+  /** `harness::link`: pull requests and issues linked to a chat by hand. */
+  links: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -117,6 +120,7 @@ export const CAPABILITY_FUNCTIONS = {
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
+  links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -136,6 +140,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   projects: false,
   setDescription: false,
   contextItems: false,
+  links: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -226,6 +231,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
+    links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),

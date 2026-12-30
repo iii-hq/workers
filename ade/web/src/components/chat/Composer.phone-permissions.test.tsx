@@ -76,6 +76,37 @@ it.each([false, true])(
   },
 )
 
+// Prevents: two modes that look alike, and a lock, which says in this composer
+// that a choice is fixed.
+it('has a shield of its own for each mode, and one while it is loading', async () => {
+  const icon = async (props: Partial<ComponentProps<typeof Composer>>) => {
+    await render(props)
+    return document
+      .querySelector('[data-permission-button] svg')
+      ?.getAttribute('data-iii-icon')
+  }
+  expect(await icon({ permissionMode: 'manual' })).toBe('shield')
+  expect(await icon({ permissionMode: 'auto' })).toBe('shield-check')
+  expect(await icon({ permissionMode: 'full' })).toBe('shield-off')
+  expect(await icon({ permissionModeLoading: true })).toBe('shield-question')
+})
+
+// Prevents: a "+" sheet that says Manual beside the icon of Auto.
+it('has the same icon in the "+" sheet', async () => {
+  const icon = async (props: Partial<ComponentProps<typeof Composer>>) => {
+    await render(props)
+    const row = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('Permissions'),
+    )
+    return row?.querySelector('svg')?.getAttribute('data-iii-icon')
+  }
+  await render()
+  await press('attach files, model and settings')
+  expect(await icon({ permissionMode: 'manual' })).toBe('shield')
+  expect(await icon({ permissionMode: 'full' })).toBe('shield-off')
+  expect(await icon({ permissionModeLoading: true })).toBe('shield-question')
+})
+
 it('opens on the choice, and is done once it is made', async () => {
   await render()
   await press('Permissions: Manual')

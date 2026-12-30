@@ -1,4 +1,4 @@
-import { Settings2, Shield } from '@iii-workers/icons'
+import { Settings2, ShieldQuestion } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
@@ -34,7 +34,7 @@ export function PermissionModePicker({
   const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
   // Alone in a narrow composer, it has to tell the modes apart.
-  const ModeIcon = loading ? Shield : PERMISSION_MODE_ICONS[value]
+  const ModeIcon = loading ? ShieldQuestion : PERMISSION_MODE_ICONS[value]
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -80,6 +80,7 @@ export function PermissionModePicker({
         {value === 'auto' ? (
           <IconButton
             label="Configure the Auto mode allowlist"
+            data-auto-allowlist
             disabled={disabled}
             onClick={() =>
               openGeneralSettingsRow([

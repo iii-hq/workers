@@ -21,7 +21,7 @@ const shows = (
     awaitingSetup: false,
     undecided: false,
     folderProblem: false,
-    keep: false,
+    folderMissing: false,
     ...rest,
   })
 
@@ -60,9 +60,19 @@ describe('shouldShowFolderRow', () => {
     expect(shows({ spawnedBy: {} as Conversation['spawnedBy'] })).toBe(false)
   })
 
-  it('stays with the setting, and comes back for a folder that is gone', () => {
+  it("comes back for a folder that can't be reached", () => {
     const chat = { started: true, messages: [said] }
-    expect(shows(chat, { keep: true })).toBe(true)
     expect(shows(chat, { folderProblem: true })).toBe(true)
+  })
+
+  // Prevents: a row beside the notice that asks the same.
+  it('leaves a folder that is gone to the notice, in a chat that is still new too', () => {
+    expect(shows({ messages: [notice] }, { folderMissing: true })).toBe(false)
+    expect(
+      shows(
+        { started: true, messages: [said] },
+        { folderMissing: true, awaitingSetup: true },
+      ),
+    ).toBe(false)
   })
 })

@@ -5,6 +5,7 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
+import { chatMentionViews } from '@/lib/mentions/live-views'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 import type {
   MetaUpdatedEvent,
@@ -710,6 +711,43 @@ describe('unordered directory events', () => {
     })
   })
 
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
+  })
+
   it('orders status and metadata independently because their payloads are partial', () => {
     const renamed = applyConversationMetadataEvent(
       conversation({
@@ -1058,6 +1096,29 @@ describe('metadataFor', () => {
       ),
     ).not.toHaveProperty('speed')
     expect(CONSOLE_METADATA_KEYS).toContain('speed')
+  })
+
+  it('persists what was chosen for the model beside effort and speed', () => {
+    const modelOptions = [
+      { id: 'ultracode', value: true },
+      { id: 'contextWindow', value: '1m' },
+    ]
+    const read = (metadata: Record<string, unknown>) =>
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata, message_count: 2 }),
+      ).modelOptions
+    const chosen = metadataFor(conversation({ modelOptions }))
+    expect(chosen.model_options).toEqual(modelOptions)
+    expect(read(chosen)).toEqual(modelOptions)
+    // Nothing was chosen, which is not the same as everything taken back.
+    expect(metadataFor(conversation({}))).not.toHaveProperty('model_options')
+    expect(read({})).toBeUndefined()
+    expect(read({ model_options: [] })).toEqual([])
+    expect(read({ model_options: [{ id: 'a', value: 7 }, null, 'x'] })).toEqual(
+      [],
+    )
+    expect(CONSOLE_METADATA_KEYS).toContain('model_options')
   })
 
   it('round-trips the frozen agent profile identity and configuration', () => {
@@ -2626,6 +2687,17 @@ describe('unsentDraft', () => {
 
   it('prefers the draft in front of you', () => {
     expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {

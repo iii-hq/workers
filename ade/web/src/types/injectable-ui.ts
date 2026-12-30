@@ -387,6 +387,10 @@ export interface FunctionCallRenderer {
    * `rawRedactor` in components/function-call/renderer-registry.tsx);
    * what counts as secret stays the worker's to declare, never the host's.
    *
+   * A call that waits for approval is decided on its whole request, so its
+   * "Show raw" shows, on a click, what this hides. Until then it is not in
+   * the page.
+   *
    * Consulted only for messages this renderer's `isMatch` claims (first
    * claiming renderer that declares it wins), once for the request and once
    * for the response.
@@ -756,10 +760,9 @@ export interface ComposerControlRegistration {
   /**
    * `footer` (the default) sits beside the model picker. `project` sits
    * beside the chat's folder, for what belongs to that folder (its git
-   * branch): above the composer in a new chat, in the Context pane's Project
-   * section, behind the composer's folder button and in a phone's chat
-   * settings once it has started. It can be mounted in more than one of them
-   * at once. `agent` sits right after the agent
+   * branch): above the composer in a new chat, and in the Context pane's
+   * Project section once it has started. It can be mounted in both at once.
+   * `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.

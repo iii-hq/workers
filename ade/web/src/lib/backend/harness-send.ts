@@ -57,6 +57,7 @@ export interface HarnessSendOptions {
   thinking_level?: HarnessThinkingLevel
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
+  model_options?: Array<{ id: string; value: string | boolean }>
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract
@@ -198,7 +199,7 @@ export interface HarnessQueuedMessage {
   entry_id: string
   message: {
     role: string
-    content?: Array<{ type: string; text?: string }>
+    content?: Array<{ type: string; text?: string; attachment_id?: string }>
   }
   origin?: unknown
   /** How the row reached the session: `direct` is a person (or a client acting

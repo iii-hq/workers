@@ -7,10 +7,7 @@ type Props = ComponentProps<typeof Composer>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
-export function RichComposerFromProps({
-  options,
-  ...props
-}: Props & { options?: Partial<ComposerHost['options']> }) {
+export function RichComposerFromProps(props: Props) {
   const host: ComposerHost = {
     chat: {
       sessionId: props.sessionId ?? 'chat',
@@ -47,7 +44,13 @@ export function RichComposerFromProps({
       onThinkingLevelChange: props.onThinkingLevelChange,
       speed: props.speed,
       onSpeedChange: props.onSpeedChange,
-      harnessPicker: props.harnessPicker,
+      openQuery: props.modelPickerOpenQuery,
+      modelOptions: props.modelOptionChoices,
+      onModelOptionsChange: props.onModelOptionsChange,
+      optionsError: props.modelOptionsError,
+      harnesses: props.harnessChoice,
+      lockedReason: props.modelLockedReason,
+      switching: props.modelSwitching,
     },
     commands: {
       functions: props.functionEntries,
@@ -66,8 +69,6 @@ export function RichComposerFromProps({
         worktrees: props.worktreePicker,
         error: props.workingDirError,
         row: props.folderRow ?? true,
-        inPane: props.folderInPane ?? false,
-        button: props.folderButton ?? false,
         request: props.folderRequest,
         onChange: props.onWorkingDirChange ?? nothing,
       },
@@ -80,6 +81,9 @@ export function RichComposerFromProps({
       queueWhileStreaming: props.queueWhileStreaming ?? false,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,
+      insertsWait: props.insertsWait,
+      dropHeld: props.dropHeld,
+      onHeldDropped: props.onHeldDropped,
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
     },
@@ -95,7 +99,6 @@ export function RichComposerFromProps({
     onBrowseQueued: props.onBrowseChange ?? nothing,
     editQueuedRequest: props.editQueuedRequest,
     options: {
-      menu: { shown: props.externalInput ?? true },
       permissions: {
         shown: props.showPermissionMode ?? true,
         mode: props.permissionMode,
@@ -109,8 +112,7 @@ export function RichComposerFromProps({
         onChange: props.onMemoryBankChange ?? nothing,
       },
       agent: props.agentOptions,
-      agentPicker: props.agentPicker ? () => props.agentPicker : undefined,
-      ...options,
+      agentPicker: props.agentPicker,
     },
     workers: {
       actions: props.composerActions,

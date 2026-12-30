@@ -17,19 +17,17 @@ test.beforeAll(async () => {
   files = await buildFixture('composer-width')
 })
 
-async function show(page: Page, width: number, inPane = true) {
+async function show(page: Page, width: number) {
   await page.setViewportSize({ width: 1200, height: 600 })
   await serveFixture(page, ADE, files)
   await page.goto(`${ADE}/`)
   await page.waitForFunction(() => 'showComposer' in window)
   await page.evaluate(
-    ([w, pane]) =>
-      (
-        window as unknown as {
-          showComposer(width: number, inPane: boolean): void
-        }
-      ).showComposer(w, pane),
-    [width, inPane] as const,
+    (w) =>
+      (window as unknown as { showComposer(width: number): void }).showComposer(
+        w,
+      ),
+    width,
   )
   await page.evaluate(() => document.fonts.ready)
   return page.locator('.composer-desktop-toolbar')
@@ -54,17 +52,20 @@ for (const width of [760, 560, 430]) {
     page,
   }) => {
     const toolbar = await show(page, width)
-    const model = toolbar.locator('.composer-model')
-    const name = model.getByText('Sonnet 5.6').last()
+    const name = toolbar.locator('[data-model-picker-name]')
     await expect(name).toBeVisible()
     expect((await name.boundingBox())?.width).toBeGreaterThan(40)
     expect(
-      await cutOff(page, '.composer-desktop-toolbar .composer-model'),
+      await cutOff(page, '.composer-desktop-toolbar [data-model-picker-name]'),
     ).toBe(0)
-    // The harness is only its mark in this line.
+    // The button has the harness's mark or, when narrow, the model's.
     await expect(
-      toolbar.locator('[data-harness-trigger] .composer-fold-label'),
-    ).toBeHidden()
+      toolbar
+        .locator(
+          '[data-model-picker-trigger-icon] > :visible, [data-model-picker-name-logo] > :visible',
+        )
+        .first(),
+    ).toBeVisible()
     // Nor does any button lie over the next one.
     const boxes = await toolbar.locator('button:visible').evaluateAll((all) =>
       all
@@ -78,15 +79,3 @@ for (const width of [760, 560, 430]) {
     }
   })
 }
-
-test('a narrow composer leaves the folder button out only where the pane has the folder', async ({
-  page,
-}) => {
-  const button = page.getByRole('button', { name: /^folder and branch/ })
-  await show(page, 560)
-  await expect(button).toBeVisible()
-  await show(page, 430)
-  await expect(button).toBeHidden()
-  await show(page, 430, false)
-  await expect(button).toBeVisible()
-})

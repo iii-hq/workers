@@ -367,7 +367,7 @@ function SettingsForm({ host, form }) {
   );
 }
 
-// Manage models > Configure: read-only, never calls onChange, so the host's Save stays disabled.
+// Providers > Configure: read-only, never calls onChange, so the host's Save stays disabled.
 function ProviderCard({ host }) {
   const state = useStatus(host, false);
   const openSettings = () => {

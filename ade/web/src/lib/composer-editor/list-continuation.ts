@@ -1,7 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { continuesListItem } from './line-syntax'
+import { continuesListItem, parseOpeningFence } from './line-syntax'
 import { splitComposerTokens } from './tokens'
 
 export interface ComposerListEdit {
@@ -163,7 +163,8 @@ export function renumberFollowingItems(
     const line = value.slice(lineStart, lineEnd)
     const width = indentWidth(line)
     const selected = lineStart < lifted.selectedEnd
-    if (line.trim() === '') break
+    // The lines of a code block are none of the list's.
+    if (line.trim() === '' || parseOpeningFence(line)) break
     if (movedFromWidth !== null && selected && width > movedFromWidth) continue
     if (
       width < baseWidth ||
@@ -314,7 +315,7 @@ export function* listMarkersAbove(
     const line = value.slice(lineStart, lineEnd)
     const parsed = parseListMarker(line)
     if (parsed) yield parsed
-    else if (!continuesListItem(line)) return
+    else if (!continuesListItem(line) || parseOpeningFence(line)) return
   }
 }
 

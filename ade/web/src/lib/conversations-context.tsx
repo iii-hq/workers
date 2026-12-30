@@ -51,6 +51,10 @@ import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
 import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import {
   type ProviderListEntry,
@@ -321,13 +325,15 @@ export function ConversationsProvider({
   activeIdRef.current = api.activeId
   /** The model a new chat starts on right now, read at call time. */
   const startingModelRef = useRef<() => string | null>(() => null)
-  startingModelRef.current = () =>
-    startingModel(
-      loadLastModel(),
-      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+  startingModelRef.current = () => {
+    const offered = catalogKeys.length > 0 ? new Set(catalogKeys) : null
+    return startingModel(
+      loadLastModel(offered),
+      offered,
       preferredModel,
       catalogKeys[0] ?? null,
     )
+  }
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
@@ -437,6 +443,16 @@ export function ConversationsProvider({
   })
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
+  // Those pills show the chat's title as it is now, so a rename reaches them.
+  useEffect(
+    () =>
+      publishLiveMentionViews(
+        'session',
+        chatMentionViews(api.conversationRecords),
+      ),
+    [api.conversationRecords],
+  )
+  useEffect(() => () => publishLiveMentionViews('session', new Map()), [])
 
   const value: ConversationsContextValue = {
     ...api,

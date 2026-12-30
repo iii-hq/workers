@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::field::ask::Asked;
 use crate::session::BeganDownload;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -40,4 +41,8 @@ pub struct NavigateOutput {
     /// guid once it completes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<BeganDownload>,
+    /// What a page asked meanwhile: `leave` is the page the tab was on, which
+    /// has something unsaved, and stays in the tab unless the answer was ok.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
 }

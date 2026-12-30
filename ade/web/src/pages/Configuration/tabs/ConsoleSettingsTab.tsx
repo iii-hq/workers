@@ -52,7 +52,6 @@ import {
 } from '@/lib/completion-bell'
 import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   type NewChatMode,
@@ -77,6 +76,8 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { ModelPickerRow } from './ModelPickerRow'
+import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -173,7 +174,6 @@ export function ConsoleSettingsTab({
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
   const composer = useComposerChoice()
-  const keepFolderRow = useKeepFolderRow()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -344,6 +344,7 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <ModelPickerRow />
         </SettingsList>
       </SettingsSection>
 
@@ -397,6 +398,8 @@ export function ConsoleSettingsTab({
       </SettingsSection>
 
       <HarnessesSection onClose={onClose} />
+
+      <NewChatsSection />
 
       <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog
@@ -569,18 +572,6 @@ export function ConsoleSettingsTab({
                 onCheckedChange={(on) =>
                   saveComposerChoice(on ? 'rich' : 'classic')
                 }
-              />
-            }
-          />
-          <SettingsRow
-            id={GENERAL_ANCHOR.folderRow}
-            label="Keep folder and branch above the composer"
-            description="They stay there after a chat has started."
-            control={
-              <Switch
-                aria-label="Keep folder and branch above the composer"
-                checked={keepFolderRow}
-                onCheckedChange={saveKeepFolderRow}
               />
             }
           />

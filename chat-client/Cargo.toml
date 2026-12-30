@@ -1,0 +1,65 @@
+[workspace]
+
+[package]
+name = "iii-chat-client"
+version = "0.1.1"
+edition = "2024"
+description = "The team chat on a person's machine for iii: channels, encrypted direct messages, threads, files and search, in the ADE and the iii app"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "iii_chat_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chat-client"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
+iii-chat-protocol = { path = "../crates/chat-protocol" }
+iii-config-client = { path = "../crates/config-client" }
+# The page: its content function and one ade::ui::asset observer per file.
+iii-console-ui = { path = "../crates/console-ui" }
+# The app on a phone, a tablet or a Mac.
+iii-native-ui = { path = "../crates/native-ui" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+# Must stay on the same schemars major as iii-sdk so the derived schemas line up.
+schemars = "0.8"
+sha2 = "0.10"
+percent-encoding = "2"
+base64 = "0.22"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+uuid = { version = "1", features = ["v4"] }
+# Reads why a server turns a connection down, which the SDK does not tell. The version and TLS are the SDK's.
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+iii-function-titles = { path = "../crates/function-titles" }
+# The other side, in the same process: what a test says is what both do.
+iii-chat-server = { path = "../chat-server" }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# The codes people compare take 120 000 rounds; without optimization that is seconds.
+[profile.dev.package."*"]
+opt-level = 3

@@ -2,16 +2,12 @@ import { Plus, TriangleAlert, X } from '@iii-workers/icons'
 import {
   type PointerEvent,
   type ReactNode,
-  useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
-import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -27,16 +23,12 @@ import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
 import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
-import {
-  ChatSettingsSheet,
-  type ChatSettingsStart,
-} from '../../ChatSettingsSheet'
-import { focusProjectControl } from '../../ComposerFolderButton'
+import { ChatSettingsSheet } from '../../ChatSettingsSheet'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
 import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
-import { DirectoryPicker, type FolderPickerProps } from '../../DirectoryPicker'
+import { DirectoryPicker } from '../../DirectoryPicker'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
@@ -80,14 +72,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const editorRef = useRef<DraftEditorHandle>(null)
   const menuRef = useRef<ComposerMenuHandle>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const trayRef = useRef<HTMLDivElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsPage, setSettingsPage] =
-    useState<ChatSettingsStart>('settings')
-  const openSettings = useCallback((page: ChatSettingsStart) => {
-    setSettingsPage(page)
-    setSettingsOpen(true)
-  }, [])
 
   const state = useDraftState(host, editorRef)
   // The menu and the height follow the editor on the page.
@@ -111,7 +96,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
   useModelChords(shellRef, models, {
-    enabled: !(locked || models.locked || models.fixed),
+    enabled: !(
+      locked ||
+      models.locked ||
+      models.switching ||
+      models.fixed ||
+      models.lockedReason
+    ),
     effort: capabilities.model && capabilities.effort,
   })
   const dragging = useFileDrop({
@@ -136,55 +127,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
   const { folder } = files
-  const folderShown = folder.shown || folder.pending
-  const tray = folderShown && folder.row
-  // Gone from sight it stays mounted: a worker's control that is making a
-  // worktree when the first message goes still moves the chat, or says why not.
-  const hadTray = useRef(false)
-  if (tray) hadTray.current = true
-  const folderPicker: FolderPickerProps = {
-    value: folder.value,
-    onChange: folder.onChange,
-    externalError: folder.error,
-    defaultDir: folder.fallback,
-    worktrees: folder.worktrees,
-    noProject: folder.noProject,
-  }
-  const { request } = folder
-  const handledRequest = useRef(request)
-  // The row's picker takes a request for the folder itself.
-  useEffect(() => {
-    if (!request || handledRequest.current === request) return
-    handledRequest.current = request
-    if (!tray) {
-      openSettings(request.part === 'folder' ? 'directory' : 'branch')
-    } else if (request.part === 'branch') {
-      // After the palette has given the focus back.
-      requestAnimationFrame(() => focusProjectControl(trayRef.current))
-    }
-  }, [request, tray, openSettings])
-
-  const { menu } = options
-  const handledOpen = useRef(menu.openRequest)
-  useEffect(() => {
-    if (handledOpen.current === menu.openRequest) return
-    handledOpen.current = menu.openRequest
-    openSettings('settings')
-  }, [menu.openRequest, openSettings])
-  // Gone while it was open, the menu doesn't come back open.
-  useEffect(() => {
-    if (!phone && !menu.shown) setSettingsOpen(false)
-  }, [phone, menu.shown])
-
-  const [agentName, setAgentName] = useState<string | null>(null)
-  const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
-  const agentPicker = options.agentPicker?.({
-    page: agentPage,
-    onName: setAgentName,
-    onDone: () => setSettingsOpen(false),
-  })
-
-  const { permissions, memory } = options
+  const tray = (folder.shown || folder.pending) && folder.row
   const oneRow = phone && chat.compact === true
 
   const draftEditor = (
@@ -215,7 +158,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       stopping={send.stopping}
       hasContent={state.hasContent}
       queues={send.queueWhileStreaming}
-      disabled={!state.canSend}
+      waits={state.waits}
+      disabled={state.blocked || (send.submitBlocked && !send.holdSubmit)}
       onSend={submit}
       onStop={send.stop}
     />
@@ -225,111 +169,26 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       variant="secondary"
       size={oneRow ? 'icon-touch' : 'icon-lg'}
       onPointerDown={keepCaret}
-      onClick={() => openSettings('settings')}
+      onClick={() => setSettingsOpen(true)}
       aria-label="attach files, model and settings"
     >
       <Plus aria-hidden />
     </Button>
   )
-  // In both phone layouts: a message can be sent from either.
-  const permissionButton =
-    permissions.note || permissions.shown ? (
-      <PermissionButton
-        note={permissions.note}
-        mode={permissions.loading ? null : permissions.mode}
-        // A note is explained in the sheet; a mode is picked on its page.
-        onOpen={() =>
-          openSettings(permissions.note ? 'settings' : 'permissions')
-        }
-      />
-    ) : null
+  // With harnesses to look at, the picker opens during a turn too, and says why
+  // nothing can be changed.
+  const modelPaused =
+    send.streaming && !chat.blocked && models.harnesses
+      ? 'Wait for the current turn to finish.'
+      : null
   const modelPicker = (
     <ComposerModelPicker
       {...models}
+      harness={chat.harness}
       capabilities={capabilities}
-      disabled={locked}
+      disabled={locked && !modelPaused}
+      pausedReason={modelPaused}
       layout={phone ? 'narrow' : 'wide'}
-    />
-  )
-
-  // Where the row above or an open Context pane has the folder, a desktop
-  // doesn't list it again.
-  const listsFolder = folder.shown && (phone || (folder.button && !tray))
-  // The same for the menu, once it was open on the folder: it can be the last
-  // entry, and go when the pane opens.
-  const hadControls = useRef(false)
-  if (settingsOpen && listsFolder && workers.projectControls)
-    hadControls.current = true
-  const mountsMenu =
-    menu.shown || (hadControls.current && Boolean(workers.projectControls))
-  // Behind the phone's "+", or the desktop's "Chat options".
-  const settings = (
-    <ChatSettingsSheet
-      presentation={phone ? 'sheet' : 'menu'}
-      hidden={!phone && !menu.shown}
-      open={settingsOpen}
-      openAt={settingsPage}
-      // Its own button opens the list, wherever the palette led to before.
-      onOpenChange={(open) =>
-        open ? openSettings('settings') : setSettingsOpen(false)
-      }
-      model={models.selected}
-      modelOptions={models.options}
-      catalogLoading={models.loading}
-      permissionMode={permissions.mode}
-      permissionModeLoading={permissions.loading}
-      // A desktop has a button for these beside the menu, always.
-      showPermissionMode={phone && permissions.shown}
-      permissionNote={phone ? permissions.note : null}
-      thinkingLevel={models.thinkingLevel}
-      speed={models.speed}
-      onSpeedChange={models.onSpeedChange}
-      showWorkingDir={listsFolder}
-      workingDir={folder.value}
-      showMemoryBank={memory.shown}
-      memoryBank={memory.bank}
-      defaultWorkingDir={folder.fallback}
-      worktreePicker={folder.worktrees}
-      workingDirNoProject={folder.noProject}
-      disabled={locked}
-      offReason={
-        // The agent alone is never off.
-        !(phone || memory.shown || listsFolder)
-          ? undefined
-          : send.streaming
-            ? "What's off can't be changed while the agent works."
-            : chat.blocked
-              ? "What's off can't be changed until the harness runs."
-              : undefined
-      }
-      showModel={phone && capabilities.model}
-      modelDisabled={models.locked || models.fixed !== undefined}
-      onModelChange={models.onSelect}
-      onMemoryBankChange={memory.onChange}
-      onWorkingDirChange={folder.onChange}
-      onThinkingLevelChange={models.onThinkingLevelChange}
-      onPermissionModeChange={permissions.onChange}
-      attachDisabled={state.blocked}
-      // On a desktop these stay in the toolbar: they hold state, so once.
-      controls={phone ? workers.controls : undefined}
-      agent={
-        agentPicker && agentName !== null
-          ? { name: agentName, pageRef: setAgentPage }
-          : undefined
-      }
-      projectControls={workers.projectControls}
-      agentOptions={phone ? options.agent : null}
-      running={send.streaming}
-      agentOptionsDisabled={chat.blocked}
-      onAttachFiles={
-        phone && capabilities.attachments
-          ? () => {
-              // Inside the tap, so the browser lets the picker open.
-              fileInputRef.current?.click()
-              setSettingsOpen(false)
-            }
-          : undefined
-      }
     />
   )
 
@@ -344,40 +203,25 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray || (hadTray.current && folderShown) ? (
-        <div
-          ref={trayRef}
-          className={
-            tray
-              ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
-              : 'hidden'
-          }
-        >
+      {tray ? (
+        <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             <DirectoryPicker
-              {...folderPicker}
+              value={folder.value}
               color={folder.color}
-              // Out of sight it takes no request, now or once it is back.
-              disabled={locked || folder.pending || !tray}
-              openRequest={request?.part === 'folder' ? request.seq : undefined}
+              onChange={folder.onChange}
+              locked={false}
+              disabled={locked || folder.pending}
+              externalError={folder.error}
+              defaultDir={folder.fallback}
+              worktrees={folder.worktrees}
+              noProject={folder.noProject}
               triggerAppearance="chip"
               popoverAlign="start"
               className="min-w-0 max-w-[55%] shrink-0"
             />
-            <div data-project-controls="" className="contents">
-              {workers.projectControls}
-            </div>
-            {tray && folder.error ? (
-              <span
-                role="status"
-                title={folder.error}
-                className="min-w-0 truncate text-warn"
-              >
-                {folder.error}
-              </span>
-            ) : null}
+            {workers.projectControls}
           </div>
-          {tray ? models.harnessPicker : null}
         </div>
       ) : null}
       <div className="relative">
@@ -428,12 +272,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           {/* The editor keeps its place in both layouts, or it would start
               over when a phone is turned. */}
           <div className={oneRow ? 'flex items-end gap-1 p-1' : undefined}>
-            {oneRow ? (
-              <>
-                {settingsButton}
-                {permissionButton}
-              </>
-            ) : null}
+            {oneRow ? settingsButton : null}
             <div
               ref={slotRef}
               className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
@@ -456,40 +295,25 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 onPointerDown={phone ? keepCaret : undefined}
               >
                 {phone ? (
-                  <>
-                    {settingsButton}
-                    {permissionButton}
-                  </>
+                  settingsButton
                 ) : capabilities.attachments ? (
                   <AttachmentButton
                     onAttach={state.attach}
                     disabled={state.blocked}
                   />
                 ) : null}
-                {!phone && mountsMenu ? settings : null}
-                {tray ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <Fold name="controls">{workers.controls}</Fold>
                 ) : null}
-                {agentPicker ? <Fold name="agent">{agentPicker}</Fold> : null}
-                {!phone && memory.shown && memory.bank !== null ? (
+                {options.agentPicker ? (
+                  <Fold name="agent">{options.agentPicker}</Fold>
+                ) : null}
+                {!phone && options.memory.shown ? (
                   <Fold name="memory">
                     <BankPicker
-                      value={memory.bank}
-                      onChange={(bank) => {
-                        memory.onChange(bank)
-                        // This button goes with its bank: on to the options,
-                        // which list the memory too.
-                        if (bank === null)
-                          requestAnimationFrame(() =>
-                            shellRef.current
-                              ?.querySelector<HTMLElement>(
-                                '[aria-label="Chat options"]',
-                              )
-                              ?.focus(),
-                          )
-                      }}
+                      value={options.memory.bank}
+                      onChange={options.memory.onChange}
                       disabled={locked}
                     />
                   </Fold>
@@ -503,16 +327,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     />
                   </Fold>
                 ) : null}
-                {phone ? null : permissions.note ? (
-                  <Fold name="permission-note">
-                    <PermissionNotePill note={permissions.note} />
-                  </Fold>
-                ) : permissions.shown ? (
+                {!phone && options.permissions.shown ? (
                   <Fold name="permissions">
                     <PermissionModePicker
-                      value={permissions.mode}
-                      onChange={permissions.onChange}
-                      disabled={locked || permissions.loading}
+                      value={options.permissions.mode}
+                      onChange={options.permissions.onChange}
+                      disabled={locked || options.permissions.loading}
                     />
                   </Fold>
                 ) : null}
@@ -545,7 +365,49 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           event.target.value = ''
         }}
       />
-      {phone ? settings : null}
+      {phone ? (
+        <ChatSettingsSheet
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          model={models.selected}
+          modelOptions={models.options}
+          catalogLoading={models.loading}
+          permissionMode={options.permissions.mode}
+          permissionModeLoading={options.permissions.loading}
+          showPermissionMode={options.permissions.shown}
+          thinkingLevel={models.thinkingLevel}
+          speed={models.speed}
+          onSpeedChange={models.onSpeedChange}
+          permissionNote={options.permissions.note}
+          modelOptionChoices={models.modelOptions}
+          onModelOptionsChange={models.onModelOptionsChange}
+          modelOptionsError={models.optionsError}
+          showMemoryBank={options.memory.shown}
+          memoryBank={options.memory.bank}
+          disabled={locked}
+          modelDisabled={
+            models.locked || models.fixed !== undefined || !capabilities.model
+          }
+          onModelChange={models.onSelect}
+          onMemoryBankChange={options.memory.onChange}
+          onThinkingLevelChange={models.onThinkingLevelChange}
+          onPermissionModeChange={options.permissions.onChange}
+          attachDisabled={state.blocked}
+          controls={workers.controls}
+          agentOptions={options.agent}
+          running={send.streaming}
+          agentOptionsDisabled={chat.blocked}
+          onAttachFiles={
+            capabilities.attachments
+              ? () => {
+                  // Inside the tap, so the browser lets the picker open.
+                  fileInputRef.current?.click()
+                  setSettingsOpen(false)
+                }
+              : undefined
+          }
+        />
+      ) : null}
     </div>
   )
 }
