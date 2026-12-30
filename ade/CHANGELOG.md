@@ -57,8 +57,6 @@
   the message box, so a phone's keyboard stays open.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
-- **Chats at work cost less.** The dots before a chat's name that show what it is doing only fade
-  now. They changed their colour too, which kept the browser at work on every dot in every frame.
 
 ### Added
 
