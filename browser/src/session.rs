@@ -573,6 +573,9 @@ pub struct Tab {
     /// ignores frames older than the last one it saw keeps working after
     /// the tab slept and woke into a fresh page.
     frame_seq: AtomicU64,
+    /// The number of the last state of the tab's field (`crate::field`), on
+    /// the tab for the same reason.
+    pub field_rev: AtomicU64,
     /// Ref name counters: snapshot `e` refs, pick `p` refs, dom `d` refs, and the floor
     /// above every `n` element id (a new document's registry numbers from
     /// there). Never reset, so a ref name is never reused for another node:
@@ -1346,6 +1349,8 @@ pub struct Session {
     /// or has a slow network.
     filming: AtomicU64,
     pub page: Page,
+    /// The field a person types in, for those who watch.
+    pub fields: Arc<crate::field::Fields>,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
     seq: AtomicU64,
@@ -1393,11 +1398,22 @@ pub struct Session {
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The page went and its tasks with it: one that comes later ends at once.
+    ended: AtomicBool,
 }
 
 impl Session {
     pub fn touch(&self) {
         self.tab.touch();
+    }
+
+    /// Tasks that end with the page.
+    pub fn keep(&self, more: Vec<tokio::task::JoinHandle<()>>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        if self.ended.load(Ordering::Relaxed) {
+            return more.iter().for_each(|task| task.abort());
+        }
+        tasks.extend(more);
     }
 
     pub fn last_used_ms(&self) -> i64 {
@@ -1722,6 +1738,10 @@ impl Session {
     fn note_streams(&self, streams: &Streams) {
         self.stream_viewers
             .store(streams.count(), Ordering::Relaxed);
+        let opening = streams.opening.keys().map(|id| (id.clone(), String::new()));
+        let open = streams.open.iter();
+        let open = open.map(|(id, viewer)| (id.clone(), viewer.stream_id.clone()));
+        self.fields.streams_are(opening.chain(open).collect());
     }
 
     /// At least one WebRTC live-view stream watches the tab.
@@ -2036,6 +2056,7 @@ impl Session {
         self.sharp_scale.store(sharp.to_bits(), Ordering::Relaxed);
         self.viewer_scale
             .store(largest.to_bits(), Ordering::Relaxed);
+        self.fields.viewers_are(viewers.keys());
     }
 
     /// The density the named viewers asked for, held like the cast's.
@@ -2202,13 +2223,10 @@ impl Session {
         {
             tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
-        for task in self
-            .tasks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
         {
-            task.abort();
+            let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+            self.ended.store(true, Ordering::Relaxed);
+            tasks.drain(..).for_each(|task| task.abort());
         }
         for dir in self
             .upload_dirs
@@ -2470,6 +2488,7 @@ impl Sessions {
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
                 frame_seq: AtomicU64::new(0),
+                field_rev: AtomicU64::new(0),
                 ref_counter: AtomicU64::new(0),
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
@@ -2599,6 +2618,7 @@ impl Sessions {
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
@@ -2852,6 +2872,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
+            fields: Arc::new(crate::field::Fields::new(page.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -2870,6 +2891,7 @@ impl Sessions {
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             tasks: Mutex::new(Vec::new()),
+            ended: AtomicBool::new(false),
         });
 
         // Waking is using the tab: the new page's idle timer (started with
@@ -3349,6 +3371,7 @@ impl Sessions {
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
@@ -3400,6 +3423,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
+            fields: Arc::new(crate::field::Fields::new(page.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -3418,6 +3442,7 @@ impl Sessions {
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             tasks: Mutex::new(vec![handler_task]),
+            ended: AtomicBool::new(false),
         });
 
         let pumps =
@@ -4077,6 +4102,7 @@ impl Sessions {
         };
         session.note_viewer_scale(&viewers);
         drop(viewers);
+        session.watch_fields_soon(&self.emitter);
         if joined {
             tracing::info!(
                 session_id = %session.id,
@@ -4261,7 +4287,10 @@ impl Sessions {
             let Some(sessions) = sessions.upgrade() else {
                 return;
             };
-            runtime.spawn(async move { sessions.on_live_event(event).await });
+            // What is written keeps its order, which tasks do not.
+            if let Some(event) = sessions.on_live_input(event) {
+                runtime.spawn(async move { sessions.on_live_event(event).await });
+            }
         })
         .await?;
         let host = Arc::new(host);
@@ -4269,8 +4298,53 @@ impl Sessions {
         Ok(host)
     }
 
+    /// What a viewer's hand does to a field, for `crate::field`. Gives any
+    /// other event back.
+    fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
+        use crate::live::HostEvent;
+        let (HostEvent::Pressed { stream_id } | HostEvent::Edit { stream_id, .. }) = &event else {
+            return Some(event);
+        };
+        let of = |session: Arc<Session>| {
+            let viewer = session.fields.viewer_of(stream_id)?;
+            Some((session, viewer))
+        };
+        let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
+        session.fields.person_acted();
+        let HostEvent::Edit {
+            stream_id,
+            batch,
+            field,
+            edits,
+        } = event
+        else {
+            return None;
+        };
+        // No field has that name: none takes them.
+        let (field, edits) = match crate::functions::field::edits_of(edits) {
+            Ok(edits) => (field, edits),
+            Err(none) => (String::new(), none),
+        };
+        session.touch();
+        let (to, of) = (session.clone(), viewer.clone());
+        let applied = Box::new(move || {
+            tokio::spawn(async move {
+                let streams = to.streams.lock().await;
+                let host = streams.open.get(&of).map(|stream| stream.host.clone());
+                drop(streams);
+                if let Some(host) = host {
+                    let stream = serde_json::json!({ "stream_id": stream_id, "batch": batch });
+                    let _ = host.call("applied", stream).await;
+                }
+            });
+        });
+        session.fields.edit_later(viewer, field, edits, applied);
+        None
+    }
+
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
+            crate::live::HostEvent::Pressed { .. } | crate::live::HostEvent::Edit { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
                 for session in self.live_sessions() {
                     let mut streams = session.streams.lock().await;
@@ -4409,6 +4483,7 @@ impl Sessions {
         };
         drop(streams);
         session.touch();
+        session.watch_fields_soon(&self.emitter);
         // A viewer sends its size and starts its stream at once. A resize that
         // landed while the host was opening this stream found no stream to
         // tell: bring it, and this answer, to the size the tab has now.
@@ -4714,6 +4789,9 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
+                let fields = sessions.live_sessions();
+                let reaps = fields.iter().map(|session| session.reap_fields());
+                futures::future::join_all(reaps).await;
             }
         });
     }
@@ -5597,8 +5675,7 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
             // Somebody began to watch it just then.
             if still_this_page() {
                 let timer = spawn_idle_timer(sessions.clone(), session.clone());
-                let mut tasks = session.tasks.lock().unwrap_or_else(|p| p.into_inner());
-                tasks.push(timer);
+                session.keep(vec![timer]);
             }
         });
     })
@@ -6992,6 +7069,7 @@ mod tests {
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),

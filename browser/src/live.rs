@@ -179,6 +179,17 @@ pub enum HostEvent {
         #[serde(default)]
         over: bool,
     },
+    /// The viewer of a stream touched the page or pressed something, which
+    /// goes to it right after this.
+    Pressed { stream_id: String },
+    /// What the viewer wrote in a field (`crate::field`).
+    Edit {
+        stream_id: String,
+        /// Says which edits are done, once they are.
+        batch: u64,
+        field: String,
+        edits: Value,
+    },
     /// The encoder warm-up finished.
     Warm {
         ms: i64,
@@ -260,9 +271,8 @@ impl LiveHost {
                 }
                 match serde_json::from_str::<HostEvent>(&event.payload) {
                     Ok(event) => on_event(event),
-                    Err(error) => {
-                        tracing::debug!(%error, payload = %event.payload, "unknown live-view host event");
-                    }
+                    // Not what it was: it can hold what somebody wrote.
+                    Err(_) => tracing::debug!("unknown live-view host event"),
                 }
             }
         });

@@ -14,6 +14,7 @@ pub mod downloads;
 pub mod elements;
 pub mod evaluate;
 pub mod execute;
+pub mod field;
 pub mod find_in_page;
 pub mod frame;
 pub mod handoff;
@@ -251,6 +252,18 @@ pub const STREAM_RENEW_DESC: &str = "Internal: renew a live-view stream's lease 
 pub const STREAM_STOP_ID: &str = "browser::stream::stop";
 pub const STREAM_STOP_DESC: &str =
     "Internal: end a viewer's live-view stream. Idempotent. Not an agent function.";
+pub const FIELD_GET_ID: &str = "browser::field::get";
+pub const FIELD_GET_DESC: &str = "Internal: the field of a watched tab that has the focus, as browser::on-field-event \
+     says it: its kind, label, text and selection (a password's length only). field is null \
+     when nothing that takes letters has it. Not an agent function.";
+pub const FIELD_EDIT_ID: &str = "browser::field::edit";
+pub const FIELD_EDIT_DESC: &str = "Internal: write in that field as a phone's keyboard does: stretches replaced, the caret \
+     moved, Enter, Tab or Escape. In order, once for each number of a viewer, and only in the \
+     field they were made in. Returns the state after them. Agents use browser::act. Not an \
+     agent function.";
+pub const FIELD_STEP_ID: &str = "browser::field::step";
+pub const FIELD_STEP_DESC: &str = "Internal: move the focus to the next (1) or previous (-1) field of the page, through its \
+     frames, or leave the field (0). Returns the state after it. Not an agent function.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
 pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
@@ -427,6 +440,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             STREAM_RENEW_DESC,
         ),
         spec::<stream::StreamStopInput, pick::AckOutput>(STREAM_STOP_ID, STREAM_STOP_DESC),
+        spec::<field::FieldGetInput, crate::field::FieldEvent>(FIELD_GET_ID, FIELD_GET_DESC),
+        spec::<field::FieldEditInput, crate::field::FieldEvent>(FIELD_EDIT_ID, FIELD_EDIT_DESC),
+        spec::<field::FieldStepInput, crate::field::FieldEvent>(FIELD_STEP_ID, FIELD_STEP_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
             recording::RECORDING_START_ID,
             recording::RECORDING_START_DESC,
@@ -541,6 +557,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
     register_stream(iii, sessions);
+    register_field(iii, sessions);
     recording::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
@@ -1591,6 +1608,11 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 /// One `browser::act` action; shared with `browser::run`. Page handles the
 /// action takes are released before it returns.
 async fn perform(session: &Session, req: &act::ActInput) -> Result<String, Error> {
+    // The live view's own acts are of the person who watches.
+    match req.ghost_cursor {
+        Some(false) => session.fields.person_acted(),
+        _ => session.fields.agent_acted(),
+    }
     let group = object_group();
     let done = perform_in(session, req, &group).await;
     if req.r#ref.is_some() {
@@ -2045,6 +2067,7 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::evaluate")?;
                 session.touch();
+                session.fields.agent_acted();
                 let cfg = sx.config.load();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
@@ -2083,6 +2106,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::execute")?;
                 session.touch();
+                session.fields.agent_acted();
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -3190,6 +3214,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     sx.nudge_screencast(&session).await;
                 }
                 sx.resize_streams(&session).await;
+                session.fields.reveal();
                 Ok::<_, Error>(resize::ResizeOutput {
                     ok: true,
                     width,
@@ -4178,6 +4203,86 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         .description(STREAM_STOP_DESC)
         .metadata(json!({ "internal": true })),
     );
+}
+
+fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    // None of them brings a sleeping tab back: it has no field.
+    let sx = sessions.clone();
+    iii.register_function(
+        FIELD_GET_ID,
+        RegisterFunction::new_async(move |req: field::FieldGetInput| {
+            let sx = sx.clone();
+            async move {
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = viewer_name(req.viewer_id.as_deref())?;
+                match sx.get(&req.session_id) {
+                    Some(session) => session
+                        .field(&sx.emitter, viewer.as_deref())
+                        .await
+                        .map_err(handler_err),
+                    None => Ok(tab.asleep(None, &[])),
+                }
+            }
+        })
+        .description(FIELD_GET_DESC)
+        // The answer carries what a person writes.
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        FIELD_EDIT_ID,
+        RegisterFunction::new_async(move |req: field::FieldEditInput| {
+            let sx = sx.clone();
+            async move {
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(tab.asleep(Some(&viewer), &req.secret_edits));
+                };
+                ensure_writable(&session, "browser::field::edit")?;
+                session.touch();
+                session
+                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits)
+                    .await
+                    .map_err(handler_err)
+            }
+        })
+        .description(FIELD_EDIT_DESC)
+        // The input carries what a person writes, passwords too.
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        FIELD_STEP_ID,
+        RegisterFunction::new_async(move |req: field::FieldStepInput| {
+            let sx = sx.clone();
+            async move {
+                if !field::is_step(req.step) {
+                    return Err(handler_err(field::STEPS));
+                }
+                let tab = get_tab(&sx, &req.session_id)?;
+                let viewer = viewer_name(req.viewer_id.as_deref())?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(tab.asleep(None, &[]));
+                };
+                ensure_writable(&session, "browser::field::step")?;
+                session.touch();
+                session
+                    .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step)
+                    .await
+                    .map_err(handler_err)
+            }
+        })
+        .description(FIELD_STEP_DESC)
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
+}
+
+fn viewer_name(raw: Option<&str>) -> Result<Option<String>, Error> {
+    raw.map(stream::viewer_id).transpose().map_err(handler_err)
 }
 
 /// What a viewer's call for a picture answers. Without one, `frame_seq` stays
