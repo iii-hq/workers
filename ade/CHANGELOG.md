@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
+  an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
+  didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
+  screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
