@@ -20,6 +20,15 @@ use tokio::sync::{Notify, RwLock, mpsc, oneshot};
 mod support;
 use support::host;
 
+/// Scopes the harness claims, so that only `harness::state::*` serves them.
+const RESERVED: [&str; 5] = [
+    harness::said::SCOPE,
+    harness::limits::SCOPE,
+    harness::todo::SCOPE,
+    harness::functions::ext_turn::SCOPE,
+    harness::ask_store::SCOPE,
+];
+
 #[derive(Default)]
 struct Store {
     state: BTreeMap<(String, String), Value>,
@@ -84,6 +93,10 @@ impl Store {
         let scope = data["scope"].as_str().unwrap_or_default();
         let key = data["key"].as_str().unwrap_or_default();
         match function {
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if RESERVED.contains(&scope) => Err(format!(
+                "RESERVED_SCOPE: `{scope}` is private worker bookkeeping"
+            )),
             "state::set" | "harness::state::set" => {
                 self.put(scope, key, data["value"].clone());
                 if self.fail_after_queue_once && scope == "harness_queue" {
@@ -2054,7 +2067,7 @@ async fn a_released_call_keeps_the_boundary_its_holder_reviewed() {
         }});
         store.put("harness_turn", "child1", turn);
     }
-    let resolved = harness::functions::function_resolve::handle(
+    let resolved = harness::deferred::resolve(
         &stack.deps,
         serde_json::from_value(json!({
             "session_id": "child1",
@@ -2276,6 +2289,41 @@ async fn agent_exec_bg_is_stamped_with_the_calling_session() {
         .expect("exec_bg reached the target");
     assert_eq!(sent["session_id"], "child1");
     assert_eq!(sent["command"], "sleep");
+}
+
+/// chat-activity D8: the job also says which call started it, so the person
+/// finds it beside that call, and never one the model wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_exec_bg_is_stamped_with_its_call() {
+    let stack = Stack::new("completed").await;
+    let engine = stack.deps.engine().await;
+    let policy = harness::policy::CompiledPolicy::from(None);
+    let caller = harness::functions::observe::CallerModel {
+        model: "",
+        provider: None,
+        functions: None,
+        function_call_id: None,
+    };
+    for caller in [caller.calling("call_1"), caller] {
+        harness::functions::observe::invoke(
+            &stack.deps,
+            &engine,
+            &policy,
+            "shell::exec_bg",
+            None,
+            &json!({"command": "sleep", "function_call_id": "forged"}),
+            "child1",
+            false,
+            Some(caller),
+        )
+        .await;
+    }
+    let store = stack.store.lock().unwrap();
+    let calls = store.calls.iter().filter(|(id, _)| id == "shell::exec_bg");
+    let stamped: Vec<_> = calls
+        .map(|(_, sent)| sent.get("function_call_id"))
+        .collect();
+    assert_eq!(stamped, [Some(&json!("call_1")), None]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

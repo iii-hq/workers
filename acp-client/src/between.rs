@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow;
+use crate::config::AutoAllow;
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::names;
@@ -229,6 +230,7 @@ pub(crate) async fn park(
     let Some(live) = slot.as_mut() else { return };
     live.between.close().await;
     live.between.mapper.take_compactions(turn);
+    live.between.mapper.forget_notice();
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
         let mut after = Between::new(&live.subagents, &format!("{}_after", turn.id()));
@@ -417,7 +419,10 @@ pub(crate) async fn handle(
 async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
-    let level = manager.allows_alone(&live.session_id, &live.key);
+    let level = match live.limited {
+        true => AutoAllow::Off,
+        false => manager.allows_alone(&live.session_id, &live.key),
+    };
     let folder = live.folder.as_ref();
     let allow = match permission {
         true => allow::answer(level, params, folder, &live.named),

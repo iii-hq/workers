@@ -86,7 +86,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   one more puts the least recently used unwatched tab to sleep first.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
-  logins, nothing written under `data_dir`, no history kept, not restored
+  logins, nothing written under `data_dir` but a
+  [recording](#recording-a-tab) somebody asked for, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
   to sleep. The console shows it in Chrome's dark private-window palette.
 - **A private tab through a proxy.** An incognito tab can send its traffic
@@ -215,8 +216,9 @@ browser:
     timeout_ms: 10000         # 1000-60000, for asking it; a download is not counted
 ```
 
-Each launch of the shared browser (the first live tab after boot, or after
-every tab went to sleep) first checks with the engine that the named worker
+Each launch of the shared browser (for the first live tab, or a
+[PDF render](#rendering-a-pdf-from-bytes), after boot or after every tab
+went to sleep) first checks with the engine that the named worker
 serves `<worker>::browser::launch`, then calls it with only
 `{ os, arch, headless }`. The worker name is a plain name (letters, digits,
 `.`, `_`, `-`), since it also names the folder its builds are kept in. The
@@ -252,10 +254,16 @@ worker answers:
   still runs them. A launch waits up to two minutes for a download (so the
   first tab after a new build can take that long on top of `timeout_ms`);
   past that the browser launches its own Chromium, the download goes on,
-  and the build is used from the next launch. A build whose install failed
-  is not tried again for ten minutes. Off Linux, where the worker cannot
-  tell which builds are running, a build folder that no longer holds what
-  its id was checked as is never replaced; the error names it, to remove. How far to trust a build is the
+  and the build is used from the next launch. A launch for a PDF render
+  waits for the provider about half of `render_pdf_timeout_ms`, asking
+  included, so that the page is still drawn. Whoever comes while a launch
+  waits gets that launch's browser: a tab behind a render's launch falls back
+  to the browser's own Chromium sooner; a render behind a tab's launch waits
+  as long as the tab does, and can run out of time. A build whose install
+  failed is not tried again for ten minutes. Off Linux, where the worker
+  cannot tell which builds are running, a build folder that no longer holds
+  what its id was checked as is never replaced; the error names it, to
+  remove. How far to trust a build is the
   provider's decision, as `executable` is the operator's: it names the
   hash, the browser holds the download to it.
 - **`args.add`** are `--switch` or `--switch=value`. A switch the browser
@@ -325,8 +333,10 @@ cannot read back (Chromium's usual profile-downgrade limit).
 launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
 `launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
 with the browser's own `detail` (and `exit_code` for `launch_failed`;
-`settings_changed` when the settings changed while the provider was asked).
-Scrapling's browser tiers never ask the provider.
+`settings_changed` when the settings changed while the provider was asked;
+`launch_cancelled` when the launch was given up while it waited, as when a
+PDF render runs out of time).
+Scrapling's browser tiers and `browser::render-html` never ask the provider.
 
 ### Engines
 
@@ -541,13 +551,90 @@ gets a banner in the page; a headless one does not, so nothing covers the
 site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
-`browser::recording::start` / `browser::recording::stop` capture a session's
-live viewport to a webm or mp4 file by piping the screencast through ffmpeg
-(turning screencast on if needed); stop returns the path, duration, and
-frame count. Nothing is injected into the page for the viewer: the live
-viewport shows the page exactly as it draws itself.
-`browser::doctor` reports whether ffmpeg (recording) and attach mode are
+`browser::recording::start` / `browser::recording::stop` record a tab's page
+to a video (see [Recording a tab](#recording-a-tab)). Nothing is injected into
+the page for the viewer: the live viewport shows the page exactly as it draws
+itself. `browser::doctor` reports whether recording and attach mode are
 available.
+
+## Recording a tab
+
+```json
+{ "session_id": "b1", "requested_by": "Studio" }
+```
+
+`browser::recording::start` films the tab in real time until
+`browser::recording::stop`, whether or not anybody watches it. The video lasts
+as long as the recording did: 15 times a second the newest picture of the page
+is filmed again or anew, so a page that stands still takes its time too, and a
+busy machine loses repeated pictures, never seconds. There is no sound.
+
+- **Format.** `mp4` (H.264, the default, its index at the front so a player
+  starts before the whole file came) or `webm` (VP9, which not every phone
+  plays). `format` names it, or else the ending of `path`; a path that ends in
+  another format is refused.
+- **Size.** The first picture's: the window in CSS pixels, or sharper (up to
+  1920 on the long side) when a viewer asked for more density, by pictures or
+  by video. It stays that to the end, whoever leaves or has a slow network. A
+  tab resized meanwhile is fitted into that size with margins.
+- **ffmpeg.** It has to be on the worker's PATH. `browser::doctor` says so
+  beforehand: `recording_available`, and an entry of `issues` with what to
+  install when it is false. No restart is needed after installing it.
+- **When it goes wrong.** `stop` answers `ok: true` only for a whole video.
+  Otherwise it is an error with ffmpeg's own last words, and what can still be
+  played is kept. `state: "recovered"` with a `note` is a video cut short or
+  not at the path asked for. `state: "unfinished"` is a film no video could be
+  made of yet, as on a full disk: `path` is the film itself, and the worker
+  tries again when a recording is added or deleted and when it starts. The
+  video still goes to the path it was asked for, unless a file is there by
+  then.
+
+Without a `path`, a recording stays in the worker, under
+`<data_dir>/recordings`, until somebody decides about it:
+
+| Function | Purpose |
+|---|---|
+| `browser::recording::list` | The recordings, newest first, the running one included with its length so far |
+| `browser::recording::get` | One recording, with its first picture as a data URI |
+| `browser::recording::read` | The video's bytes by range (768 KiB a call), or its still with `poster: true` |
+| `browser::recording::keep` | Put it in Storage and get its `iii://storage/...` link; needs the [storage](../storage) worker |
+| `browser::recording::delete` | Delete it for good |
+
+`list` takes nothing, or a `session_id` for one tab's; the others take a
+`recording_id`, never a path. `browser::recording::read`
+answers `{ data, size, mime }`, the shape a worker's native app plays as it is:
+
+```tsx
+<Video label="Checkout" src={{ fn: 'browser::recording::read', payload: { recording_id }, key: recording_id }} />
+```
+
+`recordings_max_days` (7) and `recordings_max_mb` (2048) limit that folder:
+what is too old goes first, then the oldest until the rest fits. The newest
+recording is never deleted for its size, and one being recorded never at all.
+An unfinished film counts like a video.
+`browser::clear-browser-data` leaves recordings alone.
+
+With a `path` (absolute, in a folder that exists), the video goes there when
+the recording stops. A file that was there is replaced only then, and only by
+a whole video; two recordings cannot go to one path at a time. The worker
+lists it, never deletes it, and serves it as long as it is still the file it
+wrote.
+
+A tab that closes or goes to sleep finishes its recording like a stop, and
+the first `browser::recording::stop` after that still returns it. A
+recording cut by a crash of the worker is finished at the next start from what
+was on disk (all but the last seconds), or removed when there is nothing to
+play; it is not listed before that.
+
+A recording of an incognito tab is the one thing of it that reaches the disk,
+because it was asked for. Its record has no title, no address and no still.
+
+**Changed after 0.3.22.** `path` was required and is optional now. A relative
+one used to land in the folder the worker ran in, and one whose ending did not
+match `format` became an empty file, or one few players open, with `ok: true`
+both times. Now `start` refuses them, and any ending but `.mp4` and `.webm`;
+the error names a path to pass instead. Without `format`, the ending of `path`
+decides; it was always webm before.
 
 ## Rendering a PDF from bytes
 
@@ -1043,7 +1130,7 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
   console_buffer: 500       # per-session console ring buffer (entries)
@@ -1056,14 +1143,16 @@ browser:
   screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
   frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
   live_view_quality: 70     # JPEG quality 1-100 of live-view frames
-  live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
-  live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
-  live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
+  live_video: true          # the live view as video (WebRTC); false = JPEG pictures only; see below
+  live_view_max_kbps: 25000 # video: most one stream may use, 500-100000
+  live_view_ice_servers: [] # video: stun:/turn: servers for a viewer on another network
   allowed_schemes: [http, https, file]  # `file` lets browser::navigate open local files; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
   render_pdf_max_concurrent: 2  # slots held from decoding through disposal
   render_pdf_timeout_ms: 90000  # total time per page, including queueing and startup
   render_pdf_max_bytes: 49283072  # largest PDF browser::render-pdf-page takes, decoded (47 MiB)
+  recordings_max_days: 7    # recordings kept in the worker are deleted after this; 0 keeps them
+  recordings_max_mb: 2048   # and the oldest first past this; 0 is no limit
   default_origin_policy:    # omitted fields default to allow
     access: allow
     downloads: allow
@@ -1166,6 +1255,7 @@ with `iii.observe`:
 | `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
 | `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
+| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
@@ -1176,8 +1266,11 @@ two exceptions:
 - `browser::on-frame-event` gives each frame to the observers of its tab
   (args `{ session_id }`) and to the observers without args, and the frame
   pump copies no frame for a tab nobody observes. Viewers observe with
-  `max_in_flight: 1`: one still painting a frame skips the frames that
-  arrive meanwhile.
+  `max_in_flight: 1`, which keeps the frames in order; it skips none: the
+  engine queues what arrives while one is out (up to 1,024 calls per
+  observer), so behind a slow network the picture falls behind the page.
+  A viewer that is not on the worker's machine pulls instead (see Live view
+  for native viewers).
 - `browser::on-crawl-item` calls each matching observer's target itself, with
   the event as its payload, and waits for the answer (5 s each). The caller
   gets `null` once every target answered or timed out. The crawl awaits each
@@ -1206,7 +1299,7 @@ iii.observe(
 iii.observe({ function_id: 'browser::on-session-started', capture: ['output'] }, 'my-worker::on-tab')
 iii.observe({ function_id: 'browser::on-session-stopped', capture: ['output'] }, 'my-worker::on-tab')
 
-// one tab's live frames
+// one tab's live frames, for a viewer on this machine
 iii.observe(
   { function_id: 'browser::on-frame-event', args: { session_id: sessionId }, capture: ['output'] },
   'my-viewer::paint',
@@ -1279,13 +1372,57 @@ so it names itself instead and holds a lease:
   after the restart the worker captures the visible viewport, sized like
   the cast's frames, and publishes it.
 
+A named viewer has two ways to its frames. It observes
+`browser::on-frame-event`, or, over any network, it pulls: it keeps one to
+four calls of `browser::frame` waiting, each of them room for one picture.
+
+```json
+{ "session_id": "b1", "viewer_id": "android-7f3c-12-1", "since_frame": 41, "wait_ms": 10000 }
+```
+
+- With `wait_ms` (0 to 25000, held to that) the call is answered with the
+  newest picture as soon as there is one this viewer was not handed and that
+  is newer than `since_frame` (the newest it has painted), in the order the
+  calls came; no picture goes to two of them. Pictures nobody waits for are
+  left out, so a slow viewer sees fewer of them, never older ones.
+- No picture in `wait_ms`: the answer has no `frame`, and `frame_seq` is the
+  caller's own `since_frame`. A page at rest costs one empty answer per
+  `wait_ms`.
+- `active: false` means this viewer has no lease (it stopped or lapsed, the
+  tab sleeps or closed): calls still waiting are answered with it at once,
+  and the viewer starts the screencast again. A call that arrives a moment
+  before its viewer's `screencast::start` waits up to 1.5 s for it.
+- Sharp at rest, light in motion. The time from an answer to the viewer's
+  next call says what its network takes. When that is under 20 sharp pictures
+  a second, and lighter ones would bring more, the cast goes down to one
+  pixel per CSS pixel while the page moves (some 60 KB instead of 170 for a
+  phone at density 2), and 250 ms after the last movement the page is
+  captured once at the viewer's own scale. A small change of a page at rest
+  (a caret, a typed letter) comes as the next such capture, so the text never
+  blurs and sharpens under it. The cast is one for the tab, at what its
+  named viewers' networks take: it stays sharp while one with a faster
+  network wants it so, and two that pull share one density. Observers of
+  `browser::on-frame-event` and viewers without a `viewer_id` get the cast as
+  it is, and never make it sharper. `width` and `height` are the page's
+  either way.
+- To know the way there and back, one of a viewer's first two calls may come
+  back at once without a picture.
+- At most four calls wait per viewer; a fifth sends the oldest home without a
+  picture. A picture handed to a call whose connection died is handed out
+  again after 2 s.
+- Without `viewer_id` and `wait_ms`, `browser::frame` is a plain read: the newest picture of
+  the running screencast, or, while nobody watches the tab, one captured for
+  it (a picture up to a second old does; none in 1.5 s answers without). The
+  pictures of a screencast that ended are never the first of the next one.
+
 `browser::resize` with `mobile: true` makes the tab a phone the page can
 see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,
 `(pointer: coarse)`), and an Android Chrome user agent of the running
 Chromium's major version with matching client hints
 (`navigator.userAgentData.mobile`, platform `Android`). A left click from
 `browser::act` then arrives as a tap (`Input.dispatchTouchEvent`: touch
-events, then the click the page makes of them). `mobile: false` (or
+events, then the click the page makes of them; in a frame of another site, a
+mouse click). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
 agent reaches the page on its next load, so reload once when it is true.
@@ -1303,9 +1440,15 @@ Every tab opens on `about:blank` before its first page; `browser::history`
 never steps back (or forward) onto it, so Back from a tab's first page
 answers `moved: false` at once.
 
-## Video live view (WebRTC, experimental)
+## Video live view (WebRTC)
 
-`live_view: webrtc` streams the live view as video instead of JPEG frames.
+The live view is video wherever the tab can be captured, and JPEG frames
+where it can't. To have pictures only, set `live_video: false` ("Show the page
+as video" in the settings); it applies when the browser next launches.
+`live_video` took the place of `live_view: screencast | webrtc`: a stored
+`live_view` is accepted and no longer read, so a worker that was set to
+`screencast` shows video until `live_video` is off.
+
 Chromium does every expensive step itself: a small extension the worker
 loads into its own Chromium (`live-view/`, loaded over CDP
 `Extensions.loadUnpacked`, nothing installed in a profile of yours) captures
@@ -1316,8 +1459,9 @@ viewer's `<video>`. Clicks, keys, wheel and hover come back on two data
 channels of the same connection (an ordered one for presses and keys, a
 lossy one for hover) and reach the page as real `Input.*` events through
 `chrome.debugger`, so `:hover`, keydown handlers, drags, ⌘/Ctrl shortcuts,
-copy and paste behave as in a local browser. The worker's iii functions
-only carry the handshake:
+copy and paste behave as in a local browser. Outside macOS the capture host
+opens with the first stream, so a browser nobody watches pays nothing for it.
+The worker's iii functions only carry the handshake:
 
 | Function | Input | Output |
 |---|---|---|
@@ -1330,12 +1474,47 @@ A stream holds a lease like a named screencast viewer (renew inside
 `lease_ms`; a lapsed one is closed by the same reaper), counts as watching
 the tab (it does not sleep), and follows `browser::resize` and the viewer's
 `scale` (up to `frame_density`) without reconnecting. Several viewers of one
-tab share one capture. A dropped connection reconnects on its own and keeps
-the last frame on screen until the new one plays. The console falls back to
-the screencast whenever a stream cannot start: incognito tabs (Chromium
+tab share one capture: a page can be watched on the phone and on the computer
+at once. It has one size and one mode, those of the last `browser::resize`,
+whoever sent it: the viewer that changed size, or was used, last wins (each
+sends its own size again when the person comes back to it), and the others show
+that page in the space they have. A dropped connection reconnects on its own
+and keeps the last frame on screen until the new one plays. The viewer falls back to
+the screencast whenever a stream cannot start (the error says `live view
+unavailable`): incognito tabs (Chromium
 cannot capture another browser context), attached browsers, the Lightpanda
 and Obscura engines, a browser without WebRTC, or
 `localStorage['iii.browser.live-view'] = 'screencast'` in the console.
+
+A viewer with a touch screen sends its fingers as they are, on the ordered
+channel, and the page gets real touches (`Input.dispatchTouchEvent`): the
+page scrolls, flings, swipes, pinches and focuses its fields as on a phone.
+
+```json
+{ "t": "t", "k": "m", "p": [[0, 120.5, 340]], "ts": 81234.5 }
+```
+
+`k` is `s` (a finger went down), `m` (moved), `e` (lifted) or `c` (the
+gesture was taken away); `p` the fingers still on the page after it, as
+`[id, x, y]` in the pixels of the `size` message, whatever the page's own
+zoom (empty for the last lift and for `c`); `ts`
+milliseconds on the viewer's own clock: only the distances count, and they
+reach the page as they were, so a fling keeps its speed over an uneven
+network. One viewer's fingers are on a tab at a time. What a viewer leaves
+behind when its stream or its connection ends is let go: its fingers are
+cancelled, its mouse buttons (where the mouse was last) and its keys released.
+CDP lifts all fingers or none, so when
+one of several leaves, the page hears of it once another moves: all are
+lifted and those left touch again. The `size` message says `touch: true`
+when the page takes them.
+
+Over a frame of another site a gesture is a mouse instead, because Chromium
+misplaces an injected touch there: a tap is a click, a drag turns the wheel
+(the frame's, then the page's), and a finger held still for half a second
+holds the button down. A finger that comes over such a frame while it scrolls
+the page scrolls on by the wheel. A pinch with a finger there does not zoom.
+What the page has over the frame (a menu, a carousel over a map) is touched
+as the rest of the page is.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
@@ -1359,8 +1538,8 @@ three interleaved rounds):
 | Resize until the picture matches (ms) | 334 | 383 (the page reflows live while dragging, below) |
 
 The screencast's clicks wait out the console's double-click window; on the
-video path a click is a real press, delivered within about 10 ms. Three
-things keep the video path close to a local window:
+video path a click is a real press, delivered within about 10 ms. These
+keep the video path close to a local window:
 
 - **No playout buffer.** The host's Chromium runs with
   `WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/`, so every frame carries
@@ -1371,6 +1550,27 @@ things keep the video path close to a local window:
 - **Wheel and hover at the frame rate.** Chromium acks a synthetic wheel or
   move about two frames after sending it, so up to three of each are kept in
   flight; awaiting each one let the page scroll at 29 Hz in double steps.
+- **A first frame at once.** The capture hands out a frame when the page
+  paints, or once a second, so a page at rest kept a new viewer waiting up to
+  that second. The track goes off and on the sender when the connection is
+  up, which asks the capture for a frame.
+  The offer does not wait for the addresses only TCP would use, and a tab
+  that sleeps is shown (and sized) while its page loads. On one machine the
+  first frame is there 0.3 to 0.4 s after `browser::stream::start`, 1.0 to
+  1.7 s after a tab is back from sleep. A page busy with its own script holds
+  none of it, a host that stopped answering is replaced (its viewers' next renewal
+  says `alive: false`), and what does not open in 5 s is an error.
+- **One capture of a tab, never lost.** Chromium captures a tab once at a
+  time, so all its viewers share one, also one still on its way, and each
+  starts and stops without touching the others. A capture that begins while
+  the page is being loaded again (a phone's first `browser::resize` changes
+  the mode, and the app reloads and starts its stream at once) is lost with
+  the old document, and Chromium then refuses the tab any other. So a stream
+  waits for the document a navigation of the worker's brings, up to 1.5 s,
+  and a navigation for a capture on its way. A page that reloads itself just
+  then can still lose one: the worker loads the extension again, which frees
+  the tab, and the stream starts about a second later (the browser's other
+  streams say `alive: false` and start again).
 - **No lock-in after a long scroll.** Once a region has repainted steadily
   for about a second (a held scroll), Chromium's tab capture keeps only
   frames that repaint that region, and for 250 ms after it stops drops every
@@ -1388,6 +1588,14 @@ things keep the video path close to a local window:
   stream goes back to the sharp, exactly sized track. The capture is opened
   with a floor of another shape, so Chromium sends frames in the tab's own
   shape and the host can tell which requested size each one shows.
+- **The page's own colours.** Without a GPU, Chromium turns the captured page
+  into YUV with BT.601 and labels it BT.709, for H.264 and VP8 alike: a pure
+  green was drawn as (0, 216, 0). There (`SystemInfo.getInfo`:
+  `gpu_compositing` is not enabled) the host puts each frame in a new one
+  with the right label before the encoder, so a viewer goes by the stream's
+  own header. It costs a copy (2 ms for 824x1520) and changes neither the
+  frame rate nor the delay; with a GPU the label is right and no frame is
+  touched.
 - **A ceiling sized to the screen.** A tab capture's maximum size is fixed
   for its life and Chromium allocates its buffers at that size, so the
   viewer sends its screen size (`screen_width`, `screen_height`) and the
