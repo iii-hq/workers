@@ -189,13 +189,13 @@ export interface HeadProps extends CommonProps {
   title?: Prop<string>
   /** Another glyph in the place of the worker's. */
   icon?: Prop<IconName>
-  /** What it is called where it lives (ACME-23, #482), in codeSmall, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page. */
+  /** What it is called where it lives (ACME-23, #482), in code, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page. */
   code?: Prop<string>
   onPress?: (item?: any) => void
   children?: JSX.Element
 }
 
-/** Places (9). Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 104 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 440 dp of its own width: 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 120 tall, 5 dp from the edges, 8 dp of padding. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at. */
+/** Places (9). Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 98 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 412 dp of its own width (a message of 440): 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 115 tall, 5 dp from the edges, 8 dp of padding. On the sheet a Text of role title is 15 dp in semibold on lines of 19, narrow 13 on 16, and one of role small is in medium. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at. */
 export interface PlacesProps extends CommonProps {
   /** The places, in order: 2 to 5. */
   titles?: Prop<readonly string[]>
@@ -1032,7 +1032,7 @@ export interface RoadProps extends CommonProps {
 export interface CrewProps extends CommonProps {
   /** Required: what a screen reader says for all of it (4 of 5 checks passed). */
   label?: Prop<string>
-  /** [{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line under it, cut with …; with one label or more each i stands at the start of its share of the width, else in the middle of it. */
+  /** [{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line 6 dp under it, cut with …; with one label or more each i stands at the start of its share of the width, else in the middle of it. */
   items?: Prop<JsonValue>
   /** How wide an i is, held within 4 and 40; less where they don't fit (crewOf). */
   size?: Prop<number>
