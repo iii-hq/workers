@@ -47,7 +47,14 @@ fn files_of<'a>(content: &'a [Value], tokens: &'a [String]) -> Vec<File<'a>> {
         let file = &mut files[at];
         file.id = id;
         file.name = file.name.or(text("name"));
-        file.mime = file.mime.or(text("mime")).or(text("mime_type"));
+        // Of the original, when the message has it: the picture may show a
+        // file of another type.
+        let mime = text("mime").or(text("mime_type"));
+        file.mime = match (original, file.original) {
+            (true, false) => mime,
+            (false, true) => file.mime,
+            _ => file.mime.or(mime),
+        };
         file.data = file.data.or(text("data").filter(|_| !original));
         file.original |= original;
     }
@@ -131,24 +138,22 @@ impl Worker {
         Some(self.delivered(id, &words, files, &listed, &missing).await)
     }
 
-    /// The original, or the picture the message carries when it can't be had.
+    /// The original, or the picture the message carries when the original can't
+    /// be had, or not be opened.
     async fn save_file(
         self: &Arc<Self>,
         id: &str,
         file: &File<'_>,
         limit: &mut Limit,
     ) -> Result<(PathBuf, Value), NotSaved> {
-        let with = |data| Attachment {
-            data,
+        let a = Attachment {
+            data: file.data.filter(|_| !file.original),
+            copy: file.data.filter(|_| file.original),
             mime: file.mime,
             attachment_id: file.id,
             name: file.name,
         };
-        let inline = file.data.filter(|_| !file.original);
-        let mut saved = self.save_attachment(id, with(inline), limit).await;
-        if saved.is_err() && file.original && file.data.is_some() {
-            saved = self.save_attachment(id, with(file.data), limit).await;
-        }
+        let saved = self.save_attachment(id, a, limit).await;
         if let Err(error) = &saved {
             tracing::warn!(%error, "saving an attachment failed");
         }
@@ -353,6 +358,48 @@ mod tests {
             tests_support::notices(&w),
             ["Claude Code could not get this attachment: \"my plan.md\". Send it again."]
         );
+    }
+
+    // Prevents: a phone's photo that Claude Code can't open, though the app
+    // sent a picture of it that it could.
+    #[tokio::test]
+    async fn a_photo_claude_code_cannot_open_is_the_picture_the_app_made() {
+        const HEIC: &str = "\0\0\0\x18ftypheic";
+        let made = base64::engine::general_purpose::STANDARD.encode("GIF89a made");
+        for (sentence, name, listed) in [
+            (token("a1"), "IMG_1.HEIC", "IMG_1.HEIC: <GIF89a made>"),
+            ("Look".to_string(), "Look", "<GIF89a made>"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path(), &[("a1", "IMG_1.HEIC", Some(HEIC))]);
+            let photo = json!({ "type": "image", "attachment_id": "a1", "mime": "image/gif", "data": made });
+            let content = [text(&sentence), file("a1", "IMG_1.HEIC"), photo];
+            let (prompt, _) = prompt(&w, &content).await;
+            let start = format!("{name}\n\n{LISTED}\n- {listed}");
+            assert!(prompt.starts_with(&start), "{prompt}");
+            assert!(!prompt.contains(HEIC), "{prompt}");
+            let disk = std::fs::read_dir(w.attachments_dir("s1").unwrap()).unwrap();
+            let mut disk = disk.map(|f| f.unwrap().file_name().into_string().unwrap());
+            assert!(disk.any(|f| f.ends_with("-IMG_1.gif")));
+        }
+    }
+
+    // Prevents: a document lost to a picture of it.
+    #[tokio::test]
+    async fn a_document_stays_one_beside_a_picture_of_it() {
+        let made = base64::engine::general_purpose::STANDARD.encode("GIF89a made");
+        let shown =
+            json!({ "type": "image", "attachment_id": "a1", "mime": "image/gif", "data": made });
+        for turned in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path(), &[("a1", "report.pdf", Some("%PDF"))]);
+            let mut content = [text(&token("a1")), file("a1", "report.pdf"), shown.clone()];
+            if turned {
+                content.swap(1, 2);
+            }
+            let expected = format!("report.pdf\n\n{LISTED}\n- report.pdf: <%PDF>");
+            assert_eq!(prompt(&w, &content).await, (expected, 1));
+        }
     }
 
     #[tokio::test]
