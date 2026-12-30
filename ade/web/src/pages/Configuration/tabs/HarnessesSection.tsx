@@ -4,6 +4,7 @@ import { HarnessMark } from '@/components/chat/HarnessMark'
 import { HarnessModelsDialog } from '@/components/chat/HarnessModelsDialog'
 import { Button } from '@/components/shadcn/button'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import * as W from '@/lib/acp-sign-in-words'
 import { getDefaultBackend } from '@/lib/backend'
 import {
@@ -92,6 +93,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   // away for a moment, and must not take a running install's window with it.
   const [registry, setRegistry] = useState(caps.agentRegistry)
   if (caps.agentRegistry && !registry) setRegistry(true)
+  const { newChats } = useChatSettings(getDefaultBackend().id === 'real')
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
@@ -126,7 +128,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     if (caps.harnesses) reload()
   }, [caps.harnesses, reload])
   if (!caps.harnesses) return null
-  const fallback = harnessEntry(catalog, catalog.default)
+  // The model for new chats, below, brings its harness.
+  const first = harnessEntry(
+    catalog,
+    newChats?.default?.harness ?? catalog.default,
+  )
   const agentOf = (harness: string) =>
     caps.agentSignIn ? agents.find((a) => a.harness === harness) : undefined
 
@@ -167,8 +173,8 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           description="You can switch before the first message."
           control={
             <span className="flex items-center gap-2 text-sm text-ink">
-              <HarnessMark harness={fallback} />
-              {fallback.name}
+              <HarnessMark harness={first} />
+              {first.name}
             </span>
           }
         />

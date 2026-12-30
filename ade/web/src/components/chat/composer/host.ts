@@ -50,9 +50,13 @@ import type {
   ThinkingLevel,
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
+import type { HeldDropReason } from '../Composer'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
+
+/** A list of models that has not come by then is not waited for any longer. */
+export const MODELS_LOAD_WITHIN_MS = 15_000
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -190,10 +194,20 @@ export interface ComposerSendHost {
   submitBlocked: boolean
   /**
    * The person's own send that `submitBlocked` stops waits, its text left in
-   * the editor, and goes once the composer can send and has a model, unless
-   * the draft was changed since: then it is theirs to send again.
+   * the editor, and goes once the composer can send, unless the draft was
+   * changed since: then it is theirs to send again. While the models are still
+   * being read it waits for those too.
    */
   holdSubmit: boolean
+  /**
+   * A message before this one is still on its way: a text a page asks to send
+   * waits beside the draft then, where typing does not call it off.
+   */
+  insertsWait: boolean
+  /** Counts up when what a held send waited for did not happen: it is off. */
+  dropHeld: number
+  /** A held send is off, and its text still in the editor: say so. */
+  onHeldDropped: (why: HeldDropReason) => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.

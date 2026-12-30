@@ -2,8 +2,9 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
 import { ComposerPickerFooter } from './ComposerPickerFooter'
 import { describeComposerEffort } from './describeComposerEffort'
@@ -11,6 +12,7 @@ import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './lib/types'
+import { BOTH, handOf } from './looks/hands'
 import type { TraitsSelectionInput } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -42,6 +44,7 @@ const CLAUDE: ProviderOptionDescriptor[] = [
   { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
 ]
 
+let look: PickerLookId = 'iii'
 let root: Root
 let host: HTMLDivElement
 let chosen: ReadonlyArray<ProviderOptionSelection> | undefined
@@ -65,10 +68,12 @@ function Picker({ options }: { options: ProviderOptionDescriptor[] }) {
     onModelOptionsChange: setModelOptions,
   }
   return (
-    <TooltipProvider>
-      <ComposerEffortColumn traits={traits} />
-      <ComposerPickerFooter traits={traits} />
-    </TooltipProvider>
+    <PickerLookContext value={look}>
+      <TooltipProvider>
+        <ComposerEffortColumn traits={traits} />
+        <ComposerPickerFooter traits={traits} />
+      </TooltipProvider>
+    </PickerLookContext>
   )
 }
 const open = (options = CLAUDE) =>
@@ -76,13 +81,6 @@ const open = (options = CLAUDE) =>
 const get = (selector: string) => {
   const found = document.querySelector<HTMLElement>(selector)
   if (!found) throw new Error(`${selector} is missing`)
-  return found
-}
-const named = (text: string) => {
-  const found = [...document.querySelectorAll('button')].find((el) =>
-    el.textContent?.includes(text),
-  )
-  if (!found) throw new Error(`${text} is missing`)
   return found
 }
 const click = (element: HTMLElement) => act(async () => element.click())
@@ -98,93 +96,156 @@ afterEach(async () => {
   host.remove()
 })
 
-it('lists the levels, marks the default and takes a pick', async () => {
-  await open()
-  expect(
-    [...host.querySelectorAll('[data-effort-level]')].map((el) =>
-      el.getAttribute('data-effort-level'),
-    ),
-  ).toEqual(['Medium', 'High', 'Extra High'])
-  expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
-  await click(get('[data-effort-level="Extra High"]'))
-  expect(chosenFor('effort')).toBe('xhigh')
+describe.each(BOTH)('in the look %s', (drawn) => {
+  beforeEach(() => {
+    look = drawn
+  })
+
+  it('lists the levels, marks the default and takes a pick', async () => {
+    await open()
+    expect(
+      [...host.querySelectorAll('[data-effort-level]')].map((el) =>
+        el.getAttribute('data-effort-level'),
+      ),
+    ).toEqual(['Medium', 'High', 'Extra High'])
+    expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
+    await click(get('[data-effort-level="Extra High"]'))
+    expect(chosenFor('effort')).toBe('xhigh')
+  })
+
+  it('prints what must be known of a level under it, and only there', async () => {
+    const words = 'Keep working on long-running tasks'
+    await open([
+      {
+        id: 'effort',
+        label: 'Reasoning',
+        type: 'select',
+        options: [
+          { id: 'ultra', label: 'Ultra', description: 'The most' },
+          { id: 'persistent', label: 'Persistent', description: words },
+        ],
+      },
+    ])
+    expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
+    const level = get('[data-effort-level="Persistent"]')
+    expect(level.ariaLabel).toBe('Persistent')
+    const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
+    // The model's own words are the tooltip, as for every level.
+    expect(said.textContent).toBe(
+      'Works by itself for hours or days. Can use a lot of your limit.',
+    )
+    expect(level.textContent).not.toContain(words)
+    // A narrow composer hides the level by this class, but never this one.
+    const onButton = () =>
+      renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
+    await click(get('[data-effort-level="Ultra"]'))
+    expect(onButton()).toContain('composer-model-effort')
+    expect(onButton()).not.toContain('level-stays')
+    await click(level)
+    expect(chosenFor('effort')).toBe('persistent')
+    expect(onButton()).toContain('Persistent')
+    expect(onButton()).toContain('data-model-picker-level-stays')
+    expect(onButton()).not.toContain('composer-model-effort')
+  })
+
+  it.each([
+    ['Default (Medium)', [], 'Medium'],
+    ['Default', [], ''],
+    ['High', [], 'High'],
+    // With several levels it takes the name from their bars.
+    ['Default (Medium)', ['low', 'high'], 'Medium'],
+    ['Default', ['low', 'high'], ''],
+  ])(
+    'the button calls the level "%s" beside %j "%s"',
+    async (label, more, said) => {
+      await open([
+        {
+          id: 'effort',
+          label: 'Reasoning',
+          type: 'select',
+          options: [
+            { id: 'default', label, isDefault: true },
+            ...more.map((id) => ({ id, label: id })),
+          ],
+        },
+      ])
+      const { suffix } = describeComposerEffort(traits, 'label', 'sm')
+      const button = document.createElement('div')
+      button.innerHTML = renderToStaticMarkup(suffix)
+      expect(button.textContent).toBe(said)
+      // No bars either, which would call an unknown default the lowest level.
+      expect(button.childElementCount).toBe(said ? 1 : 0)
+    },
+  )
+
+  it('has Ultracode and Fast a click away', async () => {
+    await open()
+    const hand = () => handOf(look, (one) => document.querySelector(one))
+    await click(hand().toggle('Ultracode', true))
+    await click(hand().fast('Fast Mode'))
+    expect(chosenFor('ultracode')).toBe(true)
+    expect(chosenFor('fastMode')).toBe(true)
+    expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
+      'Ultracode',
+    )
+    await click(hand().toggle('Ultracode', false))
+    expect(chosenFor('ultracode')).toBe(false)
+  })
+
+  it('draws an option it has never heard of', async () => {
+    await open()
+    const mode = get('[aria-label="Mode: Ask first"]')
+    expect(mode.textContent).toContain('Ask first')
+    const hand = handOf(look, (one) => document.querySelector(one))
+    await click(hand.toggle('Show thinking', true))
+    expect(chosenFor('thinkingNotes')).toBe(true)
+  })
+
+  it('moves by arrows and by a letter', async () => {
+    await open()
+    const press = (key: string) =>
+      act(async () => {
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true }),
+        )
+      })
+    act(() => get('[data-effort-level="Medium"]').focus())
+    await press('ArrowDown')
+    expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
+      'High',
+    )
+    await press('e')
+    expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
+      'Extra High',
+    )
+  })
+
+  it('says so when there is nothing to choose', async () => {
+    await open([])
+    expect(host.textContent).toContain('No effort levels')
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+  })
 })
 
-it('prints what must be known of a level under it, and only there', async () => {
-  const words = 'Keep working on long-running tasks'
-  await open([
+it('draws as many bars as there are levels', async () => {
+  look = 'iii'
+  const bars = () =>
+    [...host.querySelectorAll('[data-level-bars]')].map((el) =>
+      el.getAttribute('data-level-bars'),
+    )
+  const list = (...ids: string[]): ProviderOptionDescriptor[] => [
     {
       id: 'effort',
       label: 'Reasoning',
       type: 'select',
-      options: [
-        { id: 'ultra', label: 'Ultra', description: 'The most' },
-        { id: 'persistent', label: 'Persistent', description: words },
-      ],
+      options: ids.map((id) => ({ id, label: id })),
     },
-  ])
-  expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
-  const level = get('[data-effort-level="Persistent"]')
-  expect(level.ariaLabel).toBe('Persistent')
-  const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
-  // The model's own words are the tooltip, as for every level.
-  expect(said.textContent).toBe(
-    'Works by itself for hours or days. Can use a lot of your limit.',
-  )
-  expect(level.textContent).not.toContain(words)
-  // A narrow composer hides the level by this class, but never this one.
-  const onButton = () =>
-    renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
-  await click(get('[data-effort-level="Ultra"]'))
-  expect(onButton()).toContain('composer-model-effort')
-  expect(onButton()).not.toContain('level-stays')
-  await click(level)
-  expect(chosenFor('effort')).toBe('persistent')
-  expect(onButton()).toContain('Persistent')
-  expect(onButton()).toContain('data-model-picker-level-stays')
-  expect(onButton()).not.toContain('composer-model-effort')
-})
-
-it('has Ultracode and Fast in the footer, each a click away', async () => {
-  await open()
-  await click(named('Ultracode'))
-  await click(named('Fast'))
-  expect(chosenFor('ultracode')).toBe(true)
-  expect(chosenFor('fastMode')).toBe(true)
-  expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
-    'Ultracode',
-  )
-  await click(named('Ultracode'))
-  expect(chosenFor('ultracode')).toBe(false)
-})
-
-it('draws an option it has never heard of', async () => {
-  await open()
-  const mode = get('[aria-label="Mode: Ask first"]')
-  expect(mode.textContent).toContain('Ask first')
-  await click(get('[role="switch"][aria-label="Show thinking"]'))
-  expect(chosenFor('thinkingNotes')).toBe(true)
-})
-
-it('moves by arrows and by a letter', async () => {
-  await open()
-  const press = (key: string) =>
-    act(async () => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent('keydown', { key, bubbles: true }),
-      )
-    })
-  act(() => get('[data-effort-level="Medium"]').focus())
-  await press('ArrowDown')
-  expect(document.activeElement?.getAttribute('data-effort-level')).toBe('High')
-  await press('e')
-  expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
-    'Extra High',
-  )
-})
-
-it('says so when there is nothing to choose, without an empty footer', async () => {
-  await open([])
-  expect(host.textContent).toContain('No effort levels')
-  expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+  ]
+  await open(list('low', 'medium', 'high'))
+  expect(bars()).toEqual(['1/3', '2/3', '3/3'])
+  await open(list('low', 'medium', 'high', 'xhigh', 'max'))
+  expect(bars()).toEqual(['1/5', '2/5', '3/5', '4/5', '5/5'])
+  // None for one that leaves it to the model, nothing filled for "none".
+  await open(list('default', 'none', 'low', 'high'))
+  expect(bars()).toEqual(['0/2', '1/2', '2/2'])
 })

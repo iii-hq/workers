@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
+import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import type { ModelOption } from '@/types/chat'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
 import { ComposerPickerFooter } from './ComposerPickerFooter'
@@ -16,6 +17,7 @@ import { getPromptControlledTraits } from './lib/model-traits'
 import { adjacentModelPickerProvider } from './lib/picker-rows'
 import type { ProviderOptionDescriptor } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
+import { BOTH, handOf } from './looks/hands'
 import { getTraitsSectionVisibility } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -59,6 +61,16 @@ const TIERS: ProviderOptionDescriptor = {
     { id: 'ultrafast', label: 'Ultrafast' },
   ],
 }
+const MODE: ProviderOptionDescriptor = {
+  id: 'mode',
+  label: 'Style',
+  type: 'select',
+  options: ['Short', 'Usual', 'Long'].map((label) => ({
+    id: label.toLowerCase(),
+    label,
+    ...(label === 'Usual' ? { isDefault: true } : {}),
+  })),
+}
 const toggle = (id: string, label: string): ProviderOptionDescriptor => ({
   id,
   label,
@@ -80,6 +92,7 @@ const traitsOf = (
 })
 const onChange = vi.fn()
 
+let look: PickerLookId = 'iii'
 let root: Root
 let host: HTMLDivElement
 function Docked(props: {
@@ -89,28 +102,30 @@ function Docked(props: {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const traits = traitsOf(props.options)
   return (
-    <TooltipProvider>
-      <DockedModelPicker
-        activeInstanceId="iii"
-        model="a::m"
-        modelLabel="M"
-        instanceEntries={[
-          providerInstanceEntry(
-            BUILT_IN_HARNESS,
-            { models: traits.models, state: 'ready' },
-            'iii',
-          ),
-        ]}
-        modelOptionsByInstance={new Map([['iii', traits.models]])}
-        favorites={[]}
-        onToggleFavorite={() => {}}
-        onInstanceModelChange={() => {}}
-        searchInputRef={searchInputRef}
-        optionsDisabled={props.disabled}
-        effortColumn={<ComposerEffortColumn traits={traits} />}
-        footer={<ComposerPickerFooter traits={traits} />}
-      />
-    </TooltipProvider>
+    <PickerLookContext value={look}>
+      <TooltipProvider>
+        <DockedModelPicker
+          activeInstanceId="iii"
+          model="a::m"
+          modelLabel="M"
+          instanceEntries={[
+            providerInstanceEntry(
+              BUILT_IN_HARNESS,
+              { models: traits.models, state: 'ready' },
+              'iii',
+            ),
+          ]}
+          modelOptionsByInstance={new Map([['iii', traits.models]])}
+          favorites={[]}
+          onToggleFavorite={() => {}}
+          onInstanceModelChange={() => {}}
+          searchInputRef={searchInputRef}
+          optionsDisabled={props.disabled}
+          effortColumn={<ComposerEffortColumn traits={traits} />}
+          footer={<ComposerPickerFooter traits={traits} />}
+        />
+      </TooltipProvider>
+    </PickerLookContext>
   )
 }
 const show = (options: ProviderOptionDescriptor[], disabled = false) =>
@@ -135,39 +150,68 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-describe('options that can only be looked at', () => {
-  it('take no click in the column or the footer', async () => {
-    await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
-    const controls = [
-      ...all('[data-model-picker-effort] button'),
-      ...all('[role="radio"]'),
-      ...all('[aria-pressed]').filter((one) => one.textContent === 'Ultracode'),
-    ]
-    expect(controls.length).toBeGreaterThan(6)
-    for (const control of controls) {
-      expect(control.matches(':disabled'), control.textContent ?? '').toBe(true)
-      await act(async () => control.click())
-    }
-    expect(onChange).not.toHaveBeenCalled()
+describe.each(BOTH)('in the look %s', (drawn) => {
+  beforeEach(() => {
+    look = drawn
   })
 
-  it('close a menu that was open', async () => {
-    await show([EFFORT, CONTEXT])
-    const row = all('[aria-label="Context window: 200k"]')[0]
-    await act(async () => row?.click())
-    expect(all('[role="menuitemradio"]').length).toBe(2)
-    await show([EFFORT, CONTEXT], true)
-    expect(row?.getAttribute('aria-expanded')).toBe('false')
-    // Not again by itself once a turn has ended.
-    await show([EFFORT, CONTEXT])
-    expect(row?.getAttribute('aria-expanded')).toBe('false')
+  describe('options that can only be looked at', () => {
+    it('take no click', async () => {
+      await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
+      const controls = [
+        ...all('[data-model-picker-effort] button'),
+        ...all('[role="radio"]:not(input)'),
+        handOf(look, (one) => document.querySelector(one)).toggle(
+          'Ultracode',
+          true,
+        ),
+      ]
+      expect(controls.length).toBeGreaterThan(6)
+      for (const control of controls) {
+        expect(control.matches(':disabled'), control.textContent ?? '').toBe(
+          true,
+        )
+        await act(async () => control.click())
+      }
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('close a menu that was open', async () => {
+      await show([EFFORT, MODE])
+      const row = all('[aria-label="Style: Usual"]')[0]
+      await act(async () => row?.click())
+      expect(all('[role="menuitemradio"]').length).toBe(3)
+      await show([EFFORT, MODE], true)
+      expect(row?.getAttribute('aria-expanded')).toBe('false')
+      // Not again by itself once a turn has ended.
+      await show([EFFORT, MODE])
+      expect(row?.getAttribute('aria-expanded')).toBe('false')
+    })
+  })
+
+  it('leave Fast Mode a place when a model lists both', async () => {
+    await show([TIERS, FAST])
+    const hand = handOf(look, (one) => document.querySelector(one))
+    await act(async () =>
+      (hand.columnHasSpeed
+        ? hand.fast('Fast Mode')
+        : hand.toggle('Fast Mode', true)
+      ).click(),
+    )
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.arrayContaining([{ id: 'fastMode', value: true }]),
+      'fastMode',
+    )
+    // And the speeds are there too.
+    expect(document.body.textContent).toContain('Standard')
   })
 })
 
-describe('the speeds', () => {
+describe('the speeds of T3 Code’s look', () => {
   it('are one tab stop, and the arrows go round them', async () => {
+    look = 't3'
     await show([TIERS])
-    const speeds = all('[role="radio"]')
+    const speeds = all('[aria-label="Speed"] [role="radio"]')
     expect(speeds.map((one) => one.tabIndex)).toEqual([0, -1, -1])
     speeds[0]?.focus()
     await press('ArrowRight')
@@ -177,11 +221,28 @@ describe('the speeds', () => {
     expect(document.activeElement).toBe(speeds[2])
     expect(onChange).not.toHaveBeenCalled()
   })
+})
 
-  it('leave Fast Mode a place when a model lists both', async () => {
-    await show([TIERS, FAST])
-    expect(all('[role="switch"][aria-label="Fast Mode"]')).toHaveLength(1)
-    expect(all('[role="radio"]')).toHaveLength(3)
+describe('values side by side', () => {
+  it('are one stop on the way down, and Left and Right go over them', async () => {
+    look = 'iii'
+    await show([EFFORT, CONTEXT, FAST])
+    const [, high] = all('[data-effort-level]')
+    const [small, large] = all('[aria-label="Context window"] [role="radio"]')
+    const [standard] = all('[aria-label="Fast Mode"] [role="radio"]')
+    high?.focus()
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(small)
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(large)
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(standard)
+    // Left of the first is the way back to the models.
+    await press('ArrowLeft')
+    expect(document.activeElement?.getAttribute('placeholder')).toBe(
+      'Search models...',
+    )
+    expect(onChange).not.toHaveBeenCalled()
   })
 })
 

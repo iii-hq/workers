@@ -14,10 +14,17 @@ import { ProviderModelPicker } from '../src/components/chat/model-picker/Provide
 import type { ModelEsque } from '../src/components/chat/model-picker/providerIconUtils'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
+import {
+  PickerLookContext,
+  parsePickerLook,
+} from '../src/lib/model-picker-look'
 import { ConsolePicker } from './console-picker.fixture'
 import '../src/index.css'
 
-const plain = new URLSearchParams(window.location.search).has('plain')
+const query = new URLSearchParams(window.location.search)
+const plain = query.has('plain')
+/** How many models iii offers. */
+const offered = Number(query.get('many') ?? 24)
 
 const effort = (...ids: string[]): ProviderOptionDescriptor => ({
   id: 'effort',
@@ -63,12 +70,12 @@ const HARNESSES = [
     BUILT_IN_HARNESS,
     {
       state: 'ready',
-      models: Array.from({ length: 24 }, (_, n) =>
+      models: Array.from({ length: offered }, (_, n) =>
         model(
           `acme::model-${n + 1}`,
           `Acme model ${n + 1}`,
           n % 3 === 2 ? [] : [...levels, FAST],
-          n > 19 ? { isLegacy: true } : {},
+          n > offered - 5 ? { isLegacy: true } : {},
         ),
       ),
     },
@@ -174,7 +181,10 @@ const at = new URLSearchParams(window.location.search).get('at')
 createRoot(document.getElementById('root') as HTMLElement).render(
   <QueryClientProvider client={new QueryClient()}>
     <TooltipProvider>
-      {at ? <ConsolePicker at={at} /> : <Fixture />}
+      {/* `look` draws one whatever is chosen. */}
+      <PickerLookContext value={parsePickerLook(`ade:${query.get('look')}`)}>
+        {at ? <ConsolePicker at={at} /> : <Fixture />}
+      </PickerLookContext>
     </TooltipProvider>
   </QueryClientProvider>,
 )

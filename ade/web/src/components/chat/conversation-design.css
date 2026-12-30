@@ -975,31 +975,10 @@
     min-width: 2rem;
   }
 
-  /* Beside a level that stays these go before the level is cut. */
-  .composer-desktop-toolbar [data-model-picker-trigger]:has(
-      [data-model-picker-level-stays]
-    )
-    ~ [data-model-details-trigger],
+  /* Beside a level that stays this goes before the level is cut. */
   .composer-desktop-toolbar:has([data-model-picker-level-stays])
-    [data-auto-allowlist] {
+  [data-auto-allowlist] {
     display: none;
-  }
-
-  /* The details say which account the model runs on. */
-  .composer-desktop-toolbar [data-model-details-trigger]
-    > [data-account-color] {
-    display: none;
-  }
-
-  .composer-desktop-toolbar [data-model-details-trigger] {
-    width: 1.5rem;
-    padding-inline: 0;
-  }
-
-  /* With the details button beside it, which never lies over the name. */
-  .composer-desktop-toolbar
-  :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
-    min-width: 4rem;
   }
 
   .composer-fold[data-fold="agent"]
@@ -1016,17 +995,10 @@
   }
 }
 
-/* The details button goes next, the picker names the model too; and the way to
-   Auto's allowlist, which is in Settings. */
+/* The way to Auto's allowlist goes next: it is in Settings. */
 @container (max-width: 26rem) {
-  .composer-desktop-toolbar
-    :is([data-model-details-trigger], [data-auto-allowlist]) {
+  .composer-desktop-toolbar [data-auto-allowlist] {
     display: none;
-  }
-
-  .composer-desktop-toolbar
-    :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
-    min-width: 2rem;
   }
 }
 
@@ -1104,24 +1076,10 @@
   }
 }
 
-/* The details button goes next: the picker names the model too. */
-@container (max-width: 23rem) {
-  .composer-mobile-toolbar:has(.composer-agent-trigger)
-    [data-model-picker-trigger]:has([data-model-picker-level-stays])
-    ~ [data-model-details-trigger] {
-    display: none;
-  }
-}
-
 @container (max-width: 22rem) {
   .composer-mobile-toolbar
     [data-model-picker-trigger]:has([data-model-picker-level-stays])
-    [data-model-picker-name],
-  /* The details button beside it: the picker names the model too. */
-    .composer-mobile-toolbar [data-model-picker-trigger]:has(
-      [data-model-picker-level-stays]
-    )
-    ~ [data-model-details-trigger] {
+    [data-model-picker-name] {
     display: none;
   }
 

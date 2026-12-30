@@ -69,16 +69,16 @@ it('hides what the filter leaves, and Escape clears the filter first', async () 
   expect(loadHiddenModels()).toEqual({ iii: ['a::0', 'a::1'] })
   const outside = vi.fn()
   document.addEventListener('keydown', outside)
-  const escape = () =>
+  const pressEscape = () =>
     act(async () => {
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       )
     })
-  await escape()
+  await pressEscape()
   expect(input.value).toBe('')
   expect(outside).not.toHaveBeenCalled()
-  await escape()
+  await pressEscape()
   expect(outside).toHaveBeenCalledTimes(1)
   document.removeEventListener('keydown', outside)
   await act(async () => root.unmount())

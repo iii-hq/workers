@@ -59,6 +59,7 @@ import {
 } from './lib/iii-reasons'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick } from './lib/picker-props'
+import { modelsUsedLast } from './lib/top-models'
 import type { ProviderOptionSelection } from './lib/types'
 import { PickerNote } from './PickerNote'
 import type { HarnessChoice, ModelPickerAutomatic } from './types'
@@ -412,6 +413,7 @@ export function usePickerBridge(
           .filter((entry) => !entry.off)
           .map((entry) => ({ instanceId: id, model: entry.id })),
       ),
+      usedLast: open ? modelsUsedLast(ctx?.conversations ?? []) : [],
       onToggleFavorite: (instanceId, slug) =>
         savePinnedModels(
           toggleStar(

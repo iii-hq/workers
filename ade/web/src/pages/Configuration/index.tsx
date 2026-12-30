@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -54,7 +55,12 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
+import {
+  useExtConfigForms,
+  useUiAssetsStatus,
+  useWorkerPagesOff,
+  WORKER_PAGES_OFF,
+} from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
@@ -223,6 +229,7 @@ export function Configuration({
   const configurationsQuery = useConfigurationsList()
   const configForms = useExtConfigForms()
   const uiAssetsStatus = useUiAssetsStatus()
+  const pagesOff = useWorkerPagesOff()
   useWorkerRegistryReactivity()
 
   const configFormIds = useMemo(
@@ -327,6 +334,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const { newChats } = useChatSettings(getDefaultBackend().id === 'real')
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -336,6 +344,7 @@ export function Configuration({
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       registryAgents: chatCaps.harnesses && chatCaps.agentRegistry,
+      newChats: newChats !== null,
     }),
     [
       chatCaps.projects,
@@ -346,6 +355,7 @@ export function Configuration({
       chatCaps.autocompact,
       chatCaps.harnesses,
       chatCaps.agentRegistry,
+      newChats,
     ],
   )
   const searchIndex = useMemo(() => {
@@ -486,12 +496,16 @@ export function Configuration({
                   title={
                     uiAssetsStatus === 'unavailable'
                       ? 'Worker interfaces unavailable'
-                      : 'No settings form'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.title
+                        : 'No settings form'
                   }
                   description={
                     uiAssetsStatus === 'unavailable'
                       ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
-                      : 'This configuration is registered, but no form is available to edit it in Settings.'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.description
+                        : 'This configuration is registered, but no form is available to edit it in Settings.'
                   }
                 />
               ) : selectedEntry ? (

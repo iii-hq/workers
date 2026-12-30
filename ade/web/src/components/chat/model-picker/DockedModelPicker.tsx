@@ -1,14 +1,17 @@
 /**
- * The picker's rows with the effort column beside them and a footer under
+ * The picker's rows with the effort column beside them and one last line under
  * both: the inside of the popup, and of the phone's settings sheet.
  *
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
+import { usePickerLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
-import { DockedPickerContext } from './ComposerOptionRows'
+import { DockedPickerContext } from './docked-context'
+import { LookChoice } from './LookChoice'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
+import { LOOKS } from './looks'
 import { ModelPickerContent } from './ModelPickerContent'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -20,7 +23,10 @@ export interface DockedModelPickerProps
   modelLabel: string
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
+  /** Under both columns, as wide as they are. */
   footer?: ReactNode
+  /** The last line: usable also while nothing can be changed. */
+  details?: ReactNode
   /** The model's options can be looked at, not changed. */
   optionsDisabled?: boolean
   className?: string
@@ -55,10 +61,13 @@ export function DockedModelPicker({
   modelLabel,
   effortColumn,
   footer,
+  details,
   optionsDisabled = false,
   className,
   ...picker
 }: DockedModelPickerProps) {
+  const look = usePickerLook()
+  const { classes, LastLine, Line } = LOOKS[look]
   const rootRef = useRef<HTMLDivElement>(null)
   /** The model just picked, until the chat has it: it may check it first. */
   const picked = useRef<ModelPick | null>(null)
@@ -74,6 +83,16 @@ export function DockedModelPicker({
   const content = (
     <ModelPickerContent
       {...picker}
+      listFooter={
+        effortColumn ? (
+          picker.listFooter
+        ) : (
+          <>
+            {picker.listFooter}
+            {details}
+          </>
+        )
+      }
       {...(effortColumn
         ? {
             docked: true,
@@ -94,23 +113,34 @@ export function DockedModelPicker({
       <div
         ref={rootRef}
         data-model-picker-docked
+        data-picker-look={look}
         // On by hand: a model still on its way no longer takes the focus along.
         onKeyDownCapture={() => {
           picked.current = null
         }}
         className={cn(
-          'flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
+          'relative flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
           className,
         )}
       >
+        {/* First, so that it lies under the rows. */}
+        {Line ? <Line within={rootRef} /> : null}
         {/* One fixed height, so a model with more options never resizes the popup: eight
-            levels fit, with a note under one. Short windows shrink it and keep the footer. */}
-        <div className="flex h-94 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
+            levels fit, with a note under one. Short windows shrink it and keep the last line. */}
+        <div
+          className={cn(
+            'relative flex min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col',
+            classes.body,
+          )}
+        >
           {content}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Left goes back from the radios and switches inside it */}
           <div
             data-model-picker-effort
-            className="flex min-h-0 w-48 flex-col border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:shrink-0 max-sm:w-full max-sm:border-t max-sm:border-l-0 sm:shrink-0"
+            className={cn(
+              'flex min-h-0 flex-col max-sm:w-full max-sm:shrink-0 sm:shrink-0',
+              classes.effort,
+            )}
             onKeyDown={(event) => {
               if (
                 event.key !== 'ArrowLeft' ||
@@ -134,6 +164,10 @@ export function DockedModelPicker({
             {footer}
           </fieldset>
         ) : null}
+        <LastLine>
+          {details}
+          <LookChoice />
+        </LastLine>
       </div>
     </DockedPickerContext>
   )

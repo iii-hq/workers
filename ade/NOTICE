@@ -35,7 +35,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 web/src/components/chat/model-picker comes from T3 Code as well (commit
-72387102edd) and is under the same license: the model picker, its search and
+72387102edd, its ModelListRow.tsx from 4deac15de1a) and is under the same license: the model picker, its search and
 the options of a model, changed to read this console's data.
 
 web/src/components/agent-registry comes from T3 Code as well (commit

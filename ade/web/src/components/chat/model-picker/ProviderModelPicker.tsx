@@ -176,7 +176,7 @@ export function ProviderModelPicker({
           {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}
           <span
             data-model-picker-name
-            className="max-w-56 min-w-0 flex-1 truncate"
+            className="max-w-56 min-w-0 flex-1 truncate text-left"
           >
             {title}
           </span>

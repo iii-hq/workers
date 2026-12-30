@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type RefObject,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -34,10 +35,19 @@ export interface ModelPickerListHandle {
 export function ModelPickerList({
   listRef,
   itemKeys,
+  chosenIndex,
+  startsAtChosen,
+  className,
   renderItem,
 }: {
   listRef: RefObject<ModelPickerListHandle | null>
   itemKeys: ReadonlyArray<string>
+  /** Where the chat's own model stands, or -1. */
+  chosenIndex: number
+  /** In sight when the list opens. */
+  startsAtChosen: boolean
+  /** Room around the rows. */
+  className?: string
   renderItem: (key: string, index: number) => ReactNode
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -69,11 +79,24 @@ export function ModelPickerList({
     scrollIndexIntoView: (index) =>
       virtualizer.scrollToIndex(index, { align: 'auto' }),
   }))
+  // Rows that come or go without a scroll.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the rows are what it looks at
+  useLayoutEffect(updateFades, [itemKeys.length])
+  // Once, on opening: later it would take the list from under the pointer.
+  const opensOn = useRef(startsAtChosen ? chosenIndex : -1)
+  useLayoutEffect(() => {
+    if (opensOn.current > 0)
+      virtualizer.scrollToIndex(opensOn.current, { align: 'auto' })
+  }, [virtualizer])
+  // Before the next: it puts the rows of this render in their places.
+  const height = virtualizer.getTotalSize()
+  // For the picker's line, which can't see a row that is not drawn.
+  const chosen = virtualizer.measurementsCache[chosenIndex]
 
   return (
     <div
       className={cn(
-        'relative min-h-0 overflow-hidden pr-px',
+        'relative min-h-0 overflow-hidden',
         itemKeys.length > 0 ? 'flex-1' : 'h-0',
       )}
     >
@@ -82,8 +105,12 @@ export function ModelPickerList({
           ref={scrollRef}
           onScroll={updateFades}
           data-model-picker-list
+          data-line-list={
+            chosen ? chosen.start + MODEL_LIST_ESTIMATED_ITEM_SIZE / 2 : ''
+          }
           className={cn(
-            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain max-sm:overscroll-y-auto py-1.5 pr-px pl-2 [--fade-size:1.5rem]',
+            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain max-sm:overscroll-y-auto [--fade-size:1.5rem]',
+            className,
             fade.top &&
               fade.bottom &&
               '[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-size),black_calc(100%-var(--fade-size)),transparent)]',
@@ -100,7 +127,7 @@ export function ModelPickerList({
             className="relative h-(--list-h) w-full"
             style={
               {
-                '--list-h': `${virtualizer.getTotalSize()}px`,
+                '--list-h': `${height}px`,
               } as CSSProperties
             }
           >

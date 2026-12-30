@@ -68,3 +68,24 @@ export function columnControls(
     controls.find((control) => isReasoningControl(control.descriptor)) ?? null
   return { effort, others: controls.filter((control) => control !== effort) }
 }
+
+/** After the options a model has of its own: how fast it runs, and Ultracode. */
+const LAST = ['serviceTier', 'fastMode', 'ultracode']
+
+/** The same column with speed and Ultracode in it, last: for a look without a footer. */
+export function allControls(
+  selects: ReadonlyArray<SelectDescriptor>,
+  toggles: ReadonlyArray<BooleanDescriptor>,
+) {
+  const controls: ReadonlyArray<ColumnControl> = [
+    ...selects.map((descriptor) => ({ kind: 'select' as const, descriptor })),
+    ...toggles.map((descriptor) => ({ kind: 'boolean' as const, descriptor })),
+  ]
+  const place = ({ descriptor }: ColumnControl) => LAST.indexOf(descriptor.id)
+  const effort =
+    controls.find(
+      (control) => place(control) < 0 && isReasoningControl(control.descriptor),
+    ) ?? null
+  const others = controls.filter((control) => control !== effort)
+  return { effort, others: [...others].sort((a, b) => place(a) - place(b)) }
+}

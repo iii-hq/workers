@@ -27,12 +27,12 @@ function sourceFiles(root: string): string[] {
 /** Taken over from T3 Code as they are (ade/NOTICE), small glyphs included. */
 const TAKEN_OVER = [
   'ComposerControl',
-  'ComposerEffortColumn',
-  'ComposerOptionRows',
-  'ComposerPickerFooter',
   'EffortGlyph',
-  'ModelListRow',
   'describeComposerEffort',
+  'looks/t3/LevelRow',
+  'looks/t3/ModelListRow',
+  'looks/t3/OptionRows',
+  'looks/t3/PickerFooter',
 ].map((name) => `/components/chat/model-picker/${name}.tsx`)
 
 describe('Console icon size contract', () => {

@@ -182,12 +182,14 @@ the first message moves it to the bottom. Attached files are chips in the draft 
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
 as, then what you do with it: the model trigger (the harness's mark, the model and its
-effort; how the model is paid for is behind the details button beside it), the agent, memory and permission pickers; then injected
+effort; how the model is paid for is the last line of its picker), the agent, memory and permission pickers; then injected
 actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
-Code's, on iii's harnesses and models: a rail with the favorites and every harness, the chosen
-one's models beside it, and every option of the current model in a column of its own (effort
-levels as rows; any other choice, as the model's row in the catalog lists it, as a row with a
-menu or a switch) with speed under both. The picker knows no option by name, so a new one of a
+Code's inside, on iii's harnesses and models: the starred models and every harness, the open
+one's models beside them, and every option of the current model in a column of its own (effort
+levels as rows, any other choice as the model's row in the catalog lists it). `use-picker.ts` is
+that inside; a look in `looks/` draws it and keeps nothing itself. iii's own makes its columns by
+space and says what is chosen by weight, with one line through harness, model and level; T3 Code's
+has a rail of logos and ticks. The picker knows no option by name, so a new one of a
 model or an agent shows without a change here. The popup has one size on every tab and in every
 search; what a pick would do to the chat, or why nothing can be changed, stands under the list,
 so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and
@@ -201,7 +203,7 @@ a page of facts (`AgentPage`), whose one button installs exactly that, then to i
 step, and its row in Settings opens it again there. The providers one has, and their settings, are
 in `ModelLibraryDialog` ("Providers", from Settings and ⌘K); while iii has none that is ready, the
 + leads there for the setup;
-the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+the effort chord `⌘⇧/` still cycles levels from the composer, `⌃⇧.` and `⌃⇧,` go one level up and down. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
 harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
