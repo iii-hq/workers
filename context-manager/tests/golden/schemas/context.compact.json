@@ -721,6 +721,89 @@
           }
         ]
       },
+      "ModelCall": {
+        "description": "One call to a model that a summary took.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "Absent when neither the caller nor the router named one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the provider reported. Absent when it reported nothing, or the call was given up before it answered: spent, but not known."
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "Usage": {
+        "description": "Token / cost accounting reported by providers.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UsageWindow": {
         "description": "The usage window an account's limit belongs to (llm-router's `UsageWindow`).",
         "enum": [
@@ -735,6 +818,13 @@
       {
         "description": "Compaction ran; the caller should persist `summary` and map `tail_start_index` onto its own storage ids.",
         "properties": {
+          "calls": {
+            "description": "The calls to the model it took, as each provider reported them. Absent from an older context-manager.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "status": {
             "enum": [
               "ok"
@@ -811,6 +901,13 @@
       {
         "description": "The summariser is unavailable, overflowed, or returned no summary.",
         "properties": {
+          "calls": {
+            "description": "As on `ok`: what failed can have been paid for.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "failure": {
             "anyOf": [
               {

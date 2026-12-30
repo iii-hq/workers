@@ -5,7 +5,7 @@
 //! deterministic fakes. Handlers receive everything through [`Deps`],
 //! so the full `context::*` surface is testable without an engine.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -14,13 +14,16 @@ use tokio::sync::RwLock;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::types::{
-    AgentFunction, AgentMessage, Failure, FailureKind, Model, ProviderOptions, ThinkingLevel,
+    AgentFunction, AgentMessage, Failure, FailureKind, Model, ModelCall, ProviderOptions,
+    ThinkingLevel,
 };
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelBudget {
     pub model: Model,
     pub effective_max_output_tokens: u64,
+    /// The router has no answer now: these are the limits it gave before.
+    pub remembered: bool,
 }
 
 /// The turn's `router::chat` knobs that change the prompt a provider bills
@@ -67,6 +70,44 @@ pub trait Summarizer: Send + Sync {
     async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError>;
 }
 
+/// The calls one summary took, noted while it is written: they were spent also
+/// when no summary came of them, or the time ran out halfway.
+#[derive(Debug, Clone, Default)]
+pub struct CallLog(Arc<Mutex<Vec<Vec<ModelCall>>>>);
+
+impl CallLog {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Vec<ModelCall>>> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// A call goes out. Until [`CallLog::ended`] its usage is not known.
+    pub fn began(&self, provider: Option<&str>, model: &str) -> usize {
+        let mut calls = self.lock();
+        calls.push(vec![ModelCall {
+            provider: provider.map(str::to_string),
+            model: model.to_string(),
+            usage: None,
+        }]);
+        calls.len() - 1
+    }
+
+    /// What `call` came to: several when the router tried again, none when it
+    /// never reached a model.
+    pub fn ended(&self, call: usize, came_to: Vec<ModelCall>) {
+        self.lock()[call] = came_to;
+    }
+
+    pub fn calls(&self) -> Vec<ModelCall> {
+        self.lock().iter().flatten().cloned().collect()
+    }
+}
+
+impl PartialEq for CallLog {
+    fn eq(&self, other: &Self) -> bool {
+        self.calls() == other.calls()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SummarizeRequest {
     pub system_prompt: String,
@@ -77,6 +118,8 @@ pub struct SummarizeRequest {
     /// The caller's `router::chat` `provider_options` (e.g. the
     /// conversation's account), forwarded verbatim.
     pub provider_options: Option<ProviderOptions>,
+    /// Where the summariser notes the call.
+    pub log: CallLog,
 }
 
 /// Why a summariser call produced no summary.

@@ -20,6 +20,8 @@
 //!   one per turn a sub-agent not listed runs.
 //! * A root turn (a conversation's or a side chat's) adds one `turns` when it
 //!   ends, under the model it ran on: `turns` count root turns.
+//! * A summary of a conversation adds each call it took, in the same way and
+//!   without a mark ([`summaries`]).
 //! * A generation whose cost the provider did not report adds 0 and is
 //!   counted in the model's `cost_unreported`, one whose input or output
 //!   tokens it did not report in `tokens_unreported`; the answer is then not
@@ -58,6 +60,7 @@ use crate::types::turn::TurnRecord;
 
 mod by_day;
 pub use by_day::DayUsageV1;
+pub(crate) mod summaries;
 
 pub const USAGE_ID: &str = "harness::metrics::usage";
 pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a window, { from_ms?, to_ms?, by_day? } \
@@ -237,6 +240,20 @@ impl DailyRow {
             .add(&counters);
     }
 
+    /// Where `model`'s counters are. What was sent without a provider is put
+    /// with the generations of its model, when there are some.
+    fn key_of(&self, provider: Option<&str>, model: &str) -> String {
+        match provider {
+            Some(provider) => model_key(provider, model),
+            None => self
+                .models
+                .keys()
+                .find(|key| key.split_once("::").is_some_and(|(_, m)| m == model))
+                .cloned()
+                .unwrap_or_else(|| model_key("", model)),
+        }
+    }
+
     /// A root turn that ran on `model`.
     pub fn add_turn(&mut self, model: &str) {
         self.models.entry(model.to_string()).or_default().turns += 1;
@@ -369,6 +386,10 @@ async fn root_of(deps: &Deps, session_id: &str, is_root: bool) -> Result<String,
     if is_root {
         return Ok(session_id.to_string());
     }
+    root_of_session(deps, session_id).await
+}
+
+async fn root_of_session(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {
     if let Some(root) = roots()
         .lock()
         .ok()
@@ -509,17 +530,7 @@ pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
     let model = record.options.model.as_str();
     let provider = record.options.provider.clone();
     let written = update_row(deps, &record.session_id, |row| {
-        // A turn sent without a provider is put with the generations of its
-        // model, when there are some.
-        let key = match provider.as_deref() {
-            Some(provider) => model_key(provider, model),
-            None => row
-                .models
-                .keys()
-                .find(|key| key.split_once("::").is_some_and(|(_, m)| m == model))
-                .cloned()
-                .unwrap_or_else(|| model_key("", model)),
-        };
+        let key = row.key_of(provider.as_deref(), model);
         row.add_turn(&key);
     })
     .await;

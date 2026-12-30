@@ -64,6 +64,19 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
 }
 
+/// One call to a model that a summary took.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ModelCall {
+    /// Absent when neither the caller nor the router named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub model: String,
+    /// What the provider reported. Absent when it reported nothing, or the
+    /// call was given up before it answered: spent, but not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
 /// The atomic unit of message content. A message's `content` is an
 /// ordered array of these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

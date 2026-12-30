@@ -47,8 +47,11 @@ Integration is always some subset of four moves:
 - **Model input**: functions that need limits take a `ModelInput`. Supply
   inline `limits` to stay fully standalone (no `llm-router` needed); supply
   only `id`/`provider` to have the worker resolve limits via
-  `router::models::budget`. Resolution order: inline → router → conservative
-  fallback (`8192`/`1024`); the response's `model_resolved` tells you which ran.
+  `router::models::budget`. Resolution order: inline → router → the limits the
+  router gave before (`remembered`) → conservative fallback (`8192`/`1024`); the
+  response's `model_resolved` tells you which ran. Check for `remembered` before
+  you offer a model: it may be gone from the catalog. Send the `provider` too: a
+  plain id without it skips to the fallback when the router has no such model.
 - **Tokens are estimates.** v1 uses serialized non-image `chars/4` plus 4,096
   tokens per image for every model (`estimator: "heuristic"`). Treat
   `token_count`/`tokens` as approximate and rely on the built-in `reserved`
@@ -159,8 +162,9 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     trigger: "budget" | "usable";  // the budget (within usable), or the model's limit
     status: "compacted" | "failed" | "busy" | "skipped";
     failure?: Failure;             // when failed
+    calls?: ModelCall[];           // the calls to the model it took
   };
-  model_resolved: "inline" | "router" | "fallback";
+  model_resolved: "inline" | "router" | "remembered" | "fallback";
   applied: {
     pruned: boolean; pruned_tokens: number;
     capped_parts: number; capped_tokens: number;
@@ -195,6 +199,13 @@ type Failure = {
   error_details?: {                // llm-router's, passed through (D147)
     usage_limit: boolean; window?: "five_hour" | "week"; resets_at_ms?: number;
   };
+};
+```
+
+```typescript
+type ModelCall = {                 // what a summary took, one entry per call (retried attempts: one more)
+  provider?: string; model: string;
+  usage?: Usage;                   // absent: not reported, or given up before it answered
 };
 ```
 
@@ -274,10 +285,11 @@ this directly — `assemble` applies compaction inline.
 }
 -> // discriminated on `status`:
   | { status: "ok"; summary: string; tail_start_index: number | null;
-      tokens_before: number; tokens_after: number; used_prior_summary: boolean }
+      tokens_before: number; tokens_after: number; used_prior_summary: boolean;
+      calls?: ModelCall[] }  // the calls to the model it took
   | { status: "busy" }       // a compaction lease is held; retry later
   | { status: "empty" }      // nothing to compact: no head older than the kept tail
-  | { status: "overflow"; failure?: Failure };  // summariser unavailable (no llm-router), failed,
+  | { status: "overflow"; failure?: Failure; calls?: ModelCall[] };  // summariser unavailable (no llm-router), failed,
                              // or returned nothing; `failure` (see assemble) on every overflow from 1.3.0
 ```
 
@@ -433,7 +445,7 @@ overflow` union, and persists `summary` + `tail_start_index` itself.
 |---|---|---|
 | `configuration` (required) | the worker's own runtime config: schema registration + the authoritative value, hot-reloaded on change | the worker **cannot boot** — `register`/`get` run at startup and a failure aborts it. Not a per-request dependency: once booted, `context::*` calls never touch it. |
 | local filesystem (`lease_dir`) | compaction leases only | a filesystem error makes `compact`/`assemble` treat the lease as busy → compaction is skipped (best effort); `count-tokens`/`prune` unaffected. |
-| `llm-router` (soft) | effective model-budget resolution (`router::models::budget`) + the summariser (`router::chat`) | Limits fall back to `8192`/`1024` (`model_resolved: "fallback"`) unless you pass inline `limits`; `compact` returns `overflow`; `assemble` can prune but not summarise. |
+| `llm-router` (soft) | effective model-budget resolution (`router::models::budget`) + the summariser (`router::chat`) | Limits stay at the last known ones (`model_resolved: "remembered"`), else fall back to `8192`/`1024` (`model_resolved: "fallback"`) unless you pass inline `limits`; `compact` returns `overflow`; `assemble` can prune but not summarise. |
 
 The fully standalone *request* path — inline `limits` + `count-tokens`/`prune`,
 or `assemble` with compaction off — needs no `llm-router` and writes no lease

@@ -321,8 +321,12 @@ windows.
 counting events carry them only inside `by_model`, because their totals span
 every model. Beyond those and the counters above, a message carries only a
 fixed failure class: no message text, no prompt, no file path and no function
-id. Sub-agent turns report nothing of their own; their model calls are
-counted through their root session when its turn ends.
+id. A model named by a path or a model file, as llama-server names one started
+with `-m /path/to/model.gguf` and no `--alias`, is reported as `local`; an id
+such as `openai/gpt-5.5` stays as it is, and so does a relative folder with no
+file ending (`models/plans`), which looks the same. Sub-agent turns report
+nothing of their own; their model calls are counted through their root session
+when its turn ends.
 
 - A spawn with only a display parent (`parent_session_id`) is not a root turn.
   Its model calls are counted at the display parent's next root turn. If the
@@ -2502,8 +2506,15 @@ added when it ends, with what its worker reported, under `<harness>::<model>`;
 one with no reported cost counts in `cost_unreported`, one with no reported
 input or output tokens in `tokens_unreported`. A model name over 200
 characters or with control characters counts as `unknown`, and past 20 models of
-one harness in a row the rest as `other`. A row takes its root's
-side-chat mark and project when it is made. Rows older than 400 days are
+one harness in a row the rest as `other`. A summary of the conversation
+(`/compact`, an automatic one, or one a turn makes on its way) adds every call it
+took, under the model that answered it, also when no summary came of them or a
+Stop gave it up: context-manager names the calls (`calls`). An older
+context-manager names none: a finished summary then counts as one call with its
+cost and tokens unreported, a failed one as nothing. Not counted: a summary the
+harness stopped waiting for (its timeout), and one made on the way when the
+context did not fit even so. A row takes its root's side-chat mark and project
+when it is made. Rows older than 400 days are
 dropped: the first write of each UTC day lists the scope's keys.
 
 The ledger assumes one harness process per engine: a row is read, changed and

@@ -5685,6 +5685,20 @@ async fn assemble_context(
         }
         Err(error) => return Err(HarnessError::Dependency(error)),
     };
+    // Before any check below ends the step: the summary is paid for.
+    crate::usage_daily::summaries::record(
+        deps,
+        &record.session_id,
+        (
+            record.options.provider.as_deref(),
+            record.options.model.as_str(),
+        ),
+        out.compaction
+            .as_ref()
+            .map_or(&[][..], |tried| tried.calls.as_slice()),
+        out.applied.compacted,
+    )
+    .await;
 
     if out.messages.is_empty() {
         return Err(HarnessError::ContextOverflow(

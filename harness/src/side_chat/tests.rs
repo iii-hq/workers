@@ -2268,6 +2268,53 @@ async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
     assert_eq!(told[0], told[1]);
 }
 
+/// A summary counts for the conversation it was written for, each call under
+/// the model that answered it. One nobody named counts as not reported, and a
+/// summary that never reached a model as nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_ledger_counts_what_summaries_took() {
+    use crate::clients::context::ModelCall;
+    use crate::usage_daily::summaries::record;
+
+    let fake = Fake::with_conversation().await;
+    let day = AgentMessage::now_ms().div_euclid(86_400_000);
+    let row = || {
+        fake.state(
+            crate::usage_daily::DAILY_SCOPE,
+            &crate::usage_daily::row_key(day, MAIN),
+        )
+    };
+    let asked = (Some("anthropic"), "claude-opus-5-5");
+
+    record(&fake.deps, MAIN, asked, &[], false).await;
+    assert!(row().is_null(), "{}", row());
+
+    let calls: Vec<ModelCall> = serde_json::from_value(json!([
+        { "provider": "anthropic", "model": "claude-opus-5-5",
+          "usage": { "input": 900, "output": 40, "cache_read": 100, "cost_usd": 0.01 } },
+        // Given up halfway; the caller named no provider.
+        { "model": "claude-opus-5-5" },
+        { "provider": "deepseek", "model": "v4", "usage": { "input": 7, "cost_usd": 0.5 } },
+    ]))
+    .unwrap();
+    // Paid for, though no summary came of it.
+    record(&fake.deps, MAIN, asked, &calls, false).await;
+    // An older context-manager says nothing about its calls, and a
+    // conversation can be without a provider.
+    record(&fake.deps, MAIN, (None, asked.1), &[], true).await;
+
+    let row = row();
+    let opus = &row["models"]["anthropic::claude-opus-5-5"];
+    assert_eq!(opus["input_tokens"], 900, "{row}");
+    assert_eq!(opus["cache_read_tokens"], 100);
+    assert_eq!(opus["cost_usd"], 0.01);
+    assert_eq!(opus["cost_unreported"], 2);
+    assert_eq!(opus["tokens_unreported"], 2);
+    assert_eq!(opus["turns"], 0, "a summary is no turn");
+    assert_eq!(row["models"]["deepseek::v4"]["cost_usd"], 0.5);
+    assert_eq!(row["project_id"], "prj_1");
+}
+
 /// The daily usage ledger end to end (chat-ux W1.9): a conversation's
 /// generation and turn, its sub-agent's generation (to the conversation's
 /// row) and a side chat's (a row of its own, apart), read back by

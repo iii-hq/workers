@@ -10,6 +10,21 @@
   No turn begins at one of them, so the tail starts at the question, and they
   don't use up `tail_turns`. A last turn too large to keep whole is still cut
   as before. Without the option nothing changes.
+- **A summary says what it took.** `context::compact` (`ok` and `overflow`) and the
+  `compaction` of `context::assemble` list the calls to the model in `calls`, each with
+  its provider, model and usage. Nobody could count them before. A call that was
+  given up, or that the provider reported nothing for, is listed without `usage`.
+- **A model keeps its limits while the router cannot name them.** When the
+  router was away, or a provider had not declared its catalog again yet, a
+  model's window was taken for 8,192 tokens: a healthy conversation was cut
+  and summarised for good, or refused as `context/overflow`. The limits the
+  router gave for that model since this worker started now stand in until it
+  answers again, and `context::assemble` answers `model_resolved: "remembered"`
+  for them. One case is left: a plain model id sent without its provider still
+  gets the guess when the router answers that it has no such model, so those
+  conversations can still be shortened while a provider restarts. Update the ADE
+  before this worker: an older one lets you switch to a model the router no longer
+  lists, because it only refuses `"fallback"`.
 
 ## 1.4.0
 
