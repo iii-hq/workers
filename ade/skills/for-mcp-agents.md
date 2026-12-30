@@ -23,6 +23,12 @@ through mcp-server. Follow these unless the user asks for something else.
 - If the ADE is not installed (`ade::status` answers `function_not_found`),
   install it with `compose::add` first (worker `ade`).
 
+- The iii app (phones, tablets, computers) doesn't show an ADE page. There a
+  worker's screen is its native screen, which the ADE doesn't draw. You can't
+  see which one the person uses: when they ask for a new page and don't say
+  where they open it, ask once before you write it. For the native screen,
+  follow the `iii-native-ui` skill, from the kit `iii/app-skills`.
+
 ## APIs are functions, called from the browser
 
 Unless the API is public, for third parties, do not serve HTTP endpoints

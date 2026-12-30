@@ -1,0 +1,263 @@
+{
+  "function_id": "browser::ask::get",
+  "description": "What the page of a tab asks and nobody answered yet, as browser::on-ask-event says it: alert, confirm, prompt, leaving a page, and, while somebody who can answer is there, a list, a date, a colour or files. Whoever calls it counts as there for a minute: the page waits for an answer that long.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskGetInput",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskEvent",
+    "description": "`browser::on-ask-event`, and what `browser::ask::get` answers: every open question of a tab, whole, the oldest first.",
+    "type": "object",
+    "required": [
+      "asks",
+      "session_id"
+    ],
+    "properties": {
+      "asks": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Ask"
+        }
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "Ask": {
+        "description": "One question. Which keys it has beside the first ones depends on `kind`.",
+        "type": "object",
+        "required": [
+          "by",
+          "id",
+          "kind",
+          "site"
+        ],
+        "properties": {
+          "accept": {
+            "description": "`file`: MIME types and extensions, as in HTML.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "by": {
+            "$ref": "#/definitions/By"
+          },
+          "capture": {
+            "description": "`file`: the camera it wants first, `user` or `environment`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "`file`: it takes a folder.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/AskKind"
+          },
+          "label": {
+            "description": "`list`, `date`, `color`, `file`: what the page calls the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "`alert`, `confirm`, `prompt`, `leave`: the page's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "multiple": {
+            "description": "`list`, `file`: whether it takes more than one.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "often": {
+            "description": "`alert`, `confirm`, `prompt`: the page asked twice or more in the minute before, and can be told to stop (`\"again\": false`).",
+            "type": "boolean"
+          },
+          "options": {
+            "description": "`list`: at most 5000.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/definitions/Choice"
+            }
+          },
+          "rect": {
+            "description": "Where its field is in the picture of the page: x, y, width and height, in CSS px. Not there for one that cannot be seen.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 4,
+            "minItems": 4
+          },
+          "secret_value": {
+            "description": "`prompt`, `date`, `color`: what is there now.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secure": {
+            "description": "That document came over https.",
+            "type": "boolean"
+          },
+          "site": {
+            "description": "The host of the document that asks.",
+            "type": "string"
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggestions": {
+            "description": "`color`: those the page suggests.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "description": "`date`: `date`, `time`, `datetime-local`, `month` or `week`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AskKind": {
+        "description": "What is asked.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "list",
+              "date",
+              "color",
+              "file"
+            ]
+          },
+          {
+            "description": "Whether to leave a page with something unsaved.",
+            "type": "string",
+            "enum": [
+              "leave"
+            ]
+          }
+        ]
+      },
+      "By": {
+        "description": "Who gave a field the focus.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "agent"
+            ]
+          },
+          {
+            "description": "Somebody who watches, within a second of what they did.",
+            "type": "string",
+            "enum": [
+              "person"
+            ]
+          },
+          {
+            "description": "The page itself.",
+            "type": "string",
+            "enum": [
+              "page"
+            ]
+          }
+        ]
+      },
+      "Choice": {
+        "description": "An option of a list.",
+        "type": "object",
+        "required": [
+          "i",
+          "text"
+        ],
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "i": {
+            "description": "Names it in `picked`, as long as the question is open.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

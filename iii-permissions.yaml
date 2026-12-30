@@ -419,10 +419,20 @@ rules:
   # create whose `lead` is `deepwork` or `workflow` is allowed. Rules cannot
   # see the caller, so this is scoped by argument (an agent could spoof it;
   # the worst case is a stray project). Any other create matches no rule and
-  # waits for a person.
+  # waits for a person. Who shares a board, what goes to the team's and what is
+  # restored is the person's to say as well, and an invite opens the board to
+  # whoever reads it.
   - '!kanban::ui-content'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::on-team-change'
+  - '!kanban::team::*'
+  - '!kanban::member::invite'
+  - '!kanban::member::remove'
+  - '!kanban::board::rekey'
+  - '!kanban::backup::create'
+  - '!kanban::backup::restore'
+  - '!kanban::inbox::read'
   - '!kanban::ticket::delete'
   - '!kanban::ticket::restore'
   - function: kanban::project::create
@@ -739,6 +749,7 @@ rules:
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
+  - kanban::ticket::claim
   - kanban::ticket::move
   - kanban::ticket::criterion
   - kanban::ticket::plan
@@ -752,6 +763,8 @@ rules:
   - kanban::comment::list
   - kanban::activity::list
   - kanban::agent::list
+  - kanban::member::list
+  - kanban::inbox::list
   # stories: reads, comparisons and renders, plus building a line (git plus
   # the project's own Vite inside data/stories) — see stories/skills/.
   - stories::workspaces
@@ -1143,6 +1156,8 @@ rules:
   - '!iii-cloud::handoff::bind'
   # How far an agent may go in an environment: the person's word, never an agent's.
   - '!iii-cloud::handoff::reach'
+  # Lets any agent deploy to an environment: the person's word, on the page.
+  - '!iii-cloud::agents::allow'
   # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
   - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
