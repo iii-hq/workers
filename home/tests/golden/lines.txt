@@ -947,6 +947,19 @@ tmux::windows::kill  each time
 tmux::windows::move  each time
 tmux::windows::rename  each time
 tmux::windows::select  each time
+widget::call  asks
+widget::feed  asks
+widget::native-ui  asks
+widgets::guide  read
+widgets::keep  asks
+widgets::list  read
+widgets::on-change  asks
+widgets::on-event  asks
+widgets::open  asks
+widgets::read  read
+widgets::remove  each time
+widgets::report  asks
+widgets::write  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read
