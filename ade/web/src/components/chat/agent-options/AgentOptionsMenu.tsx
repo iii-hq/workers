@@ -74,12 +74,12 @@ function requestsNote(
     case 'Allows edits':
       return `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
     case 'Allows all':
-      return `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
+      return `acp-client allows every approval in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
     case null:
       if (permissionMode === null) return 'This chat shows you each request.'
       return permissionMode === 'full'
-        ? 'This chat is on Full, so every request is allowed. Switch to Manual to be asked.'
-        : 'This chat shows you each request. On Full, every request is allowed.'
+        ? 'This chat is on Full, so every approval is allowed. Switch to Manual to be asked.'
+        : 'This chat shows you each request. On Full, every approval is allowed.'
   }
 }
 

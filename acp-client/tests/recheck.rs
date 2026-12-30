@@ -33,6 +33,8 @@ const TABLE: &[Builtin] = &[Builtin {
     moves_sessions: false,
     account_family: None,
     app_server: None,
+    env: &[],
+    shared_name: false,
     asks_in: &[],
 }];
 

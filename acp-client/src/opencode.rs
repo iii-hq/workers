@@ -32,7 +32,7 @@ pub(crate) async fn installed(spec: &SpawnSpec<'_>) -> bool {
     let version = process::read_output(
         Path::new(spec.command),
         &["--version"],
-        &process::env_of(spec),
+        &process::env_of(spec).0,
         spec.cwd,
         1024,
         Duration::from_secs(10),
@@ -45,7 +45,7 @@ pub(crate) async fn installed(spec: &SpawnSpec<'_>) -> bool {
         Some((major, _)) => major == 2,
         // Some launchers leave stdout empty. Check the same version-specific
         // command as a chat that asks, without changing any rules.
-        None => list(spec, &process::env_of(spec), true).await.is_ok(),
+        None => list(spec, &process::env_of(spec).0, true).await.is_ok(),
     }
 }
 
@@ -145,7 +145,7 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Res
             "this version is too old for it, 1.{OLDEST} or a later one isn't"
         ));
     }
-    let mut env = process::env_of(spec);
+    let mut env = process::env_of(spec).0;
     // The version is from when it last ran: it may be another by now.
     let told = generation(version).is_some_and(|(major, _)| major >= 2);
     let (second, agents) = match list(spec, &env, told).await {

@@ -56,7 +56,7 @@ pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>, resume: Option<&str>) -
 /// Keep the minimum at the oldest release exercised by real-agents.sh.
 fn version(spec: &crate::process::SpawnSpec<'_>) -> impl Future<Output = Option<String>> + use<> {
     let program = PathBuf::from(spec.command);
-    let env = crate::process::env_of(spec);
+    let env = crate::process::env_of(spec).0;
     let cwd = spec.cwd.to_path_buf();
     async move {
         let output = crate::process::read_output(

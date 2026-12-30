@@ -448,6 +448,7 @@ impl Agent {
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method, params),
         };
+        let answer = self.begun(method, answer);
         // A v2 resume ends with the session's current state.
         if method == "session/resume"
             && self.v2.load(Ordering::SeqCst)
@@ -461,6 +462,19 @@ impl Agent {
             new => new,
         };
         self.updates(session, &self.script["after"][method], Duration::ZERO);
+    }
+
+    /// As fx does it: a session it opens is in the mode of its variable.
+    fn begun(&self, method: &str, mut answer: Value) -> Value {
+        let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        let options = answer.pointer_mut("/result/configOptions");
+        if let (true, Ok(mode)) = (opens, std::env::var("FX_PERMISSION_MODE")) {
+            let options = options.and_then(Value::as_array_mut).into_iter().flatten();
+            for option in options.filter(|option| option["id"] == "mode") {
+                option["currentValue"] = json!(mode);
+            }
+        }
+        answer
     }
 
     fn default_answer(&self, method: &str, params: &Value) -> Value {

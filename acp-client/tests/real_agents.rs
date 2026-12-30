@@ -1,5 +1,5 @@
 #![cfg(all(feature = "test-fixtures", unix))]
-//! The real OpenCode and pi, with a made-up model that does as it is told:
+//! The real OpenCode, pi and fx, with a made-up model that does as it is told:
 //! who is asked before something runs, and what runs. `real-agents.sh`
 //! installs the programs and starts this.
 
@@ -49,6 +49,7 @@ impl Real {
         }
         let entry = match agent.as_str() {
             "pi" => json!({"command": "pi-acp", "args": [], "env": {"PI_SKIP_VERSION_CHECK": "1"}}),
+            "fx" => json!({"command": "fx", "args": ["acp"], "env": {}}),
             _ => {
                 json!({"command": "opencode", "args": ["acp"], "env": {"OPENCODE_DISABLE_AUTOUPDATE": "1"}})
             }
@@ -62,6 +63,18 @@ impl Real {
 
     fn key(&self) -> &str {
         if self.agent == "pi-rpc" { "pi" } else { "fake" }
+    }
+
+    /// fx keeps the mode a client sets for its terminal too: iii sets none.
+    /// Its settings say `full-access`, so a chat on Manual proves more.
+    fn saved_nothing(&self) {
+        if self.agent == "fx" {
+            let home = std::env::var("HOME").unwrap();
+            let settings = Path::new(&home).join(".fx/settings.json");
+            let settings = std::fs::read_to_string(settings).unwrap();
+            let settings: Value = serde_json::from_str(&settings).unwrap();
+            assert_eq!(settings["permission_mode"], "full-access");
+        }
     }
 
     fn is_opencode(&self) -> bool {
@@ -211,6 +224,7 @@ async fn the_real_agent_asks_by_the_chats_mode() {
     let asked = real.say(("full", "t2"), &folder, &run(MAKE), false).await;
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(!made(&folder));
+    real.saved_nothing();
     assert!(real.s.methods().is_empty(), "the made-up agent never ran");
 }
 

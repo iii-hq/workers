@@ -60,6 +60,7 @@ pub(crate) fn spawn(
         format!("--port={port}"),
     ]);
     let variables: serde_json::Map<String, Value> = process::env_of(spec)
+        .0
         .into_iter()
         .filter(|(key, _)| {
             !key.eq_ignore_ascii_case("OPENCODE_PASSWORD")

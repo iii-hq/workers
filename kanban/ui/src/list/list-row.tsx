@@ -165,6 +165,7 @@ export const ListRow = memo(function ListRow({
           disabled={busy}
           iconOnly
           onChange={(assignee) => onEdit(ticket, { assignee })}
+          owner={ticket.assignee_owner}
           value={ticket.assignee}
         />
       </span>
