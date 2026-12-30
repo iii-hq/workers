@@ -628,14 +628,7 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [
-    attachFiles,
-    composerId,
-    editorRef,
-    externalInput,
-    sessionId,
-    setWaiting,
-  ])
+  }, [attachFiles, composerId, editorRef, externalInput, sessionId, setWaiting])
 
   return {
     files,
