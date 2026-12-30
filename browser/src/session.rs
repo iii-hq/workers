@@ -167,7 +167,12 @@ fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::R
     create_private_dir_in(&std::env::temp_dir(), prefix, owner, nonce)
 }
 
-fn create_private_dir_in(root: &std::path::Path, prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
+fn create_private_dir_in(
+    root: &std::path::Path,
+    prefix: &str,
+    owner: &str,
+    nonce: u128,
+) -> std::io::Result<PathBuf> {
     let path = root.join(format!(
         "{prefix}-{}-{owner}-{nonce:032x}",
         std::process::id()
@@ -1543,7 +1548,7 @@ pub struct Session {
     navigation_error: Mutex<Option<String>>,
     /// File-input staging directories retained while Chromium may still read
     /// their paths, then removed on stop.
-    upload_root: Option<PathBuf>,
+    upload_root: PathBuf,
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
     /// The windows its page opened, until an agent hears of them.
@@ -1862,9 +1867,9 @@ impl Session {
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
-        let root = self.upload_root.clone().unwrap_or_else(std::env::temp_dir);
-        let path = crate::profile::create_private_dir(&root)
-            .and_then(|()| create_private_dir_in(&root, "iii-browser-upload", &owner, temp_nonce()))
+        let root = &self.upload_root;
+        let path = crate::profile::create_private_dir(root)
+            .and_then(|()| create_private_dir_in(root, "iii-browser-upload", &owner, temp_nonce()))
             .map_err(|error| format!("create upload staging dir failed: {error}"))?;
         upload_dirs.push(path.clone());
         Ok(path)
@@ -1952,7 +1957,8 @@ impl Session {
 
     /// The tab's streams changed (held lock).
     fn note_streams(&self, streams: &Streams) {
-        if self.stream_viewers.swap(streams.count(), Ordering::Relaxed) != streams.count() {
+        let count = streams.count();
+        if self.stream_viewers.swap(count, Ordering::Relaxed) != count {
             self.tab.rearm_idle();
             self.painting.changed.notify_one();
         }
@@ -2578,6 +2584,9 @@ pub struct Sessions {
     counter: AtomicU64,
     browsers: browsers::Browsers,
     own_ports: own_browsers::Ports,
+    /// Outside every profile. Known even while a private tab closes and
+    /// its files are still being removed.
+    temporary_uploads: PathBuf,
     /// The browser profiles there are.
     pub profiles: Profiles,
     /// The ids of the tabs that were closed to agents when they closed, and of
@@ -2625,6 +2634,11 @@ impl Sessions {
             counter: AtomicU64::new(0),
             browsers: browsers::Browsers::default(),
             own_ports: own_browsers::Ports::default(),
+            temporary_uploads: std::env::temp_dir().join(format!(
+                "iii-browser-upload-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            )),
             profiles: Profiles::load(
                 data_dir.join("profiles.json"),
                 &data_dir.join(profiles::OWN_PROFILES),
@@ -3191,7 +3205,7 @@ impl Sessions {
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
-            upload_root: tab.persists().then(|| self.uploads_dir_of(tab.profile_id())),
+            upload_root: self.upload_root(tab.as_ref()),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             opened: Mutex::default(),
@@ -3753,7 +3767,7 @@ impl Sessions {
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
-            upload_root: tab.persists().then(|| self.uploads_dir_of(tab.profile_id())),
+            upload_root: self.upload_root(tab.as_ref()),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             opened: Mutex::default(),
@@ -5356,6 +5370,7 @@ impl Sessions {
                 session.remove_upload_dirs();
             }
         }
+        let _ = std::fs::remove_dir(&self.temporary_uploads);
         // Side by side too: each writes a profile, and none waits for another.
         let browser = self.close_every_browser(STOP_CLOSE_GRACE);
         if tokio::time::timeout(STOP_BROWSER_GRACE, browser)

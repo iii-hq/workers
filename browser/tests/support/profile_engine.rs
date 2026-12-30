@@ -172,20 +172,41 @@ pub fn viewer_calls(id: &Value) -> Vec<(&'static str, Value)> {
     let viewer = json!({ "session_id": id, "viewer_id": "phone" });
     vec![
         ("browser::field::get", viewer.clone()),
-        ("browser::field::edit", json!({"session_id": id, "viewer_id": "phone", "field":"f1", "secret_edits":[]})),
+        (
+            "browser::field::edit",
+            json!({"session_id": id, "viewer_id": "phone", "field":"f1", "secret_edits":[]}),
+        ),
         ("browser::field::step", json!({"session_id": id, "step":1})),
         ("browser::ask::get", json!({"session_id": id})),
-        ("browser::ask::answer", json!({"session_id": id, "ask_id":"a1", "secret_answer":{"ok":false}})),
-        ("browser::ask::file", json!({"session_id": id, "ask_id":"a1", "secret_file":{"n":0,"name":"a","at":0,"size":1,"data":"YQ=="}})),
-        ("browser::frame", json!({"session_id": id, "viewer_id":"phone", "wait_ms":1})),
+        (
+            "browser::ask::answer",
+            json!({"session_id": id, "ask_id":"a1", "secret_answer":{"ok":false}}),
+        ),
+        (
+            "browser::ask::file",
+            json!({"session_id": id, "ask_id":"a1", "secret_file":{"n":0,"name":"a","at":0,"size":1,"data":"YQ=="}}),
+        ),
+        (
+            "browser::frame",
+            json!({"session_id": id, "viewer_id":"phone", "wait_ms":1}),
+        ),
         ("browser::screencast::start", viewer.clone()),
         ("browser::screencast::stop", viewer.clone()),
         ("browser::stream::start", viewer.clone()),
-        ("browser::stream::answer", json!({"session_id": id,"viewer_id":"phone","sdp":"answer"})),
+        (
+            "browser::stream::answer",
+            json!({"session_id": id,"viewer_id":"phone","sdp":"answer"}),
+        ),
         ("browser::stream::renew", viewer.clone()),
         ("browser::stream::stop", viewer),
-        ("browser::act", json!({"session_id": id, "action":"scroll", "delta_y":1, "ghost_cursor":false})),
-        ("browser::resize", json!({"session_id": id, "width":400,"height":700,"fit":true})),
+        (
+            "browser::act",
+            json!({"session_id": id, "action":"scroll", "delta_y":1, "ghost_cursor":false}),
+        ),
+        (
+            "browser::resize",
+            json!({"session_id": id, "width":400,"height":700,"fit":true}),
+        ),
         ("browser::history", json!({"session_id": id, "action":"back"})),
     ]
 }

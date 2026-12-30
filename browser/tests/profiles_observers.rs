@@ -222,40 +222,71 @@ async fn an_all_tab_observer_cannot_hold_a_closed_profiles_question() {
     if !private_home::in_child() {
         return;
     }
-    let Some(world) = World::start().await else { return };
+    let Some(world) = World::start().await else {
+        return;
+    };
     let site = serve_site();
     let start = json!({"url": format!("{site}/check")});
-    let tab = world.ask(false, functions::SESSIONS_START_ID, start).await.unwrap();
+    let tab = world
+        .ask(false, functions::SESSIONS_START_ID, start)
+        .await
+        .unwrap();
     let id = tab["session_id"].as_str().unwrap();
     let observer = OTHERS[0];
-    world.caller.register_function(observer, RegisterFunction::new(|_: Value| {
-        Ok::<_, iii_sdk::errors::Error>(json!(null))
-    }));
-    let all = world.caller.observe(Source::function(events::ON_ASK_EVENT_FN), observer);
-    timeout(Duration::from_secs(30), all.ready()).await.unwrap().unwrap();
+    world.caller.register_function(
+        observer,
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::errors::Error>(json!(null))),
+    );
+    let all = world
+        .caller
+        .observe(Source::function(events::ON_ASK_EVENT_FN), observer);
+    timeout(Duration::from_secs(30), all.ready())
+        .await
+        .unwrap()
+        .unwrap();
     let emitter = Emitter::for_iii(world.worker.clone());
     assert!(emitter.is_observed(EventKind::AskEvent, id));
     let read = json!({"session_id": id});
-    world.ask(true, functions::ASK_GET_ID, read.clone()).await.unwrap();
+    world
+        .ask(true, functions::ASK_GET_ID, read.clone())
+        .await
+        .unwrap();
     let script = "setTimeout(() => document.title = confirm('Stay?') ? 'yes' : 'no', 1); 0";
-    world.ask(false, functions::EVALUATE_ID, json!({"session_id": id, "expression":script})).await.unwrap();
+    let run = json!({ "session_id": id, "expression": script });
+    world.ask(false, functions::EVALUATE_ID, run).await.unwrap();
     let question = timeout(Duration::from_secs(10), async {
         loop {
-            let pending = world.ask(true, functions::ASK_GET_ID, read.clone()).await.unwrap();
+            let pending = world
+                .ask(true, functions::ASK_GET_ID, read.clone())
+                .await
+                .unwrap();
             if let Some(ask) = pending["asks"].get(0) {
                 break ask["id"].clone();
             }
             sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("the agent sees the question before the change");
-    world.ask(false, "browser::profiles::set-agents", json!({"profile":"default", "agents":false})).await.unwrap();
+    })
+    .await
+    .expect("the agent sees the question before the change");
+    let close = json!({ "profile": "default", "agents": false });
+    world
+        .ask(false, "browser::profiles::set-agents", close)
+        .await
+        .unwrap();
     assert!(!emitter.is_observed(EventKind::AskEvent, id));
     let late = json!({"session_id":id,"ask_id":question,"secret_answer":{"ok":true}});
-    let refused = world.ask(true, functions::ASK_ANSWER_ID, late).await.unwrap_err();
+    let refused = world
+        .ask(true, functions::ASK_ANSWER_ID, late)
+        .await
+        .unwrap_err();
     assert!(refused.contains("agents may not use"), "{refused}");
     let title = json!({"session_id":id, "expression":"document.title"});
-    let result = timeout(Duration::from_secs(8), world.ask(false, functions::EVALUATE_ID, title)).await;
-    assert_eq!(result.expect("nobody eligible watches").unwrap()["value"], "no");
+    let evaluate = world.ask(false, functions::EVALUATE_ID, title);
+    let result = timeout(Duration::from_secs(8), evaluate)
+        .await
+        .expect("nobody eligible watches")
+        .unwrap();
+    assert_eq!(result["value"], "no");
     all.dispose().await.unwrap();
     world.end().await;
 }

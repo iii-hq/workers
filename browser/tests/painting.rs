@@ -305,7 +305,9 @@ async fn a_pulling_viewer_keeps_the_tab_drawing_until_it_leaves() {
         lease_ms: 120_000,
     };
     sessions.join_viewer(&tab, &lease, false).await.unwrap();
-    let pull = tab.pulls.pull("phone", None, tab.latest_seq(), Duration::from_secs(3));
+    let pull = tab
+        .pulls
+        .pull("phone", None, tab.latest_seq(), Duration::from_secs(3));
     assert!(!matches!(pull.await, Answer::Gone));
     two_minutes().await;
     assert!(tab.watched());

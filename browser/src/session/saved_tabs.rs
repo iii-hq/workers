@@ -162,7 +162,10 @@ mod tests {
             by: crate::field::By::Page,
         });
         let merged = merge(store(2, &[("b1", None, 20)]), work);
-        assert_eq!(ids(&merged), [("b4", Some("a1")), ("b3", Some("a1")), ("b1", None)]);
+        assert_eq!(
+            ids(&merged),
+            [("b4", Some("a1")), ("b3", Some("a1")), ("b1", None)]
+        );
         let window = merged.tabs[1].window.as_ref().unwrap();
         assert_eq!(window.opener, "b4");
         assert_eq!(window.first, "b4");

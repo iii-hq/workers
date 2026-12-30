@@ -476,7 +476,10 @@ impl Asks {
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.lock().open.iter().any(|open| open.is_held() || open.since.elapsed() < waits())
+        self.lock()
+            .open
+            .iter()
+            .any(|open| open.is_held() || open.since.elapsed() < waits())
     }
 
     pub(crate) fn screens_only(&self) {
@@ -1183,7 +1186,11 @@ impl Session {
     }
 
     /// `browser::ask::get`.
-    pub async fn read_asks(self: &Arc<Self>, emitter: &Arc<Emitter>, for_others: bool) -> Result<AskEvent, String> {
+    pub async fn read_asks(
+        self: &Arc<Self>,
+        emitter: &Arc<Emitter>,
+        for_others: bool,
+    ) -> Result<AskEvent, String> {
         if self.has_fields() {
             if for_others {
                 self.asks().lock().others_looked = Some(Instant::now());
@@ -1409,7 +1416,12 @@ impl Session {
     }
 
     /// `browser::ask::answer`: false when nothing waits for it any more.
-    pub(crate) async fn answer_ask(self: &Arc<Self>, id: &str, answer: Answer, allowed: &(dyn Fn() -> bool + Sync)) -> Result<bool, String> {
+    pub(crate) async fn answer_ask(
+        self: &Arc<Self>,
+        id: &str,
+        answer: Answer,
+        allowed: &(dyn Fn() -> bool + Sync),
+    ) -> Result<bool, String> {
         if answer.ok != Some(false) {
             self.end_denied(id).await?;
         }
@@ -1510,7 +1522,10 @@ impl Session {
                 }
             }
             To::Files(doc, n, node, folder, came) => {
-                let given = self.give_files(&doc, n, node, folder, came, || allowed.is_none_or(|check| check()).then_some(ok)).await;
+                let permission = || allowed.is_none_or(|check| check()).then_some(ok);
+                let given = self
+                    .give_files(&doc, n, node, folder, came, permission)
+                    .await;
                 given.map(|(done, given)| {
                     files = ok.then_some(given);
                     done
@@ -1593,7 +1608,12 @@ impl Session {
     }
 
     /// `browser::ask::file`: false when nothing waits for it any more.
-    pub(crate) async fn ask_file(self: &Arc<Self>, id: &str, piece: Piece, allowed: &(dyn Fn() -> bool + Sync)) -> Result<bool, String> {
+    pub(crate) async fn ask_file(
+        self: &Arc<Self>,
+        id: &str,
+        piece: Piece,
+        allowed: &(dyn Fn() -> bool + Sync),
+    ) -> Result<bool, String> {
         let data = {
             let data = STANDARD.decode(&piece.data);
             data.map_err(|_| "the piece is not base64")?
@@ -1704,7 +1724,7 @@ pub async fn follow(
             };
             session.keep_asks(&emitter);
             let pending = session.asks().pending();
-            if held != pending {
+            if held != pending || !open {
                 session.questions_changed();
                 held = pending;
             }

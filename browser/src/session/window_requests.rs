@@ -19,7 +19,11 @@ pub(super) struct Requests(Mutex<HashMap<String, CdpSession>>);
 impl Requests {
     /// Called only once the normal gate is listening.
     pub(super) fn hand_over(&self, target: &str) {
-        let page = self.0.lock().unwrap_or_else(|p| p.into_inner()).remove(target);
+        let page = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(target);
         if let Some(page) = page {
             drop(page.send("Fetch.disable", json!({})));
         }
@@ -38,22 +42,30 @@ async fn arm(page: &CdpSession) -> bool {
 }
 
 impl Sessions {
-    pub(super) async fn guard_windows(self: &Arc<Self>, shared: &Arc<SharedBrowser>) -> Result<(), String> {
+    pub(super) async fn guard_windows(
+        self: &Arc<Self>,
+        shared: &Arc<SharedBrowser>,
+    ) -> Result<(), String> {
         if shared.engine != BrowserEngine::Chromium {
             return Ok(());
         }
         // Separate from chromiumoxide: its page is handed over only after
         // the site has answered. No tab is opened before this is ready.
         let client = CdpClient::connect_websocket_url(&shared.websocket_address().await)
-            .await.map_err(|_| "could not listen for new browser windows")?;
+            .await
+            .map_err(|_| "could not listen for new browser windows")?;
         let mut events = client.subscribe_any();
-        let attach = client.send("Target.setAutoAttach", json!({
+        let options = json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
             "filter": [{"type":"page"}]
-        })).map_err(|e| e.to_string())?;
-        tokio::time::timeout(ANSWER, attach).await
+        });
+        let attach = client
+            .send("Target.setAutoAttach", options)
+            .map_err(|e| e.to_string())?;
+        tokio::time::timeout(ANSWER, attach)
+            .await
             .map_err(|_| "Chromium did not answer about new windows")?
             .map_err(|e| e.to_string())?;
         let (sessions, browser) = (Arc::downgrade(self), Arc::downgrade(shared));
@@ -67,7 +79,8 @@ impl Sessions {
                 match event.method.as_str() {
                     "Target.attachedToTarget" if p["waitingForDebugger"] == true => {
                         let info = &p["targetInfo"];
-                        let (Some(id), Some(target)) = (p["sessionId"].as_str(), info["targetId"].as_str()) else {
+                        let ids = (p["sessionId"].as_str(), info["targetId"].as_str());
+                        let (Some(id), Some(target)) = ids else {
                             continue;
                         };
                         if let Some(opener) = info["openerId"].as_str() {
@@ -75,29 +88,42 @@ impl Sessions {
                         }
                         let page = client.session(id);
                         let target = target.to_string();
-                        shared.requests.0.lock().unwrap_or_else(|p| p.into_inner())
+                        shared
+                            .requests
+                            .0
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
                             .insert(target.clone(), page.clone());
                         let client = client.clone();
                         tokio::spawn(async move {
                             if arm(&page).await {
                                 drop(page.send("Runtime.runIfWaitingForDebugger", json!({})));
                             } else {
-                                drop(client.send("Target.closeTarget", json!({"targetId": target})));
+                                let close = json!({"targetId": target});
+                                drop(client.send("Target.closeTarget", close));
                             }
                         });
                     }
                     "Target.detachedFromTarget" => {
                         if let Some(id) = p["sessionId"].as_str() {
                             openers.remove(id);
-                            shared.requests.0.lock().unwrap_or_else(|p| p.into_inner())
+                            shared
+                                .requests
+                                .0
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
                                 .retain(|_, page| page.id() != id);
                         }
                     }
                     "Fetch.requestPaused" => {
                         let Some(id) = event.session_id else { continue };
-                        let opener = openers.get(&id).and_then(|target| sessions.session_of(target));
-                        let profile = opener.as_ref()
-                            .filter(|s| s.tab.persists() && s.shared_browser().is_some_and(|b| Arc::ptr_eq(&b, &shared)))
+                        let opener = openers.get(&id).and_then(|t| sessions.session_of(t));
+                        let profile = opener
+                            .as_ref()
+                            .filter(|s| s.tab.persists())
+                            .filter(|s| {
+                                s.shared_browser().is_some_and(|b| Arc::ptr_eq(&b, &shared))
+                            })
                             .map(|s| s.tab.profile_id());
                         let page = client.session(id);
                         answer(&sessions, &page, p, profile);
@@ -121,6 +147,7 @@ fn answer(sessions: &Sessions, page: &CdpSession, params: &Value, profile: Optio
     if allowed {
         drop(page.send("Fetch.continueRequest", json!({"requestId": id})));
     } else {
-        drop(page.send("Fetch.failRequest", json!({"requestId": id, "errorReason": "BlockedByClient"})));
+        let failed = json!({"requestId": id, "errorReason": "BlockedByClient"});
+        drop(page.send("Fetch.failRequest", failed));
     }
 }

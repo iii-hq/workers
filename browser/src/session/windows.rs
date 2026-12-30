@@ -351,6 +351,9 @@ impl Sessions {
         self.windows.0.send_modify(|coming| {
             coming.insert(target.clone(), come);
         });
+        if let Some(session) = self.session_of(&window.opener) {
+            session.painting.changed.notify_one();
+        }
         let (sessions, shared) = (self.clone(), shared.clone());
         tokio::spawn(async move {
             let taken = match own {
@@ -525,9 +528,13 @@ impl Sessions {
         let awake = self.activate_lock.lock().await;
         let slot = self.browsers.slot(&shared.profile);
         let runs = || async {
-            slot.lock().await.as_ref().is_some_and(|now| Arc::ptr_eq(now, shared))
+            slot.lock()
+                .await
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, shared))
         };
-        if !runs().await || !self.get(&opener.id).is_some_and(|live| Arc::ptr_eq(&live, &opener))
+        if !runs().await
+            || !self.get(&opener.id).is_some_and(|live| Arc::ptr_eq(&live, &opener))
             || !opener.shared_browser().is_some_and(|its| Arc::ptr_eq(&its, shared))
         {
             return Err("its browser or tab is closed".to_string());
@@ -752,7 +759,10 @@ impl Sessions {
     }
 
     fn denied(&self, tab: &Tab, url: &str) -> Option<Refusal> {
-        if let Err(why) = self.refuse_own_file_in(tab, url).and_then(|()| self.refuse_control_page(url)) {
+        if let Err(why) = self
+            .refuse_own_file_in(tab, url)
+            .and_then(|()| self.refuse_control_page(url))
+        {
             return Some(why);
         }
         let config = self.config.load();
@@ -777,6 +787,16 @@ impl Sessions {
                 .live_sessions()
                 .iter()
                 .any(|other| other.tab.window.as_ref().is_some_and(is_from))
+    }
+
+    /// Minimizing one Chromium window can hide several pages. A child
+    /// may share it with its opener or another child even after the opener
+    /// closed. It can still sleep on its own.
+    pub(super) fn may_share_window(&self, session: &Session) -> bool {
+        let first = session.tab.first();
+        self.live_sessions()
+            .iter()
+            .any(|other| other.id != session.id && other.tab.first() == first)
     }
 
     fn awake_windows(&self, first: &str) -> usize {

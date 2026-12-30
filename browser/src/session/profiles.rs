@@ -95,6 +95,14 @@ impl Sessions {
         }
     }
 
+    pub(super) fn upload_root(&self, tab: &Tab) -> PathBuf {
+        if tab.persists() {
+            self.uploads_dir_of(tab.profile_id())
+        } else {
+            self.temporary_uploads.clone()
+        }
+    }
+
     pub(super) fn uploads_dir_of(&self, profile: &str) -> PathBuf {
         if profile == DEFAULT_ID {
             self.data_dir.join("uploads")
@@ -104,7 +112,11 @@ impl Sessions {
     }
 
     pub(super) fn upload_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.profiles.all().0.into_iter().map(|p| self.uploads_dir_of(&p.id))
+        self.profiles
+            .all()
+            .0
+            .into_iter()
+            .map(|p| self.uploads_dir_of(&p.id))
     }
 
     /// Collect before the first call, while none of these can be ours.
@@ -362,7 +374,8 @@ impl Sessions {
                         session.note_streams(&streams);
                         viewers
                     };
-                    futures::future::join_all(viewers.open.values().map(|v| super::close_stream(v, "stopped"))).await;
+                    let close = viewers.open.values().map(|v| super::close_stream(v, "stopped"));
+                    futures::future::join_all(close).await;
                 }
                 if self.stop_recording(&tab.id).await.is_some() {
                     ended.push(tab.id.clone());

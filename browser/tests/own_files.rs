@@ -398,8 +398,13 @@ async fn files_chosen_in_a_profile_are_private_and_open_in_no_tab() {
     let scratch = Scratch::new();
     let (sessions, _) = made_up(&scratch);
     let work = sessions.profiles.create("Work", false, 0).unwrap();
-    let root = scratch.data_dir().join("own-profiles").join(&work.id).join("uploads");
-    let tab = open(&sessions, Some("Work"), address(&scratch.0.join("free.txt"))).await;
+    let root = scratch
+        .data_dir()
+        .join("own-profiles")
+        .join(&work.id)
+        .join("uploads");
+    let url = address(&scratch.0.join("free.txt"));
+    let tab = open(&sessions, Some("Work"), url).await;
     let folder = tab.create_upload_dir().unwrap();
     assert_eq!(folder.parent(), Some(root.as_path()));
     for path in [&root, &folder] {
@@ -410,9 +415,22 @@ async fn files_chosen_in_a_profile_are_private_and_open_in_no_tab() {
     for profile in [None, Some(DEFAULT_ID), Some(work.id.as_str())] {
         assert!(sessions.refuse_own_file(&address(&file), profile).is_err());
     }
-    let request = OpenRequest { url: Some(address(&file)), ..OpenRequest::default() };
+    let request = OpenRequest {
+        url: Some(address(&file)),
+        ..OpenRequest::default()
+    };
     assert!(sessions.open(request).await.is_err());
+    let request = OpenRequest {
+        incognito: true,
+        ..OpenRequest::default()
+    };
+    let (private, ..) = sessions.open(request).await.unwrap();
+    let temporary = private.create_upload_dir().unwrap();
+    assert!(!temporary.starts_with(scratch.data_dir()));
+    assert!(sessions.refuse_own_file(&address(&temporary), None).is_err());
+    assert_eq!(temporary.metadata().unwrap().permissions().mode() & 0o077, 0);
     sessions.stop_all().await;
+    assert!(!temporary.exists());
     assert!(!folder.exists());
 }
 
@@ -432,16 +450,24 @@ async fn a_sites_window_runs_in_the_openers_profile_from_its_first_document() {
     let tab = open(&sessions, Some("Work"), address(&free)).await;
     let open_window = |file: &Path| {
         let expression = format!("window.open({}); 0", json!(address(file)));
-        let script = EvaluateParams::builder().expression(expression).user_gesture(true).build().unwrap();
+        let script = EvaluateParams::builder()
+            .expression(expression)
+            .user_gesture(true)
+            .build()
+            .unwrap();
         tab.page.evaluate(script)
     };
-    tab.page.evaluate_expression("onmessage = () => document.title = 'read'; 0").await.unwrap();
+    tab.page
+        .evaluate_expression("onmessage = () => document.title = 'read'; 0")
+        .await
+        .unwrap();
     open_window(&own).await.unwrap();
     open_window(&free).await.unwrap();
     let child = timeout(Duration::from_secs(20), async {
         loop {
             for candidate in sessions.list_tabs() {
-                if candidate.window.as_ref().is_some_and(|w| w.opener == tab.id)
+                let window = candidate.window.as_ref();
+                if window.is_some_and(|w| w.opener == tab.id)
                     && candidate.url() == address(&free)
                     && let Some(live) = sessions.get(&candidate.id)
                 {
@@ -450,7 +476,9 @@ async fn a_sites_window_runs_in_the_openers_profile_from_its_first_document() {
             }
             sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("the ordinary window became a tab");
+    })
+    .await
+    .expect("the ordinary window became a tab");
     assert!(sessions.until_windows_came(&tab).await);
     assert_eq!(title(&tab).await, "Allowed");
     assert_eq!(child.tab.profile_id(), work.id);
@@ -458,6 +486,7 @@ async fn a_sites_window_runs_in_the_openers_profile_from_its_first_document() {
     let browser = child.shared_browser().unwrap();
     assert!(Arc::ptr_eq(&browser, &tab.shared_browser().unwrap()));
     assert!(!Arc::ptr_eq(&browser, &other.shared_browser().unwrap()));
-    assert!(sessions.hidden_from_agents("browser::on-session-started", &json!({"session_id": child.id})));
+    let event = json!({ "session_id": child.id });
+    assert!(sessions.hidden_from_agents("browser::on-session-started", &event));
     sessions.stop_all().await;
 }

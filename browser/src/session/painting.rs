@@ -84,7 +84,7 @@ impl Session {
 
     async fn rest(&self, sessions: &Sessions) {
         let mut minimized = self.painting.minimized.lock().await;
-        if minimized.is_some() || sessions.held(self) {
+        if minimized.is_some() || sessions.held(self) || sessions.may_share_window(self) {
             return;
         }
         let Ok(Ok(window)) = timeout(
