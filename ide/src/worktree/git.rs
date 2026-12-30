@@ -155,7 +155,7 @@ pub async fn look(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, 
 async fn quiet(at: At<'_>, argv: &[String], limit: Duration) -> Result<Output, FsError> {
     let mut cmd = command(at)?;
     cmd.args(&argv[1..]).envs(quiet_git::QUIET_ENV);
-    run(cmd, limit, None, None).await
+    run_for(cmd, limit, None, None).await
 }
 
 /// The same as [`git`] for somebody who waits for it: `setup` hears the percent
@@ -175,10 +175,10 @@ pub async fn git_for(
         // Git keeps quiet for two seconds, and in a pipe says nothing at all.
         cmd.env("GIT_PROGRESS_DELAY", "0");
     }
-    run(cmd, limit, setup, makes).await
+    run_for(cmd, limit, setup, makes).await
 }
 
-async fn run(
+async fn run_for(
     cmd: tokio::process::Command,
     limit: Duration,
     setup: Option<&Setup>,
