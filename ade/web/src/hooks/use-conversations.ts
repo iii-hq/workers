@@ -51,7 +51,6 @@ import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
   draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
@@ -1529,12 +1528,13 @@ export function withServerDraft(
   meta: Pick<SessionMeta, 'draft' | 'draft_attachments'>,
 ): Conversation {
   if (conversation.draft) return conversation
+  const { draftText, draftAttachments } = draftFromMeta(meta)
   return {
     ...conversation,
-    draftText: meta.draft || undefined,
+    draftText,
     draftAttachments: reconcileDraftAttachments(
       conversation.draftAttachments,
-      draftAttachmentsFromMeta(meta),
+      draftAttachments,
     ),
   }
 }
@@ -2759,7 +2759,8 @@ export function useConversations(
         ),
       }
       const there: DraftContent = {
-        text: meta.draft ?? '',
+        // As the composer has it: a file's place is no part of the words.
+        text: draftFromMeta(meta).draftText ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
       if (!isDraftIn(here, there)) {
