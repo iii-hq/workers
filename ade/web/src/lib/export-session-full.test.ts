@@ -141,7 +141,7 @@ function conv(id: string): Conversation {
     id,
     title: 'Root session',
     model: 'openai::gpt-5',
-    messages: [{ id: 'u1', role: 'user', content: 'root msg', createdAt: 1 }],
+    messages: [],
     createdAt: Date.UTC(2025, 0, 1),
     updatedAt: Date.UTC(2025, 0, 1),
   }
@@ -182,23 +182,25 @@ describe('assembleFullExport', () => {
     mockCall.mockReset()
   })
 
-  const childTranscript = [
+  const said = (text: string) => [
     {
       entry_id: 'e1',
       message: {
         role: 'user',
-        content: [{ type: 'text', text: 'child msg' }],
+        content: [{ type: 'text', text }],
         timestamp: 1,
       },
     },
   ]
+  const childTranscript = said('child msg')
 
   it('bundles descendants with a count bullet and -full filename', async () => {
     routeCalls({
       sessions: [meta('root', null), meta('child', 'root', 10)],
       transcripts: { child: childTranscript },
     })
-    const { markdown, filename } = await assembleFullExport(conv('root'))
+    const { markdown, filename, whole } = await assembleFullExport(conv('root'))
+    expect(whole).toBe(true)
     expect(filename).toMatch(/^iii-session-root-full-\d{8}-\d{4}\.md$/)
     expect(markdown).toContain('- Sub-agents: 1')
     expect(markdown).toContain('# Sub-agent: title-child')
@@ -212,8 +214,12 @@ describe('assembleFullExport', () => {
   })
 
   it('degrades to _(unavailable)_ when session discovery fails', async () => {
-    routeCalls({ sessions: new Error('offline') })
-    const { markdown } = await assembleFullExport(conv('root'))
+    routeCalls({
+      sessions: new Error('offline'),
+      transcripts: { root: said('root msg') },
+    })
+    const { markdown, whole } = await assembleFullExport(conv('root'))
+    expect(whole).toBe(false)
     expect(markdown).toContain('- Sub-agents: _(unavailable)_')
     expect(markdown).not.toContain('# Sub-agent:')
     expect(markdown).toContain('root msg')
@@ -228,11 +234,31 @@ describe('assembleFullExport', () => {
       ],
       transcripts: { bad: new Error('boom'), good: childTranscript },
     })
-    const { markdown } = await assembleFullExport(conv('root'))
+    const { markdown, whole } = await assembleFullExport(conv('root'))
+    expect(whole).toBe(false)
     expect(markdown).toContain('- Sub-agents: 2')
     expect(markdown).toContain('# Sub-agent: title-bad')
     expect(markdown).toContain('_(transcript unavailable)_')
     expect(markdown).toContain('# Sub-agent: title-good')
     expect(markdown).toContain('child msg')
+  })
+
+  it('fails when the chat itself cannot be read', async () => {
+    routeCalls({ sessions: [], transcripts: { root: new Error('boom') } })
+    await expect(assembleFullExport(conv('root'))).rejects.toThrow('boom')
+  })
+
+  it('keeps out of a sub-agent what it keeps out of the chat', async () => {
+    routeCalls({
+      sessions: [meta('root', null), meta('child', 'root', 10)],
+      transcripts: { root: said('TOPSECRET'), child: said('TOPSECRET') },
+    })
+    const { markdown } = await assembleFullExport(conv('root'), (messages) =>
+      messages.map((message) =>
+        message.role === 'user' ? { ...message, content: '[hidden]' } : message,
+      ),
+    )
+    expect(markdown).not.toContain('TOPSECRET')
+    expect(markdown.match(/\[hidden\]/g)).toHaveLength(2)
   })
 })

@@ -57,6 +57,9 @@
 - **Select all, then copy, takes the whole chat.** Every loaded message lands on the clipboard, not
   only those near the view, and nothing of the console around the chat. If older messages aren't
   loaded, the first line says so.
+- **A whole chat can be copied or saved.** "Export" in a chat's menu copies it as Markdown, downloads
+  it, or downloads it with its sub-agents; the command palette has the first two. It is the whole chat,
+  also what isn't loaded, and what a worker keeps out of the raw view of its calls stays out here.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

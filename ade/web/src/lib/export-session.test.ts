@@ -17,6 +17,7 @@ import type {
 import {
   buildExportFilename,
   conversationToMarkdown,
+  exportAsMarkdown,
   fetchWorkerVersions,
   formatTimestamp,
   messagesToMarkdown,
@@ -379,6 +380,75 @@ describe('formatTimestamp', () => {
   it('renders ISO timestamps', () => {
     expect(formatTimestamp(Date.UTC(2025, 0, 1, 12, 0, 0))).toBe(
       '2025-01-01T12:00:00.000Z',
+    )
+  })
+})
+
+describe('exportAsMarkdown', () => {
+  const stored = [
+    {
+      entry_id: 'e1',
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: 'from the start' }],
+        timestamp: 1,
+      },
+    },
+  ]
+  const answer = (transcript: unknown) =>
+    mockCall.mockImplementation((id: string) =>
+      id === 'session::messages'
+        ? transcript instanceof Error
+          ? Promise.reject(transcript)
+          : Promise.resolve({ messages: transcript, next_cursor: null })
+        : Promise.resolve({ workers: [] }),
+    )
+  const hello: Message = {
+    id: 'u9',
+    role: 'user',
+    content: 'the end',
+    createdAt: 9,
+  }
+
+  it('reads the chat, whatever is loaded of it here', async () => {
+    answer(stored)
+    const closed = { ...baseConversation(), hydrated: false }
+    expect(await exportAsMarkdown(closed)).toContain('from the start')
+    // A local row of the page (a notice) isn't part of the chat.
+    const loaded = { ...baseConversation([hello]), hydrated: true }
+    const out = await exportAsMarkdown(loaded)
+    expect(out).toContain('from the start')
+    expect(out).not.toContain('the end')
+  })
+
+  it('fails rather than leaving a hole, also after a load that failed', async () => {
+    answer(new Error('offline'))
+    // What a failed load leaves behind: it counts as loaded.
+    const failed = { ...baseConversation([hello]), hydrated: true }
+    await expect(exportAsMarkdown(failed)).rejects.toThrow('offline')
+    // A draft is only here.
+    const draft = { ...failed, draft: true }
+    expect(await exportAsMarkdown(draft)).toContain('the end')
+  })
+
+  it('names the pictures of a reply without fetching them', async () => {
+    answer([
+      {
+        entry_id: 'e1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'image', mime: 'image/png', attachment_id: 'a1' }],
+          timestamp: 1,
+        },
+      },
+    ])
+    expect(await exportAsMarkdown(baseConversation())).toContain(
+      '## Assistant\n**Pictures:** `image 1` (image/png)',
+    )
+    expect(mockCall).toHaveBeenCalledWith(
+      'session::messages',
+      expect.objectContaining({ include_image_data: false }),
+      undefined,
     )
   })
 })

@@ -383,6 +383,10 @@ export function getExtPages(): readonly RegisteredPage[] {
   return pagesStore.get()
 }
 
+export function getExtRenderers(): readonly RegisteredRenderer[] {
+  return renderersStore.get()
+}
+
 export function getExtObserverActivityRenderers(): readonly RegisteredObserverActivityRenderer[] {
   return observerActivityRenderersStore.get()
 }
@@ -466,6 +470,23 @@ export function getExtProviderConfigForm(
 
 export function getUiAssetsStatus(): UiAssetsStatus {
   return uiAssetsStatusStore.get()
+}
+
+/** Resolves once the workers' scripts are in, or won't come. */
+export function whenUiAssetsSettled(timeoutMs: number): Promise<void> {
+  if (getUiAssetsStatus() !== 'loading') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const unsubscribe = uiAssetsStatusStore.subscribe(() => {
+      if (getUiAssetsStatus() === 'loading') return
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    })
+    const timer = setTimeout(() => {
+      unsubscribe()
+      reject(new Error('The workers’ pages did not load.'))
+    }, timeoutMs)
+  })
 }
 
 export function setUiAssetsStatus(status: UiAssetsStatus): void {

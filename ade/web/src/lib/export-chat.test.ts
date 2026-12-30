@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const mockCall = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: () => Promise.resolve({ call: mockCall }),
+}))
+
+import type { Conversation } from '@/types/chat'
+import { exportChat } from './export-chat'
+import {
+  registerExtObserverActivityRenderer,
+  registerExtRenderer,
+  setUiAssetsStatus,
+} from './ui-slots'
+
+const chat: Conversation = {
+  id: 's-1',
+  title: 'Chat',
+  model: null,
+  messages: [],
+  hydrated: false,
+  createdAt: 1,
+  updatedAt: 1,
+}
+const call = (id: string, functionId: string, args: unknown) => ({
+  entry_id: `e_${id}`,
+  message: {
+    role: 'assistant',
+    content: [
+      { type: 'function_call', id, function_id: functionId, arguments: args },
+    ],
+    timestamp: 1,
+  },
+})
+const result = (id: string, text: string) => ({
+  entry_id: `e_${id}_result`,
+  message: {
+    role: 'function_result',
+    function_call_id: id,
+    function_id: '',
+    content: [{ type: 'text', text }],
+    details: null,
+    is_error: false,
+    timestamp: 1,
+  },
+})
+const login = [call('c1', 'cloud::login', { token: 'TOPSECRET' })]
+
+let offs: (() => void)[] = []
+let copied: string[]
+let takes: boolean
+
+/** As a worker's page does it: everything of its functions is hidden. */
+const hideCalls = (functionId: string) =>
+  offs.push(
+    registerExtRenderer({
+      scope: 'cloud',
+      path: 'cloud/page.js',
+      renderer: {
+        id: 'cloud',
+        isMatch: (id) => id === functionId,
+        tryRender: () => null,
+        redactRaw: () => '[hidden]',
+      },
+    }),
+  )
+const reads = () =>
+  mockCall.mock.calls.filter(([id]) => id === 'session::messages').length
+const store = (messages: unknown[]) =>
+  mockCall.mockImplementation(async (id: string) =>
+    id === 'session::messages'
+      ? { messages, next_cursor: null }
+      : { workers: [] },
+  )
+
+beforeEach(() => {
+  copied = []
+  takes = true
+  vi.stubGlobal('ClipboardItem', undefined)
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (text: string) => {
+        if (!takes) throw new Error('no click')
+        copied.push(text)
+      },
+    },
+  })
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+afterEach(() => {
+  for (const off of offs) off()
+  offs = []
+  setUiAssetsStatus('unavailable')
+  mockCall.mockReset()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('keeps out what a worker keeps out of its calls, also when its page loads late', async () => {
+  store(login)
+  setUiAssetsStatus('loading')
+  const done = exportChat('copy', chat)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(copied).toEqual([])
+  hideCalls('cloud::login')
+  setUiAssetsStatus('ready')
+  await done
+  expect(copied).toHaveLength(1)
+  expect(copied[0]).toContain('[hidden]')
+  expect(copied[0]).not.toContain('TOPSECRET')
+})
+
+it('keeps out what a worker keeps out of what its observers report', async () => {
+  store([
+    call('c1', 'harness::observe', { function_id: 'mail::on-new' }),
+    result('c1', JSON.stringify({ observer_id: 'o1' })),
+    {
+      entry_id: 'e_fire_o1_1',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[notification] mail: {"body":"TOPSECRET"}' },
+        ],
+        timestamp: 2,
+      },
+    },
+  ])
+  offs.push(
+    registerExtObserverActivityRenderer({
+      scope: 'mail',
+      path: 'mail/page.js',
+      renderer: {
+        id: 'mail',
+        isMatch: (id) => id === 'mail::on-new',
+        tryRender: () => null,
+        redactRaw: () => '[hidden]',
+      },
+    }),
+  )
+  await exportChat('copy', chat)
+  expect(copied[0]).toContain('[notification] mail: [hidden]')
+  expect(copied[0]).not.toContain('TOPSECRET')
+})
+
+it('runs once, however often it is asked for meanwhile', async () => {
+  store(login)
+  await Promise.all([exportChat('copy', chat), exportChat('copy', chat)])
+  expect(reads()).toBe(1)
+  expect(copied).toHaveLength(1)
+})
+
+it('has the text ready for the next try when the browser refused it', async () => {
+  store(login)
+  takes = false
+  await exportChat('copy', chat)
+  takes = true
+  await exportChat('copy', chat)
+  expect(copied).toHaveLength(1)
+  expect(reads()).toBe(1)
+  // Copied once, it is read again.
+  await exportChat('copy', chat)
+  expect(reads()).toBe(2)
+})
