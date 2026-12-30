@@ -375,17 +375,19 @@ it('ignores an older catch-up answer after another window supplies its draft', a
   await boot('before')
   const answer = answersLater()
   await open()
-  await act(async () => api.heardDraft({
-    id: 's_1',
-    page: 'other-window',
-    n: 1,
-    since: 0,
-    heard: {},
-    savedAt: Date.now(),
-    text: 'newer window words',
-    files: [],
-    over: { text: 'before', attachmentIds: [] },
-  }))
+  await act(async () =>
+    api.heardDraft({
+      id: 's_1',
+      page: 'other-window',
+      n: 1,
+      since: 0,
+      heard: {},
+      savedAt: Date.now(),
+      text: 'newer window words',
+      files: [],
+      over: { text: 'before', attachmentIds: [] },
+    }),
+  )
   await answer(session('older phone words'))
   expect(text()).toBe('newer window words')
   await wait(600)
@@ -400,17 +402,19 @@ it('does not resurrect a saved draft after a catch-up read replaced it', async (
   elsewhere('the phone replaced them')
   await comeBack()
   expect(text()).toBe('the phone replaced them')
-  await act(async () => api.heardDraft({
-    id: 's_1',
-    page: 'other-window',
-    n: 1,
-    since: 0,
-    heard: {},
-    savedAt: Date.now(),
-    text: 'the next edit',
-    files: [],
-    over: { text: 'the phone replaced them', attachmentIds: [] },
-  }))
+  await act(async () =>
+    api.heardDraft({
+      id: 's_1',
+      page: 'other-window',
+      n: 1,
+      since: 0,
+      heard: {},
+      savedAt: Date.now(),
+      text: 'the next edit',
+      files: [],
+      over: { text: 'the phone replaced them', attachmentIds: [] },
+    }),
+  )
   expect(text()).toBe('the next edit')
 })
 

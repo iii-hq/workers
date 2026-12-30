@@ -350,3 +350,42 @@ it('a queued message says nothing of a file that was stored with it', async () =
   expect(document.body.textContent).toContain('stored.csv')
   expect(marked()).toEqual(['refused.csv'])
 })
+
+it('returns a held answer on Stop and releases its window guard once', async () => {
+  const queueMessage = vi.fn(async () => {})
+  await open({ ...chat, hydrated: false }, { id: 'real', queueMessage })
+  await write('My draft')
+  await act(async () => insertIntoComposer('The held answer', { submit: true }))
+  expect(await underWay()).toBe(true)
+  await stop()
+  expect(draft.text).toContain('My draft')
+  expect(draft.text?.match(/The held answer/g)).toHaveLength(1)
+  expect(await underWay()).toBe(false)
+  await open(chat, { id: 'real', queueMessage })
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(draft.text?.match(/The held answer/g)).toHaveLength(1)
+})
+
+it('protects the first draft before clearing it and waits for the queue', async () => {
+  const order: string[] = []
+  mocks.ctx = {
+    ...mocks.ctx,
+    beginFirstSend: () => order.push('first send'),
+    setDraftText: (_id: string, text: string) => {
+      if (text === '') order.push('cleared')
+      draft.text = text
+    },
+  }
+  let take = () => {}
+  await open(
+    { ...chat, draft: true, status: 'working' },
+    { queueMessage: () => new Promise((resolve) => (take = resolve)) },
+  )
+  await write('The first message')
+  order.length = 0
+  await send()
+  expect(order.slice(0, 2)).toEqual(['first send', 'cleared'])
+  expect(await underWay()).toBe(true)
+  await act(async () => take())
+  expect(await underWay()).toBe(false)
+})

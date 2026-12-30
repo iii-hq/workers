@@ -2759,6 +2759,7 @@ export function useConversations(
       draftSaveChainRef.current.has(id) ||
       draftUploadChainRef.current.has(id) ||
       unsavedDraftsRef.current.has(id) ||
+      sentDraftsRef.current.has(id) ||
       draftSync.isUnread(id)
     )
       return true

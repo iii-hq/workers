@@ -702,6 +702,7 @@ export function App({
       onShowTarget={showTarget}
     >
       <WindowTitle
+        sessionId={ownChat ?? undefined}
         screens={view === 'configuration' ? [] : workspace.activeTab.screens}
         shown={mobilePanelIndex}
       />

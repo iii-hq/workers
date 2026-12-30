@@ -17,10 +17,13 @@ const APP_NAME = 'iii ADE'
 export function WindowTitle({
   screens,
   shown,
+  sessionId,
 }: {
   screens: readonly (TabScreen | null)[]
   /** A phone shows one of them at a time: this one. */
   shown: number
+  /** A dedicated window keeps its own chat in the title, including beside pages. */
+  sessionId?: string
 }) {
   // As WorkspacePanes does it.
   const single = useMediaQuery('(width < 40rem)')
@@ -30,11 +33,13 @@ export function WindowTitle({
   const installed = useMediaQuery('(display-mode: standalone)')
   const { activeId, conversations, conversationRecords } = useConversationsCtx()
   // Beside the chat the list follows, others can stand in panes of their own.
-  const chatId = onScreen.includes(CHAT_SCREEN)
-    ? activeId
-    : onScreen
-        .map((screen) => screen && sessionIdForChatScreen(screen))
-        .find(Boolean)
+  const chatId =
+    sessionId ??
+    (onScreen.includes(CHAT_SCREEN)
+      ? activeId
+      : onScreen
+          .map((screen) => screen && sessionIdForChatScreen(screen))
+          .find(Boolean))
   const chat = (conversationRecords ?? conversations).find(
     (row) => row.id === chatId,
   )

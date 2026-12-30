@@ -96,3 +96,19 @@ it.each<[string, string | null, (TabScreen | null)[]]>([
 ])('says only the app while %s', (_, activeId, screens) => {
   expect(titleOf(activeId, screens)).toBe('iii ADE')
 })
+
+it('keeps a dedicated window on its chat when another pane or settings is shown', () => {
+  context.activeId = 'c2'
+  act(() =>
+    root.render(
+      <WindowTitle
+        sessionId="c1"
+        screens={[chatSessionScreen('c2')]}
+        shown={0}
+      />,
+    ),
+  )
+  expect(document.title).toBe('Fix the login page - iii ADE')
+  act(() => root.render(<WindowTitle sessionId="c1" screens={[]} shown={0} />))
+  expect(document.title).toBe('Fix the login page - iii ADE')
+})

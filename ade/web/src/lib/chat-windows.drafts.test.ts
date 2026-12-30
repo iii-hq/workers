@@ -65,13 +65,13 @@ vi.mock('@/lib/attachments/store', async (original) => ({
     } catch {
       return { blocks: [], uploaded: [], failures: [] }
     }
-    const uploaded = files.map(({ id }) => {
+    const uploaded = files.map(({ id, name }) => {
       let attachmentId = `s-${id}`
       if (server.files.has(attachmentId) || server.copies > 0) {
         attachmentId += `-${server.copies}`
       }
       server.files.add(attachmentId)
-      return { id, attachmentId }
+      return { id, name, attachmentId }
     })
     return { blocks: [], uploaded, failures: [] }
   },

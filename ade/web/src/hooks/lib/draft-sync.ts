@@ -17,6 +17,7 @@ import {
   reconcileDraftAttachments,
   saveDraftWithFiles,
 } from '@/lib/attachments/draft-attachments'
+import { isOffset } from '@/lib/attachments/placement'
 import { refillComposers } from '@/lib/composer-refill'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import { publishLiveDraft } from '@/lib/live-drafts'
@@ -60,7 +61,8 @@ const isFile = (value: unknown) =>
   [value.id, value.name, value.type, value.attachmentId].every(
     (part) => typeof part === 'string',
   ) &&
-  typeof value.size === 'number'
+  typeof value.size === 'number' &&
+  (value.offset === undefined || isOffset(value.offset))
 
 /** What comes in from another page, which may be another version of this one. */
 export function isDraftNews(value: unknown): value is DraftNews {
