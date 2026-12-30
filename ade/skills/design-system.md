@@ -130,20 +130,30 @@ marked `data-active`.
 ### Rows and the chosen one
 
 A row's height is a token apart from the controls in it: `row-sm` 28 px (menus, trees), `row-md`
-32 (navigation, the chat list), `row-lg` 36 (lists, selects), `row-xl` 48 (settings), as
-`h-row-md` or `var(--spacing-row-md)`. Its padding follows. `--spacing-row-gap` is the space
+32 (navigation, the console's `Select`), `row-lg` 36 (lists, `ShadcnSelect`, Settings' navigation),
+`row-xl` 48 (settings rows; the Settings page is half as tall again), as `h-row-md` or
+`var(--spacing-row-md)`. Its padding follows. Rows on a phone and rows of two lines keep their own. `--spacing-row-gap` is the space
 between two rows of a list, `--spacing-group-gap` the one between two groups.
 
-The chosen one is marked by more than its fill: `--selected-weight` and `--selected-ink` (unset,
-every part keeps its own), `--selected-bar` (how wide the bar at the start of the row is, `0px`)
-and `--selected-tick` (`visible` or `hidden`). Read them with a fallback:
-`font-weight: var(--selected-weight, inherit)`.
+The chosen one is marked by more than its fill:
+
+| Token | Without a style | Read by |
+| --- | --- | --- |
+| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects |
+| `--selected-ink` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments |
+| `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
+| `--selected-tick` (`hidden` takes it away) | unset | menus, selects |
+
+Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
+points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
+there too.
 
 ### Names of parts
 
 Every shared part writes what it is as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
 `status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
-uses them, never a class, a tag or where something is nested. `data-iii-must-show` (`approval`,
+uses them, never a class, a tag or where something is nested; `chosenSelector` beside the list
+finds the chosen one of any part. `data-iii-must-show` (`approval`,
 `question`, `stop`) marks what a person has to see to decide or to stop something.
 
 ### Glyph tones

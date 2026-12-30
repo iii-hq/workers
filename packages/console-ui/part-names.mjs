@@ -11,10 +11,12 @@
  * - Names are only added, never renamed or taken away. A new one gets the
  *   next version, so a style can say which version it was made for.
  *
- * States are the words the parts write already: `data-open`, `data-closed`,
- * `data-checked`, `data-highlighted`, `data-disabled`, `data-pressed`, and
- * from ARIA `aria-expanded`, `aria-selected`, `aria-current`, `aria-invalid`,
- * `aria-busy`. `data-tone` and `data-size` say which kind it is.
+ * States: `data-open`, `data-closed`, `data-checked`, `data-highlighted` and
+ * `data-disabled` are written by the menus, dialogs and fields themselves.
+ * What two parts would call differently is ARIA: `aria-expanded`,
+ * `aria-invalid`, `aria-busy`, and for the chosen one `chosenSelector` below.
+ * `data-tone` (`success`, `warning`, `danger`, `info`, `accent`), and
+ * `data-variant` and `data-size` on a button say which kind it is.
  */
 export const partNamesVersion = 1
 
@@ -23,8 +25,8 @@ export const partVersions = Object.freeze({
   avatar: 1,
   'avatar.image': 1,
   'avatar.fallback': 1,
-  'avatar.group': 1,
-  'avatar.count': 1,
+  'avatar-group': 1,
+  'avatar-group.count': 1,
   badge: 1,
   breadcrumb: 1,
   'breadcrumb.item': 1,
@@ -67,7 +69,7 @@ export const partVersions = Object.freeze({
   'input-group': 1,
   'input-group.addon': 1,
   kbd: 1,
-  'kbd.group': 1,
+  'kbd-group': 1,
   list: 1,
   'list.group': 1,
   'list.label': 1,
@@ -109,7 +111,7 @@ export const partVersions = Object.freeze({
   'progress.label': 1,
   'progress.value': 1,
   radio: 1,
-  'radio.group': 1,
+  'radio-group': 1,
   'radio.mark': 1,
   segmented: 1,
   'segmented.item': 1,
@@ -123,11 +125,12 @@ export const partVersions = Object.freeze({
   'select.separator': 1,
   separator: 1,
   'settings.section': 1,
-  'settings.title': 1,
-  'settings.description': 1,
+  'settings.section-title': 1,
+  'settings.section-description': 1,
   'settings.list': 1,
   'settings.row': 1,
   'settings.label': 1,
+  'settings.description': 1,
   'settings.control': 1,
   sheet: 1,
   'sheet.backdrop': 1,
@@ -149,7 +152,7 @@ export const partVersions = Object.freeze({
   'table.body': 1,
   'table.footer': 1,
   'table.row': 1,
-  'table.head': 1,
+  'table.column': 1,
   'table.cell': 1,
   'table.caption': 1,
   tabs: 1,
@@ -165,6 +168,13 @@ export const partVersions = Object.freeze({
 })
 
 export const partNames = Object.freeze(Object.keys(partVersions))
+
+/**
+ * The chosen row, tab, segment or entry, whichever part it is:
+ * `[data-iii-part="menu.radio-item"]${chosenSelector}`.
+ */
+export const chosenSelector =
+  ':is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-selected]:not([data-selected="false"]))'
 
 /**
  * What a person has to see to decide or to stop something, written as

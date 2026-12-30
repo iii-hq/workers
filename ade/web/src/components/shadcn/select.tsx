@@ -151,7 +151,7 @@ function SelectItem({
       </SelectPrimitive.ItemText>
       <SelectPrimitive.ItemIndicator
         render={
-          <span {...part('select.tick')} className="pointer-events-none absolute right-3 flex size-4 items-center justify-center [visibility:var(--selected-tick)]" />
+          <span {...part('select.tick')} className="pointer-events-none absolute right-3 flex size-4 items-center justify-center [visibility:var(--selected-tick,inherit)]" />
         }
       >
         <CheckIcon className="pointer-events-none" />

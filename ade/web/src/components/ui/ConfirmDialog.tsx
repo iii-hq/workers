@@ -114,6 +114,7 @@ export function ConfirmDialog({
       }}
     >
       <DialogContent
+        data-iii-must-show="approval"
         role="alertdialog"
         aria-busy={busy || undefined}
         className="flex max-h-[85dvh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"

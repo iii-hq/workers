@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { tone as toneOf } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export type StatusVariant = 'info' | 'success' | 'warn' | 'alert'
@@ -58,7 +59,7 @@ export function StatusPanel({
   return (
     <div
 data-iii-part="status-panel"
-data-tone={variant}
+{...toneOf(variant)}
       className={cn(
         'flex items-start gap-x-3 rounded-lg px-3.5 py-3 font-inter text-sm ring-1 ring-card-edge',
         tone.fill,

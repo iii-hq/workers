@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { part } from '@/lib/parts'
+import { part, tone as toneOf } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 type DotTone = 'accent' | 'alert' | 'warn' | 'ink' | 'ok' | 'ghost'
@@ -39,7 +39,7 @@ export function StatusDot({
     <span
       aria-hidden
 {...part('status-dot')}
-data-tone={tone}
+{...toneOf(tone)}
       className={cn(
         'inline-block size-1.5 rounded-full shrink-0',
         dotTone[tone],

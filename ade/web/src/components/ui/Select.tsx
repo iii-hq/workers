@@ -615,7 +615,7 @@ function SelectItem({
         // The check sits at the right, as in the shadcn item, so the text
         // starts at the row's edge instead of behind a 28px empty column.
         // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
-        'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-1.5',
+        'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-[calc((var(--spacing-row-md)-1.25rem)/2)]',
         'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
         'data-selected:[font-weight:var(--selected-weight,inherit)] data-selected:text-foreground',
         'data-disabled:pointer-events-none data-disabled:opacity-40',
@@ -623,7 +623,7 @@ function SelectItem({
     >
       <SelectPrimitive.ItemIndicator
         render={
-          <span {...part('select.tick')} className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick)]" />
+          <span {...part('select.tick')} className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick,inherit)]" />
         }
       >
         <Check size={16} aria-hidden />

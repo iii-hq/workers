@@ -229,10 +229,11 @@
      A value counts for all of them. */
   --selected-weight: initial;
   --selected-ink: initial;
-  /* How wide the bar at the start of a chosen row is. */
+  /* How wide the bar at the start of a chosen row is (lists, trees and
+     navigation). */
   --selected-bar: 0px;
-  /* The tick beside a chosen entry: `visible` or `hidden`. */
-  --selected-tick: visible;
+  /* `hidden` takes the tick beside a chosen entry away. */
+  --selected-tick: initial;
 }
 
 @theme static {
@@ -1103,11 +1104,12 @@
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
-  min-height: 4.5rem;
+  /* 72px: half as tall again as a settings row elsewhere. */
+  min-height: calc(var(--spacing-row-xl) * 1.5);
   gap: 1.5rem;
   padding: 1.25rem 0;
 }
@@ -1159,7 +1161,7 @@
   .iii-ui-settings-list[data-dividers="all"]
   > *
   + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-segmented {

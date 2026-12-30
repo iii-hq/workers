@@ -104,8 +104,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         {
  className: cn(buttonVariants({ variant, size }), className),
  ...part('button'),
- 'data-variant': variant ?? undefined,
- 'data-size': size ?? undefined,
+ 'data-variant': VARIANT[variant ?? 'primary'],
+ 'data-size': SIZE[size ?? 'md'],
 } as React.ComponentProps<'button'>,
         props,
         {

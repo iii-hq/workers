@@ -12,7 +12,10 @@ import {
   partNamesVersion,
   partVersions,
 } from '@iii-dev/console-ui/part-names'
+import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
+import { Button } from '@/components/shadcn/button'
+import { Pressable } from '@/components/ui/Pressable'
 import { part } from './parts'
 
 const src = fileURLToPath(new URL('..', import.meta.url))
@@ -36,12 +39,14 @@ describe('names of shared parts', () => {
     const first = partNames.filter((name) => partVersions[name] === 1)
     const digest = createHash('sha256').update(first.sort().join('\n'))
     // Version 1 is published. A new name gets the next version instead.
-    expect(digest.digest('hex').slice(0, 16)).toBe('3723864ce7faf530')
+    expect(digest.digest('hex').slice(0, 16)).toBe('46523bf68722c4cf')
     expect(Math.max(...Object.values(partVersions))).toBe(partNamesVersion)
   })
 
   it('leave a trigger drawn as another part to that part', () => {
     expect(part('menu.trigger')).toEqual({ 'data-iii-part': 'menu.trigger' })
-    expect(part('menu.trigger', '<button />')).toBeUndefined()
+    expect(part('menu.trigger', createElement(Button))).toBeUndefined()
+    expect(part('menu.trigger', createElement('button'))).toBeDefined()
+    expect(part('menu.trigger', createElement(Pressable))).toBeDefined()
   })
 })

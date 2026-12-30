@@ -60,14 +60,14 @@ className={cn(uiClasses.settingsSection, className)}
           <div className={uiClasses.settingsSectionHeader}>
             <div className={uiClasses.settingsSectionCopy}>
               {hasTitle ? (
-                <h2 id={titleId} {...part('settings.title')} className={uiClasses.settingsSectionTitle}>
+                <h2 id={titleId} {...part('settings.section-title')} className={uiClasses.settingsSectionTitle}>
                   {title}
                 </h2>
               ) : null}
               {hasDescription ? (
                 <p
                   id={descriptionId}
-                  {...part('settings.description')}
+                  {...part('settings.section-description')}
 className={uiClasses.settingsSectionDescription}
                 >
                   {description}

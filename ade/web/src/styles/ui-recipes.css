@@ -11,7 +11,7 @@
   gap: var(--spacing-row-gap);
 }
 
-.iii-ui-list:has(> .iii-ui-list-group) {
+.iii-ui-list:where(:has(> .iii-ui-list-group)) {
   gap: var(--spacing-group-gap);
 }
 
@@ -77,7 +77,7 @@ a.iii-ui-list-item,
 }
 
 /* The weight of a chosen one counts no more than the part's own class, here
-   and below, so a page that sets a weight itself keeps it. */
+   and below, so a page's own class that sets a weight keeps it. */
 :where(
   .iii-ui-list-item:is(
     [data-selected="true"],

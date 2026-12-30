@@ -450,7 +450,7 @@ className={cn(uiClasses.listItem, 'cursor-pointer')}
                         </span>
                       </span>
                       {value === undefined ? (
-                        <Check {...part('select.tick')} className="size-4 text-ink [visibility:var(--selected-tick)]" aria-hidden />
+                        <Check {...part('select.tick')} className="size-4 text-ink [visibility:var(--selected-tick,inherit)]" aria-hidden />
                       ) : null}
                     </div>
                   ) : null}
@@ -512,7 +512,7 @@ className={cn(
                             {optionSelected ? (
                               <Check
 {...part('select.tick')}
-                                className="size-4 shrink-0 text-ink [visibility:var(--selected-tick)]"
+                                className="size-4 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
                                 aria-hidden
                               />
                             ) : null}

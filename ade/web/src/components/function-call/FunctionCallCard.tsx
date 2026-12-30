@@ -1038,6 +1038,8 @@ export function FunctionCallCard({
       data-message-role="function-call"
       data-function-id={message.functionId}
       data-expanded={expandedSurface}
+      // What is asked for, not only the buttons.
+      data-iii-must-show={pending ? 'approval' : undefined}
       {...(unloaded ? { 'data-unloaded': '' } : {})}
       aria-label={
         pending
