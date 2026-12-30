@@ -14,7 +14,8 @@ use super::*;
 /// The worker looks at an agent two seconds after a hold ended.
 const QUIET: Duration = Duration::from_secs(4);
 
-/// A harness, as far as this worker asks one.
+/// A harness and a session-manager, as far as this worker asks them. They answer
+/// and tell what the real ones do.
 struct Talk {
     statuses: Arc<Mutex<HashMap<String, &'static str>>>,
     sent: UnboundedReceiver<Value>,
@@ -29,20 +30,28 @@ impl Talk {
             "harness::status",
             RegisterFunction::new(move |input: Value| {
                 let id = input["session_id"].as_str().unwrap_or_default();
+                // Null for one that never had a turn.
                 let status = known.lock().unwrap().get(id).copied();
-                let status = status.map(|status| json!({ "session_id": id, "status": status }));
+                let status = status.map(|status| {
+                    json!({
+                        "session_id": id, "turn_id": "t_1", "status": status, "step": 1,
+                        "turn_count": 2, "children": [], "observing": false,
+                        "open_asks": 0, "result_error": null,
+                    })
+                });
                 Ok::<_, Error>(json!(status))
             }),
         );
         shop.client.register_function(
             "session::get",
             RegisterFunction::new(|input: Value| {
-                let parent = match input["session_id"].as_str() {
-                    Some("s_1a") => "s_1",
-                    _ => "",
-                };
-                let metadata = json!({ "parent_session_id": parent });
-                Ok::<_, Error>(json!({ "meta": { "title": "", "metadata": metadata } }))
+                let id = input["session_id"].as_str().unwrap_or_default();
+                let meta = json!({
+                    "session_id": id, "title": "", "description": "", "kind": "user",
+                    "harness": "iii", "status": "done", "message_count": 4,
+                    "metadata": metadata_of(id),
+                });
+                Ok::<_, Error>(json!({ "meta": meta }))
             }),
         );
         let (heard, sent) = tokio::sync::mpsc::unbounded_channel();
@@ -53,7 +62,9 @@ impl Talk {
                 input.as_object_mut().unwrap().remove("_caller_worker_id");
                 let _ = heard.send(input);
                 match answers {
-                    true => Ok(json!({ "turn_id": "t_1" })),
+                    true => Ok(json!({
+                        "accepted": true, "session_id": "s_1", "turn_id": "t_2",
+                    })),
                     false => Err(Error::Handler("harness/invalid_request: read only".into())),
                 }
             }),
@@ -62,8 +73,14 @@ impl Talk {
             "session::on-status-changed",
             RegisterFunction::new(|input: Value| Ok::<_, Error>(input)),
         );
-        // Until the engine has them.
-        sleep(Duration::from_millis(500)).await;
+        for function in [
+            "harness::status",
+            "session::get",
+            "harness::send",
+            "session::on-status-changed",
+        ] {
+            is_known(shop, function).await;
+        }
         Self { statuses, sent }
     }
 
@@ -75,12 +92,19 @@ impl Talk {
     /// Its turn ends, and whoever observes that is told.
     async fn rests(&self, shop: &Shop, conversation: &str) {
         self.is(conversation, "completed");
-        self.changes(shop, conversation, "done").await;
+        self.changes(shop, conversation, "done", None).await;
     }
 
-    /// session-manager says so.
-    async fn changes(&self, shop: &Shop, conversation: &str, status: &str) {
-        let changed = json!({ "session_id": conversation, "status": status });
+    /// session-manager says so. It also does each time that a turn goes on to
+    /// something else: `working` again, with another reason.
+    async fn changes(&self, shop: &Shop, conversation: &str, status: &str, reason: Option<&str>) {
+        let mut changed = json!({
+            "session_id": conversation, "previous_status": "working", "status": status,
+            "session_metadata": metadata_of(conversation), "timestamp": 1_798_000_000_000_i64,
+        });
+        if let Some(reason) = reason {
+            changed["status_reason"] = json!(reason);
+        }
         call(&shop.client, "session::on-status-changed", changed).await;
     }
 
@@ -94,6 +118,26 @@ impl Talk {
         if let Ok(sent) = self.sent.try_recv() {
             panic!("told: {sent}");
         }
+    }
+}
+
+/// `s_1a` is a sub-agent of `s_1`.
+fn metadata_of(conversation: &str) -> Value {
+    match conversation {
+        "s_1a" => json!({
+            "model": "test::small", "parent_session_id": "s_1", "spawned_by": "agent", "depth": 1,
+        }),
+        _ => json!({ "model": "test::small" }),
+    }
+}
+
+/// Until the engine has this function.
+async fn is_known(shop: &Shop, function: &str) {
+    let start = Instant::now();
+    let info = json!({ "function_id": function });
+    while let Err(error) = try_call(&shop.client, "engine::functions::info", info.clone()).await {
+        assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+        sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -176,7 +220,8 @@ async fn a_conversation_whose_turn_is_over_is_told_once_that_its_page_is_free() 
     // And one whose call was there to hear it.
     let ask = json!({ "instructions": "Type the code" });
     let person = async {
-        sleep(Duration::from_millis(500)).await;
+        shop.is_held_by(&shop.id, json!("asked"), Duration::from_secs(10))
+            .await;
         shop.person("browser::handoff::confirm", json!({})).await
     };
     let (asked, _) = tokio::join!(agent.calls("browser::handoff", ask), person);
@@ -204,8 +249,9 @@ async fn an_agent_in_a_turn_hears_by_its_calls_or_once_that_is_over() {
     given_back(&mut talk).await;
     // The harness is asked again as this one rests, and by nothing else.
     talk.is("s_1", "completed");
-    talk.changes(&shop, "s_1", "working").await;
-    talk.changes(&shop, "s_2", "done").await;
+    talk.changes(&shop, "s_1", "working", Some("running tools"))
+        .await;
+    talk.changes(&shop, "s_2", "done", None).await;
     talk.is_quiet().await;
     talk.rests(&shop, "s_1").await;
     assert_eq!(talk.message().await["session_id"], "s_1");
@@ -228,7 +274,7 @@ async fn an_agent_in_a_turn_hears_by_its_calls_or_once_that_is_over() {
     // One that a person stopped stays so.
     given_back(&mut talk).await;
     talk.is("s_1", "cancelled");
-    talk.changes(&shop, "s_1", "done").await;
+    talk.changes(&shop, "s_1", "done", Some("stopped")).await;
     talk.is_quiet().await;
 }
 
@@ -345,6 +391,10 @@ async fn a_page_comes_back_whatever_the_harness_says() {
     is_stopped(&agent).await;
     shop.give_back().await;
     talk.message().await;
+    talk.is_quiet().await;
+    // Nor when the worker looks again for those whom it still has to tell. Before the
+    // agent acts, which would hide it: it knows by its own act.
+    call(&shop.client, "browser::on-turn-over", json!({})).await;
     talk.is_quiet().await;
     let bought = agent.clicks("Buy").await;
     assert_eq!(bought["ok"], true, "{bought}");

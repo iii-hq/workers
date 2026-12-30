@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, ObserverHandle, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::Sessions;
 use crate::caller::MAX_PARENTS;
@@ -27,6 +31,16 @@ const SEND_MS: u64 = 30_000;
 const ASK_MS: u64 = 10_000;
 /// An observer that takes longer is left to become active by itself.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Which conversation rests is not read: the harness is asked about each that is
+/// waited for.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TurnOverInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct TurnOverOutput {
+    ok: bool,
+}
 
 /// What a conversation does, and those above it that a sub-agent is part of.
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +94,33 @@ async fn turn_of<F: Future<Output = Result<Value, Error>>>(
     Ok(Turn::Stopped)
 }
 
+/// When the harness is asked again about those who have not heard yet.
+struct Again {
+    changed: watch::Receiver<()>,
+    turns: watch::Receiver<()>,
+    /// If nobody says until then that a turn is over.
+    at: Instant,
+}
+
+impl Again {
+    fn new(changed: &watch::Sender<()>, turns: &watch::Sender<()>) -> Self {
+        Self {
+            changed: changed.subscribe(),
+            turns: turns.subscribe(),
+            at: Instant::now() + AGAIN,
+        }
+    }
+
+    /// False: something changed, of these or of others, and `at` stays.
+    async fn is_due(&mut self) -> bool {
+        tokio::select! {
+            _ = self.changed.changed() => false,
+            _ = self.turns.changed() => true,
+            () = tokio::time::sleep_until(self.at) => true,
+        }
+    }
+}
+
 /// The conversations whose rest is listened for.
 struct Rests<'a> {
     sessions: &'a Sessions,
@@ -115,9 +156,9 @@ impl Sessions {
         let sessions = self.clone();
         self.iii.register_function(
             TURN_OVER_FN,
-            RegisterFunction::new(move |_: Value| {
+            RegisterFunction::new(move |_: TurnOverInput| {
                 sessions.holding.turns.send_replace(());
-                Ok::<_, Error>(json!({ "ok": true }))
+                Ok::<_, Error>(TurnOverOutput { ok: true })
             })
             .description(
                 "Internal: a conversation rests that may hear of a page a person gave back.",
@@ -133,8 +174,8 @@ impl Sessions {
         let sessions = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(GRACE).await;
-            let mut changed = sessions.holding.changed.subscribe();
-            let mut turns = sessions.holding.turns.subscribe();
+            let holding = &sessions.holding;
+            let mut again = Again::new(&holding.changed, &holding.turns);
             let mut rests = Rests {
                 sessions: &sessions,
                 observers: Vec::new(),
@@ -143,17 +184,16 @@ impl Sessions {
             while let Some(free) = sessions.read_holds(|holds| holds.owed(hold)) {
                 // Another tab's change is no reason to ask the harness again.
                 if free != seen {
-                    turns.borrow_and_update();
+                    again.turns.borrow_and_update();
                     for free in &free {
                         sessions.write_to(hold, free, &mut rests).await;
                     }
+                    again.at = Instant::now() + AGAIN;
                     seen = free;
                     continue;
                 }
-                tokio::select! {
-                    _ = changed.changed() => {}
-                    _ = turns.changed() => seen.clear(),
-                    () = tokio::time::sleep(AGAIN) => seen.clear(),
+                if again.is_due().await {
+                    seen.clear();
                 }
             }
             rests.end().await;
@@ -289,5 +329,76 @@ mod tests {
             assert_eq!(said(conversation).await.unwrap(), turn, "{conversation}");
         }
         assert!(said("away").await.is_err());
+    }
+
+    // Prevents: the harness has a new word for what a turn does, and an agent is
+    // written to in the middle of one, or never hears.
+    #[tokio::test]
+    async fn every_word_that_the_harness_has_for_a_turn_is_known() {
+        let words = |file: &str, of: &str| -> Vec<String> {
+            let schema = std::fs::read_to_string(file).unwrap();
+            let schema: Value = serde_json::from_str(&schema).unwrap();
+            let words = &schema["response_schema"]["definitions"][of]["enum"];
+            serde_json::from_value(words.clone()).unwrap()
+        };
+        let known = [
+            ("running", Turn::Runs("s_1".into())),
+            ("awaiting_functions", Turn::Runs("s_1".into())),
+            ("completed", Turn::Over("s_1".into())),
+            ("cancelled", Turn::Stopped),
+            ("failed", Turn::Over("s_1".into())),
+        ];
+        let status = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/tests/golden/schemas/harness.status.json"
+        );
+        assert_eq!(
+            words(status, "TurnStatus"),
+            known.each_ref().map(|(word, _)| *word)
+        );
+        for (word, turn) in known {
+            let ask = |function, _| async move {
+                Ok(match function {
+                    "harness::status" => json!({ "status": word }),
+                    _ => json!({ "meta": { "metadata": {} } }),
+                })
+            };
+            assert_eq!(turn_of("s_1", ask).await.unwrap(), turn, "{word}");
+        }
+        // `Rests` listens for all but the one of a turn that goes on.
+        let changed = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../session-manager/tests/golden/schemas/session.on-status-changed.json"
+        );
+        assert_eq!(
+            words(changed, "SessionStatus"),
+            ["idle", "working", "done", "error"]
+        );
+    }
+
+    // Prevents: a turn whose end was missed is never asked about again, as people
+    // take other pages and give them back.
+    #[tokio::test(start_paused = true)]
+    async fn the_harness_is_asked_again_in_time_whatever_changes_meanwhile() {
+        let (changed, turns) = (watch::Sender::new(()), watch::Sender::new(()));
+        let mut again = Again::new(&changed, &turns);
+        let began = Instant::now();
+        let others = async {
+            loop {
+                tokio::time::sleep(AGAIN * 2 / 3).await;
+                changed.send_replace(());
+            }
+        };
+        let due = async { while !again.is_due().await {} };
+        tokio::select! {
+            () = due => {}
+            () = others => {}
+            () = tokio::time::sleep(AGAIN * 10) => panic!("never"),
+        }
+        assert_eq!(began.elapsed(), AGAIN);
+        // At once when a turn is over.
+        again.at = Instant::now() + AGAIN;
+        turns.send_replace(());
+        assert!(again.is_due().await && began.elapsed() == AGAIN);
     }
 }

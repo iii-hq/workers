@@ -512,6 +512,8 @@ mod tests {
             since: 0,
             until: 180_000,
             how,
+            hold: 1,
+            said_by: None,
             at: std::time::Instant::now(),
         };
         let now = place("https://a.test/orders", "Orders");
