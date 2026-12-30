@@ -207,7 +207,21 @@ download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
-Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
+Chrome ships the profile and keeps its sandbox.
+
+The [scraping functions](#fetching-sessions-and-crawl) start Chromium in its
+sandbox too. They go without it in the case above, as root on Linux, and when
+Chromium finds at its start that it has none. That can be a configured or system
+one, or any where `chroot`, PID or network namespaces are denied, as by a
+container's seccomp profile or a systemd unit; the worker then starts it once
+more with `--no-sandbox`, before any page is open in it. Each such start writes a
+warning to the worker's log, and `browser::doctor` lists an issue for scraping,
+in the last case once a start has failed. Where the machine denies user
+namespaces to every program, the next starts of that Chromium go without the
+sandbox straight away until the worker restarts; elsewhere each one tries the
+sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
+
+When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
@@ -927,7 +941,7 @@ Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 |---|---|---|
 | `fetch` | safe: reqwest/rustls; compat: frozen curl-impersonate | static pages, APIs — no browser, fastest |
 | `dynamic-fetch` | frozen Chrome over raw CDP | the page needs JavaScript to render |
-| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence | the site sniffs for automation |
+| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence, in its sandbox where the machine gives it one | the site sniffs for automation |
 
 ```bash
 iii call browser::fetch --json '{
@@ -1107,7 +1121,8 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences. Persistent browser sessions, proxy rotation, remote CDP,
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is
 no silent fallback from compat to safe.

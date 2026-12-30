@@ -7527,6 +7527,7 @@ mod certificate_tests {
             std::path::Path::new("profile"),
             None,
             None,
+            None,
         )
         .unwrap();
         // chromiumoxide shows its settings only through Debug.
