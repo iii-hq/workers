@@ -126,6 +126,10 @@ export interface SessionSearchHit {
  * words, and would fill the limit. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
+ *
+ * Only the palette asks, on every pause in typing, and one is open per window:
+ * as one `searcher`, its newer search ends the one before, whose answer
+ * nobody waits for.
  */
 export async function searchSessions(
   query: string,
@@ -133,20 +137,29 @@ export async function searchSessions(
     limit?: number
     timeoutMs?: number
     archived?: 'exclude' | 'only'
+    signal?: AbortSignal
   } = {},
 ): Promise<SessionSearchHit[]> {
   const client = await getIiiClient()
   try {
-    const resp = await client.call<{ results?: SessionSearchHit[] }>(
-      'session::search',
-      {
-        query,
-        limit: options.limit ?? 20,
-        roots: true,
-        archived: options.archived ?? 'exclude',
-      },
-      { timeoutMs: options.timeoutMs ?? 5_000 },
-    )
+    const ask = () =>
+      client.call<{ results?: SessionSearchHit[]; superseded?: boolean }>(
+        'session::search',
+        {
+          query,
+          limit: options.limit ?? 20,
+          roots: true,
+          archived: options.archived ?? 'exclude',
+          searcher:
+            options.archived === 'only'
+              ? `${client.browserId}:archive`
+              : client.browserId,
+        },
+        { timeoutMs: options.timeoutMs ?? 5_000 },
+      )
+    let resp = await ask()
+    // Ended, and still wanted: two searches arrived in the wrong order.
+    if (resp?.superseded && !options.signal?.aborted) resp = await ask()
     return resp?.results ?? []
   } catch (err) {
     if (isMissingFunctionError(err)) return []

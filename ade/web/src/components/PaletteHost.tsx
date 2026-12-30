@@ -291,13 +291,14 @@ export function PaletteHost({
           unread,
         }
       }
-      const hits = await searchSessions(text, { limit: CHAT_HITS })
+      const hits = await searchSessions(text, { limit: CHAT_HITS, signal })
       const found = await rows(hits, openChat)
       if (signal.aborted) return found
       const inArchive = async () => {
         const all = await searchSessions(text, {
           limit: CHAT_HITS,
           archived: 'only',
+          signal,
         })
         // A session-manager from before the archive answers with every chat.
         const known = new Set(hits.map((hit) => hit.session_id))
