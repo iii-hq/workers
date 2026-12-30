@@ -1187,6 +1187,7 @@ it.each([
 )
 
 it.each([
+  ['- [x] built', 'built', '- [ ] test\n', '- [ ] test\n- [x] built'],
   [
     '- verbose\n- -help\n- version',
     '-help',
@@ -1195,7 +1196,7 @@ it.each([
   ],
   ['1. Intro\n2. May', 'May', '2026. ', '1. Intro\n2. 2026. May'],
 ])(
-  'pastes one line at the start of a list item as text',
+  'keeps list markers when pasting at the start of an item in %j',
   async (initial, target, pasted, result) => {
     const handle = await open(initial)
     const editor = handle.editor()!
