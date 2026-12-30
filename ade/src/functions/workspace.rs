@@ -806,15 +806,16 @@ pub struct OpenInput {
     /// The conversation this is shown for: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself,
     /// and that wins. For a sub-agent or a side chat it is shown beside the
-    /// chat that one is part of. Without one, the browser and the IDE open as
-    /// a column every chat shows.
+    /// chat that one is part of. Without one, a page that would be the
+    /// chat's opens as a column every chat shows.
     #[serde(default)]
     pub conversation_id: Option<String>,
     /// Whose the page is: `chat` shows it only beside the calling
-    /// conversation, `workspace` beside every one. `ext:browser` and
-    /// `ext:ide` are the chat's by default, every other screen is shared. A
-    /// page a tab already shares is reused there, and `traces` and `workers`
-    /// are always shared. An explicit `chat` is refused with `placement:
+    /// conversation, `workspace` beside every one. Left out, the page says it
+    /// itself: `ext:browser` and `ext:ide` are the chat's, and so is any page
+    /// registered as such once a browser has loaded it; every other screen is
+    /// shared. A page a tab already shares is reused there, and `traces` and
+    /// `workers` are always shared. An explicit `chat` is refused with `placement:
     /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
     /// off.
     #[serde(default)]
@@ -975,8 +976,13 @@ fn calling_chat(input: Option<&str>) -> Option<String> {
 /// The conversation whose own panel this open makes. `None`: a column every
 /// one shows, which a caller that asked for `belongs_to: "chat"` never gets
 /// by surprise.
-async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<String>, Error> {
-    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to) {
+async fn chat_to_open_for(
+    iii: &IIIClient,
+    store: &WorkspaceStore,
+    input: &OpenInput,
+) -> Result<Option<String>, Error> {
+    let layout = load_layout(store).await?.value;
+    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to, &layout) {
         return Ok(None);
     }
     let new_tab = input.placement == Some(PlacementRequest::NewTab);
@@ -1299,7 +1305,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             let store = workspace.clone();
             let iii = client.clone();
             async move {
-                let chat = chat_to_open_for(&iii, &input).await?;
+                let chat = chat_to_open_for(&iii, &store, &input).await?;
                 open(&store, chat.as_deref(), input).await
             }
         })
@@ -1310,7 +1316,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
              found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
-             The browser and the IDE open as your conversation's own panel, seen beside it (a \
+             The browser, the IDE and other pages that belong to a conversation open as \
+             yours alone, seen beside it (a \
              sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
         ),
     );

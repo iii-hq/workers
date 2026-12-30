@@ -29,6 +29,7 @@ import {
   WORKSPACE_LAYOUT_QUERY_KEY,
   workspaceLayoutWriter,
 } from '@/hooks/lib/workspace-layout-writer'
+import { usePageOwners } from '@/hooks/use-page-owners'
 import {
   publishChatDraftSeeds,
   registerChatDraftRetirer,
@@ -647,6 +648,11 @@ export function useWorkspaceTabs({
     },
     [available, data, layoutSource, qc, writer],
   )
+
+  usePageOwners(data ?? null, (change) => {
+    const next = writer.enqueue(change, data ?? {})
+    qc.setQueryData(WORKSPACE_LAYOUT_QUERY_KEY, next)
+  })
 
   useEffect(() => {
     const pending = pendingWriteRef.current

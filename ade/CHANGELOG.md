@@ -26,8 +26,8 @@
   on screen. Panels already open stay in every chat. A worker page joins in with `belongsTo:
   'chat'`; every other page stays shared. `tabs.follow_chat: false` in the `console` configuration
   switches it off.
-- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
-  the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
+- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser, the
+  IDE or any page registered with `belongsTo: 'chat'`, called from a chat, opens it as that chat's panel and leaves every other chat and the
   active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
