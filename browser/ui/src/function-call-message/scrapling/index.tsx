@@ -28,6 +28,7 @@ import {
   SessionOpenPreview,
   SessionOpenView,
 } from './SessionViews'
+import { scrapingRowSummary } from './words'
 
 const PROXY_KEYS = new Set(['proxy', 'proxies', 'proxy_auth'])
 const PROXY_URL_USERINFO = /(https?:\/\/)[^\s/?#]*@/gi
@@ -165,6 +166,7 @@ export function createScraplingRenderer(
     tryRender: render,
     tryRenderRunning: render,
     tryRenderPreview,
+    rowSummary: scrapingRowSummary,
     FunctionIdLabel,
     redactRaw: redactProxyValues,
   }

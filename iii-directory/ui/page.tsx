@@ -20,7 +20,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { createProfileOptionsControl } from './src/composer/profile-options'
 import { DirectoryConfigForm } from './src/configuration'
-import { createDirectoryCallRenderer } from './src/function-call'
+import { createDirectoryCallRenderer, createDirectoryWordsRenderer } from './src/function-call'
 import { DirectoryPage } from './src/page'
 import { registerDirectoryPalette } from './src/page/palette'
 import { PAGE_TITLE } from './src/page/title'
@@ -48,6 +48,7 @@ export default function setup(host: Host) {
   registerDirectoryPalette(host)
 
   host.functionCalls.register(createDirectoryCallRenderer(host))
+  host.functionCalls.register(createDirectoryWordsRenderer())
   host.functionCalls.register(createSearchCallRenderer())
 
   host.configForms.register('iii-directory', DirectoryConfigForm)

@@ -17,6 +17,7 @@ import {
 } from './src/shared'
 import { watchNotices } from './src/team/inbox'
 import { TicketPage } from './src/ticket'
+import { createWordsRenderer } from './src/words'
 
 export default function setup(host: Host) {
   host.pages.register({
@@ -66,6 +67,7 @@ export default function setup(host: Host) {
   host.configForms.register(COLUMNS_CONFIGURATION_ID, KanbanConfigForm)
   host.functionCalls.register(createTicketRenderer(host))
   host.functionCalls.register(createPlanRenderer(host))
+  host.functionCalls.register(createWordsRenderer())
   host.observerRenderers?.register(createKanbanObserverRenderer(host))
   // `@kanban(id="…")` chat mentions preview as the ticket card.
   host.mentions?.registerRenderer(createTicketMentionRenderer(host))

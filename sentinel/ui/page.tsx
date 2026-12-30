@@ -2,6 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { SentinelConfigForm } from './src/settings/SentinelConfigForm'
 import { SentinelPage } from './src/page'
 import { diagnosisRecordRenderer } from './src/renderers/diagnosis-record'
+import { sentinelWordsRenderer } from './src/renderers/words'
 import { CONFIGURATION_ID, PAGE_ID } from './src/shared'
 
 export default function setup(host: Host) {
@@ -17,4 +18,5 @@ export default function setup(host: Host) {
   // A diagnosis arrives in the transcript as a function call like any other.
   // Rendered, it reads as the finding it is instead of a JSON blob.
   host.functionCalls.register(diagnosisRecordRenderer(host))
+  host.functionCalls.register(sentinelWordsRenderer)
 }
